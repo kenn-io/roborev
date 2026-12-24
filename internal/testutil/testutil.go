@@ -3,19 +3,27 @@ package testutil
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil/fastdb"
 )
+
+// Every test process that uses this package gets fast databases.
+func init() { fastdb.DisableSync() }
 
 const (
 	GitUserName  = "Test"
@@ -145,27 +153,55 @@ func MockBinaryInPath(t *testing.T, binName, scriptContent string) func() {
 
 // OpenTestDB creates a test database in a temporary directory.
 // The database is automatically closed when the test completes.
-func OpenTestDB(t *testing.T) *storage.DB {
+func OpenTestDB(t testing.TB) *storage.DB {
 	t.Helper()
 
 	db, _ := OpenTestDBWithDir(t)
 	return db
 }
 
+// Build the empty schema once per test process. Most callers exercise jobs or
+// daemon behavior, not migrations. Each caller still gets an independent,
+// file-backed database without replaying every migration for each fixture.
+var testDBTemplate = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "roborev-test-template-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "template.db")
+	db, err := storage.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	// Open assigns each copy its own identity instead of inheriting the template's.
+	if _, err := db.Exec("DELETE FROM sync_state WHERE key = ?", storage.SyncStateDatabaseID); err != nil {
+		return nil, err
+	}
+	// Closing checkpoints the WAL before we read the database file.
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 // OpenTestDBWithDir creates a test database and returns both the DB and the
 // temporary directory path. Useful when tests need to create repos or other
 // files in the same directory. The database is automatically closed when
 // the test completes.
-func OpenTestDBWithDir(t *testing.T) (*storage.DB, string) {
+func OpenTestDBWithDir(t testing.TB) (*storage.DB, string) {
 	t.Helper()
 
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
 
+	data, err := testDBTemplate()
+	require.NoError(t, err, "create test database template")
+	require.NoError(t, os.WriteFile(dbPath, data, 0o600), "copy test database template")
+
 	db, err := storage.Open(dbPath)
-	if err != nil {
-		t.Fatalf("Failed to open test DB: %v", err)
-	}
+	require.NoError(t, err, "open test database")
 
 	t.Cleanup(func() {
 		db.Close()
@@ -224,23 +260,6 @@ func CreateTestJobs(t *testing.T, db *storage.DB, repo *storage.Repo, count int,
 	return jobs
 }
 
-// CreateTestJobWithSHA creates a single test job with a specific SHA.
-func CreateTestJobWithSHA(t *testing.T, db *storage.DB, repo *storage.Repo, sha, agent string) *storage.ReviewJob {
-	t.Helper()
-
-	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Test Author", "Test commit", time.Now())
-	if err != nil {
-		t.Fatalf("GetOrCreateCommit failed: %v", err)
-	}
-
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: agent})
-	if err != nil {
-		t.Fatalf("EnqueueJob failed: %v", err)
-	}
-
-	return job
-}
-
 // MakeJSONRequest creates an HTTP request with the given body marshaled as JSON.
 func MakeJSONRequest(t *testing.T, method, path string, body any) *http.Request {
 	t.Helper()
@@ -249,7 +268,7 @@ func MakeJSONRequest(t *testing.T, method, path string, body any) *http.Request 
 	if err != nil {
 		t.Fatalf("Failed to marshal request body: %v", err)
 	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(reqBody))
+	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	return req
 }
@@ -266,25 +285,6 @@ func ReceiveWithTimeout[T any](t *testing.T, ch <-chan T, timeout time.Duration)
 		var zero T
 		return zero
 	}
-}
-
-// WaitForJobStatus polls until the job reaches one of the expected statuses or
-// the timeout expires. Returns the final job state.
-func WaitForJobStatus(t *testing.T, db *storage.DB, jobID int64, timeout time.Duration, statuses ...storage.JobStatus) *storage.ReviewJob {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		job, err := db.GetJobByID(jobID)
-		if err != nil {
-			t.Fatalf("GetJobByID failed: %v", err)
-		}
-		if slices.Contains(statuses, job.Status) {
-			return job
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("Job %d did not reach any of %v within %v", jobID, statuses, timeout)
-	return nil
 }
 
 // CreateCompletedReview creates a commit (if needed) and a completed review job.
@@ -307,7 +307,7 @@ func CreateCompletedReview(t *testing.T, db *storage.DB, repoID int64, sha, agen
 	if _, err := db.ClaimJob("test-worker"); err != nil {
 		t.Fatalf("ClaimJob failed: %v", err)
 	}
-	if err := db.CompleteJob(job.ID, "test-worker", "prompt", reviewText); err != nil {
+	if err := CompleteReviewFixture(db, job.ID, "test-worker", "prompt", reviewText); err != nil {
 		t.Fatalf("CompleteJob failed: %v", err)
 	}
 
@@ -344,13 +344,6 @@ func DecodeJSON(t *testing.T, w *httptest.ResponseRecorder, v any) {
 	}
 }
 
-// Ptr returns a pointer to the given value.
-//
-//go:fix inline
-func Ptr[T any](v T) *T {
-	return new(v)
-}
-
 // MapKeys returns the keys of the map m.
 func MapKeys[K comparable, V any](m map[K]V) []K {
 	keys := make([]K, 0, len(m))
@@ -358,4 +351,34 @@ func MapKeys[K comparable, V any](m map[K]V) []K {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// CountGitProcesses puts a counting git wrapper first on PATH for the rest of
+// the test and returns a function that reports how many git processes started.
+func CountGitProcesses(t *testing.T) func() int {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	countPath := filepath.Join(t.TempDir(), "git-count")
+	require.NoError(t, os.WriteFile(countPath, nil, 0o600))
+	wrapperDir := t.TempDir()
+	wrapperPath := filepath.Join(wrapperDir, "git")
+	shellQuote := func(path string) string {
+		return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+	}
+	cmdQuote := func(path string) string {
+		return `"` + strings.ReplaceAll(path, `"`, `""`) + `"`
+	}
+	wrapper := fmt.Sprintf("#!/bin/sh\nprintf x >> %s\nexec %s \"$@\"\n", shellQuote(countPath), shellQuote(gitPath))
+	if runtime.GOOS == "windows" {
+		wrapperPath += ".cmd"
+		wrapper = fmt.Sprintf("@echo off\r\n<nul set /p dummy=x>>%s\r\n%s %%*\r\nexit /b %%ERRORLEVEL%%\r\n", cmdQuote(countPath), cmdQuote(gitPath))
+	}
+	require.NoError(t, os.WriteFile(wrapperPath, []byte(wrapper), 0o755))
+	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() int {
+		calls, err := os.ReadFile(countPath)
+		require.NoError(t, err)
+		return strings.Count(string(calls), "x")
+	}
 }

@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ReviewProjectionView,
@@ -52,6 +52,7 @@ const projection: ReviewProjection = {
 
 describe("@kenn-io/roborev-ui", () => {
   it("renders the complete read-only review projection", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const view = render(ReviewProjectionView, { projection });
 
     expect(screen.getByText("project-a")).toBeInTheDocument();
@@ -59,8 +60,40 @@ describe("@kenn-io/roborev-ui", () => {
     expect(screen.getByText("correctness")).toBeInTheDocument();
     expect(screen.getByText("Confirmed")).toBeInTheDocument();
     await screen.findByRole("heading", { name: "Result" });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Copy review as Markdown" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(projection.review?.output);
+    writeText.mockRestore();
     expect(view.container.innerHTML).not.toContain("<script");
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("renders legacy review text with its historical verdict", async () => {
+    const output =
+      "**Unstructured historical review.** Finding counts are unavailable.\n\n## Historical finding\n\nThe write loses data.";
+    render(ReviewProjectionView, {
+      projection: {
+        ...projection,
+        job: { ...projection.job, verdict: "F" },
+        panel_members: [],
+        review: {
+          id: 9,
+          output,
+          created_at: "2026-08-13T12:01:00Z",
+          closed: false,
+        },
+      },
+    });
+    expect(screen.getByText("Fail")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Historical finding" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Unstructured historical review."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("The write loses data.")).toBeInTheDocument();
+    expect(screen.queryByText("No issues found.")).not.toBeInTheDocument();
   });
 
   it("rejects an unsupported projection schema", () => {

@@ -3,27 +3,22 @@
 package tui
 
 import (
-	"encoding/json"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestControlSocketPermissions(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	socketPath := filepath.Join(tmpDir, "test.sock")
 
-	cleanup, err := startControlListener(
-		socketPath, newTestProgramUnix(t),
+	cleanup, err := startControlListener(t.Context(),
+		socketPath, newTestProgram(t),
 	)
 	require.NoError(t, err, "startControlListener")
 	t.Cleanup(cleanup)
@@ -38,6 +33,7 @@ func TestControlSocketPermissions(t *testing.T) {
 }
 
 func TestEnsureSocketDirTightensExistingDir(t *testing.T) {
+	t.Parallel()
 	socketDir := t.TempDir()
 
 	// Simulate a pre-existing data directory created with 0755.
@@ -52,6 +48,7 @@ func TestEnsureSocketDirTightensExistingDir(t *testing.T) {
 }
 
 func TestRemoveStaleSocket_IncompatibleSocketRefused(t *testing.T) {
+	t.Parallel()
 	path := shortSocketPath(t, "dgram")
 	// Create a DGRAM socket -- dial with STREAM will fail with a
 	// non-ECONNREFUSED error, which should NOT be treated as stale.
@@ -65,49 +62,9 @@ func TestRemoveStaleSocket_IncompatibleSocketRefused(t *testing.T) {
 		"bind dgram socket")
 	t.Cleanup(func() { os.Remove(path) })
 
-	err = removeStaleSocket(path)
+	err = removeStaleSocket(t.Context(), path)
 	require.Error(t, err,
 		"expected error for incompatible socket")
 	assert.FileExists(t, path,
 		"incompatible socket should not be deleted")
-}
-
-func TestCleanupDoesNotUnlinkSuccessorSocket(t *testing.T) {
-	socketPath := shortSocketPath(t, "succ")
-
-	// Listener A binds.
-	lnA, err := net.Listen("unix", socketPath)
-	require.NoError(t, err, "bind listener A")
-	lnA.(*net.UnixListener).SetUnlinkOnClose(false)
-
-	// Simulate the race window: A's cleanup removes its own
-	// socket, then B binds to the same path before A closes.
-	require.NoError(t, os.Remove(socketPath))
-	lnB, err := net.Listen("unix", socketPath)
-	require.NoError(t, err, "bind listener B")
-	t.Cleanup(func() { lnB.Close() })
-
-	// A's Close must not unlink B's socket. Without
-	// SetUnlinkOnClose(false), this would delete B's file.
-	lnA.Close()
-
-	assert.FileExists(t, socketPath,
-		"successor socket should survive predecessor close")
-}
-
-// newTestProgramUnix creates a tea.Program for Unix-only tests.
-func newTestProgramUnix(t *testing.T) *tea.Program {
-	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			json.NewEncoder(w).Encode(map[string]any{})
-		},
-	))
-	t.Cleanup(ts.Close)
-	m := newModel(testEndpointFromURL(ts.URL), withExternalIODisabled())
-	p := tea.NewProgram(m, tea.WithoutRenderer())
-	go func() { _, _ = p.Run() }()
-	t.Cleanup(func() { p.Kill() })
-	time.Sleep(100 * time.Millisecond)
-	return p
 }

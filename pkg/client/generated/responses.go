@@ -4,6 +4,7 @@ package generated
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,22 @@ import (
 type ListActivityResponse = ActivityOutputBody
 
 type ListActivityErrorResponse = ErrorModel
+
+type RecordAgentHookEventResponse = AgentHookResponse
+
+type RecordAgentHookEventErrorResponse = ErrorModel
+
+type CompleteAgentHookFixResponse = AgentHookFixDoneOutputBody
+
+type CompleteAgentHookFixErrorResponse = ErrorModel
+
+type ResetAgentHookSessionsResponse = AgentHookResetOutputBody
+
+type ResetAgentHookSessionsErrorResponse = ErrorModel
+
+type ListAgentHookSessionsResponse = AgentHookSessionsOutputBody
+
+type ListAgentHookSessionsErrorResponse = ErrorModel
 
 type SetAgentHookSnoozeResponse = AgentHookSnoozeOutputBody
 
@@ -27,6 +44,14 @@ type AddCommentResponse = Response
 
 type AddCommentErrorResponse = ErrorModel
 
+type AddCommentErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type AddCommentErrorResponseApplicationProblemPlusJSON409 = ErrorModel
+
+type AddCommentErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type AddCommentErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
 type ListCommentsResponse = ListCommentsOutputBody
 
 type ListCommentsErrorResponse = ErrorModel
@@ -34,6 +59,10 @@ type ListCommentsErrorResponse = ErrorModel
 type GetCostResponse = CostAggregate
 
 type GetCostErrorResponse = ErrorModel
+
+type DoctorAgentsResponse = DoctorAgentsOutputBody
+
+type DoctorAgentsErrorResponse = ErrorModel
 
 type EnqueueJobResponse struct {
 	EnqueueJob_Response_OneOf *EnqueueJob_Response_OneOf `json:"-"`
@@ -119,17 +148,41 @@ type EnqueueJobErrorResponseJSON500 = ErrorResponse
 
 type EnqueueJobErrorResponseJSON503 = ErrorResponse
 
+type GetExperimentReportResponse = ExperimentReport
+
+type GetExperimentReportErrorResponse = ErrorModel
+
+type GetExperimentReportErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type GetExperimentReportErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type GetExperimentReportErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
 type ExportCiCostsResponse = ExportCICostDocument
 
 type ExportCiCostsErrorResponse = ErrorModel
+
+type ExportCiCostsErrorResponseApplicationProblemPlusJSON = ErrorModel
 
 type ExportCiMetricsResponse = ExportCIMetricsDocument
 
 type ExportCiMetricsErrorResponse = ErrorModel
 
+type ExportCiMetricsErrorResponseApplicationProblemPlusJSON = ErrorModel
+
 type ExportReviewsResponse = ExportReviewsDocument
 
 type ExportReviewsErrorResponse = ErrorModel
+
+type ExportReviewsErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type ExportReviewsErrorResponseApplicationProblemPlusJSONDefault = ErrorModel
+
+type GoalReviewResponse = GoalGateResponse
+
+type GoalReviewErrorResponse = GoalGateResponse
+
+type GoalReviewErrorResponseJSON = GoalGateResponse
 
 type GetHealthResponse = HealthStatus
 
@@ -152,6 +205,10 @@ type CreateFixJobErrorResponseJSON = ErrorResponse
 type CreateFixJobErrorResponseJSON500 = ErrorResponse
 
 type CreateFixJobErrorResponseJSON503 = ErrorResponse
+
+type GetJobInvocationsResponse = JobInvocationsOutputBody
+
+type GetJobInvocationsErrorResponse = ErrorModel
 
 type GetJobLogErrorResponse = ErrorModel
 
@@ -179,9 +236,59 @@ type BatchJobsResponse = BatchJobsOutputBody
 
 type BatchJobsErrorResponse = ErrorModel
 
+type KataCommentResponseJSON = KataCommentResponse
+
+type KataCommentErrorResponse = ErrorModel
+
+type KataDiscussionResponseJSON = KataDiscussionResponse
+
+type KataDiscussionErrorResponse = ErrorModel
+
+type KataPublishResponse = KataDiscussionResponse
+
+type KataPublishErrorResponse = ErrorModel
+
+type CleanJobLogsResponse = CleanJobLogsOutputBody
+
+type CleanJobLogsErrorResponse = ErrorModel
+
+type ConvertLegacyReviewsResponse = LegacyConversionReport
+
+type ConvertLegacyReviewsErrorResponse = ErrorModel
+
+type ExportLegacyReviewsResponse = ExportLegacyReviewsOutputBody
+
+type ExportLegacyReviewsErrorResponse = ErrorModel
+
+type ImportLegacyReviewErrorResponse = ErrorModel
+
+type ScanTokenUsageResponse = ScanTokenUsageReport
+
+type ScanTokenUsageErrorResponse = ErrorModel
+
+type BackfillVerdictsResponse = BackfillVerdictsOutputBody
+
+type BackfillVerdictsErrorResponse = ErrorModel
+
+type EnqueueSuppliedPanelResponse = PanelEnqueueResponse
+
+type EnqueueSuppliedPanelErrorResponse = ErrorResponse
+
+type EnqueueSuppliedPanelErrorResponseJSON = ErrorResponse
+
+type EnqueueSuppliedPanelErrorResponseJSON410 = ErrorResponse
+
+type EnqueueSuppliedPanelErrorResponseJSON500 = ErrorResponse
+
+type StartPanelSynthesisResponse = ReviewJob
+
+type StartPanelSynthesisErrorResponse = ErrorModel
+
 type PingResponse = PingInfo
 
 type PingErrorResponse = ErrorModel
+
+type SchedulePostCommitErrorResponse = ErrorModel
 
 type PauseQueueResponse = QueuePauseOutputBody
 
@@ -191,6 +298,22 @@ type UnpauseQueueResponse = QueuePauseOutputBody
 
 type UnpauseQueueErrorResponse = ErrorModel
 
+type RebuttalResponse = ReviewJob
+
+type RebuttalErrorResponse = ErrorModel
+
+type RebuttalErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type RebuttalErrorResponseApplicationProblemPlusJSON409 = ErrorModel
+
+type RebuttalErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type RebuttalErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type ListReleasesResponse = ReleaseNotesResponse
+
+type ListReleasesErrorResponse = ErrorModel
+
 type RemapJobsResponse = RemapResult
 
 type RemapJobsErrorResponse = ErrorModel
@@ -199,9 +322,49 @@ type ListReposResponse = ListReposOutputBody
 
 type ListReposErrorResponse = ErrorModel
 
-type RegisterRepoResponse = Repo
+type DeleteRepoErrorResponse = ErrorModel
+
+type DeleteRepoErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type DeleteRepoErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type DeleteRepoErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type GetRepoResponse = RepoStats
+
+type GetRepoErrorResponse = ErrorModel
+
+type GetRepoErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type GetRepoErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type GetRepoErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type MergeReposResponse = MergeReposOutputBody
+
+type MergeReposErrorResponse = ErrorModel
+
+type MoveRepoErrorResponse = ErrorModel
+
+type MoveRepoErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type MoveRepoErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type MoveRepoErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type RegisterRepoResponseJSON = RegisterRepoResponse
 
 type RegisterRepoErrorResponse = ErrorModel
+
+type RenameRepoResponse = RenameRepoOutputBody
+
+type RenameRepoErrorResponse = ErrorModel
+
+type RenameRepoErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type RenameRepoErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type RenameRepoErrorResponseApplicationProblemPlusJSON500 = ErrorModel
 
 type ResolveRepoResponse = ResolveRepoOutputBody
 
@@ -215,9 +378,37 @@ type CloseReviewResponse = CloseReviewOutputBody
 
 type CloseReviewErrorResponse = ErrorModel
 
+type CloseReviewErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type CloseReviewErrorResponseApplicationProblemPlusJSON409 = ErrorModel
+
+type CloseReviewErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type CloseReviewErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type MigrateReviewResponse = MigrateReviewOutputBody
+
+type MigrateReviewErrorResponse = ErrorModel
+
+type SearchReviewsResponse = SearchResponse
+
+type SearchReviewsErrorResponse = ErrorModel
+
+type SearchReviewsErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type SearchReviewsErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type SearchReviewsErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type SearchReviewsErrorResponseApplicationProblemPlusJSON503 = ErrorModel
+
 type ShutdownResponse = ShutdownOutputBody
 
 type ShutdownErrorResponse = ErrorModel
+
+type InterruptShutdownResponse = ShutdownOutputBody
+
+type InterruptShutdownErrorResponse = ErrorModel
 
 type GetStatusResponse = DaemonStatus
 
@@ -241,9 +432,41 @@ type BackfillTokensErrorResponse = ErrorResponse
 
 type BackfillTokensErrorResponseJSON = ErrorResponse
 
+type RecheckWebAgentsResponse = RecheckAgentsOutputBody
+
+type RecheckWebAgentsErrorResponse = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502 = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503 = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504 = ErrorModel
+
 type GetWebAnalyticsResponse = AnalyticsSnapshot
 
 type GetWebAnalyticsErrorResponse = ErrorModel
+
+type GetWebRepositoriesResponse = WebRepositories
+
+type GetWebRepositoriesErrorResponse = ErrorModel
+
+type AddWebRepositoryResponse = WebRepositories
+
+type AddWebRepositoryErrorResponse = ErrorModel
+
+type SetWebRepositoryPausedResponse = WebRepositories
+
+type SetWebRepositoryPausedErrorResponse = ErrorModel
+
+type RemoveWebRepositoryResponse = WebRepositories
+
+type RemoveWebRepositoryErrorResponse = ErrorModel
+
+type ReviewWebRepositoryResponse = WebReviewOutputBody
+
+type ReviewWebRepositoryErrorResponse = ErrorModel
 
 type GetReviewProjectionResponse = ReviewProjection
 
@@ -281,6 +504,14 @@ type LoginWebSessionErrorResponseJSON415 = WebSessionError
 
 type LoginWebSessionErrorResponseJSON429 = WebSessionError
 
+type GetWebSettingsResponse = WebSettings
+
+type GetWebSettingsErrorResponse = ErrorModel
+
+type PutWebSettingsResponse = WebSettings
+
+type PutWebSettingsErrorResponse = ErrorModel
+
 type PrepareUpdateResponse = UpdateDrainStatus
 
 type PrepareUpdateErrorResponse = ErrorModel
@@ -294,45 +525,95 @@ type RenewUpdateResponse = UpdateDrainStatus
 type RenewUpdateErrorResponse = ErrorModel
 
 type ListActivityResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ListActivityResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListActivityResponse
+	ApplicationProblemPlusJSONDefault *ListActivityErrorResponse
+}
+
+type RecordAgentHookEventResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RecordAgentHookEventResponse
+	ApplicationProblemPlusJSONDefault *RecordAgentHookEventErrorResponse
+}
+
+type CompleteAgentHookFixResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *CompleteAgentHookFixResponse
+	ApplicationProblemPlusJSONDefault *CompleteAgentHookFixErrorResponse
+}
+
+type ResetAgentHookSessionsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ResetAgentHookSessionsResponse
+	ApplicationProblemPlusJSONDefault *ResetAgentHookSessionsErrorResponse
+}
+
+type ListAgentHookSessionsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListAgentHookSessionsResponse
+	ApplicationProblemPlusJSONDefault *ListAgentHookSessionsErrorResponse
 }
 
 type SetAgentHookSnoozeResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *SetAgentHookSnoozeResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *SetAgentHookSnoozeResponse
+	ApplicationProblemPlusJSONDefault *SetAgentHookSnoozeErrorResponse
 }
 
 type ListBranchesResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ListBranchesResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListBranchesResponse
+	ApplicationProblemPlusJSONDefault *ListBranchesErrorResponse
 }
 
 type AddCommentResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON201      *AddCommentResponse
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON201                       *AddCommentResponse
+	ApplicationProblemPlusJSON400 *AddCommentErrorResponse
+	ApplicationProblemPlusJSON404 *AddCommentErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON409 *AddCommentErrorResponseApplicationProblemPlusJSON409
+	ApplicationProblemPlusJSON422 *AddCommentErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *AddCommentErrorResponseApplicationProblemPlusJSON500
 }
 
 type ListCommentsResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ListCommentsResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListCommentsResponse
+	ApplicationProblemPlusJSONDefault *ListCommentsErrorResponse
 }
 
 type GetCostResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetCostResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetCostResponse
+	ApplicationProblemPlusJSONDefault *GetCostErrorResponse
+}
+
+type DoctorAgentsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *DoctorAgentsResponse
+	ApplicationProblemPlusJSONDefault *DoctorAgentsErrorResponse
 }
 
 type EnqueueJobResp struct {
@@ -347,49 +628,76 @@ type EnqueueJobResp struct {
 	JSON503      *EnqueueJobErrorResponseJSON503
 }
 
-type ExportCiCostsResp struct {
+type GetExperimentReportResp struct {
 	HTTPResponse                  *http.Response
 	Body                          []byte
 	StatusCode                    int
-	JSON200                       *ExportCiCostsResponse
-	ApplicationProblemPlusJSON409 *ExportCiCostsErrorResponse
+	JSON200                       *GetExperimentReportResponse
+	ApplicationProblemPlusJSON400 *GetExperimentReportErrorResponse
+	ApplicationProblemPlusJSON404 *GetExperimentReportErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *GetExperimentReportErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *GetExperimentReportErrorResponseApplicationProblemPlusJSON500
+}
+
+type ExportCiCostsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ExportCiCostsResponse
+	ApplicationProblemPlusJSON409     *ExportCiCostsErrorResponse
+	ApplicationProblemPlusJSONDefault *ExportCiCostsErrorResponseApplicationProblemPlusJSON
 }
 
 type ExportCiMetricsResp struct {
-	HTTPResponse                  *http.Response
-	Body                          []byte
-	StatusCode                    int
-	JSON200                       *ExportCiMetricsResponse
-	ApplicationProblemPlusJSON409 *ExportCiMetricsErrorResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ExportCiMetricsResponse
+	ApplicationProblemPlusJSON409     *ExportCiMetricsErrorResponse
+	ApplicationProblemPlusJSONDefault *ExportCiMetricsErrorResponseApplicationProblemPlusJSON
 }
 
 type ExportReviewsResp struct {
-	HTTPResponse                  *http.Response
-	Body                          []byte
-	StatusCode                    int
-	JSON200                       *ExportReviewsResponse
-	ApplicationProblemPlusJSON409 *ExportReviewsErrorResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ExportReviewsResponse
+	ApplicationProblemPlusJSON400     *ExportReviewsErrorResponse
+	ApplicationProblemPlusJSON409     *ExportReviewsErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSONDefault *ExportReviewsErrorResponseApplicationProblemPlusJSONDefault
+}
+
+type GoalReviewResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GoalReviewResponse
+	JSON400      *GoalReviewErrorResponse
+	JSON503      *GoalReviewErrorResponseJSON
 }
 
 type GetHealthResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetHealthResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetHealthResponse
+	ApplicationProblemPlusJSONDefault *GetHealthErrorResponse
 }
 
 type MarkJobAppliedResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *MarkJobAppliedResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *MarkJobAppliedResponse
+	ApplicationProblemPlusJSONDefault *MarkJobAppliedErrorResponse
 }
 
 type CancelJobResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *CancelJobResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *CancelJobResponse
+	ApplicationProblemPlusJSONDefault *CancelJobErrorResponse
 }
 
 type CreateFixJobResp struct {
@@ -403,160 +711,390 @@ type CreateFixJobResp struct {
 	JSON503      *CreateFixJobErrorResponseJSON503
 }
 
+type GetJobInvocationsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetJobInvocationsResponse
+	ApplicationProblemPlusJSONDefault *GetJobInvocationsErrorResponse
+}
+
 type GetJobLogResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *GetJobLogErrorResponse
 }
 
 type GetJobOutputResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *GetJobOutputErrorResponse
 }
 
 type GetJobPatchResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *GetJobPatchErrorResponse
 }
 
 type MarkJobRebasedResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *MarkJobRebasedResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *MarkJobRebasedResponse
+	ApplicationProblemPlusJSONDefault *MarkJobRebasedErrorResponse
 }
 
 type RerunJobResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *RerunJobResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RerunJobResponse
+	ApplicationProblemPlusJSONDefault *RerunJobErrorResponse
 }
 
 type UpdateJobBranchResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *UpdateJobBranchResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *UpdateJobBranchResponse
+	ApplicationProblemPlusJSONDefault *UpdateJobBranchErrorResponse
 }
 
 type ListJobsResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ListJobsResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListJobsResponse
+	ApplicationProblemPlusJSONDefault *ListJobsErrorResponse
 }
 
 type BatchJobsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *BatchJobsResponse
+	ApplicationProblemPlusJSONDefault *BatchJobsErrorResponse
+}
+
+type KataCommentResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataCommentResponseJSON
+	ApplicationProblemPlusJSONDefault *KataCommentErrorResponse
+}
+
+type KataDiscussionResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataDiscussionResponseJSON
+	ApplicationProblemPlusJSONDefault *KataDiscussionErrorResponse
+}
+
+type KataPublishResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataPublishResponse
+	ApplicationProblemPlusJSONDefault *KataPublishErrorResponse
+}
+
+type CleanJobLogsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *CleanJobLogsResponse
+	ApplicationProblemPlusJSONDefault *CleanJobLogsErrorResponse
+}
+
+type ConvertLegacyReviewsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ConvertLegacyReviewsResponse
+	ApplicationProblemPlusJSONDefault *ConvertLegacyReviewsErrorResponse
+}
+
+type ExportLegacyReviewsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ExportLegacyReviewsResponse
+	ApplicationProblemPlusJSONDefault *ExportLegacyReviewsErrorResponse
+}
+
+type ImportLegacyReviewResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *ImportLegacyReviewErrorResponse
+}
+
+type ScanTokenUsageResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ScanTokenUsageResponse
+	ApplicationProblemPlusJSONDefault *ScanTokenUsageErrorResponse
+}
+
+type BackfillVerdictsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *BackfillVerdictsResponse
+	ApplicationProblemPlusJSONDefault *BackfillVerdictsErrorResponse
+}
+
+type EnqueueSuppliedPanelResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
 	StatusCode   int
-	JSON200      *BatchJobsResponse
+	JSON201      *EnqueueSuppliedPanelResponse
+	JSON400      *EnqueueSuppliedPanelErrorResponse
+	JSON409      *EnqueueSuppliedPanelErrorResponseJSON
+	JSON410      *EnqueueSuppliedPanelErrorResponseJSON410
+	JSON500      *EnqueueSuppliedPanelErrorResponseJSON500
+}
+
+type StartPanelSynthesisResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *StartPanelSynthesisResponse
+	ApplicationProblemPlusJSONDefault *StartPanelSynthesisErrorResponse
 }
 
 type PingResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *PingResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *PingResponse
+	ApplicationProblemPlusJSONDefault *PingErrorResponse
+}
+
+type SchedulePostCommitResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *SchedulePostCommitErrorResponse
 }
 
 type PauseQueueResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *PauseQueueResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *PauseQueueResponse
+	ApplicationProblemPlusJSONDefault *PauseQueueErrorResponse
 }
 
 type UnpauseQueueResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *UnpauseQueueResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *UnpauseQueueResponse
+	ApplicationProblemPlusJSONDefault *UnpauseQueueErrorResponse
+}
+
+type RebuttalResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON201                       *RebuttalResponse
+	ApplicationProblemPlusJSON400 *RebuttalErrorResponse
+	ApplicationProblemPlusJSON404 *RebuttalErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON409 *RebuttalErrorResponseApplicationProblemPlusJSON409
+	ApplicationProblemPlusJSON422 *RebuttalErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *RebuttalErrorResponseApplicationProblemPlusJSON500
+}
+
+type ListReleasesResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListReleasesResponse
+	ApplicationProblemPlusJSONDefault *ListReleasesErrorResponse
 }
 
 type RemapJobsResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *RemapJobsResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RemapJobsResponse
+	ApplicationProblemPlusJSONDefault *RemapJobsErrorResponse
 }
 
 type ListReposResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ListReposResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ListReposResponse
+	ApplicationProblemPlusJSONDefault *ListReposErrorResponse
+}
+
+type DeleteRepoResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	ApplicationProblemPlusJSON404 *DeleteRepoErrorResponse
+	ApplicationProblemPlusJSON409 *DeleteRepoErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *DeleteRepoErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *DeleteRepoErrorResponseApplicationProblemPlusJSON500
+}
+
+type GetRepoResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *GetRepoResponse
+	ApplicationProblemPlusJSON404 *GetRepoErrorResponse
+	ApplicationProblemPlusJSON409 *GetRepoErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *GetRepoErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *GetRepoErrorResponseApplicationProblemPlusJSON500
+}
+
+type MergeReposResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *MergeReposResponse
+	ApplicationProblemPlusJSONDefault *MergeReposErrorResponse
+}
+
+type MoveRepoResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	ApplicationProblemPlusJSON404 *MoveRepoErrorResponse
+	ApplicationProblemPlusJSON409 *MoveRepoErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *MoveRepoErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *MoveRepoErrorResponseApplicationProblemPlusJSON500
 }
 
 type RegisterRepoResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *RegisterRepoResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RegisterRepoResponseJSON
+	ApplicationProblemPlusJSONDefault *RegisterRepoErrorResponse
+}
+
+type RenameRepoResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *RenameRepoResponse
+	ApplicationProblemPlusJSON404 *RenameRepoErrorResponse
+	ApplicationProblemPlusJSON409 *RenameRepoErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *RenameRepoErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *RenameRepoErrorResponseApplicationProblemPlusJSON500
 }
 
 type ResolveRepoResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ResolveRepoResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ResolveRepoResponse
+	ApplicationProblemPlusJSONDefault *ResolveRepoErrorResponse
 }
 
 type GetReviewResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetReviewResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetReviewResponse
+	ApplicationProblemPlusJSONDefault *GetReviewErrorResponse
 }
 
 type CloseReviewResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *CloseReviewResponse
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *CloseReviewResponse
+	ApplicationProblemPlusJSON400 *CloseReviewErrorResponse
+	ApplicationProblemPlusJSON404 *CloseReviewErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON409 *CloseReviewErrorResponseApplicationProblemPlusJSON409
+	ApplicationProblemPlusJSON422 *CloseReviewErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *CloseReviewErrorResponseApplicationProblemPlusJSON500
+}
+
+type MigrateReviewResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *MigrateReviewResponse
+	ApplicationProblemPlusJSONDefault *MigrateReviewErrorResponse
+}
+
+type SearchReviewsResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *SearchReviewsResponse
+	ApplicationProblemPlusJSON400 *SearchReviewsErrorResponse
+	ApplicationProblemPlusJSON409 *SearchReviewsErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *SearchReviewsErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *SearchReviewsErrorResponseApplicationProblemPlusJSON500
+	ApplicationProblemPlusJSON503 *SearchReviewsErrorResponseApplicationProblemPlusJSON503
 }
 
 type ShutdownResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *ShutdownResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ShutdownResponse
+	ApplicationProblemPlusJSONDefault *ShutdownErrorResponse
+}
+
+type InterruptShutdownResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *InterruptShutdownResponse
+	ApplicationProblemPlusJSONDefault *InterruptShutdownErrorResponse
 }
 
 type GetStatusResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetStatusResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetStatusResponse
+	ApplicationProblemPlusJSONDefault *GetStatusErrorResponse
 }
 
 type StreamEventsResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *StreamEventsErrorResponse
 }
 
 type GetSummaryResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetSummaryResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetSummaryResponse
+	ApplicationProblemPlusJSONDefault *GetSummaryErrorResponse
 }
 
 type SyncNowResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *SyncNowErrorResponse
 }
 
 type GetSyncStatusResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetSyncStatusResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetSyncStatusResponse
+	ApplicationProblemPlusJSONDefault *GetSyncStatusErrorResponse
 }
 
 type BackfillTokensResp struct {
@@ -568,18 +1106,72 @@ type BackfillTokensResp struct {
 	JSON500      *BackfillTokensErrorResponseJSON
 }
 
+type RecheckWebAgentsResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *RecheckWebAgentsResponse
+	ApplicationProblemPlusJSON403 *RecheckWebAgentsErrorResponse
+	ApplicationProblemPlusJSON500 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON502 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502
+	ApplicationProblemPlusJSON503 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503
+	ApplicationProblemPlusJSON504 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504
+}
+
 type GetWebAnalyticsResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetWebAnalyticsResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebAnalyticsResponse
+	ApplicationProblemPlusJSONDefault *GetWebAnalyticsErrorResponse
+}
+
+type GetWebRepositoriesResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebRepositoriesResponse
+	ApplicationProblemPlusJSONDefault *GetWebRepositoriesErrorResponse
+}
+
+type AddWebRepositoryResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *AddWebRepositoryResponse
+	ApplicationProblemPlusJSONDefault *AddWebRepositoryErrorResponse
+}
+
+type SetWebRepositoryPausedResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *SetWebRepositoryPausedResponse
+	ApplicationProblemPlusJSONDefault *SetWebRepositoryPausedErrorResponse
+}
+
+type RemoveWebRepositoryResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RemoveWebRepositoryResponse
+	ApplicationProblemPlusJSONDefault *RemoveWebRepositoryErrorResponse
+}
+
+type ReviewWebRepositoryResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *ReviewWebRepositoryResponse
+	ApplicationProblemPlusJSONDefault *ReviewWebRepositoryErrorResponse
 }
 
 type GetReviewProjectionResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON200      *GetReviewProjectionResponse
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetReviewProjectionResponse
+	ApplicationProblemPlusJSONDefault *GetReviewProjectionErrorResponse
 }
 
 type LogoutWebSessionResp struct {
@@ -622,6 +1214,22 @@ type LoginWebSessionResp struct {
 	JSON429      *LoginWebSessionErrorResponseJSON429
 }
 
+type GetWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *GetWebSettingsErrorResponse
+}
+
+type PutWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *PutWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *PutWebSettingsErrorResponse
+}
+
 type PrepareUpdateResp struct {
 	HTTPResponse                  *http.Response
 	Body                          []byte
@@ -644,4 +1252,1286 @@ type RenewUpdateResp struct {
 	StatusCode                    int
 	JSON200                       *RenewUpdateResponse
 	ApplicationProblemPlusJSON409 *RenewUpdateErrorResponse
+}
+
+// RawClient uses generated request options without buffering response bodies.
+// Callers own and must close each response body.
+type RawClient struct {
+	apiClient runtime.APIClient
+	doer      runtime.HttpRequestDoer
+}
+
+func NewRawClient(apiClient runtime.APIClient, doer runtime.HttpRequestDoer) *RawClient {
+	return &RawClient{apiClient: apiClient, doer: doer}
+}
+
+func (c *RawClient) ListActivityRaw(ctx context.Context, options *ListActivityRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ListActivityRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/activity",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RecordAgentHookEventRaw(ctx context.Context, options *RecordAgentHookEventRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RecordAgentHookEventRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/agent-hook/event",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) CompleteAgentHookFixRaw(ctx context.Context, options *CompleteAgentHookFixRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &CompleteAgentHookFixRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/agent-hook/fix-done",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ResetAgentHookSessionsRaw(ctx context.Context, options *ResetAgentHookSessionsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ResetAgentHookSessionsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/agent-hook/reset",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListAgentHookSessionsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/agent-hook/sessions",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SetAgentHookSnoozeRaw(ctx context.Context, options *SetAgentHookSnoozeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SetAgentHookSnoozeRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/agent-hook/snooze",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListBranchesRaw(ctx context.Context, options *ListBranchesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ListBranchesRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/branches",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) AddCommentRaw(ctx context.Context, options *AddCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &AddCommentRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/comment",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListCommentsRaw(ctx context.Context, options *ListCommentsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ListCommentsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/comments",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetCostRaw(ctx context.Context, options *GetCostRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetCostRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/cost",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) DoctorAgentsRaw(ctx context.Context, options *DoctorAgentsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &DoctorAgentsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/doctor/agents",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) EnqueueJobRaw(ctx context.Context, options *EnqueueJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &EnqueueJobRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/enqueue",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetExperimentReportRaw(ctx context.Context, options *GetExperimentReportRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetExperimentReportRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/experiments/{id}/report",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ExportCiCostsRaw(ctx context.Context, options *ExportCiCostsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ExportCiCostsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/export/ci-costs",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ExportCiMetricsRaw(ctx context.Context, options *ExportCiMetricsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ExportCiMetricsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/export/ci-metrics",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ExportReviewsRaw(ctx context.Context, options *ExportReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ExportReviewsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/export/reviews",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GoalReviewRaw(ctx context.Context, options *GoalReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GoalReviewRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-review",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetHealthRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/health",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) MarkJobAppliedRaw(ctx context.Context, options *MarkJobAppliedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &MarkJobAppliedRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/applied",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) CancelJobRaw(ctx context.Context, options *CancelJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &CancelJobRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/cancel",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) CreateFixJobRaw(ctx context.Context, options *CreateFixJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &CreateFixJobRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/fix",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetJobInvocationsRaw(ctx context.Context, options *GetJobInvocationsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetJobInvocationsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/job/invocations",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetJobLogRaw(ctx context.Context, options *GetJobLogRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetJobLogRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/job/log",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetJobOutputRaw(ctx context.Context, options *GetJobOutputRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetJobOutputRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/job/output",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetJobPatchRaw(ctx context.Context, options *GetJobPatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetJobPatchRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/job/patch",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) MarkJobRebasedRaw(ctx context.Context, options *MarkJobRebasedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &MarkJobRebasedRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/rebased",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RerunJobRaw(ctx context.Context, options *RerunJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RerunJobRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/rerun",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) UpdateJobBranchRaw(ctx context.Context, options *UpdateJobBranchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &UpdateJobBranchRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/update-branch",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListJobsRaw(ctx context.Context, options *ListJobsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ListJobsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/jobs",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) BatchJobsRaw(ctx context.Context, options *BatchJobsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &BatchJobsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/jobs/batch",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataCommentRaw(ctx context.Context, options *KataCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataCommentRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/kata/comment",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataDiscussionRaw(ctx context.Context, options *KataDiscussionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataDiscussionRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/kata/discussion",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataPublishRaw(ctx context.Context, options *KataPublishRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataPublishRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/kata/publish",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) CleanJobLogsRaw(ctx context.Context, options *CleanJobLogsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &CleanJobLogsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/logs/clean",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ConvertLegacyReviewsRaw(ctx context.Context, options *ConvertLegacyReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ConvertLegacyReviewsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/maintenance/legacy/convert",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ExportLegacyReviewsRaw(ctx context.Context, options *ExportLegacyReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ExportLegacyReviewsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/maintenance/legacy/export",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ImportLegacyReviewRaw(ctx context.Context, options *ImportLegacyReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ImportLegacyReviewRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/maintenance/legacy/import",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ScanTokenUsageRaw(ctx context.Context, options *ScanTokenUsageRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ScanTokenUsageRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/maintenance/tokens/backfill",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) BackfillVerdictsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/maintenance/verdicts/backfill",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) EnqueueSuppliedPanelRaw(ctx context.Context, options *EnqueueSuppliedPanelRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &EnqueueSuppliedPanelRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/panel/enqueue",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) StartPanelSynthesisRaw(ctx context.Context, options *StartPanelSynthesisRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &StartPanelSynthesisRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/panel/synthesize",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PingRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ping",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SchedulePostCommitRaw(ctx context.Context, options *SchedulePostCommitRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SchedulePostCommitRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/post-commit/schedule",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PauseQueueRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/queue/pause",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) UnpauseQueueRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/queue/unpause",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RebuttalRaw(ctx context.Context, options *RebuttalRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RebuttalRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/rebuttal",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListReleasesRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/releases",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RemapJobsRaw(ctx context.Context, options *RemapJobsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RemapJobsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/remap",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ListReposRaw(ctx context.Context, options *ListReposRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ListReposRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/repos",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) DeleteRepoRaw(ctx context.Context, options *DeleteRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &DeleteRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/delete",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetRepoRaw(ctx context.Context, options *GetRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/repos/detail",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) MergeReposRaw(ctx context.Context, options *MergeReposRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &MergeReposRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/merge",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) MoveRepoRaw(ctx context.Context, options *MoveRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &MoveRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/move",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RegisterRepoRaw(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RegisterRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/register",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RenameRepoRaw(ctx context.Context, options *RenameRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RenameRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/rename",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ResolveRepoRaw(ctx context.Context, options *ResolveRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ResolveRepoRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/repos/resolve",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetReviewRaw(ctx context.Context, options *GetReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetReviewRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/review",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) CloseReviewRaw(ctx context.Context, options *CloseReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &CloseReviewRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/review/close",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) MigrateReviewRaw(ctx context.Context, options *MigrateReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &MigrateReviewRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/review/migrate",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SearchReviewsRaw(ctx context.Context, options *SearchReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SearchReviewsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/search",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ShutdownRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/shutdown",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) InterruptShutdownRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/shutdown/interrupt",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetStatusRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/status",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) StreamEventsRaw(ctx context.Context, options *StreamEventsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &StreamEventsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/stream/events",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetSummaryRaw(ctx context.Context, options *GetSummaryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetSummaryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/summary",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SyncNowRaw(ctx context.Context, options *SyncNowRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SyncNowRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/now",
+		Method:     "POST",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetSyncStatusRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/status",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) BackfillTokensRaw(ctx context.Context, options *BackfillTokensRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &BackfillTokensRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/tokens/backfill",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RecheckWebAgentsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/agents/recheck",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebAnalyticsRaw(ctx context.Context, options *GetWebAnalyticsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetWebAnalyticsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/analytics",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebRepositoriesRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) AddWebRepositoryRaw(ctx context.Context, options *AddWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &AddWebRepositoryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SetWebRepositoryPausedRaw(ctx context.Context, options *SetWebRepositoryPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SetWebRepositoryPausedRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/paused",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RemoveWebRepositoryRaw(ctx context.Context, options *RemoveWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RemoveWebRepositoryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/remove",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ReviewWebRepositoryRaw(ctx context.Context, options *ReviewWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ReviewWebRepositoryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/review",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetReviewProjectionRaw(ctx context.Context, options *GetReviewProjectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetReviewProjectionRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/review-projection",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) LogoutWebSessionRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/session",
+		Method:     "DELETE",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebSessionStatusRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/session",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) BootstrapWebSessionRaw(ctx context.Context, options *BootstrapWebSessionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &BootstrapWebSessionRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/session/bootstrap",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) LoginWebSessionRaw(ctx context.Context, options *LoginWebSessionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &LoginWebSessionRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/session/login",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebSettingsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PutWebSettingsRaw(ctx context.Context, options *PutWebSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &PutWebSettingsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PrepareUpdateRaw(ctx context.Context, options *PrepareUpdateRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &PrepareUpdateRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/update/prepare",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ReleaseUpdateRaw(ctx context.Context, options *ReleaseUpdateRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &ReleaseUpdateRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/update/release",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RenewUpdateRaw(ctx context.Context, options *RenewUpdateRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RenewUpdateRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/update/renew",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
 }

@@ -13,8 +13,8 @@ import (
 const testCreateNoWindow = 0x08000000
 
 func TestConfigureSubprocessHidesConsole(t *testing.T) {
-	cmd := exec.Command("git", "status")
-	_ = configureSubprocess(cmd)
+	cmd := exec.CommandContext(t.Context(), "git", "status")
+	_ = configureSubprocess(t.Context(), cmd)
 	require.NotNil(t, cmd.SysProcAttr)
 	assert.NotZero(t, cmd.SysProcAttr.CreationFlags&testCreateNoWindow)
 }

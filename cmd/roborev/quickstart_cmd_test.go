@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,32 +11,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kitagenthook "go.kenn.io/kit/agenthook"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/skills"
 )
-
-func TestCheckAgentHookUsesKitProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hooks.json")
-	_, err := kitagenthook.Install(kitagenthook.AgentCodex, kitagenthook.InstallOptions{
-		ConfigPath: path,
-		Executable: "/opt/bin/roborev",
-		Arguments:  []string{"agent-hook", "run", "--agent", "codex", "--source=roborev-agent-hook"},
-		Marker:     "--source=roborev-agent-hook",
-		Hooks:      []kitagenthook.Hook{{Event: kitagenthook.EventStop}},
-	})
-	require.NoError(t, err)
-
-	check := checkAgentHook(
-		"agent_hook_codex",
-		path,
-		string(kitagenthook.AgentCodex),
-		"roborev agent-hook install --agent codex",
-	)
-
-	assert.Equal(t, statusOK, check.Status)
-}
 
 func TestCheckConfiguredAgentRequiresNonEmptyGlobalDefault(t *testing.T) {
 	assert := assert.New(t)
@@ -59,6 +36,7 @@ func TestCheckConfiguredAgentRequiresNonEmptyGlobalDefault(t *testing.T) {
 }
 
 func TestDetectStateUsesGlobalWorkflowReviewAgent(t *testing.T) {
+	setupFastPolling(t)
 	assert := assert.New(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := newTempGitRepo(t)
@@ -69,7 +47,7 @@ func TestDetectStateUsesGlobalWorkflowReviewAgent(t *testing.T) {
 		0o600,
 	))
 
-	state := detectState(context.Background(), repo, true)
+	state := detectState(t.Context(), repo, true)
 	configured := quickstartCheckByID(t, state, "configured_agent")
 	repoConfig := quickstartCheckByID(t, state, "repo_config")
 
@@ -97,11 +75,11 @@ func TestCheckRepoConfigUsesResolvedRepoConfigPath(t *testing.T) {
 	mainRepo := newTempGitRepo(t)
 	configureTempGitIdentity(t, mainRepo)
 	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("test\n"), 0o644))
-	cmd := exec.Command("git", "add", "README.md")
+	cmd := exec.CommandContext(t.Context(), "git", "add", "README.md")
 	cmd.Dir = mainRepo
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
-	cmd = exec.Command("git", "commit", "-m", "initial")
+	cmd = exec.CommandContext(t.Context(), "git", "commit", "-m", "initial")
 	cmd.Dir = mainRepo
 	output, err = cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -113,7 +91,7 @@ func TestCheckRepoConfigUsesResolvedRepoConfigPath(t *testing.T) {
 	))
 
 	worktree := filepath.Join(t.TempDir(), "linked")
-	cmd = exec.Command("git", "worktree", "add", worktree)
+	cmd = exec.CommandContext(t.Context(), "git", "worktree", "add", worktree)
 	cmd.Dir = mainRepo
 	output, err = cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -158,37 +136,35 @@ func TestCheckSkillsRequiresFixAndRefineSkillNamesForOneAgent(t *testing.T) {
 	assert.Contains(t, check.Details, "Claude Code")
 }
 
-func TestCheckSkillsAcceptsCodexFixAndRefine(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("HOMEDRIVE", "")
-	t.Setenv("HOMEPATH", "")
+func TestCheckSkillsAcceptsAgentFixAndRefine(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         string
+		envKey      string
+		wantDetails string
+	}{
+		{name: "codex", dir: ".codex", wantDetails: "Codex"},
+		{name: "grok", dir: ".grok", envKey: "GROK_HOME", wantDetails: "Grok Build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("HOMEDRIVE", "")
+			t.Setenv("HOMEPATH", "")
+			if tc.envKey != "" {
+				t.Setenv(tc.envKey, filepath.Join(home, tc.dir))
+			}
 
-	writeQuickstartSkill(t, home, ".codex", "roborev-fix")
-	writeQuickstartSkill(t, home, ".codex", "roborev-refine")
+			writeQuickstartSkill(t, home, tc.dir, "roborev-fix")
+			writeQuickstartSkill(t, home, tc.dir, "roborev-refine")
 
-	check := checkSkills()
+			check := checkSkills()
 
-	assert.Equal(t, statusOK, check.Status)
-	assert.Contains(t, check.Details, "Codex")
-}
-
-func TestCheckSkillsAcceptsGrokFixAndRefine(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("HOMEDRIVE", "")
-	t.Setenv("HOMEPATH", "")
-	t.Setenv("GROK_HOME", filepath.Join(home, ".grok"))
-
-	writeQuickstartSkill(t, home, ".grok", "roborev-fix")
-	writeQuickstartSkill(t, home, ".grok", "roborev-refine")
-
-	check := checkSkills()
-
-	assert.Equal(t, statusOK, check.Status)
-	assert.Contains(t, check.Details, "Grok Build")
+			assert.Equal(t, statusOK, check.Status)
+			assert.Contains(t, check.Details, tc.wantDetails)
+		})
+	}
 }
 
 func TestAgentsWithRequiredQuickstartSkills_UnknownAgentNoBlankLabel(t *testing.T) {
@@ -271,7 +247,7 @@ func configureTempGitIdentity(t *testing.T, repo string) {
 		{"config", "user.name", "Test User"},
 		{"config", "user.email", "test@example.invalid"},
 	} {
-		cmd := exec.Command("git", args...)
+		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = repo
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(output))
@@ -281,18 +257,19 @@ func configureTempGitIdentity(t *testing.T, repo string) {
 func newTempGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command("git", "init")
+	cmd := exec.CommandContext(t.Context(), "git", "init")
 	cmd.Dir = dir
 	require.NoError(t, cmd.Run())
 	return dir
 }
 
 func TestDetectStateSchema(t *testing.T) {
+	setupFastPolling(t)
 	assert := assert.New(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := newTempGitRepo(t)
 
-	state := detectState(context.Background(), repo, true)
+	state := detectState(t.Context(), repo, true)
 
 	assert.True(state.InGitRepo)
 
@@ -315,8 +292,9 @@ func TestDetectStateSchema(t *testing.T) {
 }
 
 func TestDetectStateOutsideRepoMarksRepoChecksUnknown(t *testing.T) {
+	setupFastPolling(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	state := detectState(context.Background(), "", false)
+	state := detectState(t.Context(), "", false)
 
 	assert.False(t, state.InGitRepo)
 	repoDependent := map[string]bool{
@@ -331,6 +309,7 @@ func TestDetectStateOutsideRepoMarksRepoChecksUnknown(t *testing.T) {
 }
 
 func TestDetectStateIsReadOnly(t *testing.T) {
+	setupFastPolling(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := newTempGitRepo(t)
 	hookPath := filepath.Join(repo, ".git", "hooks", "post-commit")
@@ -338,26 +317,11 @@ func TestDetectStateIsReadOnly(t *testing.T) {
 	_, errBefore := os.Stat(hookPath)
 	require.True(t, os.IsNotExist(errBefore), "precondition: no hook yet")
 
-	_ = detectState(context.Background(), repo, true)
+	_ = detectState(t.Context(), repo, true)
 
 	// Detection must not create a post-commit hook.
 	_, errAfter := os.Stat(hookPath)
 	assert.True(t, os.IsNotExist(errAfter), "detectState must not create a post-commit hook")
-}
-
-func TestStateJSONMarshalsStableFields(t *testing.T) {
-	state := quickstartState{
-		InGitRepo:     true,
-		DaemonRunning: false,
-		Checks:        []quickstartCheck{{ID: "daemon_running", Status: statusMissing, FixCommand: "roborev daemon start"}},
-	}
-	raw, err := json.Marshal(state)
-	require.NoError(t, err)
-	var back map[string]any
-	require.NoError(t, json.Unmarshal(raw, &back))
-	assert.Contains(t, back, "in_git_repo")
-	assert.Contains(t, back, "daemon_running")
-	assert.Contains(t, back, "checks")
 }
 
 func TestRenderHumanIncludesGuideAndState(t *testing.T) {
@@ -369,9 +333,14 @@ func TestRenderHumanIncludesGuideAndState(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "How roborev works") // embedded guide
 	assert.Contains(t, out, "daemon_running")    // detected state
+	buf.Reset()
+	renderHuman(&buf, quickstartState{Checks: []quickstartCheck{{ID: "agent_hook_codex", Status: checkStatus("untrusted"), FixCommand: "open codex and run /hooks"}}})
+	assert.Contains(t, buf.String(), "needs you")
+	assert.Contains(t, buf.String(), "open codex and run /hooks")
 }
 
 func TestQuickstartJSONOmitsGuide(t *testing.T) {
+	setupFastPolling(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := newTempGitRepo(t)
 
@@ -391,6 +360,7 @@ func TestQuickstartJSONOmitsGuide(t *testing.T) {
 }
 
 func TestQuickstartOutsideGitRepo(t *testing.T) {
+	setupFastPolling(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	t.Chdir(t.TempDir())
 
@@ -415,4 +385,27 @@ func TestQuickstartOutsideGitRepo(t *testing.T) {
 		cmd.SetErr(&errBuf)
 		require.Error(t, cmd.Execute())
 	})
+}
+
+func TestQuickstartCodexTrust(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	fakeAgent(t, "codex")
+	t.Setenv("ROBOREV_TEST_HOOK_TRUST", "trusted")
+	_, err := runSetup("--agent", "codex", "--mcp")
+	require.NoError(t, err)
+	marker := filepath.Join(t.TempDir(), "mcp-probe")
+	t.Setenv("ROBOREV_TEST_MCP_MARKER", marker)
+	check := checkNativeAgentHook(t.Context(), "agent_hook_codex", "codex")
+	assert.Equal(t, statusOK, check.Status)
+	assert.NotContains(t, check.Details, "mcp roborev")
+	t.Setenv("ROBOREV_TEST_HOOK_TRUST", "untrusted")
+	check = checkNativeAgentHook(t.Context(), "agent_hook_codex", "codex")
+	assert.Equal(t, checkStatus("untrusted"), check.Status)
+	assert.Contains(t, check.FixCommand, "/hooks")
+	t.Setenv("ROBOREV_TEST_HOOK_TRUST", "trusted")
+	require.NoError(t, os.RemoveAll(filepath.Join(os.Getenv("CODEX_HOME"), "skills")))
+	check = checkNativeAgentHook(t.Context(), "agent_hook_codex", "codex")
+	assert.Equal(t, statusOK, check.Status, check.Details)
+	_, err = os.Stat(marker)
+	assert.True(t, os.IsNotExist(err))
 }

@@ -2,8 +2,12 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 export function jobRow(page: Page, id: number) {
   return page.locator(".job-row").filter({
-    has: page.locator(".col-id .mono", { hasText: new RegExp(`^${id}$`) }),
+    has: page.locator(".col-id .job-id", { hasText: new RegExp(`^${id}$`) }),
   });
+}
+
+export function jobIds(page: Page): Locator {
+  return page.locator(".job-row .col-id .job-id");
 }
 
 export async function openReviews(
@@ -22,7 +26,7 @@ export async function openAnalytics(
 ): Promise<void> {
   await page.goto(path);
   const workspace = page.getByRole("heading", {
-    name: "Project review health",
+    name: "Review analytics",
   });
   await authenticateIfNeeded(page, workspace);
   await expect(
@@ -30,7 +34,7 @@ export async function openAnalytics(
   ).toBeVisible();
 }
 
-async function authenticateIfNeeded(
+export async function authenticateIfNeeded(
   page: Page,
   workspace: Locator,
 ): Promise<void> {
@@ -55,7 +59,21 @@ export async function openReview(page: Page, id: number): Promise<void> {
 
 export async function selectStatus(page: Page, label: string): Promise<void> {
   await page
-    .locator(".kit-filter-dropdown__btn", { hasText: "Status" })
+    .locator(".kit-filter-dropdown__btn", { hasText: "Filter" })
     .click();
   await page.locator(".kit-filter-dropdown__item", { hasText: label }).click();
+}
+
+export function olderJobsMarker(page: Page): Locator {
+  return page
+    .getByRole("region", { name: "Review jobs" })
+    .locator(".scroll-sentinel");
+}
+
+export async function scrollJobsToEnd(page: Page): Promise<void> {
+  await page
+    .getByRole("region", { name: "Review jobs" })
+    .evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
 }

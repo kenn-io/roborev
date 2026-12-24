@@ -1,16 +1,21 @@
 package config
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/bmatcuk/doublestar/v4"
+	tomlv2 "github.com/pelletier/go-toml/v2"
 )
 
 // KeyValue represents a config key and its value
@@ -50,7 +55,20 @@ func structType(t reflect.Type) (reflect.Type, bool) {
 			t = t.Elem()
 		}
 	}
-	return t, t.Kind() == reflect.Struct
+	return t, t.Kind() == reflect.Struct && !isSelfEncoded(t)
+}
+
+// tomlValueMarshaler is a type that writes itself as one TOML value, such as
+// a secret that is either a string or a table. Config keys treat it as a
+// single value rather than a table of nested keys.
+type tomlValueMarshaler interface {
+	MarshalTOML() ([]byte, error)
+}
+
+var tomlValueMarshalerType = reflect.TypeFor[tomlValueMarshaler]()
+
+func isSelfEncoded(t reflect.Type) bool {
+	return t.Implements(tomlValueMarshalerType) || reflect.PointerTo(t).Implements(tomlValueMarshalerType)
 }
 
 // isInlineEmbeddedStructField identifies anonymous embedded structs that are
@@ -115,7 +133,7 @@ func hasLeafConfigKey(v reflect.Value, key string) bool {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	return t.Kind() != reflect.Struct
+	return t.Kind() != reflect.Struct || isSelfEncoded(t)
 }
 
 // MaskValue returns a masked version of a sensitive value, showing only the last 4 chars.
@@ -131,22 +149,6 @@ type KeyValueOrigin struct {
 	Key    string
 	Value  string
 	Origin string // "global", "local", "default"
-}
-
-// IsConfigValueSet returns true if the field for key exists and is non-zero.
-func IsConfigValueSet(cfg any, key string) bool {
-	v := reflect.ValueOf(cfg)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return false
-	}
-	field, err := FindFieldByTOMLKey(v, key)
-	if err != nil {
-		return false
-	}
-	return !field.IsZero()
 }
 
 // LoadRawGlobal loads the global config file as a raw TOML map.
@@ -178,6 +180,12 @@ func LoadRawTOML(path string) (map[string]any, error) {
 // in a raw TOML map (as returned by toml.Decode into map[string]interface{}).
 // This correctly detects explicit false/0 values that IsZero would miss.
 func IsKeyInTOMLFile(raw map[string]any, key string) bool {
+	if name, ok := strings.CutPrefix(key, "budget.agent_costs."); ok {
+		budget, _ := raw["budget"].(map[string]any)
+		costs, _ := budget["agent_costs"].(map[string]any)
+		_, exists := costs[name]
+		return exists
+	}
 	parts := strings.SplitN(key, ".", 2)
 	val, ok := raw[parts[0]]
 	if !ok {
@@ -215,6 +223,18 @@ func GetConfigValue(cfg any, key string) (string, error) {
 // SetConfigValue sets a value on a config struct by its TOML key.
 // Converts the string value to the appropriate Go type.
 func SetConfigValue(cfg any, key string, value string) error {
+	if key == "kata_rubrics.mode" {
+		switch cfg.(type) {
+		case *Config:
+			if err := validateKataRubricsMode(value, true, true); err != nil {
+				return err
+			}
+		case *RepoConfig:
+			if err := validateKataRubricsMode(value, false, true); err != nil {
+				return err
+			}
+		}
+	}
 	v := reflect.ValueOf(cfg)
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
@@ -224,19 +244,6 @@ func SetConfigValue(cfg any, key string, value string) error {
 	}
 
 	return setFieldByTOMLKey(v, key, value)
-}
-
-// ListConfigKeys returns all non-zero values from a config struct as key-value pairs.
-func ListConfigKeys(cfg any) []KeyValue {
-	v := reflect.ValueOf(cfg)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return nil
-	}
-
-	return listFields(v, "")
 }
 
 // ListExplicitKeys returns key-value pairs only for keys explicitly present
@@ -296,19 +303,108 @@ func determineOrigin(key, value, defaultValue string, rawGlobal map[string]any) 
 	return "global", true
 }
 
-// MergedConfigWithOrigin returns all effective config values with their origin.
+// Some settings use an explicit empty value to clear a global choice.
+func overridesGlobal(repo *RepoConfig, key, value string) bool {
+	switch key {
+	case "ci.reviews":
+		return true
+	case "post_commit_quiet_period", "post_commit_batch_size", "reuse_review_session_lookback",
+		"fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths",
+		"auto_design_review.trigger_paths", "auto_design_review.skip_paths",
+		"auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns":
+		return true
+	case "session_context.mode":
+		return value == "off"
+	case "ci.review_default_branch":
+		return value == "false"
+	}
+	if strings.HasPrefix(key, "acp.") {
+		return true
+	}
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(repo).Elem(), key)
+	if err != nil {
+		return false
+	}
+	switch field.Kind() {
+	case reflect.String:
+		return strings.TrimSpace(value) != ""
+	case reflect.Slice, reflect.Map:
+		return field.Len() > 0
+	case reflect.Int, reflect.Int64:
+		return field.Int() > 0
+	default:
+		return true // Includes pointers explicitly set to zero or false.
+	}
+}
+
+func projectValue(p ProjectConfig, key string) string {
+	switch key {
+	case "review_model":
+		return strings.TrimSpace(p.ReviewModel)
+	case "review_reasoning":
+		return strings.TrimSpace(p.ReviewReasoning)
+	case "ci.synthesis_model":
+		return strings.TrimSpace(p.SynthesisModel)
+	}
+	return ""
+}
+
+func localValue(global *Config, repo *RepoConfig, key, value string) (string, string) {
+	var merged any
+	switch key {
+	case "hooks":
+		if len(global.Hooks) > 0 {
+			merged = slices.Concat(global.Hooks, repo.Hooks)
+		}
+	case "review.types", "review.subagents", "review.panels":
+		review := MergeReviewConfig(repo.Review, global.Review)
+		switch key {
+		case "review.types":
+			if len(review.Types) > len(repo.Review.Types) {
+				merged = review.Types
+			}
+		case "review.subagents":
+			if len(review.Subagents) > len(repo.Review.Subagents) {
+				merged = review.Subagents
+			}
+		case "review.panels":
+			if len(review.Panels) > len(repo.Review.Panels) {
+				merged = review.Panels
+			}
+		}
+	}
+	if merged != nil {
+		return formatValue(reflect.ValueOf(merged)), "local+global"
+	}
+	return value, "local"
+}
+
+// mergedAnalyzeValue overlays the repository's analysis settings on the global
+// ones. The origin is "local" when the global settings add nothing.
+func mergedAnalyzeValue(global, repo map[string]AnalyzeConfig, repoValue string) (string, string) {
+	merged := maps.Clone(global)
+	for name, local := range repo {
+		base := merged[name]
+		merged[name] = AnalyzeConfig{
+			Agent:     cmp.Or(strings.TrimSpace(local.Agent), base.Agent),
+			Model:     cmp.Or(strings.TrimSpace(local.Model), base.Model),
+			Reasoning: cmp.Or(strings.TrimSpace(local.Reasoning), base.Reasoning),
+		}
+	}
+	value := formatValue(reflect.ValueOf(merged))
+	if value == repoValue {
+		return value, "local"
+	}
+	return value, "local+global"
+}
+
+// MergedConfigWithOrigin returns merged settings with their origins.
+// Set requested to the key being read, or leave it empty to list all settings.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
 // repo is the loaded repo config (nil if no .roborev.toml).
 // rawGlobal and rawRepo are raw TOML maps for detecting explicit presence of
 // false/0 values. Pass nil if not available.
-func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
-	if rawGlobal == nil {
-		rawGlobal = make(map[string]any)
-	}
-	if rawRepo == nil {
-		rawRepo = make(map[string]any)
-	}
-
+func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any, requested string) ([]KeyValueOrigin, error) {
 	defaultMap := kvMap(DefaultConfig())
 	repoValMap := make(map[string]string)
 	if repo != nil {
@@ -318,40 +414,87 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	globalKVs := listAllFields(reflect.ValueOf(global).Elem(), "")
 
 	var result []KeyValueOrigin
+	globalKeySet := make(map[string]bool)
 	for _, kv := range globalKVs {
-		// Check if repo explicitly sets this key (via raw TOML presence)
-		if IsKeyInTOMLFile(rawRepo, kv.Key) {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: repoValMap[kv.Key], Origin: "local"})
+		key, value := kv.Key, kv.Value
+		globalKeySet[key] = true
+		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
+		project := projectValue(global.project, key)
+		acpKey, acp := acpAgentTableKey(key)
+		switch {
+		case key == "experiments" && requested != "" && requested != key:
+			continue
+		case key == "experiments" && repo != nil && len(repo.Experiments) > 0:
+			defs, err := mergeExperimentDefinitions(global, repo)
+			if err != nil {
+				return nil, err
+			}
+			value, origin = formatValue(reflect.ValueOf(defs)), "local"
+			if len(global.Experiments) > 0 {
+				origin = "local+global"
+			}
+		case key == "analyze" && repo != nil && len(repo.Analyze) > 0 && len(global.Analyze) > 0:
+			value, origin = mergedAnalyzeValue(global.Analyze, repo.Analyze, repoValMap[key])
+		case key == "exclude_patterns":
+			var local []string
+			if repo != nil {
+				local = mergePatterns(repo.ExcludePatterns, nil)
+			}
+			patterns := mergePatterns(local, global.ExcludePatterns)
+			if len(local) > 0 {
+				origin = "local"
+				if len(mergePatterns(global.ExcludePatterns, nil)) > 0 {
+					origin = "local+global"
+				}
+			} else if !show {
+				continue
+			}
+			value = strings.Join(patterns, ",")
+		case repo != nil && IsKeyInTOMLFile(rawRepo, key) && overridesGlobal(repo, key, repoValMap[key]):
+			value, origin = localValue(global, repo, key, repoValMap[key])
+		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
+			// Local ACP tables replace the whole agent, including omitted fields.
+			continue
+		case project != "":
+			value, origin = project, "project"
+		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
+			value, origin = "true", "default"
+		case key == "review_reasoning" && strings.TrimSpace(value) == "":
+			value, origin = "thorough", "default"
+		case (key == "fix_reasoning" || key == "refine_reasoning") && strings.TrimSpace(value) == "":
+			value, origin = "standard", "default"
+		case !show:
 			continue
 		}
-		// A repo ACP table replaces the complete same-name global entry, so
-		// omitted fields must not leak through from the global agent.
-		if acpAgentKey, ok := acpAgentTableKey(kv.Key); ok && IsKeyInTOMLFile(rawRepo, acpAgentKey) {
-			continue
-		}
-
-		if origin, ok := determineOrigin(kv.Key, kv.Value, defaultMap[kv.Key], rawGlobal); ok {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: kv.Value, Origin: origin})
-		}
+		result = append(result, KeyValueOrigin{Key: key, Value: value, Origin: origin})
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")
-	globalKeySet := make(map[string]bool)
-	for _, kv := range globalKVs {
-		globalKeySet[kv.Key] = true
+	if name := strings.TrimSpace(global.project.DisplayName); name != "" && strings.TrimSpace(repoValMap["display_name"]) == "" {
+		result = append(result, KeyValueOrigin{Key: "display_name", Value: name, Origin: "project"})
+		globalKeySet["display_name"] = true
 	}
-	var repoOnlyKeys []string
-	for key := range repoValMap {
+	if row, ok := projectCIReasoning(global, repo); ok {
+		result = append(result, row)
+		globalKeySet[row.Key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(repoValMap)) {
 		if !globalKeySet[key] && IsKeyInTOMLFile(rawRepo, key) {
-			repoOnlyKeys = append(repoOnlyKeys, key)
+			result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 		}
 	}
-	sort.Strings(repoOnlyKeys)
-	for _, key := range repoOnlyKeys {
-		result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
-	}
 
-	return result
+	return result, nil
+}
+
+// projectCIReasoning returns the ci.reasoning row when the project table decides it.
+func projectCIReasoning(global *Config, repo *RepoConfig) (KeyValueOrigin, bool) {
+	localWins := repo != nil && strings.TrimSpace(repo.CI.Reasoning) != "" && global.PanelReasoningOverride() == ""
+	if localWins || strings.TrimSpace(global.project.ReviewReasoning) == "" {
+		return KeyValueOrigin{}, false
+	}
+	value, err := ResolveCIReasoning("", repo, global)
+	return KeyValueOrigin{Key: "ci.reasoning", Value: value, Origin: "project"}, err == nil
 }
 
 func acpAgentTableKey(key string) (string, bool) {
@@ -366,12 +509,6 @@ func acpAgentTableKey(key string) (string, bool) {
 // It never mutates the struct; nil pointer fields are resolved via a throwaway zero struct.
 func FindFieldByTOMLKey(v reflect.Value, key string) (reflect.Value, error) {
 	return findFieldByTOMLKey(v, key, false)
-}
-
-// FindOrCreateFieldByTOMLKey is like FindFieldByTOMLKey but initializes nil pointer
-// fields so the returned field is settable. Use this in SetConfigValue.
-func FindOrCreateFieldByTOMLKey(v reflect.Value, key string) (reflect.Value, error) {
-	return findFieldByTOMLKey(v, key, true)
 }
 
 type unknownConfigKeyError struct {
@@ -406,7 +543,7 @@ func nestedStructValue(fieldVal reflect.Value, initPointers bool) (reflect.Value
 		}
 		fieldVal = fieldVal.Elem()
 	}
-	if fieldVal.Kind() != reflect.Struct {
+	if fieldVal.Kind() != reflect.Struct || isSelfEncoded(fieldVal.Type()) {
 		return reflect.Value{}, false
 	}
 	return fieldVal, true
@@ -444,6 +581,13 @@ func findFieldByTOMLKey(v reflect.Value, key string, initPointers bool) (reflect
 
 		// If there's a remaining dot path, recurse into nested struct
 		if len(parts) == 2 {
+			if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
+				entry := fieldVal.MapIndex(reflect.ValueOf(parts[1]))
+				if !entry.IsValid() {
+					entry = reflect.New(reflect.TypeFor[int]()).Elem()
+				}
+				return entry, nil
+			}
 			if fieldVal.Type() == reflect.TypeFor[ACPAgentConfigs]() {
 				return findACPMapFieldByTOMLKey(fieldVal, parts[1], initPointers)
 			}
@@ -509,7 +653,27 @@ func setFieldByTOMLKey(v reflect.Value, key, value string) error {
 			if !fieldVal.CanSet() {
 				return fmt.Errorf("cannot set field for key %q", key)
 			}
+			switch tagName {
+			case "trigger_paths", "skip_paths", "paths":
+				fieldVal.Set(reflect.ValueOf(splitPathGlobs(value)))
+				return nil
+			}
 			return setFieldValue(fieldVal, value)
+		}
+		if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
+			if value == "" {
+				fieldVal.SetMapIndex(reflect.ValueOf(parts[1]), reflect.Value{})
+				return nil
+			}
+			entry := reflect.New(reflect.TypeFor[int]()).Elem()
+			if err := setFieldValue(entry, value); err != nil {
+				return err
+			}
+			if fieldVal.IsNil() {
+				fieldVal.Set(reflect.MakeMap(fieldVal.Type()))
+			}
+			fieldVal.SetMapIndex(reflect.ValueOf(parts[1]), entry)
+			return nil
 		}
 		if fieldVal.Type() == reflect.TypeFor[ACPAgentConfigs]() {
 			return setACPMapFieldByTOMLKey(fieldVal, parts[1], value)
@@ -546,6 +710,15 @@ func setACPMapFieldByTOMLKey(fieldVal reflect.Value, key, value string) error {
 
 // formatValue converts a reflect.Value to its string representation
 func formatValue(v reflect.Value) string {
+	if v.CanInterface() {
+		if marshaler, ok := reflect.TypeAssert[tomlValueMarshaler](v); ok {
+			encoded, err := marshaler.MarshalTOML()
+			if err != nil {
+				return ""
+			}
+			return string(encoded)
+		}
+	}
 	switch v.Kind() {
 	case reflect.String:
 		return v.String()
@@ -560,6 +733,25 @@ func formatValue(v reflect.Value) string {
 				strs[i] = v.Index(i).String()
 			}
 			return strings.Join(strs, ",")
+		}
+		if hooks, ok := reflect.TypeAssert[[]HookConfig](v); ok {
+			masked := slices.Clone(hooks)
+			for i, hook := range masked {
+				if hook.URL != "" {
+					masked[i].URL = MaskValue(hook.URL)
+				}
+			}
+			v = reflect.ValueOf(masked)
+		}
+		if v.Type().Elem().Kind() == reflect.Struct {
+			if v.Len() == 0 {
+				return "[]"
+			}
+			encoded, err := encodeInlineSetting(v.Interface())
+			if err != nil {
+				return ""
+			}
+			return string(encoded)
 		}
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:
@@ -580,165 +772,82 @@ func formatValue(v reflect.Value) string {
 // fails for NaN keys since NaN != NaN).
 type mapEntry struct {
 	str string
-	key reflect.Value
+	raw string
 	val reflect.Value
 }
 
+func encodeInlineSetting(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value})
+	if err != nil {
+		return nil, err
+	}
+	_, literal, _ := bytes.Cut(buf.Bytes(), []byte("="))
+	return bytes.TrimSpace(literal), nil
+}
+
 // formatMap returns a deterministic string representation of a map by sorting keys.
+// Config structs only contain string-keyed maps (TOML tables); %#v breaks any
+// tie if formatMap is ever called on another key type.
 func formatMap(v reflect.Value) string {
 	entries := make([]mapEntry, 0, v.Len())
 	iter := v.MapRange()
 	for iter.Next() {
+		k := iter.Key().Interface()
 		entries = append(entries, mapEntry{
-			str: fmt.Sprintf("%v", iter.Key().Interface()),
-			key: iter.Key(),
+			str: fmt.Sprint(k),
+			raw: fmt.Sprintf("%#v", k),
 			val: iter.Value(),
 		})
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].str != entries[j].str {
-			return entries[i].str < entries[j].str
+	slices.SortFunc(entries, func(a, b mapEntry) int {
+		if c := cmp.Compare(a.str, b.str); c != 0 {
+			return c
 		}
-		return compareKeys(entries[i].key, entries[j].key) < 0
+		return cmp.Compare(a.raw, b.raw)
 	})
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
-		parts = append(parts, e.str+":"+fmt.Sprintf("%v", e.val.Interface()))
+		parts = append(parts, e.str+":"+formatMapValue(e.val))
 	}
 	return strings.Join(parts, ",")
 }
 
-// compareKeys returns -1, 0, or 1 comparing two reflect.Values structurally.
-// It handles all valid map-key kinds without relying on formatted strings,
-// guaranteeing deterministic ordering even for types with colliding String()
-// or GoString() output.
-func compareKeys(a, b reflect.Value) int {
-	// Dereference interfaces to their underlying values.
-	// Nil interfaces have no underlying value; sort them before non-nil.
-	if a.Kind() == reflect.Interface || b.Kind() == reflect.Interface {
-		aNil := a.Kind() == reflect.Interface && a.IsNil()
-		bNil := b.Kind() == reflect.Interface && b.IsNil()
-		if aNil || bNil {
-			if aNil && bNil {
-				return 0
-			}
-			if aNil {
-				return -1
-			}
-			return 1
-		}
-		if a.Kind() == reflect.Interface {
-			a = a.Elem()
-		}
-		if b.Kind() == reflect.Interface {
-			b = b.Elem()
-		}
+// formatMapValue shows a struct as its key=value fields, since %v prints
+// optional (pointer) fields as addresses.
+func formatMapValue(v reflect.Value) string {
+	if v.Kind() != reflect.Struct || isSelfEncoded(v.Type()) {
+		return fmt.Sprintf("%v", v.Interface())
 	}
+	var parts []string
+	for _, kv := range listAllFields(v, "") {
+		parts = append(parts, kv.Key+"="+kv.Value)
+	}
+	return "{" + strings.Join(parts, " ") + "}"
+}
 
-	// Different concrete types: order by type string.
-	if a.Type() != b.Type() {
-		ta, tb := a.Type().String(), b.Type().String()
-		if ta < tb {
-			return -1
-		}
-		return 1
+// Only split after a complete glob: commas inside alternatives and
+// character classes belong to the pattern.
+func splitPathGlobs(value string) []string {
+	parts := []string{}
+	if value == "" {
+		return parts
 	}
-
-	switch a.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		ai, bi := a.Int(), b.Int()
-		if ai < bi {
-			return -1
+	start := 0
+	for i, r := range value {
+		if r == ',' && doublestar.ValidatePattern(value[start:i]) {
+			parts = append(parts, strings.TrimSpace(value[start:i]))
+			start = i + 1
 		}
-		if ai > bi {
-			return 1
-		}
-		return 0
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		au, bu := a.Uint(), b.Uint()
-		if au < bu {
-			return -1
-		}
-		if au > bu {
-			return 1
-		}
-		return 0
-	case reflect.Float32, reflect.Float64:
-		af, bf := a.Float(), b.Float()
-		if af < bf {
-			return -1
-		}
-		if af > bf {
-			return 1
-		}
-		// Neither < nor > was true. This happens for equal values and for
-		// NaN comparisons. Fall back to bit-pattern ordering so distinct
-		// NaN payloads (or ±0) get a deterministic order.
-		ab, bb := math.Float64bits(af), math.Float64bits(bf)
-		if ab < bb {
-			return -1
-		}
-		if ab > bb {
-			return 1
-		}
-		return 0
-	case reflect.String:
-		as, bs := a.String(), b.String()
-		if as < bs {
-			return -1
-		}
-		if as > bs {
-			return 1
-		}
-		return 0
-	case reflect.Bool:
-		ab, bb := a.Bool(), b.Bool()
-		if ab == bb {
-			return 0
-		}
-		if !ab {
-			return -1
-		}
-		return 1
-	case reflect.Pointer:
-		ap, bp := a.Pointer(), b.Pointer()
-		if ap < bp {
-			return -1
-		}
-		if ap > bp {
-			return 1
-		}
-		return 0
-	case reflect.Array:
-		for i := 0; i < a.Len(); i++ {
-			if c := compareKeys(a.Index(i), b.Index(i)); c != 0 {
-				return c
-			}
-		}
-		return 0
-	case reflect.Struct:
-		for i := 0; i < a.NumField(); i++ {
-			if c := compareKeys(a.Field(i), b.Field(i)); c != 0 {
-				return c
-			}
-		}
-		return 0
-	default:
-		// Fallback for exotic key types: use %#v formatting.
-		fa := fmt.Sprintf("%#v", a.Interface())
-		fb := fmt.Sprintf("%#v", b.Interface())
-		if fa < fb {
-			return -1
-		}
-		if fa > fb {
-			return 1
-		}
-		return 0
 	}
+	return append(parts, strings.TrimSpace(value[start:]))
 }
 
 // setFieldValue sets a reflect.Value from a string, handling type conversion
 func setFieldValue(field reflect.Value, value string) error {
+	if isSelfEncoded(field.Type()) {
+		return setSelfEncodedValue(field, value)
+	}
 	switch field.Kind() {
 	case reflect.String:
 		field.SetString(value)
@@ -748,6 +857,12 @@ func setFieldValue(field reflect.Value, value string) error {
 			return fmt.Errorf("invalid integer value: %q", value)
 		}
 		field.SetInt(n)
+	case reflect.Float64:
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return fmt.Errorf("invalid float value: %q", value)
+		}
+		field.SetFloat(n)
 	case reflect.Bool:
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -769,14 +884,15 @@ func setFieldValue(field reflect.Value, value string) error {
 			return fmt.Errorf("unsupported slice type for key")
 		}
 	case reflect.Pointer:
-		// Handle *bool
-		if field.Type().Elem().Kind() == reflect.Bool {
-			b, err := strconv.ParseBool(value)
-			if err != nil {
-				return fmt.Errorf("invalid boolean value: %q", value)
+		// Handle optional scalar values.
+		switch field.Type().Elem().Kind() {
+		case reflect.Bool, reflect.Int, reflect.Float64:
+			elem := reflect.New(field.Type().Elem())
+			if err := setFieldValue(elem.Elem(), value); err != nil {
+				return err
 			}
-			field.Set(reflect.ValueOf(&b))
-		} else {
+			field.Set(elem)
+		default:
 			return fmt.Errorf("unsupported pointer type for key")
 		}
 	default:
@@ -785,20 +901,27 @@ func setFieldValue(field reflect.Value, value string) error {
 	return nil
 }
 
-// listFields returns key-value pairs for all non-zero fields in a struct.
-func listFields(v reflect.Value, prefix string) []KeyValue {
-	return flattenStruct(v, prefix, false)
+// setSelfEncodedValue decodes value as a TOML value when it is written as
+// one: an inline table or a quoted string. Any other input is taken as a
+// plain string, so a bare token needs no quoting.
+func setSelfEncodedValue(field reflect.Value, value string) error {
+	holder := reflect.New(reflect.StructOf([]reflect.StructField{{
+		Name: "V", Type: field.Type(), Tag: `toml:"v"`,
+	}}))
+	document := "v = " + value
+	if trimmed := strings.TrimSpace(value); !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, `"`) {
+		document = "v = " + strconv.Quote(value)
+	}
+	if _, err := toml.Decode(document, holder.Interface()); err != nil {
+		return fmt.Errorf("invalid value: %w", err)
+	}
+	field.Set(holder.Elem().Field(0))
+	return nil
 }
 
-// listAllFields returns key-value pairs for ALL fields (including zero) in a struct.
-// Used for merged config comparison.
+// listAllFields walks a struct's fields recursively, building dot-separated
+// keys from TOML tags for all fields (including zero) for merged config display.
 func listAllFields(v reflect.Value, prefix string) []KeyValue {
-	return flattenStruct(v, prefix, true)
-}
-
-// flattenStruct walks a struct's fields recursively, building dot-separated keys
-// from TOML tags. When includeZero is false, zero-valued leaf fields are skipped.
-func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue {
 	var result []KeyValue
 	t := v.Type()
 
@@ -816,7 +939,7 @@ func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue 
 					fieldVal = fieldVal.Elem()
 				}
 				if fieldVal.Kind() == reflect.Struct {
-					result = append(result, flattenStruct(fieldVal, prefix, includeZero)...)
+					result = append(result, listAllFields(fieldVal, prefix)...)
 				}
 			}
 			continue
@@ -827,27 +950,36 @@ func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue 
 			fullKey = prefix + "." + tagKey
 		}
 
+		if isSelfEncoded(fieldVal.Type()) {
+			result = append(result, KeyValue{Key: fullKey, Value: formatValue(fieldVal)})
+			continue
+		}
+		if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
+			keys := fieldVal.MapKeys()
+			sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+			for _, key := range keys {
+				result = append(result, KeyValue{Key: fullKey + "." + key.String(), Value: formatValue(fieldVal.MapIndex(key))})
+			}
+			continue
+		}
+
 		// Recurse into nested structs
 		if fieldVal.Kind() == reflect.Pointer && !fieldVal.IsNil() && fieldVal.Elem().Kind() == reflect.Struct {
-			result = append(result, flattenStruct(fieldVal.Elem(), fullKey, includeZero)...)
+			result = append(result, listAllFields(fieldVal.Elem(), fullKey)...)
 			continue
 		}
 		if fieldVal.Kind() == reflect.Struct {
-			result = append(result, flattenStruct(fieldVal, fullKey, includeZero)...)
+			result = append(result, listAllFields(fieldVal, fullKey)...)
 			continue
 		}
 		if fieldVal.Type() == reflect.TypeFor[ACPAgentConfigs]() {
 			keys := fieldVal.MapKeys()
 			sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 			for _, key := range keys {
-				result = append(result, flattenStruct(
-					fieldVal.MapIndex(key), fullKey+"."+key.String(), includeZero,
+				result = append(result, listAllFields(
+					fieldVal.MapIndex(key), fullKey+"."+key.String(),
 				)...)
 			}
-			continue
-		}
-
-		if !includeZero && fieldVal.IsZero() {
 			continue
 		}
 

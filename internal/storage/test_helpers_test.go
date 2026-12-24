@@ -2,11 +2,12 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,6 @@ import (
 // MigrationTestEnv manages the environment for schema migration tests.
 type MigrationTestEnv struct {
 	t    *testing.T
-	ctx  context.Context
 	pool *pgxpool.Pool
 }
 
@@ -30,20 +30,19 @@ func NewMigrationTestEnv(t *testing.T) *MigrationTestEnv {
 
 	return &MigrationTestEnv{
 		t:    t,
-		ctx:  t.Context(),
 		pool: p,
 	}
 }
 
 func (e *MigrationTestEnv) DropSchema(schema string) {
 	e.t.Helper()
-	_, err := e.pool.Exec(e.ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+	_, err := e.pool.Exec(e.t.Context(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
 	require.NoError(e.t, err, "Failed to drop schema %s", schema)
 }
 
 func (e *MigrationTestEnv) DropTable(schema, table string) {
 	e.t.Helper()
-	_, err := e.pool.Exec(e.ctx, "DROP TABLE IF EXISTS "+pgx.Identifier{schema, table}.Sanitize())
+	_, err := e.pool.Exec(e.t.Context(), "DROP TABLE IF EXISTS "+pgx.Identifier{schema, table}.Sanitize())
 	require.NoError(e.t, err, "Failed to drop table %s.%s", schema, table)
 }
 
@@ -76,7 +75,7 @@ func (e *MigrationTestEnv) CleanupDropTable(schema, table string) {
 func (e *MigrationTestEnv) SkipIfTableInSchema(schema, table string) {
 	e.t.Helper()
 	var exists bool
-	err := e.pool.QueryRow(e.ctx, `
+	err := e.pool.QueryRow(e.t.Context(), `
 		SELECT EXISTS(
 			SELECT 1 FROM information_schema.tables
 			WHERE table_schema = $1 AND table_name = $2
@@ -90,13 +89,13 @@ func (e *MigrationTestEnv) SkipIfTableInSchema(schema, table string) {
 
 func (e *MigrationTestEnv) Exec(sql string, args ...any) {
 	e.t.Helper()
-	_, err := e.pool.Exec(e.ctx, sql, args...)
+	_, err := e.pool.Exec(e.t.Context(), sql, args...)
 	require.NoError(e.t, err, "Failed to execute SQL\nSQL: %s", sql)
 }
 
 func (e *MigrationTestEnv) QueryRow(sql string, args ...any) pgx.Row {
 	e.t.Helper()
-	return e.pool.QueryRow(e.ctx, sql, args...)
+	return e.pool.QueryRow(e.t.Context(), sql, args...)
 }
 
 // Data Factory Helpers
@@ -107,11 +106,11 @@ type TestRepoOpts struct {
 
 func (opts *TestRepoOpts) applyDefaults() {
 	if opts.Identity == "" {
-		opts.Identity = "https://github.com/test/repo-" + uuid.NewString() + ".git"
+		opts.Identity = "https://github.com/test/repo-" + rand.Text() + ".git"
 	}
 }
 
-func createTestRepo(t *testing.T, pool *pgxpool.Pool, opts TestRepoOpts) int64 {
+func createTestRepo(t testing.TB, pool *pgxpool.Pool, opts TestRepoOpts) int64 {
 	t.Helper()
 	opts.applyDefaults()
 
@@ -136,7 +135,7 @@ type TestCommitOpts struct {
 
 func (opts *TestCommitOpts) applyDefaults() {
 	if opts.SHA == "" {
-		opts.SHA = uuid.NewString()
+		opts.SHA = rand.Text()
 	}
 	if opts.Author == "" {
 		opts.Author = "Test Author"
@@ -165,21 +164,21 @@ func createTestCommit(t *testing.T, pool *pgxpool.Pool, opts TestCommitOpts) int
 }
 
 type TestJobOpts struct {
-	UUID            string
+	UUID            uuid.UUID
 	RepoID          int64
 	CommitID        int64
 	GitRef          string
 	Agent           string
 	Status          string
-	SourceMachineID string
+	SourceMachineID uuid.UUID
 	EnqueuedAt      time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
 
 func (opts *TestJobOpts) applyDefaults() {
-	if opts.UUID == "" {
-		opts.UUID = uuid.NewString()
+	if opts.UUID == uuid.Nil() {
+		opts.UUID = uuid.New()
 	}
 	if opts.GitRef == "" {
 		opts.GitRef = "HEAD"
@@ -190,8 +189,8 @@ func (opts *TestJobOpts) applyDefaults() {
 	if opts.Status == "" {
 		opts.Status = "done"
 	}
-	if opts.SourceMachineID == "" {
-		opts.SourceMachineID = uuid.NewString()
+	if opts.SourceMachineID == uuid.Nil() {
+		opts.SourceMachineID = uuid.New()
 	}
 
 	now := time.Now()
@@ -218,20 +217,19 @@ func createTestJob(t *testing.T, pool *pgxpool.Pool, opts TestJobOpts) {
 }
 
 type TestReviewOpts struct {
-	UUID               string
-	JobUUID            string
+	UUID               uuid.UUID
+	JobUUID            uuid.UUID
 	Agent              string
 	Prompt             string
-	Output             string
 	Closed             bool
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	UpdatedByMachineID string
+	UpdatedByMachineID uuid.UUID
 }
 
 func (opts *TestReviewOpts) applyDefaults() {
-	if opts.UUID == "" {
-		opts.UUID = uuid.NewString()
+	if opts.UUID == uuid.Nil() {
+		opts.UUID = uuid.New()
 	}
 	if opts.Agent == "" {
 		opts.Agent = "test"
@@ -243,8 +241,8 @@ func (opts *TestReviewOpts) applyDefaults() {
 	if opts.UpdatedAt.IsZero() {
 		opts.UpdatedAt = now
 	}
-	if opts.UpdatedByMachineID == "" {
-		opts.UpdatedByMachineID = uuid.NewString()
+	if opts.UpdatedByMachineID == uuid.Nil() {
+		opts.UpdatedByMachineID = uuid.New()
 	}
 }
 
@@ -253,9 +251,9 @@ func createTestReview(t *testing.T, pool *pgxpool.Pool, opts TestReviewOpts) {
 	opts.applyDefaults()
 
 	_, err := pool.Exec(t.Context(), `
-		INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, closed, created_at, updated_at, updated_by_machine_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, opts.UUID, opts.JobUUID, opts.Agent, opts.Prompt, opts.Output, opts.Closed, opts.CreatedAt, opts.UpdatedAt, opts.UpdatedByMachineID)
+		INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, closed, created_at, updated_at, updated_by_machine_id, structured_output, job_enqueued_at, job_source_machine_id)
+		VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2))
+	`, opts.UUID, opts.JobUUID, opts.Agent, opts.Prompt, opts.Closed, opts.CreatedAt, opts.UpdatedAt, opts.UpdatedByMachineID, reviewFixtureJSON("No issues found."))
 	require.NoError(t, err, "Failed to create review %s", opts.UUID)
 }
 
@@ -278,4 +276,18 @@ func parseSQLStatements(sql string) []string {
 		}
 	}
 	return stmts
+}
+
+func testJobEnqueuedAt(t *testing.T, pool *pgxpool.Pool, jobUUID uuid.UUID) time.Time {
+	t.Helper()
+	var enqueuedAt time.Time
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT enqueued_at FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&enqueuedAt))
+	return enqueuedAt
+}
+
+func testJobSourceMachineID(t *testing.T, pool *pgxpool.Pool, jobUUID uuid.UUID) uuid.UUID {
+	t.Helper()
+	var owner uuid.UUID
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&owner))
+	return owner
 }

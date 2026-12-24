@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
-	googlegithub "github.com/google/go-github/v90/github"
+	ghtransport "github.com/bored-engineer/github-conditional-http-transport"
+	"github.com/bored-engineer/github-conditional-http-transport/memory"
+	googlegithub "github.com/google/go-github/v93/github"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -26,7 +29,77 @@ type Client struct {
 	api *googlegithub.Client
 }
 
-const defaultHTTPTimeout = 30 * time.Second
+const (
+	defaultHTTPTimeout          = 30 * time.Second
+	defaultHTTP2SendPingTimeout = 15 * time.Second
+	defaultHTTP2PingTimeout     = 5 * time.Second
+)
+
+var (
+	defaultTransportMu     sync.Mutex
+	defaultTransportSource *http.Transport
+	defaultTransportCached http.RoundTripper
+)
+
+// DefaultHTTPTransport returns a shared HTTP transport with HTTP/2 ping health
+// checks and failed-read timing logs when http.DefaultTransport is an
+// *http.Transport. Non-standard
+// http.DefaultTransport wrappers (such as test guards) are returned as-is.
+func DefaultHTTPTransport() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	defaultTransportMu.Lock()
+	defer defaultTransportMu.Unlock()
+	if base == defaultTransportSource && defaultTransportCached != nil {
+		return defaultTransportCached
+	}
+	cloned := base.Clone()
+	configureHTTP2HealthCheck(cloned)
+	defaultTransportSource = base
+	defaultTransportCached = readTimingTransport{next: cloned}
+	return defaultTransportCached
+}
+
+// configureHTTP2HealthCheck enables HTTP/2 ping health checks on transport when
+// they are not already configured. Without them, a silently dropped connection
+// (such as after a host IP or NAT change) stays in the pool until TCP retries
+// expire, causing pooled requests to time out repeatedly on the same socket.
+func configureHTTP2HealthCheck(transport *http.Transport) {
+	if transport == nil {
+		return
+	}
+	if transport.HTTP2 == nil {
+		transport.HTTP2 = &http.HTTP2Config{}
+	} else {
+		cfg := *transport.HTTP2
+		transport.HTTP2 = &cfg
+	}
+	if transport.HTTP2.SendPingTimeout == 0 {
+		transport.HTTP2.SendPingTimeout = defaultHTTP2SendPingTimeout
+	}
+	if transport.HTTP2.PingTimeout == 0 {
+		transport.HTTP2.PingTimeout = defaultHTTP2PingTimeout
+	}
+}
+
+// NewConditionalHTTPClient revalidates unchanged GETs with quota-free 304 responses.
+func NewConditionalHTTPClient() *http.Client {
+	return NewConditionalHTTPClientWithTransport(DefaultHTTPTransport())
+}
+
+// NewConditionalHTTPClientWithTransport revalidates unchanged GETs with
+// quota-free 304 responses over the supplied RoundTripper.
+func NewConditionalHTTPClientWithTransport(parent http.RoundTripper) *http.Client {
+	if parent == nil {
+		parent = DefaultHTTPTransport()
+	}
+	return &http.Client{
+		Timeout:   defaultHTTPTimeout,
+		Transport: ghtransport.NewTransport(memory.NewStorage(), parent),
+	}
+}
 
 var ghAuthTokenFn = func(ctx context.Context, hostname string) (string, error) {
 	if ctx == nil {
@@ -45,7 +118,7 @@ var ghAuthTokenFn = func(ctx context.Context, hostname string) (string, error) {
 }
 
 func buildGhAuthCmd(ctx context.Context, args []string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd := procutil.CommandContext(ctx, "gh", args...)
 	procutil.HideConsole(cmd)
 	return cmd
 }
@@ -148,9 +221,15 @@ func NewClient(token string, opts ...ClientOption) (*Client, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
+	next := httpClient.Transport
+	if next == nil {
+		next = DefaultHTTPTransport()
+	}
+	transport := &limitTransport{next: next, key: cooldownKey{token: strings.TrimSpace(token)}}
 
 	apiOpts := []googlegithub.ClientOptionsFunc{
 		googlegithub.WithHTTPClient(httpClient),
+		googlegithub.WithTransport(transport),
 	}
 	if cfg.baseURL != nil {
 		base := cfg.baseURL.String()
@@ -164,6 +243,7 @@ func NewClient(token string, opts ...ClientOption) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport.key.base = api.BaseURL()
 	return &Client{api: api}, nil
 }
 

@@ -10,8 +10,8 @@ import (
 )
 
 func TestPatchIDSyncRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "GetMachineID failed")
@@ -37,7 +37,7 @@ func TestPatchIDSyncRoundTrip(t *testing.T) {
 	_, err = db.ClaimJob("worker-sync")
 	require.NoError(t, err, "ClaimJob: %v")
 
-	err = db.CompleteJob(job.ID, "test", "prompt", "output")
+	err = completeReviewFixture(db, job.ID, "test", "prompt", "output")
 	require.NoError(t, err, "CompleteJob: %v")
 
 	// Verify patch_id appears in GetJobsToSync
@@ -56,7 +56,6 @@ func TestPatchIDSyncRoundTrip(t *testing.T) {
 
 	// Simulate pull: upsert back into a fresh DB via UpsertPulledJob
 	db2 := openTestDB(t)
-	defer db2.Close()
 
 	repo2, err := db2.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err, "db2 GetOrCreateRepo: %v")
@@ -100,7 +99,7 @@ func TestPatchIDSyncRoundTrip(t *testing.T) {
 
 	// Verify patch_id survived the round trip
 	var patchIDVal sql.NullString
-	err = db2.QueryRow(
+	err = db2.QueryRowContext(t.Context(),
 		`SELECT patch_id FROM review_jobs WHERE uuid = ?`, found.UUID,
 	).Scan(&patchIDVal)
 	require.NoError(t, err, "query patch_id in db2: %v")
@@ -109,11 +108,11 @@ func TestPatchIDSyncRoundTrip(t *testing.T) {
 }
 
 func TestRemapJobGitRef_RunningJob(t *testing.T) {
+	t.Parallel()
 	// Running jobs must be skipped by remap: the worker has already
 	// built the prompt with the old SHA, so updating git_ref would
 	// create a mismatch between the stored prompt and the ref.
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap-running")
 	commit := createCommit(t, db, repo.ID, "running-oldsha")
@@ -152,8 +151,8 @@ func TestRemapJobGitRef_RunningJob(t *testing.T) {
 }
 
 func TestRemapJob_RunningJob(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap-job-running")
 	commit := createCommit(t, db, repo.ID, "rjrun-oldsha")
@@ -185,10 +184,10 @@ func TestRemapJob_RunningJob(t *testing.T) {
 }
 
 func TestRemapTriggersResync(t *testing.T) {
+	t.Parallel()
 	// After remapping a synced job, updated_at should exceed synced_at,
 	// causing GetJobsToSync to include it again.
 	db := openTestDB(t)
-	defer db.Close()
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "GetMachineID: %v")
@@ -214,12 +213,12 @@ func TestRemapTriggersResync(t *testing.T) {
 	_, err = db.ClaimJob("worker-resync")
 	require.NoError(t, err, "ClaimJob: %v")
 
-	err = db.CompleteJob(job.ID, "test", "prompt", "output")
+	err = completeReviewFixture(db, job.ID, "test", "prompt", "output")
 	require.NoError(t, err, "CompleteJob: %v")
 
 	// Set synced_at to a past time so remap's updated_at is guaranteed later
 	pastTime := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET synced_at = ?, updated_at = ? WHERE id = ?`,
 		pastTime, pastTime, job.ID,
 	)

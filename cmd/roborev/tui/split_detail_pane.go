@@ -21,9 +21,9 @@ const reviewFixPanelPaneReserve = 5
 
 // reviewPaneHeaderLines returns the compact header lines rendered above the
 // markdown body in the split detail pane: title, an optional verdict/closed/
-// tokens line, and a trailing blank separator. renderReviewPaneBody and
-// reviewPaneScrollInfo both call this so their header-height accounting can
-// never drift apart.
+// tokens line, an optional timing line, and a trailing blank separator.
+// renderReviewPaneBody and reviewPaneScrollInfo both call this so their
+// header-height accounting can never drift apart.
 func (m model) reviewPaneHeaderLines(innerW int) []string {
 	review := m.currentReview
 	if review == nil || review.Job == nil {
@@ -35,7 +35,10 @@ func (m model) reviewPaneHeaderLines(innerW int) []string {
 		formatAgentLabel(review.Agent, review.Job.Model))
 	out = append(out, xansi.Truncate(titleStyle.Render(title), innerW, ""))
 
-	var verdictParts []string
+	verdictParts := []string{
+		statusStyle.Render(reviewTypeMetadata(*review.Job)),
+		statusStyle.Render("| Reasoning: " + displayReasoning(review.Job.Reasoning)),
+	}
 	if review.Job.Verdict != nil && *review.Job.Verdict != "" && !review.Job.IsFixJob() {
 		if *review.Job.Verdict == "P" {
 			verdictParts = append(verdictParts, passStyle.Render("Verdict: Pass"))
@@ -47,10 +50,18 @@ func (m model) reviewPaneHeaderLines(innerW int) []string {
 		verdictParts = append(verdictParts, closedStyle.Render("[CLOSED]"))
 	}
 	if tu := tokens.ParseJSON(review.Job.TokenUsage); tu != nil {
-		verdictParts = append(verdictParts, statusStyle.Render("["+tu.FormatSummary()+"]"))
+		if summary := tu.FormatSummary(); summary != "" {
+			verdictParts = append(verdictParts, statusStyle.Render("["+summary+"]"))
+		}
+	}
+	if s := review.FileCoverage.FormatSummary(); s != "" {
+		verdictParts = append(verdictParts, statusStyle.Render("["+s+"]"))
 	}
 	if len(verdictParts) > 0 {
 		out = append(out, xansi.Truncate(strings.Join(verdictParts, " "), innerW, ""))
+	}
+	if timing := m.reviewTimingMetadata(*review.Job); timing != "" {
+		out = append(out, xansi.Truncate(statusStyle.Render(timing), innerW, ""))
 	}
 	out = append(out, "")
 	return out
@@ -64,10 +75,7 @@ func (m model) reviewPaneBodyLines(innerW int) []string {
 	review := m.currentReview
 	maxWidth := max(20, innerW)
 	wrapWidth := min(maxWidth, 100)
-	if m.mdCache != nil {
-		return m.mdCache.getReviewLines(m.reviewContentString(review), wrapWidth, maxWidth, review.ID)
-	}
-	return sanitizeLines(wrapText(m.reviewContentString(review), wrapWidth))
+	return m.reviewBodyLines(review, wrapWidth, maxWidth)
 }
 
 // renderReviewPaneBody renders the current review body-only for the split
@@ -92,6 +100,7 @@ func (m model) renderReviewPaneBody(innerW, innerH int) []string {
 	maxScroll := max(len(lines)-visible, 0)
 	if m.mdCache != nil {
 		m.mdCache.lastReviewMaxScroll = maxScroll
+		m.mdCache.lastReviewVisibleLines = visible
 	}
 	start := max(min(m.reviewScroll, maxScroll), 0)
 	for i := start; i < min(start+visible, len(lines)); i++ {
@@ -121,10 +130,14 @@ func (m model) renderReviewPaneBody(innerW, innerH int) []string {
 func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
 	boxW := max(innerW-2, 10) // box inner width; total visual width = boxW+2 (borders)
 	trunc := func(s string) string { return xansi.Truncate(s, innerW, "") }
+	planState := "off"
+	if m.fixPlanFirst {
+		planState = "on"
+	}
 
 	var out []string
 	if m.reviewFixPanelFocused {
-		label := "Fix: enter instructions (or leave blank for default)"
+		label := "Fix: enter instructions | Plan first: " + planState
 		if runewidth.StringWidth(label) > innerW {
 			label = runewidth.Truncate(label, innerW, "")
 		}
@@ -151,9 +164,9 @@ func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
 		for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
 			out = append(out, trunc(line))
 		}
-		out = append(out, trunc(helpStyle.Render("tab: scroll review | enter: submit | esc: cancel")))
+		out = append(out, trunc(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: cancel")))
 	} else {
-		out = append(out, trunc(statusStyle.Render("Fix (Tab to focus)")))
+		out = append(out, trunc(statusStyle.Render("Fix (Tab to focus) | Plan first: "+planState)))
 
 		inputDisplay := m.fixPromptText
 		if inputDisplay == "" {
@@ -264,7 +277,7 @@ func (m model) renderDetailPane(innerW, innerH int) []string {
 		// so it can't inject terminal escapes (cursor moves, OSC clipboard
 		// writes, \r/\b overwrites) while this direct render is showing.
 		for _, l := range wrapText("Job failed:\n\n"+sanitizeForDisplay(job.Error), max(innerW-2, 20)) {
-			card = append(card, xansi.Truncate(failStyle.Render(l), innerW, ""))
+			card = append(card, xansi.Truncate(l, innerW, ""))
 		}
 		return pad(card)
 	case storage.JobStatusRunning:
@@ -290,10 +303,14 @@ func (m model) appendPaneLogTail(lines []string, innerW, innerH int) []string {
 	if avail <= 0 {
 		return lines
 	}
-	total := len(m.paneLogLines)
+	if len(m.paneLog.lines) == 0 {
+		lines = append(lines, xansi.Truncate(statusStyle.Render("Waiting for output..."), innerW, ""))
+		return lines
+	}
+	total := len(m.paneLog.lines)
 	start := max(total-avail, 0)
 	for i := start; i < total; i++ {
-		lines = append(lines, xansi.Truncate(m.paneLogLines[i].text, innerW, ""))
+		lines = append(lines, xansi.Truncate(m.paneLog.lines[i].text, innerW, ""))
 	}
 	return lines
 }
@@ -312,6 +329,10 @@ func (m model) renderJobStatusCard(job storage.ReviewJob, innerW int) []string {
 	add("Ref", shortJobRef(job))
 	add("Branch", m.getBranchForJob(job))
 	add("Agent", formatAgentLabel(job.Agent, job.Model))
+	if job.PanelRole == storage.PanelRoleMember {
+		add("Reviewer", panelMemberLabel(job))
+	}
+	add("Review type", displayReviewType(job.ReviewType, job.PanelRole))
 	if job.StartedAt != nil {
 		add("Elapsed", m.jobElapsedCell(job))
 	} else if !job.EnqueuedAt.IsZero() {

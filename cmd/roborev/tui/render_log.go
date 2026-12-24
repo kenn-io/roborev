@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/mattn/go-runewidth"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -51,9 +53,9 @@ func (m model) renderLogView() string {
 			"Log #%d %s (%s)", job.ID, ref, agentStr,
 		)
 	} else {
-		title = fmt.Sprintf("Log #%d", m.logJobID)
+		title = fmt.Sprintf("Log #%d", m.fullLog.jobID)
 	}
-	if m.logStreaming {
+	if m.fullLog.streaming {
 		title += " " + runningStyle.Render("● live")
 	} else {
 		title += " " + doneStyle.Render("● complete")
@@ -84,12 +86,12 @@ func (m model) renderLogView() string {
 
 	// Calculate visible area (must match logVisibleLines())
 	logHelp := m.logHelpRows()
-	logHelpLines := len(reflowHelpRows(logHelp, m.width))
+	logHelpLines := len(convertAndReflowHelpRows(logHelp, m.width))
 	reservedLines := (2 + logHelpLines) + headerLines // title + cmd(N, in headerLines) + sep + status + help(N)
 	visibleLines := max(m.height-reservedLines, 1)
 
 	// Clamp scroll
-	maxScroll := max(len(m.logLines)-visibleLines, 0)
+	maxScroll := max(len(m.fullLog.lines)-visibleLines, 0)
 	scroll := max(min(m.logScroll, maxScroll), 0)
 
 	// Separator
@@ -98,8 +100,8 @@ func (m model) renderLogView() string {
 
 	// Render lines (pre-styled by streamFormatter)
 	linesWritten := 0
-	if len(m.logLines) == 0 {
-		if m.logLines == nil {
+	if len(m.fullLog.lines) == 0 {
+		if m.fullLog.lines == nil {
 			b.WriteString(statusStyle.Render("Waiting for output..."))
 		} else {
 			b.WriteString(statusStyle.Render("(no output)"))
@@ -107,9 +109,9 @@ func (m model) renderLogView() string {
 		b.WriteString("\x1b[K\n")
 		linesWritten++
 	} else {
-		end := min(scroll+visibleLines, len(m.logLines))
+		end := min(scroll+visibleLines, len(m.fullLog.lines))
 		for i := scroll; i < end; i++ {
-			b.WriteString(m.logLines[i].text)
+			b.WriteString(m.fullLog.lines[i].text)
 			b.WriteString("\x1b[K\n")
 			linesWritten++
 		}
@@ -123,12 +125,12 @@ func (m model) renderLogView() string {
 
 	// Status line with position and follow mode
 	var status string
-	if len(m.logLines) > visibleLines {
+	if len(m.fullLog.lines) > visibleLines {
 		// Calculate actual displayed range (not including padding)
-		displayEnd := min(scroll+visibleLines, len(m.logLines))
-		status = fmt.Sprintf("[%d-%d of %d lines]", scroll+1, displayEnd, len(m.logLines))
+		displayEnd := min(scroll+visibleLines, len(m.fullLog.lines))
+		status = fmt.Sprintf("[%d-%d of %d lines]", scroll+1, displayEnd, len(m.fullLog.lines))
 	} else {
-		status = fmt.Sprintf("[%d lines]", len(m.logLines))
+		status = fmt.Sprintf("[%d lines]", len(m.fullLog.lines))
 	}
 	if m.logFollow {
 		status += " " + runningStyle.Render("[following]")
@@ -138,7 +140,7 @@ func (m model) renderLogView() string {
 	b.WriteString(statusStyle.Render(status))
 	b.WriteString("\x1b[K\n")
 
-	b.WriteString(renderHelpTable(logHelp, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(logHelp, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen
 
@@ -275,8 +277,9 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			group: "Queue View",
 			keys: []struct{ key, desc string }{
 				{"↑/k, ↓/j", "Navigate jobs"},
-				{"g/Home", "Jump to top"},
-				{"PgUp/PgDn", "Page through list"},
+				{"g/gg/Home", "Jump to top"},
+				{"G/End", "Jump to last loaded job"},
+				{"u/d, PgUp/PgDn", "Page through list"},
 				{"enter", "View review"},
 				{"p", "View prompt"},
 				{"l", "View agent log"},
@@ -310,11 +313,12 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			keys: []struct{ key, desc string }{
 				{"↑/↓", "Scroll content"},
 				{"←/→", "Previous / next review"},
-				{"PgUp/PgDn", "Page through content"},
+				{"u/d, PgUp/PgDn", "Page through content"},
 				{"p", "Switch to prompt view"},
 				{"a", "Toggle closed"},
 				{"c", "Add comment"},
 				{"y", "Copy review to clipboard"},
+				{"e", "Expand or collapse hidden findings"},
 				{"m", "View commit message"},
 				{"F", "Trigger fix (opens inline panel)"},
 				{"esc/q", "Back to queue"},
@@ -326,7 +330,7 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			keys: []struct{ key, desc string }{
 				{"↑/↓", "Scroll content"},
 				{"←/→", "Previous / next prompt"},
-				{"PgUp/PgDn", "Page through content"},
+				{"u/d, PgUp/PgDn", "Page through content"},
 				{"i", "Expand/collapse command line"},
 				{"p", "Switch to review / back to queue"},
 				{"esc/q", "Back to queue"},
@@ -337,8 +341,9 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			keys: []struct{ key, desc string }{
 				{"↑/↓", "Scroll output"},
 				{"←/→", "Previous / next log"},
-				{"PgUp/PgDn", "Page through output"},
-				{"g", "Toggle follow mode / jump to top"},
+				{"u/d, PgUp/PgDn", "Page through output"},
+				{"g/gg/Home", "Jump to top and pause following"},
+				{"G/End", "Jump to bottom and follow"},
 				{"i", "Expand/collapse command line"},
 				{"x", "Cancel job"},
 				{"esc/q", "Back to queue"},
@@ -348,6 +353,8 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			group: "Tasks View",
 			keys: []struct{ key, desc string }{
 				{"↑/↓", "Navigate fix jobs"},
+				{"u/d, PgUp/PgDn", "Page through fix jobs"},
+				{"g/gg/Home, G/End", "Jump to first / last fix job"},
 				{"A", "Apply patch from completed fix"},
 				{"R", "Re-trigger fix (rebase)"},
 				{"l", "View agent log"},
@@ -361,6 +368,9 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			keys: func() []struct{ key, desc string } {
 				keys := []struct{ key, desc string }{
 					{"?", "Toggle this help"},
+					{"Ctrl-P/Ctrl-N", "Move up / down like arrow keys"},
+					{"g/gg/Home, G/End", "Jump to top / bottom of content"},
+					{"U", "Open or refresh release notes"},
 					{"L", "Toggle split layout"},
 				}
 				if !noQuit {
@@ -454,9 +464,9 @@ func (m model) renderHelpView() string {
 		linesWritten++
 	}
 
-	b.WriteString(renderHelpTable([][]helpItem{
-		{{"↑/↓", "scroll"}, {"esc/q/?", "close"}},
-	}, m.width))
+	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "scroll"}, {Key: "esc/q/?", Description: "close"}},
+	}, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen
 

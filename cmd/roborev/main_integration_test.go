@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
 	defer md.Close()
 
 	md.State.reviews[headSHA] = &storage.Review{
-		ID: 1, JobID: 7, Output: "**Bug found**: fail", Closed: false,
+		ID: 1, JobID: 7, Output: "**Bug found**: fail", VerdictBool: new(0), Closed: false,
 	}
 
 	// Use 2 iterations so we can verify retry behavior
@@ -44,7 +45,7 @@ func TestRunRefineAgentErrorRetriesWithoutApplyingChanges(t *testing.T) {
 
 	output := captureStdout(t, func() {
 		// With 2 iterations and a failing agent, should exhaust iterations
-		err := runRefine(ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
+		err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
 		require.Error(t, err)
 	})
 
@@ -73,12 +74,12 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 			job, ok := s.jobs[jobID]
 			if !ok {
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+				writeJobs(w, nil)
 				return true
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
@@ -103,14 +104,15 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 			}
 			if _, ok := s.reviews[gitRef]; !ok {
 				s.reviews[gitRef] = &storage.Review{
-					ID:     job.ID + 1000,
-					JobID:  job.ID,
-					Output: "**Bug**: fix failed",
+					VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: fix failed"),
+					ID:          job.ID + 1000,
+					JobID:       job.ID,
+					Output:      "**Bug**: fix failed",
 				}
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		return false // fall through to base handler
@@ -152,9 +154,10 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 
 			// Create a passing review for the branch review
 			state.reviews[req.GitRef] = &storage.Review{
-				ID:     jobID + 1000,
-				JobID:  jobID,
-				Output: "No issues found.",
+				VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
+				ID:          jobID + 1000,
+				JobID:       jobID,
+				Output:      "No issues found.",
 			}
 			state.mu.Unlock()
 
@@ -178,13 +181,9 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 				var jobID int64
 				fmt.Sscanf(idStr, "%d", &jobID)
 				if job, ok := s.jobs[jobID]; ok {
-					json.NewEncoder(w).Encode(map[string]any{
-						"jobs": []storage.ReviewJob{*job},
-					})
+					writeJobs(w, []storage.ReviewJob{*job})
 				} else {
-					json.NewEncoder(w).Encode(map[string]any{
-						"jobs": []storage.ReviewJob{},
-					})
+					writeJobs(w, nil)
 				}
 				return true
 			}
@@ -196,9 +195,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 					jobs = append(jobs, *j)
 				}
 			}
-			json.NewEncoder(w).Encode(map[string]any{
-				"jobs": jobs,
-			})
+			writeJobs(w, jobs)
 			return true
 		},
 	})
@@ -206,12 +203,13 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 
 	// Per-commit review passes — so refine reaches the branch review
 	md.State.reviews[headSHA] = &storage.Review{
-		ID: 1, JobID: 7, Output: "No issues found.",
+		VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
+		ID:          1, JobID: 7, Output: "No issues found.",
 	}
 
 	ctx := defaultTestRunContext(t, repoDir)
 
-	err := runRefine(ctx, refineOptions{
+	err := runRefine(t.Context(), ctx, refineOptions{
 		agentName:     "test",
 		maxIterations: 3,
 		quiet:         true,
@@ -228,9 +226,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
-	if err := os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644))
 	execGit(t, repoDir, "add", "second.txt")
 	execGit(t, repoDir, "commit", "-m", "second commit")
 
@@ -246,10 +242,12 @@ func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 
 	md.State.nextJobID = 100
 	md.State.reviews[oldestCommit] = &storage.Review{
-		ID: 1, JobID: 1, Output: "**Bug**: old failure", Closed: false,
+		VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: old failure"),
+		ID:          1, JobID: 1, Output: "**Bug**: old failure", Closed: false,
 	}
 	md.State.reviews[newestCommit] = &storage.Review{
-		ID: 2, JobID: 2, Output: "**Bug**: new failure", Closed: false,
+		VerdictBool: testutil.ReviewFixtureVerdict("**Bug**: new failure"),
+		ID:          2, JobID: 2, Output: "**Bug**: new failure", Closed: false,
 	}
 
 	var changeCount int
@@ -268,7 +266,7 @@ func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 
 	ctx := defaultTestRunContext(t, repoDir)
 
-	err := runRefine(ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
+	err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 2, quiet: true})
 	require.Error(t, err)
 
 	for _, call := range md.State.respondCalled {

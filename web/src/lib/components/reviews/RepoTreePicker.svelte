@@ -1,26 +1,22 @@
 <script lang="ts">
-  import { SearchInput } from "@kenn-io/kit-ui";
-  import { Effect } from "effect";
-  import { onDestroy } from "svelte";
-  import { getAppRuntime } from "../../runtime/context";
-  import { executeRoborevRequest } from "../../api/client";
-  import { getReviewStores } from "../../stores/context";
-  import { getRoborevClient } from "../../runtime/context";
-  import type { components } from "../../api/generated";
+  import { Button, SearchInput, overlayScrollbars } from "@kenn-io/kit-ui";
+  import { onDestroy, onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import {
-    makeRoborevOwner,
-    RoborevResponseError,
-    RoborevWorkflow,
-  } from "../../stores/roborev/workflow";
-
-  type RepoWithCount = components["schemas"]["RepoWithCount"];
-  type BranchWithCount = components["schemas"]["BranchWithCount"];
+    executeRoborevRequest,
+    isAbortError,
+    retryIdempotentRead,
+  } from "../../api/client";
+  import { listBranches, listRepos } from "../../api/generated/repos/repos";
+  import { getReviewStores } from "../../stores/context";
+  import type {
+    BranchWithCount,
+    RepoWithCount,
+  } from "../../api/generated/models";
 
   const stores = getReviewStores();
-  const client = getRoborevClient();
-  const runtime = getAppRuntime();
-  const reposOwner = makeRoborevOwner("repository-picker-repos");
-  const branchesOwner = makeRoborevOwner("repository-picker-branches");
+  let reposController: AbortController | undefined;
+  let branchesController: AbortController | undefined;
 
   let open = $state(false);
   let search = $state("");
@@ -28,15 +24,36 @@
   let expandedRepo = $state<string | undefined>(undefined);
   let branches = $state.raw<BranchWithCount[]>([]);
   let loadingBranches = $state(false);
+  let branchError = $state(false);
   let pickerRef = $state<HTMLDivElement>();
+  let dropdownEl = $state<HTMLDivElement>();
   let branchGeneration = 0;
 
   const selectedRepo = $derived(stores.roborevJobs?.getFilterRepo());
   const selectedBranch = $derived(stores.roborevJobs?.getFilterBranch());
 
+  const duplicateNames = $derived.by(() => {
+    const seen = new SvelteSet<string>();
+    const duplicates = new SvelteSet<string>();
+    for (const repo of repos) {
+      if (seen.has(repo.name)) duplicates.add(repo.name);
+      seen.add(repo.name);
+    }
+    return duplicates;
+  });
+  const selectedRecord = $derived(
+    repos.find((repo) => repo.root_path === selectedRepo),
+  );
+  const showSelectedPath = $derived(
+    selectedRepo &&
+      (!selectedRecord || duplicateNames.has(selectedRecord.name)),
+  );
+
   const displayLabel = $derived(
     selectedBranch
-      ? selectedBranch
+      ? showSelectedPath
+        ? `${selectedBranch} (${selectedRepo})`
+        : selectedBranch
       : selectedRepo
         ? repoDisplayName(selectedRepo)
         : "All Repos",
@@ -44,126 +61,97 @@
 
   const filteredRepos = $derived(
     search
-      ? repos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase()))
+      ? repos.filter(
+          (r) =>
+            r.name.toLowerCase().includes(search.toLowerCase()) ||
+            r.root_path.toLowerCase().includes(search.toLowerCase()),
+        )
       : repos,
   );
 
   function repoDisplayName(rootPath: string): string {
     const repo = repos.find((r) => r.root_path === rootPath);
-    return repo?.name ?? rootPath.split("/").pop() ?? rootPath;
+    if (!repo) return rootPath;
+    return duplicateNames.has(repo.name)
+      ? `${repo.name} (${rootPath})`
+      : repo.name;
   }
 
-  const loadReposEffect =
-    client === undefined
-      ? Effect.void
-      : Effect.gen(function* () {
-          const workflow = yield* RoborevWorkflow;
-          yield* workflow.catalog(
-            reposOwner,
-            executeRoborevRequest("list Roborev repositories", (signal) =>
-              client.GET("/api/repos", { signal }),
-            ).pipe(
-              Effect.flatMap((result) =>
-                result.error
-                  ? Effect.fail(
-                      RoborevResponseError.make({
-                        operation: "list Roborev repositories",
-                        message: "Failed to load repositories",
-                        cause: result.error,
-                      }),
-                    )
-                  : Effect.sync(() => {
-                      repos = result.data?.repos ?? [];
-                    }),
-              ),
-              Effect.catch(() => Effect.void),
-            ),
-          );
-        });
-
   function loadRepos(): void {
-    runtime.runCommand(loadReposEffect, {
-      operation: "list Roborev repositories",
-      safeContext: { owner: reposOwner },
-      onFailure: () => {},
-    });
+    reposController?.abort();
+    const controller = new AbortController();
+    reposController = controller;
+    void executeRoborevRequest(
+      "list Roborev repositories",
+      (signal) => listRepos(undefined, { signal }),
+      controller.signal,
+    ).then(
+      (result) => {
+        if (!controller.signal.aborted) repos = result.repos ?? [];
+      },
+      () => {},
+    );
   }
 
   function toggleRepo(rootPath: string): void {
+    if (expandedRepo === rootPath) {
+      branchGeneration += 1;
+      branches = [];
+      expandedRepo = undefined;
+      loadingBranches = false;
+      branchError = false;
+      branchesController?.abort();
+      return;
+    }
+    loadBranches(rootPath);
+  }
+
+  function loadBranches(rootPath: string): void {
     branchGeneration += 1;
     const generation = branchGeneration;
     branches = [];
-    if (expandedRepo === rootPath) {
-      expandedRepo = undefined;
-      loadingBranches = false;
-      runtime.runCommand(
-        Effect.gen(function* () {
-          const workflow = yield* RoborevWorkflow;
-          yield* workflow.stopCatalog(branchesOwner);
-        }),
-        {
-          operation: "stop Roborev branch list",
-          safeContext: { owner: branchesOwner },
-          onFailure: () => {},
-        },
-      );
-      return;
-    }
     expandedRepo = rootPath;
     loadingBranches = true;
-    if (!client) {
-      loadingBranches = false;
-      return;
-    }
-    runtime.runCommand(
-      Effect.gen(function* () {
-        const workflow = yield* RoborevWorkflow;
-        yield* workflow.catalog(
-          branchesOwner,
-          executeRoborevRequest("list Roborev branches", (signal) =>
-            client.GET("/api/branches", {
-              params: { query: { repo: [rootPath] } },
-              signal,
-            }),
-          ).pipe(
-            Effect.flatMap((result) =>
-              result.error
-                ? Effect.fail(
-                    RoborevResponseError.make({
-                      operation: "list Roborev branches",
-                      message: "Failed to load branches",
-                      cause: result.error,
-                    }),
-                  )
-                : Effect.sync(() => {
-                    if (
-                      branchGeneration === generation &&
-                      expandedRepo === rootPath
-                    ) {
-                      branches = result.data?.branches ?? [];
-                    }
-                  }),
-            ),
-            Effect.catch(() => Effect.void),
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (
-                  branchGeneration === generation &&
-                  expandedRepo === rootPath
-                ) {
-                  loadingBranches = false;
-                }
-              }),
-            ),
-          ),
-        );
-      }),
-      {
-        operation: "list Roborev branches",
-        safeContext: { owner: branchesOwner },
-        onFailure: () => {},
-      },
-    );
+    branchError = false;
+    branchesController?.abort();
+    const controller = new AbortController();
+    branchesController = controller;
+    void retryIdempotentRead(
+      (signal) =>
+        executeRoborevRequest(
+          "list Roborev branches",
+          (requestSignal) =>
+            listBranches({ repo: [rootPath] }, { signal: requestSignal }),
+          signal,
+        ),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (
+            !controller.signal.aborted &&
+            branchGeneration === generation &&
+            expandedRepo === rootPath
+          ) {
+            branches = result.branches ?? [];
+          }
+        },
+        (error: unknown) => {
+          if (
+            !controller.signal.aborted &&
+            !isAbortError(error) &&
+            branchGeneration === generation &&
+            expandedRepo === rootPath
+          ) {
+            branchError = true;
+          }
+        },
+      )
+      .finally(() => {
+        if (branchGeneration === generation && expandedRepo === rootPath) {
+          loadingBranches = false;
+        }
+      });
   }
 
   function selectRepo(rootPath: string): void {
@@ -200,24 +188,12 @@
     open = false;
   }
 
+  // The closed label needs the catalog to tell repeated names apart.
+  onMount(loadRepos);
+
   onDestroy(() => {
-    runtime.runCommand(
-      Effect.gen(function* () {
-        const workflow = yield* RoborevWorkflow;
-        yield* Effect.all(
-          [
-            workflow.stopCatalog(reposOwner),
-            workflow.stopCatalog(branchesOwner),
-          ],
-          { concurrency: "unbounded" },
-        );
-      }),
-      {
-        operation: "stop Roborev repository picker",
-        safeContext: { repos_owner: reposOwner, branches_owner: branchesOwner },
-        onFailure: () => {},
-      },
-    );
+    reposController?.abort();
+    branchesController?.abort();
   });
 </script>
 
@@ -239,7 +215,7 @@
           016.5 9h6V1.5z"
       />
     </svg>
-    {displayLabel}
+    <span class="picker-label" title={displayLabel}>{displayLabel}</span>
     <svg
       class="chevron"
       class:chevron-up={open}
@@ -258,17 +234,21 @@
   </button>
 
   {#if open}
-    <div class="dropdown">
+    <div class="dropdown" bind:this={dropdownEl}>
       <div class="search-wrap">
         <SearchInput
           bind:value={search}
           size="sm"
           block
+          autofocus
           placeholder="Filter repos..."
           ariaLabel="Filter repos"
         />
       </div>
-      <div class="dropdown-list">
+      <div
+        class="dropdown-list"
+        {@attach overlayScrollbars({ axis: "y", host: dropdownEl })}
+      >
         <button
           class="dropdown-item"
           class:active={!selectedRepo}
@@ -302,7 +282,14 @@
                   !selectedBranch}
                 onclick={() => selectRepo(repo.root_path)}
               >
-                {repo.name}
+                <span class="repo-label">
+                  <span>{repo.name}</span>
+                  {#if duplicateNames.has(repo.name)}
+                    <span class="repo-path" title={repo.root_path}>
+                      {repo.root_path}
+                    </span>
+                  {/if}
+                </span>
                 <span class="count">{repo.count}</span>
               </button>
             </div>
@@ -311,6 +298,15 @@
               <div class="branches">
                 {#if loadingBranches}
                   <span class="branch-loading">Loading...</span>
+                {:else if branchError}
+                  <div class="branch-error" role="alert">
+                    <span>Could not load branches.</span>
+                    <Button
+                      size="sm"
+                      onclick={() => loadBranches(repo.root_path)}
+                      label="Retry"
+                    />
+                  </div>
                 {:else}
                   {#each branches as branch (branch.name)}
                     <button
@@ -357,6 +353,17 @@
     font-size: var(--font-size-sm);
     cursor: pointer;
     white-space: nowrap;
+    max-width: 32rem;
+  }
+
+  .picker-button svg {
+    flex-shrink: 0;
+  }
+
+  .picker-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .picker-button:hover {
@@ -392,6 +399,7 @@
   }
 
   .dropdown-list {
+    min-height: 0;
     overflow-y: auto;
     padding: 4px 0;
   }
@@ -417,6 +425,21 @@
   .dropdown-item.active {
     color: var(--accent-blue);
     font-weight: 500;
+  }
+
+  .repo-label {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .repo-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: normal;
   }
 
   .repo-group {
@@ -475,6 +498,16 @@
   .no-results {
     display: block;
     padding: 6px 10px;
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+  }
+
+  .branch-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px;
     font-size: var(--font-size-xs);
     color: var(--text-muted);
   }

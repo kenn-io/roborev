@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func collectMsgs(cmd tea.Cmd) []tea.Msg {
@@ -31,19 +32,11 @@ func collectMsgs(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-func hasMsgType(msgs []tea.Msg, typeName string) bool {
-	for _, msg := range msgs {
-		if fmt.Sprintf("%T", msg) == typeName {
-			return true
-		}
-	}
-	return false
-}
-
 func TestTUILogVisibleLinesWithCommandHeader(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.height = 30
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withAgent("")),
@@ -59,9 +52,10 @@ func TestTUILogVisibleLinesWithCommandHeader(t *testing.T) {
 }
 
 func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.height = 20
 	m.logScroll = 0
 	m.logFollow = false
@@ -71,7 +65,7 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 	}
 
 	for i := range 50 {
-		m.logLines = append(m.logLines,
+		m.fullLog.lines = append(m.fullLog.lines,
 			logLine{text: fmt.Sprintf("line %d", i)})
 	}
 
@@ -84,7 +78,7 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 	expectedMax := max(50-visLines, 0)
 	assert.Equal(t, expectedMax, m3.logScroll)
 
-	m4, _ := pressKeys(m, []rune{'g'})
+	m4, _ := pressKeys(m, []rune{'G'})
 	assert.Equal(t, expectedMax, m4.logScroll)
 
 	mMid := m
@@ -96,38 +90,12 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 	assert.Equal(t, 0, m6.logScroll)
 }
 
-func TestTUILogPagingNoHeader(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.logJobID = 1
-	m.height = 20
-	m.logScroll = 0
-	m.logFollow = false
-
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withAgent("")),
-	}
-
-	for i := range 50 {
-		m.logLines = append(m.logLines,
-			logLine{text: fmt.Sprintf("line %d", i)})
-	}
-
-	visLines := m.logVisibleLines()
-	expectedMax := max(50-visLines, 0)
-
-	m2, _ := pressSpecial(m, tea.KeyPgDown)
-	assert.Equal(t, m2.logScroll, visLines)
-
-	m3, _ := pressSpecial(m, tea.KeyEnd)
-	assert.Equal(t, expectedMax, m3.logScroll)
-}
-
 func TestTUILogLoadingGuard(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
-	m.logStreaming = true
+	m.fullLog.jobID = 1
+	m.fullLog.streaming = true
 	m.logLoading = true
 	m.height = 30
 
@@ -138,9 +106,10 @@ func TestTUILogLoadingGuard(t *testing.T) {
 }
 
 func TestTUILogErrorDroppedOutsideLogView(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
-	m.logFetchSeq = 3
+	m.fullLog.seq = 3
 	m.logLoading = true
 
 	msg := logOutputMsg{
@@ -155,11 +124,12 @@ func TestTUILogErrorDroppedOutsideLogView(t *testing.T) {
 }
 
 func TestTUILogViewLookupFixJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
-	m.logStreaming = true
+	m.fullLog.streaming = true
 	m.height = 30
 	m.width = 80
 
@@ -171,7 +141,7 @@ func TestTUILogViewLookupFixJob(t *testing.T) {
 			GitRef: "abc1234",
 		},
 	}
-	m.logLines = []logLine{{text: "output"}}
+	m.fullLog.lines = []logLine{{text: "output"}}
 
 	view := m.View().Content
 	assert.Contains(t, view, "#42")
@@ -179,11 +149,12 @@ func TestTUILogViewLookupFixJob(t *testing.T) {
 }
 
 func TestTUILogCancelFixJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
-	m.logStreaming = true
+	m.fullLog.streaming = true
 	m.height = 30
 
 	m.fixJobs = []storage.ReviewJob{
@@ -196,16 +167,17 @@ func TestTUILogCancelFixJob(t *testing.T) {
 
 	m2, cmd := pressKey(m, 'x')
 
-	assert.False(t, m2.logStreaming)
+	assert.False(t, m2.fullLog.streaming)
 	assert.Equal(t, storage.JobStatusCanceled, m2.fixJobs[0].Status, "fix job status should be canceled, got %s", m2.fixJobs[0].Status)
 
 	assert.NotNil(t, cmd, "expected command from cancel action")
 }
 
 func TestTUILogVisibleLinesFixJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
 	m.height = 30
 
@@ -217,7 +189,7 @@ func TestTUILogVisibleLinesFixJob(t *testing.T) {
 
 	visWithCmd := m.logVisibleLines()
 
-	m.logLines = []logLine{{text: "output"}}
+	m.fullLog.lines = []logLine{{text: "output"}}
 	m.width = 80
 	view := m.View().Content
 	hasCmd := strings.Contains(view, "Command:")
@@ -234,11 +206,12 @@ func TestTUILogVisibleLinesFixJob(t *testing.T) {
 }
 
 func TestTUILogNavFromTasks(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 20
+	m.fullLog.jobID = 20
 	m.logFromView = viewTasks
-	m.logStreaming = false
+	m.fullLog.streaming = false
 	m.height = 30
 	m.fixSelectedIdx = 1
 
@@ -265,6 +238,7 @@ func TestTUILogNavFromTasks(t *testing.T) {
 }
 
 func TestTUILogOutputTable(t *testing.T) {
+	t.Parallel()
 	dummyFmtr := &streamfmt.Formatter{}
 
 	tests := []struct {
@@ -461,13 +435,13 @@ func TestTUILogOutputTable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newModel(localhostEndpoint, withExternalIODisabled())
 			m.currentView = tt.initialView
-			m.logJobID = 42
+			m.fullLog.jobID = 42
 			m.logFromView = viewQueue
-			m.logStreaming = tt.initialStreaming
-			m.logFetchSeq = tt.initialFetchSeq
+			m.fullLog.streaming = tt.initialStreaming
+			m.fullLog.seq = tt.initialFetchSeq
 			m.logLoading = tt.initialLoading
-			m.logOffset = tt.initialOffset
-			m.logFmtr = tt.initialFmtr
+			m.fullLog.offset = tt.initialOffset
+			m.fullLog.fmtr = tt.initialFmtr
 			m.height = 30
 
 			if tt.initialJobStatus != "" || tt.initialJobError != "" {
@@ -477,33 +451,34 @@ func TestTUILogOutputTable(t *testing.T) {
 			}
 
 			if tt.initialLogLines != nil {
-				m.logLines = tt.initialLogLines
+				m.fullLog.lines = tt.initialLogLines
 			}
 
 			m2, _ := updateModel(t, m, tt.msg)
 
 			assert.Equal(t, tt.wantView, m2.currentView)
 			if tt.wantLinesNil {
-				assert.Nil(t, m2.logLines)
+				assert.Nil(t, m2.fullLog.lines)
 			} else if tt.wantLinesEmpty {
-				assert.False(t, m2.logLines == nil || len(m2.logLines) != 0)
-			} else if m2.logLines == nil {
-				assert.NotNil(t, m2.logLines, "Expected logLines to not be nil")
+				assert.False(t, m2.fullLog.lines == nil || len(m2.fullLog.lines) != 0)
+			} else if m2.fullLog.lines == nil {
+				assert.NotNil(t, m2.fullLog.lines, "Expected fullLog.lines to not be nil")
 			}
-			assert.Len(t, m2.logLines, tt.wantLinesLen)
+			assert.Len(t, m2.fullLog.lines, tt.wantLinesLen)
 			for i, line := range tt.wantLines {
-				assert.False(t, i < len(m2.logLines) && m2.logLines[i].text != line)
+				assert.False(t, i < len(m2.fullLog.lines) && m2.fullLog.lines[i].text != line)
 			}
-			assert.Equal(t, tt.wantStreaming, m2.logStreaming)
+			assert.Equal(t, tt.wantStreaming, m2.fullLog.streaming)
 			assert.False(t, tt.wantFlashMsg != "" && !strings.Contains(m2.flashMessage, tt.wantFlashMsg))
 			assert.Equal(t, tt.wantLoading, m2.logLoading)
-			assert.Equal(t, tt.wantOffset, m2.logOffset)
-			assert.False(t, tt.wantFmtr != nil && m2.logFmtr != tt.wantFmtr)
+			assert.Equal(t, tt.wantOffset, m2.fullLog.offset)
+			assert.False(t, tt.wantFmtr != nil && m2.fullLog.fmtr != tt.wantFmtr)
 		})
 	}
 }
 
 func TestMouseDisabledInContentViews(t *testing.T) {
+	t.Parallel()
 	contentViews := []struct {
 		name     string
 		view     viewKind
@@ -534,10 +509,11 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 				m.selectedIdx, m.selectedJobID = 0, 1
 
 				m.currentReview = &storage.Review{
-					ID:     1,
-					JobID:  1,
-					Output: "test review",
-					Job:    &m.jobs[0],
+					VerdictBool: testutil.ReviewFixtureVerdict("test review"),
+					ID:          1,
+					JobID:       1,
+					Output:      "test review",
+					Job:         &m.jobs[0],
 				}
 			},
 		},
@@ -565,10 +541,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 
 		if tc.enterKey != 0 {
 			t.Run(tc.name+" enter disables mouse", func(t *testing.T) {
-				m := newModel(localhostEndpoint, withExternalIODisabled())
-				m.currentView = viewQueue
-				m.height = 30
-				m.width = 80
+				m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 30))
 				if tc.setup != nil {
 					tc.setup(&m)
 				}
@@ -581,9 +554,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 					updated, cmd = pressSpecial(m, tea.KeyEnter)
 				}
 
-				if updated.currentView == viewQueue {
-					require.Equal(t, viewQueue, updated.currentView, "view did not change from queue (setup may be incomplete)")
-				}
+				require.NotEqual(t, viewQueue, updated.currentView, "view did not change from queue (setup may be incomplete)")
 
 				assert.NotNil(t, cmd)
 				assert.Equal(t, tea.MouseModeNone, updated.View().MouseMode)
@@ -591,16 +562,13 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 		}
 
 		t.Run(tc.name+" exit enables mouse", func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.currentView = tc.view
-			m.height = 30
-			m.width = 80
+			m := initTestModel(withCurrentView(tc.view), withDimensions(80, 30))
 			if tc.setup != nil {
 				tc.setup(&m)
 			}
 
 			if tc.view == viewLog {
-				m.logJobID = 1
+				m.fullLog.jobID = 1
 				m.logFromView = viewQueue
 			}
 			if tc.view == viewReview {
@@ -625,33 +593,4 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 			assert.Equal(t, tea.MouseModeCellMotion, updated.View().MouseMode)
 		})
 	}
-}
-
-func TestMouseNotToggledWithinContentViews(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewReview
-	m.height = 30
-	m.width = 80
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone)),
-	}
-	m.selectedIdx = 0
-	m.currentReview = &storage.Review{
-		ID:     1,
-		JobID:  1,
-		Output: "test",
-		Prompt: "test prompt",
-		Job:    &m.jobs[0],
-	}
-	m.reviewFromView = viewQueue
-
-	updated, cmd := pressKey(m, 'p')
-	if updated.currentView != viewKindPrompt {
-		t.Skipf("did not switch to prompt view, got %d", updated.currentView)
-	}
-
-	msgs := collectMsgs(cmd)
-	hasDisable := hasMsgType(msgs, "tea.disableMouseMsg")
-	hasEnable := hasMsgType(msgs, "tea.enableMouseCellMotionMsg")
-	assert.False(t, hasDisable || hasEnable)
 }

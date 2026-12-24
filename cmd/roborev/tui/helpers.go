@@ -7,14 +7,22 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/rivo/uniseg"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
+	"go.kenn.io/roborev/internal/telemetry"
 )
 
 // Filter type constants used in filterStack and popFilter/pushFilter.
@@ -63,6 +71,7 @@ func (m *model) setFlash(msg string, d time.Duration, v viewKind) {
 	m.flashExpiresAt = time.Now().Add(d)
 	m.flashView = v
 	m.flashWarning = false
+	m.flashErrorKind = ""
 }
 
 func (m *model) setWarningFlash(msg string, d time.Duration, v viewKind) {
@@ -70,6 +79,76 @@ func (m *model) setWarningFlash(msg string, d time.Duration, v viewKind) {
 	m.flashExpiresAt = time.Now().Add(d)
 	m.flashView = v
 	m.flashWarning = true
+	m.flashErrorKind = ""
+}
+
+// markFlashError records that the current flash shows a failed core action.
+// reportVisibleErrors counts it once the flash is on screen.
+func (m *model) markFlashError(kind string, jobID int64) {
+	m.flashErrorKind = kind
+	m.flashErrorJobID = jobID
+}
+
+// reportVisibleErrors counts failures whose flash or split pane error is on
+// screen for the first time. A flash that expires or is replaced while another
+// view is showing never counts.
+func (m *model) reportVisibleErrors() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.flashErrorKind != "" && m.flashOnScreen() {
+		cmds = append(cmds, m.reportErrorShown(m.flashErrorKind, m.flashErrorJobID))
+		m.flashErrorKind = ""
+	}
+	if m.paneErrorJobID != 0 {
+		switch {
+		case m.splitDetailErr == nil || m.selectedJobID != m.paneErrorJobID:
+			m.paneErrorJobID = 0
+		case m.reviewPaneErrorOnScreen():
+			cmds = append(cmds, m.reportErrorShown(telemetry.EventReviewViewed, m.paneErrorJobID))
+			m.paneErrorJobID = 0
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// flashOnScreen reports whether viewContent's renderer for the current view
+// draws the flash. Keep it in step with the renderFlash call sites.
+func (m model) flashOnScreen() bool {
+	if m.renderFlash(m.currentView) == "" {
+		return false
+	}
+	switch {
+	case m.currentView == viewTasks:
+		return !m.fixShowHelp
+	case m.splitActive():
+		return true
+	case m.currentView == viewReview:
+		return m.currentReview != nil
+	case m.currentView == viewQueue:
+		return true
+	}
+	return false
+}
+
+// reviewPaneErrorOnScreen mirrors renderDetailPane's done-job branch: the
+// load error shows only while no review for the selected attempt is loaded.
+func (m model) reviewPaneErrorOnScreen() bool {
+	if m.splitDetailErr == nil || !m.splitActive() || m.selectedReviewLoaded() {
+		return false
+	}
+	job, ok := m.selectedJob()
+	return ok && job.Status == storage.JobStatusDone
+}
+
+// reportErrorShown counts a review-load failure once per job until the
+// selection moves, the user opens the review again, or a review loads.
+func (m *model) reportErrorShown(kind string, jobID int64) tea.Cmd {
+	if kind == telemetry.EventReviewViewed {
+		if m.reviewErrReportedJobID == jobID {
+			return nil
+		}
+		m.reviewErrReportedJobID = jobID
+	}
+	return m.reportAction(telemetry.EventErrorShown, map[string]any{telemetry.PropertyKind: kind})
 }
 
 func (m model) renderFlash(view viewKind) string {
@@ -77,9 +156,9 @@ func (m model) renderFlash(view viewKind) string {
 		return ""
 	}
 	if m.flashWarning {
-		return warningFlashStyle.Render(m.flashMessage)
+		return warningFlashStyle.Render(strings.Fields(m.flashMessage)...) // Render joins with spaces: one row
 	}
-	return flashStyle.Render(m.flashMessage)
+	return flashStyle.Render(strings.Fields(m.flashMessage)...)
 }
 
 // selectedJob returns the currently selected job (a panel parent / standalone
@@ -288,21 +367,35 @@ func wrapText(text string, width int) []string {
 			runes := []rune(line)
 			breakPoint := 0
 			currentWidth := 0
+			firstGlyph := 0
 
-			// Walk runes up to the width limit
-			for i, r := range runes {
-				rw := runewidth.RuneWidth(r)
-				if currentWidth+rw > width {
+			// Walk glyphs up to the width limit. A glyph is what a terminal
+			// draws as one character and may be several runes: a flag, an
+			// emoji carrying a skin tone, a family joined by zero-width
+			// joiners. The loop above asks StringWidth, which counts a family
+			// as the two columns it occupies; adding its runes up gives eight,
+			// and a break between them tears the glyph apart.
+			rest := line
+			state := -1
+			for len(rest) > 0 {
+				var cluster string
+				cluster, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+				n := len([]rune(cluster))
+				if firstGlyph == 0 {
+					firstGlyph = n
+				}
+				gw := runewidth.StringWidth(cluster)
+				if currentWidth+gw > width {
 					break
 				}
-				currentWidth += rw
-				breakPoint = i + 1
+				currentWidth += gw
+				breakPoint += n
 			}
 
-			// Ensure forward progress: if the first rune is wider than width,
-			// take at least one rune to avoid an infinite loop.
+			// Ensure forward progress: if the first glyph is wider than width,
+			// take at least one glyph to avoid an infinite loop.
 			if breakPoint == 0 {
-				breakPoint = 1
+				breakPoint = firstGlyph
 			}
 
 			// Try to find a space to break at (look back from breakPoint)
@@ -401,37 +494,41 @@ func wrapLine(line string, width int) []string {
 // Stored as a pointer in model so that View() (value receiver) can update
 // the cache and have it persist across bubbletea's model copies.
 //
-// glamourStyle is detected once at creation time (before bubbletea takes over
-// the terminal) to avoid calling termenv.HasDarkBackground() on every render,
-// which blocks for seconds inside bubbletea's raw-mode input loop.
+// glamourStyle is cached to avoid terminal queries during rendering. A
+// BackgroundColorMsg updates it and invalidates rendered lines.
 type markdownCache struct {
-	glamourStyle gansi.StyleConfig // custom style derived from dark/light, detected once at init
+	glamourStyle gansi.StyleConfig // custom style derived from dark/light
 	colorProfile termenv.Profile   // color profile for glamour rendering (Ascii when NO_COLOR)
 	tabWidth     int               // tab expansion width (default 2)
 
-	reviewLines []string
-	reviewID    int64
-	reviewWidth int
-	reviewText  string // raw input text used to produce reviewLines
+	reviewLines  []string
+	reviewID     int64
+	reviewWidth  int
+	reviewText   string // raw input text used to produce reviewLines
+	reviewStyled bool
 
 	promptLines []string
 	promptID    int64
 	promptWidth int
 	promptText  string // raw input text used to produce promptLines
 
+	releaseNotesLines []string
+	releaseNotesWidth int
+	releaseNotesText  string // raw markdown used to produce releaseNotesLines
+
 	// Max scroll positions computed during the last render.
 	// Stored here (in the shared pointer) so key handlers can clamp
 	// scroll values even though View() uses a value receiver.
-	lastReviewMaxScroll int
-	lastPromptMaxScroll int
+	lastReviewMaxScroll    int
+	lastPromptMaxScroll    int
+	lastReviewVisibleLines int
+	lastPromptVisibleLines int
 }
 
-// newMarkdownCache creates a markdownCache, detecting terminal background
-// color now (before bubbletea enters raw mode and takes over stdin).
-// Delegates style and color profile resolution to the streamfmt package,
-// which respects ROBOREV_COLOR_MODE env var and NO_COLOR convention.
+// newMarkdownCache creates an initial palette without reading stdin. Bubble Tea
+// detects the terminal background after its input loop starts.
 func newMarkdownCache(tabWidth int) *markdownCache {
-	style := streamfmt.GlamourStyle()
+	style := streamfmt.InitialGlamourStyle()
 	profile := streamfmt.ResolveColorProfile()
 	if tabWidth <= 0 {
 		tabWidth = 2
@@ -593,6 +690,84 @@ func stripTrailingPadding(line string, noColor bool) string {
 	return line + "\x1b[0m"
 }
 
+// Match whole tags so Markdown inside attributes stays literal.
+type literalTagParser struct{ parser.InlineParser }
+
+func (p literalTagParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	tag, ok := p.InlineParser.Parse(parent, block, pc).(*ast.RawHTML)
+	if !ok {
+		return nil
+	}
+	return literalTagText(parent, tag.Segments, block.Source())
+}
+
+// Keep Glamour from decoding entities and Markdown escapes across each split.
+func literalTagText(parent ast.Node, segments *text.Segments, source []byte) ast.Node {
+	var part text.Segment
+	for i := range segments.Len() {
+		part = segments.At(i)
+		for j := part.Start; j < part.Stop; j++ {
+			if source[j] == '&' || source[j] == '\\' {
+				parent.AppendChild(parent, ast.NewTextSegment(part.WithStop(j+1)))
+				part.Start = j + 1
+			}
+		}
+		if i < segments.Len()-1 {
+			parent.AppendChild(parent, ast.NewTextSegment(part))
+		}
+	}
+	return ast.NewTextSegment(part)
+}
+
+type reviewAutoLinkParser struct{ parser.InlineParser }
+
+var namespacePrefix = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]*(?:::[^/:<>\x00-\x20]*)+>`)
+
+func (p reviewAutoLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	line, _ := block.PeekLine()
+	if namespacePrefix.Match(line) {
+		return nil // C++ namespaces such as <std::string>.
+	}
+	return p.InlineParser.Parse(parent, block, pc)
+}
+
+// Leave a line that starts with a tag such as <p> to the paragraph parser, so
+// its Markdown still renders. Only <pre>, <script>, <style>, and <textarea> hold raw text.
+type rawTextBlockParser struct{ parser.BlockParser }
+
+func (p rawTextBlockParser) Open(parent ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, segment := reader.Position()
+	node, state := p.BlockParser.Open(parent, reader, pc)
+	if block, ok := node.(*ast.HTMLBlock); ok && block.HTMLBlockType == ast.HTMLBlockType1 {
+		return node, state
+	}
+	reader.SetPosition(line, segment)
+	return nil, parser.NoChildren
+}
+
+type literalHTMLBlocks struct{}
+
+func (literalHTMLBlocks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	preserveHTMLBlocks(doc)
+}
+
+func preserveHTMLBlocks(parent ast.Node) {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		block, ok := child.(*ast.HTMLBlock)
+		if !ok {
+			preserveHTMLBlocks(child)
+			continue
+		}
+		code := ast.NewCodeBlock()
+		code.SetLines(block.Lines())
+		if block.HasClosure() {
+			code.Lines().Append(block.ClosureLine)
+		}
+		parent.ReplaceChild(parent, block, code)
+		child = code
+	}
+}
+
 // renderMarkdownLines renders markdown text using glamour and splits into lines.
 // wrapWidth controls glamour's word-wrap column (capped for readability).
 // maxWidth controls line truncation (actual terminal width).
@@ -602,20 +777,40 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
 	text = truncateLongLines(text, maxWidth, tabWidth)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(glamourStyle),
-		glamour.WithWordWrap(wrapWidth),
-		glamour.WithPreservedNewLines(),
-	)
-	if err != nil {
-		return sanitizeLines(wrapText(text, wrapWidth))
+	inlines := parser.DefaultInlineParsers()
+	for i, p := range inlines {
+		switch p.Value {
+		case parser.NewRawHTMLParser():
+			inlines[i].Value = literalTagParser{parser.NewRawHTMLParser()}
+		case parser.NewAutoLinkParser():
+			inlines[i].Value = reviewAutoLinkParser{parser.NewAutoLinkParser()}
+		}
 	}
-	out, err := r.Render(text)
-	if err != nil {
+	blocks := parser.DefaultBlockParsers()
+	for i, p := range blocks {
+		if p.Value == parser.NewHTMLBlockParser() {
+			blocks[i].Value = rawTextBlockParser{parser.NewHTMLBlockParser()}
+		}
+	}
+	p := parser.NewParser(
+		parser.WithBlockParsers(blocks...),
+		parser.WithASTTransformers(util.Prioritized(literalHTMLBlocks{}, 100)),
+		parser.WithInlineParsers(inlines...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+		parser.WithAutoHeadingID(),
+	)
+	ansi := gansi.NewRenderer(gansi.Options{Styles: glamourStyle, WordWrap: wrapWidth, PreserveNewLines: true})
+	md := goldmark.New(
+		goldmark.WithParser(p),
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ansi, 100)))),
+	)
+	var out strings.Builder
+	if err := md.Convert([]byte(text), &out); err != nil {
 		return sanitizeLines(wrapText(text, wrapWidth))
 	}
 	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	for i, line := range lines {
 		line = stripTrailingPadding(line, noColor)
 		line = sanitizeEscapes(line)
@@ -637,6 +832,7 @@ func (c *markdownCache) getReviewLines(text string, wrapWidth, maxWidth int, rev
 		return c.reviewLines
 	}
 	c.reviewLines = renderMarkdownLines(text, wrapWidth, maxWidth, c.glamourStyle, c.tabWidth, c.colorProfile)
+	c.reviewStyled = false
 	c.reviewID = reviewID
 	c.reviewWidth = maxWidth
 	c.reviewText = text

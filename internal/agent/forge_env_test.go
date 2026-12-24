@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -152,11 +151,6 @@ func TestStripForgeCredentials(t *testing.T) {
 	}
 }
 
-func TestStripForgeCredentialsStripsGitHubByDefault(t *testing.T) {
-	got := StripForgeCredentials([]string{"GH_TOKEN=ghp-x", "PATH=/bin"})
-	assert.Equal(t, []string{"PATH=/bin"}, got)
-}
-
 // forgeCredentialTestEnv sets every forge credential plus a provider
 // credential in the parent process so child environments can be inspected.
 // forgeCredentialValues gives every stripped key a distinct sentinel value. It
@@ -224,12 +218,12 @@ func TestConfigureSubprocessStripsForgeCredentials(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 
-			cmd := exec.CommandContext(context.Background(), "does-not-run")
+			cmd := exec.CommandContext(t.Context(), "does-not-run")
 			var opts []subprocessOption
 			if tt.keepGitHub {
 				opts = append(opts, withGitHubCredentials())
 			}
-			configureSubprocess(cmd, opts...)
+			configureSubprocess(t.Context(), cmd, opts...)
 
 			require.NotEmpty(t, cmd.Env, "configureSubprocess must populate cmd.Env")
 			require.NotEmpty(t, tt.absent)
@@ -310,7 +304,7 @@ func TestAgentSubprocessForgeCredentialVisibility(t *testing.T) {
 			assert := assert.New(t)
 
 			result, err := tt.agent.Review(
-				context.Background(), t.TempDir(), "deadbeef", "review this", nil)
+				t.Context(), t.TempDir(), "deadbeef", "review this", nil)
 			require.NoError(t, err)
 
 			for _, key := range tt.absentKeys {
@@ -393,7 +387,7 @@ func TestStripForgeCredentialsCaseInsensitive(t *testing.T) {
 			envKeysAreCaseInsensitive = tt.caseInsensitive
 			t.Cleanup(func() { envKeysAreCaseInsensitive = original })
 
-			got := StripForgeCredentials(tt.env)
+			got := StripUntrustedEnv(tt.env)
 
 			for _, absent := range tt.absent {
 				assert.NotContains(got, absent)
@@ -413,8 +407,8 @@ func TestConfigureCapabilityProbeStripsForgeCredentials(t *testing.T) {
 	forgeCredentialTestEnv(t)
 	assert := assert.New(t)
 
-	cmd := exec.CommandContext(context.Background(), "does-not-run")
-	configureCapabilityProbe(cmd)
+	cmd := exec.CommandContext(t.Context(), "does-not-run")
+	configureCapabilityProbe(t.Context(), cmd)
 
 	require.NotEmpty(t, cmd.Env, "configureCapabilityProbe must populate cmd.Env")
 	for _, key := range ForgeCredentialEnvKeys() {
@@ -439,6 +433,8 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 		"LD_PRELOAD=/tmp/evil.so",
 		"LD_AUDIT=/tmp/evil.so",
 		"DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+		"ROBOREV_AUTH_KEY=synthetic-key",
+		"ROBOREV_AUTH_KEY_FILE=/synthetic/key",
 	}
 	env := append([]string{"PATH=/usr/bin"}, preload...)
 
@@ -446,7 +442,7 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 	assert.Contains(stripped, "PATH=/usr/bin", "unrelated variables must survive")
 	for _, entry := range preload {
 		assert.NotContains(stripped, entry,
-			"preload variable %s must be stripped", entry)
+			"untrusted variable %s must be stripped", entry)
 	}
 }
 
@@ -457,8 +453,8 @@ func TestSpawnPathsStripPreloadEnv(t *testing.T) {
 		name      string
 		configure func(*exec.Cmd)
 	}{
-		{"Subprocess", func(cmd *exec.Cmd) { configureSubprocess(cmd) }},
-		{"CapabilityProbe", configureCapabilityProbe},
+		{"Subprocess", func(cmd *exec.Cmd) { configureSubprocess(t.Context(), cmd) }},
+		{"CapabilityProbe", func(cmd *exec.Cmd) { configureCapabilityProbe(t.Context(), cmd) }},
 	}
 
 	for _, tt := range tests {
@@ -466,7 +462,7 @@ func TestSpawnPathsStripPreloadEnv(t *testing.T) {
 			t.Setenv("NODE_OPTIONS", "--require=/tmp/evil.js")
 			t.Setenv("LD_PRELOAD", "/tmp/evil.so")
 
-			cmd := exec.CommandContext(context.Background(), "does-not-run")
+			cmd := exec.CommandContext(t.Context(), "does-not-run")
 			tt.configure(cmd)
 
 			require.NotEmpty(t, cmd.Env)

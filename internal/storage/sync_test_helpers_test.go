@@ -2,8 +2,10 @@ package storage
 
 import (
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -13,13 +15,42 @@ import (
 type syncTestHelper struct {
 	t         *testing.T
 	db        *DB
-	machineID string
+	machineID uuid.UUID
 	repo      *Repo
+}
+
+func createSyncJobs(t *testing.T, db *DB, repoID int64, count int) []*ReviewJob {
+	t.Helper()
+	jobs := make([]*ReviewJob, count)
+	for i := range jobs {
+		job := mustEnqueuePromptJob(t, db, EnqueueOpts{RepoID: repoID, GitRef: fmt.Sprintf("%040x", i), Agent: "test"})
+		claimed := claimJob(t, db, "worker")
+		require.NotNil(t, claimed)
+		require.Equal(t, job.ID, claimed.ID)
+		jobs[i] = job
+	}
+	return jobs
+}
+
+func createSyncHistory(t *testing.T, db *DB, repoID int64, count int) []*ReviewJob {
+	t.Helper()
+	jobs := createSyncJobs(t, db, repoID, count)
+	for i := range jobs {
+		index := count - 1 - i
+		require.NoError(t, completeReviewFixture(db, jobs[index].ID, "test", "prompt", "Review result."))
+	}
+	return jobs
+}
+
+func storedJobEnqueuedAt(t *testing.T, db *DB, jobID int64) time.Time {
+	t.Helper()
+	job, err := db.GetJobByID(jobID)
+	require.NoError(t, err)
+	return job.EnqueuedAt
 }
 
 func newSyncTestHelper(t *testing.T) *syncTestHelper {
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "Failed to get machine ID")
@@ -39,12 +70,12 @@ func (h *syncTestHelper) createPendingJob(sha string) *ReviewJob {
 }
 
 func (h *syncTestHelper) clearSourceMachineID(jobID int64) {
-	_, err := h.db.Exec(`UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, jobID)
+	_, err := h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, jobID)
 	require.NoError(h.t, err, "Failed to clear source_machine_id")
 }
 
 func (h *syncTestHelper) clearRepoIdentity(repoID int64) {
-	_, err := h.db.Exec(`UPDATE repos SET identity = NULL WHERE id = ?`, repoID)
+	_, err := h.db.ExecContext(h.t.Context(), `UPDATE repos SET identity = NULL WHERE id = ?`, repoID)
 	require.NoError(h.t, err, "Failed to clear identity")
 }
 
@@ -58,7 +89,12 @@ func (h *syncTestHelper) createCompletedJob(sha string) *ReviewJob {
 	require.NoError(h.t, err, "Failed to claim job")
 	require.NotNil(h.t, claimed, "ClaimJob returned nil job")
 	require.Equal(h.t, job.ID, claimed.ID, "Claimed wrong job")
-	err = h.db.CompleteJob(job.ID, "test", "prompt", "output")
+	err = h.db.CompleteJobResult(
+		job.ID, "test", ReviewCompletion{
+			StructuredOutput: reviewFixtureJSON("output"),
+			Output:           "output", Verdict: VerdictFail,
+		})
+
 	require.NoError(h.t, err, "Failed to complete job")
 	return job
 }
@@ -66,21 +102,11 @@ func (h *syncTestHelper) createCompletedJob(sha string) *ReviewJob {
 func (h *syncTestHelper) setJobTimestamps(id int64, syncedAt sql.NullString, updatedAt string) {
 	var err error
 	if syncedAt.Valid {
-		_, err = h.db.Exec(`UPDATE review_jobs SET synced_at = ?, updated_at = ? WHERE id = ?`, syncedAt.String, updatedAt, id)
+		_, err = h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET synced_at = ?, updated_at = ? WHERE id = ?`, syncedAt.String, updatedAt, id)
 	} else {
-		_, err = h.db.Exec(`UPDATE review_jobs SET synced_at = NULL, updated_at = ? WHERE id = ?`, updatedAt, id)
+		_, err = h.db.ExecContext(h.t.Context(), `UPDATE review_jobs SET synced_at = NULL, updated_at = ? WHERE id = ?`, updatedAt, id)
 	}
 	require.NoError(h.t, err, "Failed to set job timestamps")
-}
-
-func (h *syncTestHelper) setReviewTimestamps(id int64, syncedAt sql.NullString, updatedAt string) {
-	var err error
-	if syncedAt.Valid {
-		_, err = h.db.Exec(`UPDATE reviews SET synced_at = ?, updated_at = ? WHERE id = ?`, syncedAt.String, updatedAt, id)
-	} else {
-		_, err = h.db.Exec(`UPDATE reviews SET synced_at = NULL, updated_at = ? WHERE id = ?`, updatedAt, id)
-	}
-	require.NoError(h.t, err, "Failed to set review timestamps")
 }
 
 // Legacy schema DDL constants for migration tests.
@@ -150,7 +176,7 @@ const legacySchemaV3DDL = `
 	`
 
 func createLegacyCommonTables(t *testing.T, db *sql.DB) {
-	_, err := db.Exec(`
+	_, err := db.ExecContext(t.Context(), `
 		CREATE TABLE review_jobs (
 			id INTEGER PRIMARY KEY,
 			repo_id INTEGER NOT NULL REFERENCES repos(id),
@@ -191,7 +217,7 @@ func createLegacyCommonTables(t *testing.T, db *sql.DB) {
 }
 
 func setupLegacySchema(t *testing.T, db *sql.DB, ddl string) {
-	_, err := db.Exec(ddl)
+	_, err := db.ExecContext(t.Context(), ddl)
 	if err != nil { // keep explicit close path before require
 		db.Close()
 		require.NoError(t, err, "Failed to create old schema")
@@ -202,4 +228,11 @@ func setupLegacySchema(t *testing.T, db *sql.DB, ddl string) {
 // openRawDB opens a database without running migrations
 func openRawDB(dbPath string) (*sql.DB, error) {
 	return sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+}
+
+func storedJobSourceMachineID(t *testing.T, db *DB, jobID int64) uuid.UUID {
+	t.Helper()
+	var owner uuid.UUID
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, jobID).Scan(&owner))
+	return owner
 }

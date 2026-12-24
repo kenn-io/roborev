@@ -2,9 +2,10 @@ package agent
 
 import (
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
+
+	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
@@ -43,24 +44,16 @@ func StorageNameFromConfig(
 	return name
 }
 
-func defaultACPAgentConfig() *config.ACPAgentConfig {
-	return &config.ACPAgentConfig{
-		Command:         defaultACPCommand,
-		Args:            []string{},
-		ReadOnlyMode:    defaultACPReadOnlyMode,
-		AutoApproveMode: defaultACPAutoApproveMode,
-		Mode:            defaultACPReadOnlyMode,
-		Model:           "",
-		Timeout:         defaultACPTimeoutSeconds,
+func loadRepoConfig(repoPath string) *config.RepoConfig {
+	if strings.TrimSpace(repoPath) == "" {
+		return nil
 	}
+	repoCfg, _ := config.LoadRepoConfig(repoPath)
+	return repoCfg
 }
 
 func isConfiguredACPAgentName(name string, cfg *config.Config, repoPath string) bool {
-	var repoCfg *config.RepoConfig
-	if strings.TrimSpace(repoPath) != "" {
-		repoCfg, _ = config.LoadRepoConfig(repoPath)
-	}
-	return isConfiguredACPAgentNameFromConfig(name, cfg, repoCfg)
+	return isConfiguredACPAgentNameFromConfig(name, cfg, loadRepoConfig(repoPath))
 }
 
 func isConfiguredACPAgentNameFromConfig(name string, cfg *config.Config, repoCfg *config.RepoConfig) bool {
@@ -70,14 +63,6 @@ func isConfiguredACPAgentNameFromConfig(name string, cfg *config.Config, repoCfg
 	}
 	_, ok := config.ResolveACPAgentConfigFromConfig(rawName, repoCfg, cfg)
 	return ok
-}
-
-func configuredACPAgent(name, repoPath string, cfg *config.Config) (*ACPAgent, error) {
-	var repoCfg *config.RepoConfig
-	if strings.TrimSpace(repoPath) != "" {
-		repoCfg, _ = config.LoadRepoConfig(repoPath)
-	}
-	return configuredACPAgentFromConfig(name, repoCfg, cfg)
 }
 
 func configuredACPAgentFromConfig(
@@ -124,7 +109,7 @@ func resolveAvailableBackupWithConfig(
 			if err != nil {
 				return nil, false, err
 			}
-			if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
+			if _, err := pathenv.LookPath(acpAgent.CommandName()); err == nil {
 				return acpAgent, true, nil
 			}
 			continue
@@ -171,6 +156,76 @@ func isAvailableWithConfig(name string, cfg *config.Config) bool {
 	return firstAvailableCommand(ca) != ""
 }
 
+type resolveMode uint8
+
+const (
+	resolveExact resolveMode = iota
+	resolveBackupsOnly
+	resolveAllowFallback
+)
+
+func resolveAgent(
+	repoCfg *config.RepoConfig,
+	cfg *config.Config,
+	preferred string,
+	backups []string,
+	mode resolveMode,
+) (Agent, error) {
+	rawPreferred := strings.TrimSpace(preferred)
+	if mode == resolveExact && rawPreferred == "" {
+		return nil, fmt.Errorf("empty agent name")
+	}
+
+	var skipPreferred string
+	errPreferred := rawPreferred
+	if isConfiguredACPAgentNameFromConfig(rawPreferred, cfg, repoCfg) {
+		acpAgent, err := configuredACPAgentFromConfig(rawPreferred, repoCfg, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := pathenv.LookPath(acpAgent.CommandName()); err == nil {
+			return acpAgent, nil
+		} else if mode == resolveExact {
+			return nil, fmt.Errorf("agent %q command %q unavailable: %w", rawPreferred, acpAgent.CommandName(), err)
+		}
+	} else {
+		canonical := resolveAlias(rawPreferred)
+		skipPreferred = canonical
+		errPreferred = canonical
+		if canonical != "" {
+			a, err := Get(canonical)
+			if err != nil {
+				return nil, &UnknownAgentError{
+					Name:  canonical,
+					Known: AvailableNamesFromConfig(repoCfg, cfg),
+				}
+			}
+			if isAvailableWithConfig(canonical, cfg) {
+				return applyAvailableCommand(a, cfg), nil
+			}
+			if mode == resolveExact {
+				if override := commandOverrideForAgent(canonical, cfg); override != "" {
+					return nil, fmt.Errorf("agent %q command %q unavailable", canonical, override)
+				}
+				return nil, fmt.Errorf("agent %q unavailable", canonical)
+			}
+		}
+	}
+
+	backup, ok, err := resolveAvailableBackupWithConfig(skipPreferred, backups, repoCfg, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return backup, nil
+	}
+
+	if mode == resolveBackupsOnly {
+		return nil, unavailablePreferredBackupError(errPreferred, backups)
+	}
+	return getAvailableFallbackWithConfig(skipPreferred, cfg)
+}
+
 // GetPreferredOrBackupWithConfig resolves an available workflow agent while
 // honoring runtime ACP config and command overrides. Unlike GetAvailable, it is
 // strict: it only considers the preferred agent and explicitly configured
@@ -181,12 +236,8 @@ func GetPreferredOrBackupWithConfig(
 	cfg *config.Config,
 	backups ...string,
 ) (Agent, error) {
-	var repoCfg *config.RepoConfig
-	if strings.TrimSpace(repoPath) != "" {
-		repoCfg, _ = config.LoadRepoConfig(repoPath)
-	}
 	return GetPreferredOrBackupWithConfigFromConfig(
-		repoCfg, preferred, cfg, backups...,
+		loadRepoConfig(repoPath), preferred, cfg, backups...,
 	)
 }
 
@@ -198,50 +249,7 @@ func GetPreferredOrBackupWithConfigFromConfig(
 	cfg *config.Config,
 	backups ...string,
 ) (Agent, error) {
-	rawPreferred := strings.TrimSpace(preferred)
-	preferred = resolveAlias(rawPreferred)
-
-	if isConfiguredACPAgentNameFromConfig(rawPreferred, cfg, repoCfg) {
-		acpAgent, err := configuredACPAgentFromConfig(rawPreferred, repoCfg, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
-			return acpAgent, nil
-		}
-		backup, ok, err := resolveAvailableBackupWithConfig("", backups, repoCfg, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			return backup, nil
-		}
-		return nil, unavailablePreferredBackupError(rawPreferred, backups)
-	}
-
-	if preferred != "" {
-		registryMu.RLock()
-		_, knownAgent := registry[preferred]
-		registryMu.RUnlock()
-		if !knownAgent {
-			known := AvailableNamesFromConfig(repoCfg, cfg)
-			return nil, &UnknownAgentError{Name: preferred, Known: known}
-		}
-		if isAvailableWithConfig(preferred, cfg) {
-			a, _ := Get(preferred)
-			return applyAvailableCommand(a, cfg), nil
-		}
-	}
-
-	backup, ok, err := resolveAvailableBackupWithConfig(preferred, backups, repoCfg, cfg)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		return backup, nil
-	}
-
-	return nil, unavailablePreferredBackupError(preferred, backups)
+	return resolveAgent(repoCfg, cfg, preferred, backups, resolveBackupsOnly)
 }
 
 // AvailableNamesFromConfig returns built-in and effective named ACP agents.
@@ -256,7 +264,7 @@ func AvailableNamesFromConfig(repoCfg *config.RepoConfig, cfg *config.Config) []
 
 func unavailablePreferredBackupError(preferred string, backups []string) error {
 	return fmt.Errorf(
-		"no configured agent available (preferred: %q, backups: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents",
+		"no configured agent available (preferred: %q, backups: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs",
 		preferred,
 		strings.Join(nonEmptyResolvedAgentNames(backups), ", "),
 	)
@@ -283,11 +291,7 @@ func nonEmptyResolvedAgentNames(names []string) []string {
 // Optional backup agent names are tried after the preferred agent but
 // before the hardcoded fallback chain (see GetAvailable).
 func GetAvailableWithConfig(repoPath string, preferred string, cfg *config.Config, backups ...string) (Agent, error) {
-	var repoCfg *config.RepoConfig
-	if strings.TrimSpace(repoPath) != "" {
-		repoCfg, _ = config.LoadRepoConfig(repoPath)
-	}
-	return GetAvailableWithConfigFromConfig(repoCfg, preferred, cfg, backups...)
+	return GetAvailableWithConfigFromConfig(loadRepoConfig(repoPath), preferred, cfg, backups...)
 }
 
 // GetAvailableExactWithConfig resolves exactly the requested agent while
@@ -295,129 +299,22 @@ func GetAvailableWithConfig(repoPath string, preferred string, cfg *config.Confi
 // GetAvailableWithConfig, it never falls through to backup agents or the global
 // fallback chain.
 func GetAvailableExactWithConfig(repoPath string, name string, cfg *config.Config) (Agent, error) {
-	var repoCfg *config.RepoConfig
-	if strings.TrimSpace(repoPath) != "" {
-		repoCfg, _ = config.LoadRepoConfig(repoPath)
-	}
-	return GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
+	return GetAvailableExactWithConfigFromConfig(loadRepoConfig(repoPath), name, cfg)
 }
 
 // GetAvailableExactWithConfigFromConfig is like GetAvailableExactWithConfig,
 // but uses an already-loaded repo config.
 func GetAvailableExactWithConfigFromConfig(repoCfg *config.RepoConfig, name string, cfg *config.Config) (Agent, error) {
-	rawName := strings.TrimSpace(name)
-	if rawName == "" {
-		return nil, fmt.Errorf("empty agent name")
-	}
-
-	if isConfiguredACPAgentNameFromConfig(rawName, cfg, repoCfg) {
-		configured, err := configuredACPAgentFromConfig(rawName, repoCfg, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := exec.LookPath(configured.CommandName()); err != nil {
-			return nil, fmt.Errorf("agent %q command %q unavailable: %w", rawName, configured.CommandName(), err)
-		}
-		return configured, nil
-	}
-
-	canonical := resolveAlias(rawName)
-	a, err := Get(canonical)
-	if err != nil {
-		return nil, &UnknownAgentError{
-			Name:  canonical,
-			Known: AvailableNamesFromConfig(repoCfg, cfg),
-		}
-	}
-
-	if ca, ok := a.(CommandAgent); ok {
-		if override := commandOverrideForAgent(canonical, cfg); override != "" {
-			if !availableCommandForAgent(ca, override) {
-				return nil, fmt.Errorf("agent %q command %q unavailable", canonical, override)
-			}
-			return applyAgentConfigOverrides(applyCommandOverrides(a, cfg), cfg), nil
-		}
-		if firstAvailableCommand(ca) == "" {
-			return nil, fmt.Errorf("agent %q unavailable", canonical)
-		}
-		return applyAgentConfigOverrides(applyResolvedCommand(a), cfg), nil
-	}
-
-	return applyAgentConfigOverrides(a, cfg), nil
+	return resolveAgent(repoCfg, cfg, name, nil, resolveExact)
 }
 
 // GetAvailableWithConfigFromConfig resolves an available agent using already
 // loaded repo config, never reading repo config from the working tree.
 func GetAvailableWithConfigFromConfig(repoCfg *config.RepoConfig, preferred string, cfg *config.Config, backups ...string) (Agent, error) {
-	rawPreferred := strings.TrimSpace(preferred)
-	preferred = resolveAlias(rawPreferred)
-
-	if isConfiguredACPAgentNameFromConfig(rawPreferred, cfg, repoCfg) {
-		acpAgent, err := configuredACPAgentFromConfig(rawPreferred, repoCfg, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
-			return acpAgent, nil
-		}
-
-		backup, ok, err := resolveAvailableBackupWithConfig("", backups, repoCfg, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			return backup, nil
-		}
-
-		// Finally fall back to config-aware auto-selection.
-		return getAvailableFallbackWithConfig("", repoCfg, cfg)
-	}
-
-	// Check the preferred agent using config command overrides before
-	// falling back. GetAvailable only checks the hardcoded default
-	// command via IsAvailable, so a configured command (e.g.
-	// claude_code_cmd = "/usr/local/bin/claude-wrapper") would be
-	// missed when the default binary isn't in PATH.
-	if preferred != "" && cfg != nil {
-		registryMu.RLock()
-		_, knownAgent := registry[preferred]
-		registryMu.RUnlock()
-		if !knownAgent {
-			return nil, &UnknownAgentError{
-				Name:  preferred,
-				Known: AvailableNamesFromConfig(repoCfg, cfg),
-			}
-		}
-		if isAvailableWithConfig(preferred, cfg) {
-			a, _ := Get(preferred)
-			return applyAvailableCommand(a, cfg), nil
-		}
-	}
-
-	// Try backup agents with config-aware availability before the
-	// fallback chain. This runs regardless of whether preferred is
-	// set so that backup-only configurations (preferred="" with a
-	// backup_agent) still honor *_cmd overrides.
-	backup, ok, err := resolveAvailableBackupWithConfig(preferred, backups, repoCfg, cfg)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		return backup, nil
-	}
-
-	if cfg != nil {
-		return getAvailableFallbackWithConfig(preferred, repoCfg, cfg)
-	}
-
-	resolved, err := GetAvailable(preferred, backups...)
-	if err != nil {
-		return nil, err
-	}
-	return applyAgentConfigOverrides(applyCommandOverrides(resolved, cfg), cfg), nil
+	return resolveAgent(repoCfg, cfg, preferred, backups, resolveAllowFallback)
 }
 
-func getAvailableFallbackWithConfig(preferred string, repoCfg *config.RepoConfig, cfg *config.Config) (Agent, error) {
+func getAvailableFallbackWithConfig(preferred string, cfg *config.Config) (Agent, error) {
 	for _, name := range fallbackAgentOrder {
 		if name == preferred {
 			continue
@@ -426,38 +323,22 @@ func getAvailableFallbackWithConfig(preferred string, repoCfg *config.RepoConfig
 			continue
 		}
 		a, _ := Get(name)
-		resolved := applyAvailableCommand(a, cfg)
-		return resolved, nil
+		return applyAvailableCommand(a, cfg), nil
 	}
 
 	var available []string
-	registryMu.RLock()
-	for name := range registry {
-		if name != "test" && isAvailableWithConfigFromConfig(name, repoCfg, cfg) {
+	for _, name := range Available() {
+		if name != "test" && isAvailableWithConfig(name, cfg) {
 			available = append(available, name)
 		}
 	}
-	registryMu.RUnlock()
 
 	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents", strings.Join(installHintAgentNames(), ", "))
+		return nil, fmt.Errorf("no agents available (install one of: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs", strings.Join(installHintAgentNames(), ", "))
 	}
 
 	a, _ := Get(available[0])
 	return applyAvailableCommand(a, cfg), nil
-}
-
-func isAvailableWithConfigFromConfig(name string, repoCfg *config.RepoConfig, cfg *config.Config) bool {
-	rawName := strings.TrimSpace(name)
-	if isConfiguredACPAgentNameFromConfig(rawName, cfg, repoCfg) {
-		configured, err := configuredACPAgentFromConfig(rawName, repoCfg, cfg)
-		if err != nil {
-			return false
-		}
-		_, err = exec.LookPath(configured.CommandName())
-		return err == nil
-	}
-	return isAvailableWithConfig(resolveAlias(rawName), cfg)
 }
 
 func applyAvailableCommand(a Agent, cfg *config.Config) Agent {
@@ -471,42 +352,6 @@ func applyAvailableCommand(a Agent, cfg *config.Config) Agent {
 		resolved = applyResolvedCommand(a)
 	}
 	return applyAgentConfigOverrides(resolved, cfg)
-}
-
-func applyACPAgentConfigOverride(cfg *config.ACPAgentConfig, override *config.ACPAgentConfig) {
-	if cfg == nil || override == nil {
-		return
-	}
-
-	if command := strings.TrimSpace(override.Command); command != "" {
-		cfg.Command = command
-	}
-	if len(override.Args) > 0 {
-		cfg.Args = append([]string(nil), override.Args...)
-	}
-	if readOnlyMode := strings.TrimSpace(override.ReadOnlyMode); readOnlyMode != "" {
-		cfg.ReadOnlyMode = readOnlyMode
-	}
-	if autoApproveMode := strings.TrimSpace(override.AutoApproveMode); autoApproveMode != "" {
-		cfg.AutoApproveMode = autoApproveMode
-	}
-	if override.DisableModeNegotiation {
-		cfg.DisableModeNegotiation = true
-	}
-	if cfg.DisableModeNegotiation {
-		cfg.Mode = ""
-	} else if mode := strings.TrimSpace(override.Mode); mode != "" {
-		cfg.Mode = mode
-	} else {
-		// If mode is omitted, default to the effective read-only mode.
-		cfg.Mode = cfg.ReadOnlyMode
-	}
-	if model := strings.TrimSpace(override.Model); model != "" {
-		cfg.Model = model
-	}
-	if override.Timeout > 0 {
-		cfg.Timeout = override.Timeout
-	}
 }
 
 func init() {

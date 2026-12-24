@@ -4,9 +4,7 @@ package daemon
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,34 +47,19 @@ func TestHandleEnqueueReviewTypeNormalization(t *testing.T) {
 				Agent:      "test",
 				ReviewType: tt.reviewType,
 			}
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-			w := httptest.NewRecorder()
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
-			server.httpServer.Handler.ServeHTTP(w, req)
-
-			if w.Code != tt.wantCode {
-				require.Condition(t, func() bool {
-					return false
-				}, "status=%d, want %d; body=%s", w.Code, tt.wantCode, w.Body.String())
-			}
+			require.Equal(t, tt.wantCode, w.Code, "status=%d, want %d; body=%s", w.Code, tt.wantCode, w.Body.String())
 
 			if tt.wantErrorMsg != "" {
-				if !strings.Contains(w.Body.String(), tt.wantErrorMsg) {
-					require.Condition(t, func() bool {
-						return false
-					}, "expected error containing %q, got %s", tt.wantErrorMsg, w.Body.String())
-				}
+				require.Contains(t, w.Body.String(), tt.wantErrorMsg)
 				return
 			}
 
 			// Decode the job from the response to verify ReviewType
 			var job storage.ReviewJob
 			testutil.DecodeJSON(t, w, &job)
-			if job.ReviewType != tt.wantStored {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ReviewType=%q, want %q", job.ReviewType, tt.wantStored)
-			}
+			assert.Equal(t, tt.wantStored, job.ReviewType, "ReviewType=%q, want %q", job.ReviewType, tt.wantStored)
 		})
 	}
 }

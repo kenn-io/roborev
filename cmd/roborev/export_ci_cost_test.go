@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +24,7 @@ func writeCICostTestPage(t *testing.T, w http.ResponseWriter, truncated bool, ne
 		"tool":           "roborev",
 		"tool_version":   "test",
 		"generated_at":   "2026-08-06T12:00:00Z",
-		"database_id":    "database-1",
+		"database_id":    testUUID("cost-database"),
 		"legacy":         false,
 		"window":         map[string]any{"field": "finished_at", "since": nil, "until": nil},
 		"truncated":      truncated,
@@ -36,10 +39,7 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
 			assert.Equal("json", r.URL.Query().Get("format"))
@@ -49,20 +49,19 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 				assert.Equal("2026-08-07", r.URL.Query().Get("until"))
 				assert.Empty(r.URL.Query().Get("cursor"))
 				writeCICostTestPage(t, w, true, new("cursor-1"), []map[string]any{
-					{"job_uuid": "job-1", "finished_at": "2026-08-01T01:00:00Z", "agent": "agent-a", "role": "member", "status": "done", "cost_usd": 0.25},
+					{"job_uuid": testUUID("cost-job-1"), "finished_at": "2026-08-01T01:00:00Z", "agent": "agent-a", "role": "member", "status": "done", "cost_usd": 0.25},
 				})
 			case 2:
 				assert.Empty(r.URL.Query().Get("since"))
 				assert.Empty(r.URL.Query().Get("until"))
 				assert.Equal("cursor-1", r.URL.Query().Get("cursor"))
 				writeCICostTestPage(t, w, false, new("cursor-2"), []map[string]any{
-					{"job_uuid": "job-2", "finished_at": "2026-08-01T02:00:00Z", "agent": "agent-b", "role": "synthesis", "status": "failed", "cost_usd": nil},
+					{"job_uuid": testUUID("cost-job-2"), "finished_at": "2026-08-01T02:00:00Z", "agent": "agent-b", "role": "synthesis", "status": "failed", "cost_usd": nil},
 				})
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "ci-costs", "--since", "2026-08-01", "--until", "2026-08-07")
@@ -77,8 +76,8 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	require.NotNil(t, doc.NextCursor)
 	assert.Equal("cursor-2", *doc.NextCursor)
 	require.Len(t, doc.Jobs, 2)
-	assert.Equal("job-1", doc.Jobs[0]["job_uuid"])
-	assert.Equal("job-2", doc.Jobs[1]["job_uuid"])
+	assert.Equal(testUUIDText("cost-job-1"), doc.Jobs[0]["job_uuid"])
+	assert.Equal(testUUIDText("cost-job-2"), doc.Jobs[1]["job_uuid"])
 }
 
 func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
@@ -88,13 +87,14 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	seed := func(gitRef, finishedAt string) *storage.ReviewJob {
+		panelRunUUID := testUUID("run-" + gitRef)
 		job, enqueueErr := db.EnqueueJob(storage.EnqueueOpts{
 			RepoID: repo.ID, GitRef: gitRef, Agent: "test-agent",
 			Source: storage.JobSourceCI, PanelRole: storage.PanelRoleMember,
-			PanelRunUUID: "run-" + gitRef,
+			PanelRunUUID: &panelRunUUID,
 		})
 		require.NoError(t, enqueueErr)
-		_, updateErr := db.Exec(`UPDATE review_jobs
+		_, updateErr := db.ExecContext(t.Context(), `UPDATE review_jobs
 			SET status = 'done', started_at = ?, finished_at = ?,
 			    updated_at = ?, agent_invoked = 1, token_usage = '{}'
 			WHERE id = ?`, finishedAt, finishedAt, finishedAt, job.ID)
@@ -109,32 +109,29 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 
 	callCount := 0
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			opts := storage.ExportCICostOptions{
 				Cursor: r.URL.Query().Get("cursor"), Limit: 1,
 			}
 			var windowSince *string
 			if r.URL.Query().Get("since") != "" {
-				require.Equal(t, "2026-08-01", r.URL.Query().Get("since"))
+				assert.Equal(t, "2026-08-01", r.URL.Query().Get("since"))
 				opts.Since = since
 				windowSince = &sinceText
 			}
 			page, exportErr := db.ExportCICosts(opts)
-			require.NoError(t, exportErr)
+			assert.NoError(t, exportErr)
 			if callCount == 1 {
-				_, updateErr := db.Exec(`UPDATE review_jobs
+				_, updateErr := db.ExecContext(t.Context(), `UPDATE review_jobs
 					SET token_usage = '{"has_cost":true,"cost_usd":0.75}'
 					WHERE id = ?`, oldJob.ID)
-				require.NoError(t, updateErr)
+				assert.NoError(t, updateErr)
 			}
 			databaseID, idErr := db.GetDatabaseID()
-			require.NoError(t, idErr)
+			assert.NoError(t, idErr)
 			w.Header().Set("Content-Type", "application/json")
-			require.NoError(t, json.NewEncoder(w).Encode(daemon.ExportCICostDocument{
+			assert.NoError(t, json.NewEncoder(w).Encode(daemon.ExportCICostDocument{
 				SchemaVersion: 1,
 				Tool:          "roborev",
 				ToolVersion:   "test",
@@ -147,8 +144,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 				NextCursor: page.NextCursor,
 				Jobs:       page.Jobs,
 			}))
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "ci-costs", "--since", "2026-08-01")
@@ -158,34 +154,30 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	require.NotNil(t, doc.Window.Since)
 	assert.Equal(t, sinceText, *doc.Window.Since)
 	require.Len(t, doc.Jobs, 2)
-	assert.Equal(t, firstJob.UUID, doc.Jobs[0].JobUUID)
-	assert.Equal(t, secondJob.UUID, doc.Jobs[1].JobUUID)
+	assert.Equal(t, *firstJob.UUID, doc.Jobs[0].JobUUID)
+	assert.Equal(t, *secondJob.UUID, doc.Jobs[1].JobUUID)
 }
 
 func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 	assert := assert.New(t)
 	callCount := 0
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
-			assert.Equal("1000", r.URL.Query().Get("limit"))
+			assert.Equal("2", r.URL.Query().Get("limit"))
 			assert.Equal("true", r.URL.Query().Get("legacy"))
-			jobs := make([]map[string]any, 1000)
+			jobs := make([]map[string]any, 2)
 			for i := range jobs {
 				jobs[i] = map[string]any{
-					"job_uuid": "job", "finished_at": "2026-08-01T01:00:00Z",
+					"job_uuid": testUUID(fmt.Sprintf("cost-job-%d", i)), "finished_at": "2026-08-01T01:00:00Z",
 					"agent": "agent-a", "role": "review", "status": "done", "cost_usd": 0,
 				}
 			}
 			writeCICostTestPage(t, w, true, new("next-page"), jobs)
-			return true
-		},
+		}},
 	})
 
-	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "1000")
+	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "2")
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal([]byte(output), &doc))
 	assert.Equal(true, doc["truncated"])
@@ -208,24 +200,44 @@ func TestExportCICostCmdValidatesOptions(t *testing.T) {
 	}
 }
 
+func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
+	var daemonHit atomic.Bool
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
+			daemonHit.Store(true)
+			writeCICostTestPage(t, w, false, new("cursor-1"), []map[string]any{})
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "ci-costs"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
+	}
+	assert.False(t, daemonHit.Load(), "empty cursor reached the daemon")
+}
+
 func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		next *string
 		jobs []map[string]any
 	}{
-		{name: "missing cursor", jobs: []map[string]any{{"job_uuid": "job-1"}}},
+		{name: "missing cursor", jobs: []map[string]any{{"job_uuid": testUUID("cost-job-1")}}},
 		{name: "empty page", next: new("cursor-1"), jobs: []map[string]any{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-					if r.URL.Path != "/api/export/ci-costs" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 					writeCICostTestPage(t, w, true, tc.next, tc.jobs)
-					return true
-				},
+				}},
 			})
 			cmd := exportCmd()
 			cmd.SetArgs([]string{"ci-costs"})
@@ -238,13 +250,9 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 
 func TestExportCICostCmdUsesCursorResetExitCode(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "export cursor database reset", http.StatusConflict)
-			return true
-		},
+		}},
 	})
 	cmd := exportCmd()
 	cmd.SetArgs([]string{"ci-costs", "--cursor", "old-cursor"})

@@ -6,11 +6,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestTUIFilterClearWithEsc(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -31,6 +33,7 @@ func TestTUIFilterClearWithEsc(t *testing.T) {
 }
 
 func TestTUIFilterClearWithEscLayered(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -55,6 +58,7 @@ func TestTUIFilterClearWithEscLayered(t *testing.T) {
 }
 
 func TestTUIFilterClearHideClosedOnly(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -72,6 +76,7 @@ func TestTUIFilterClearHideClosedOnly(t *testing.T) {
 }
 
 func TestTUIFilterEscapeWhileLoadingFiresNewFetch(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -97,6 +102,7 @@ func TestTUIFilterEscapeWhileLoadingFiresNewFetch(t *testing.T) {
 }
 
 func TestTUIFilterEscapeWhilePaginationDiscardsAppend(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -130,6 +136,7 @@ func TestTUIFilterEscapeWhilePaginationDiscardsAppend(t *testing.T) {
 }
 
 func TestTUIFilterEscapeCloses(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		makeNode("repo-a", 1),
 	})
@@ -142,26 +149,22 @@ func TestTUIFilterEscapeCloses(t *testing.T) {
 }
 
 func TestTUIFilterStackPush(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 
 	m.pushFilter("repo")
-	assert.False(t, len(m.filterStack) != 1 || m.filterStack[0] != "repo")
+	assert.Equal(t, []string{"repo"}, m.filterStack)
 
 	m.pushFilter("branch")
-	assert.False(t, len(m.filterStack) != 2 || m.filterStack[0] != "repo" || m.filterStack[1] != "branch")
-}
+	assert.Equal(t, []string{"repo", "branch"}, m.filterStack)
 
-func TestTUIFilterStackPushMovesDuplicate(t *testing.T) {
-	m := initFilterModel(nil)
-
+	// Pushing a filter already on the stack moves it to the top.
 	m.pushFilter("repo")
-	m.pushFilter("branch")
-
-	m.pushFilter("repo")
-	assert.False(t, len(m.filterStack) != 2 || m.filterStack[0] != "branch" || m.filterStack[1] != "repo")
+	assert.Equal(t, []string{"branch", "repo"}, m.filterStack)
 }
 
 func TestTUIFilterStackPopClearsValue(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 
 	m.activeRepoFilter = []string{"/path/to/repo"}
@@ -182,6 +185,7 @@ func TestTUIFilterStackPopClearsValue(t *testing.T) {
 }
 
 func TestTUIFilterStackEscapeOrder(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withTestJobs(makeJob(1, withRepoName("repo-a"), withRepoPath("/path/to/repo-a"), withBranch("main"))),
 		withSelection(0, 1),
@@ -219,29 +223,33 @@ func TestTUIFilterStackEscapeOrder(t *testing.T) {
 }
 
 func TestTUIFilterStackTitleBarOrder(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+	t.Parallel()
+	// The title bar lists filters in the order they were pushed.
+	for _, stack := range [][]string{{"branch", "repo"}, {"repo", "branch"}} {
+		t.Run(strings.Join(stack, "-then-"), func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{
+				makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("feature")),
+			}
+			m.currentView = viewQueue
+			m.activeBranchFilter = "feature"
+			m.activeRepoFilter = []string{"/path/to/myrepo"}
+			m.filterStack = stack
 
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("feature")),
+			output := m.View().Content
+
+			label := map[string]string{"branch": "[b: feature]", "repo": "[f: myrepo]"}
+			first := strings.Index(output, label[stack[0]])
+			second := strings.Index(output, label[stack[1]])
+			require.GreaterOrEqual(t, first, 0, "missing %s", label[stack[0]])
+			assert.Greater(t, second, first)
+		})
 	}
-	m.currentView = viewQueue
-
-	m.activeBranchFilter = "feature"
-	m.filterStack = []string{"branch"}
-	m.activeRepoFilter = []string{"/path/to/myrepo"}
-	m.filterStack = append(m.filterStack, "repo")
-
-	output := m.View().Content
-
-	assert.Contains(t, output, "[b: feature]")
-	assert.Contains(t, output, "[f: myrepo]")
-
-	bIdx := strings.Index(output, "[b: feature]")
-	fIdx := strings.Index(output, "[f: myrepo]")
-	assert.LessOrEqual(t, bIdx, fIdx)
 }
 
 func TestTUIFilterStackTitleUsesRepoDisplayName(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.activeRepoFilter = []string{"/workspace/old-service"}
@@ -256,27 +264,8 @@ func TestTUIFilterStackTitleUsesRepoDisplayName(t *testing.T) {
 	assert.NotContains(t, output, "[f: old-service]")
 }
 
-func TestTUIFilterStackReverseOrder(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("develop")),
-	}
-	m.currentView = viewQueue
-
-	m.activeRepoFilter = []string{"/path/to/myrepo"}
-	m.filterStack = []string{"repo"}
-	m.activeBranchFilter = "develop"
-	m.filterStack = append(m.filterStack, "branch")
-
-	output := m.View().Content
-
-	fIdx := strings.Index(output, "[f: myrepo]")
-	bIdx := strings.Index(output, "[b: develop]")
-	assert.LessOrEqual(t, fIdx, bIdx)
-}
-
 func TestTUIRemoveFilterFromStack(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
 	m.filterStack = []string{"repo", "branch", "other"}
@@ -292,6 +281,7 @@ func TestTUIRemoveFilterFromStack(t *testing.T) {
 // daemon reconnect clears fetchFailed and retriggers branch
 // fetches when search is active.
 func TestTUIReconnectClearsFetchFailed(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpointFromURL("http://localhost:7373"), withExternalIODisabled())
 	m.currentView = viewFilter
 	setupFilterTree(&m, []treeFilterNode{
@@ -327,6 +317,7 @@ func TestTUIReconnectClearsFetchFailed(t *testing.T) {
 }
 
 func TestTUILockedFilterModalBlocksAll(t *testing.T) {
+	t.Parallel()
 	nodes := []treeFilterNode{
 		makeNode("repo-a", 3),
 	}
@@ -345,6 +336,7 @@ func TestTUILockedFilterModalBlocksAll(t *testing.T) {
 }
 
 func TestTUIPopFilterSkipsLockedWalksBack(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 	m.activeRepoFilter = []string{"/unlocked/repo"}
 	m.activeBranchFilter = "locked-branch"
@@ -360,6 +352,7 @@ func TestTUIPopFilterSkipsLockedWalksBack(t *testing.T) {
 }
 
 func TestTUIPopFilterAllLocked(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 	m.activeRepoFilter = []string{"/locked/repo"}
 	m.activeBranchFilter = "locked-branch"
@@ -373,6 +366,7 @@ func TestTUIPopFilterAllLocked(t *testing.T) {
 }
 
 func TestTUIEscapeWithLockedFilters(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.jobs = []storage.ReviewJob{

@@ -26,7 +26,7 @@ func uiCmd() *cobra.Command {
 		Use:   "ui [job-id]",
 		Short: "Open the Roborev browser UI",
 		Args:  validateUIArgs,
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := uiEnsureDaemon(); err != nil {
 				return err
 			}
@@ -41,6 +41,7 @@ func uiCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Opening %s\n", target)
 			if err := openBrowserURL(target); err != nil {
 				return fmt.Errorf("could not open %s: %w; open this URL manually", target, err)
 			}
@@ -108,7 +109,7 @@ func validateUIArgs(_ *cobra.Command, args []string) error {
 	if len(args) == 1 {
 		jobID, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil || jobID <= 0 {
-			return fmt.Errorf("job ID must be a positive integer")
+			return invalidValue(fmt.Errorf("job ID must be a positive integer"))
 		}
 	}
 	return nil

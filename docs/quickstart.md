@@ -5,11 +5,19 @@ description: Get up and running with roborev in minutes
 
 ## Install
 
-=== "macOS / Linux"
+=== "macOS (Homebrew)"
+
+    ```bash
+    brew install roborev
+    ```
+
+=== "Linux"
 
     ```bash
     curl -fsSL https://roborev.io/install.sh | bash
     ```
+
+    Or install a [DEB or RPM package](installation.md#linux-packages-deb-and-rpm).
 
 === "Windows"
 
@@ -17,13 +25,27 @@ description: Get up and running with roborev in minutes
     powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
     ```
 
+=== "Python (PyPI)"
+
+    ```bash
+    uv tool install roborev   # or: pip install roborev
+    ```
+
+    Prebuilt wheels on [PyPI](https://pypi.org/project/roborev/) for macOS, Linux,
+    and Windows (Python 3.9+).
+
 === "Go"
 
     ```bash
     go install go.kenn.io/roborev/cmd/roborev@latest
     ```
 
-    Ensure `$GOPATH/bin` is in your PATH.
+    Ensure [Go's install folder](/docs/installation/#go-install) is in your PATH.
+
+!!! tip "Let your agent do it"
+
+    Prefer to have your coding agent handle setup? Give it the
+    [Agent-Assisted Setup](/docs/agent-setup/) prompt.
 
 ## Set Up Your Repo
 
@@ -50,7 +72,7 @@ roborev tui
 ```
 
 <figure class="screenshot" data-lightbox>
-  <img src="/assets/generated/tui-queue.svg" alt="roborev TUI queue view" loading="lazy">
+  <img src="/docs/assets/generated/tui-queue.svg" alt="roborev TUI queue view" loading="lazy">
 </figure>
 
 The review queue is a ledger of every review roborev has run. Each entry stays
@@ -69,7 +91,7 @@ agent session. Press `y` on any completed review to copy its content to your
 clipboard.
 
 <figure class="screenshot" data-lightbox>
-  <img src="/assets/generated/tui-copy.svg" alt="Copying a review to clipboard" loading="lazy">
+  <img src="/docs/assets/generated/tui-copy.svg" alt="Copying a review to clipboard" loading="lazy">
 </figure>
 
 Paste the review into Claude Code, Codex, or whichever agent you're working
@@ -78,11 +100,23 @@ you've handled the feedback, press `a` in the TUI to mark the review as closed.
 
 ### Use the `/roborev-fix` skill
 
-If you use Claude Code or Codex, install the roborev agent skills:
+If you use Claude Code or Codex, connect them to roborev. This installs the
+agent skills and the [Agent Hook](/docs/agent-hook/), which reminds your agent
+about failed reviews in repositories with their own review guidelines:
 
 ```bash
-roborev skills install
+roborev agent setup
 ```
+
+If Codex asks you to review hooks, run `/hooks` in Codex to trust them, then
+check that both agents are ready:
+
+```bash
+roborev agent setup --check
+```
+
+roborev 0.75.0 lacks `agent setup`; use `roborev agent hook install` there. For
+other agents, or to install only the skills, run `roborev agent skills install`.
 
 Then from your agent session, run the fix skill to discover and address all open
 review findings in one pass:
@@ -94,7 +128,7 @@ $roborev-fix          # Codex
 
 The agent fetches your open reviews, groups findings by file, fixes them in
 priority order, runs tests, and offers to commit. See
-[Agent Skills](/guides/agent-skills/) for the full skill reference.
+[Agent Skills](/docs/guides/agent-skills/) for the full skill reference.
 
 ### Use `roborev fix` from the CLI
 
@@ -103,15 +137,18 @@ For a headless fix without an interactive agent session:
 ```bash
 roborev fix                        # Fix all open reviews on this branch
 roborev fix 123                    # Fix a specific review by job ID
+roborev fix --plan-only            # Inspect and store plans without edits
+roborev fix --plan                 # Plan before applying fixes
 ```
 
 The agent applies changes, commits, and closes the review. For a fully automated
 loop that re-reviews and iterates until everything passes, use `roborev refine`.
-See [Auto-Fix with Refine](/guides/auto-fixing/).
+See [Auto-Fix with Refine](/docs/guides/auto-fixing/).
 
 ## Next Steps
 
-- [Terminal UI](/integrations/tui/) — Full TUI reference and shortcuts
-- [Agent Skills](/guides/agent-skills/) — Review and fix from your agent session
-- [Commands](/commands/) — CLI command reference
-- [Configuration](/configuration/) — Customize agents, models, and behavior
+- [Terminal UI](/docs/integrations/tui/) — Full TUI reference and shortcuts
+- [Agent Skills](/docs/guides/agent-skills/) — Review and fix from your agent
+    session
+- [Commands](/docs/commands/) — CLI command reference
+- [Configuration](/docs/configuration/) — Customize agents, models, and behavior

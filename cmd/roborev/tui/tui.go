@@ -10,22 +10,29 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"uuid"
 
 	tea "charm.land/bubbletea/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
-	"github.com/mattn/go-runewidth"
+	"github.com/atotto/clipboard"
+	"github.com/muesli/termenv"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
+	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -66,6 +73,12 @@ var (
 	helpDescStyle = lipgloss.NewStyle().
 			Foreground(adaptiveColor("248", "240")) // Dimmer gray for descriptions
 
+	helpTableStyles = helprender.Styles{
+		Key:         helpKeyStyle,
+		Description: helpDescStyle,
+		BorderColor: adaptiveColor("248", "242"),
+	}
+
 	errorStyle = lipgloss.NewStyle().
 			Foreground(adaptiveColor("124", "196")).Bold(true) // Red
 
@@ -79,158 +92,18 @@ var (
 			Foreground(adaptiveColor("136", "226")).Bold(true) // Yellow/Gold
 )
 
-// reflowHelpRows redistributes items across rows so that when rendered
-// as an aligned table (columns sized to the widest cell), the result
-// fits within width. Each cell's visible width is key + space + desc,
-// and non-first columns add 2 chars (▕ border + padding). If width is
-// <= 0, rows are returned unchanged.
-func reflowHelpRows(rows [][]helpItem, width int) [][]helpItem {
+func convertAndReflowHelpRows(rows [][]helplayout.HelpItem, width int) [][]helplayout.HelpItem {
 	if width <= 0 {
 		return rows
 	}
-
-	// cellWidth returns the visible width of a help item (key + space + desc,
-	// or just key when desc is empty).
-	cellWidth := func(item helpItem) int {
-		w := runewidth.StringWidth(item.key)
-		if item.desc != "" {
-			w += 1 + runewidth.StringWidth(item.desc)
-		}
-		return w
-	}
-
-	// Find the max items in any single input row.
-	maxItemsPerRow := 0
+	// The local renderer omitted empty source rows at positive widths.
+	var nonempty [][]helplayout.HelpItem
 	for _, row := range rows {
-		if len(row) > maxItemsPerRow {
-			maxItemsPerRow = len(row)
+		if len(row) > 0 {
+			nonempty = append(nonempty, row)
 		}
 	}
-
-	// Try ncols from max down to 1. For each candidate, chunk every
-	// input row into sub-rows of at most ncols items, compute aligned
-	// column widths, and check if the total fits within width.
-	for ncols := maxItemsPerRow; ncols >= 1; ncols-- {
-		var candidate [][]helpItem
-		for _, row := range rows {
-			for i := 0; i < len(row); i += ncols {
-				end := min(i+ncols, len(row))
-				candidate = append(candidate, row[i:end])
-			}
-		}
-
-		// Compute max column widths across all candidate rows.
-		colW := make([]int, ncols)
-		for _, crow := range candidate {
-			for c, item := range crow {
-				if w := cellWidth(item); w > colW[c] {
-					colW[c] = w
-				}
-			}
-		}
-
-		// Total rendered width.
-		total := 0
-		for c, w := range colW {
-			total += w
-			if c > 0 {
-				total += 2 // ▕ + padding
-			}
-		}
-
-		if total <= width {
-			return candidate
-		}
-	}
-
-	// Fallback: one item per row.
-	var result [][]helpItem
-	for _, row := range rows {
-		for _, item := range row {
-			result = append(result, []helpItem{item})
-		}
-	}
-	return result
-}
-
-// renderHelpTable renders helpItem entries as an aligned table.
-// Keys and descriptions are two-tone gray, separated by a thin ▕ border
-// that is hidden for column 0 and trailing empty cells.
-func renderHelpTable(rows [][]helpItem, width int) string {
-	rows = reflowHelpRows(rows, width)
-	if len(rows) == 0 {
-		return ""
-	}
-
-	borderColor := adaptiveColor("248", "242")
-	cellStyle := lipgloss.NewStyle()
-	// PaddingLeft gaps the ▕ from cell text.
-	cellWithBorder := lipgloss.NewStyle().
-		PaddingLeft(1).
-		Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-		BorderForeground(borderColor)
-
-	// Pad rows to the same number of columns so the table aligns.
-	maxCols := 0
-	for _, row := range rows {
-		if len(row) > maxCols {
-			maxCols = len(row)
-		}
-	}
-
-	// Compute minimum visible width per column.
-	colMinW := make([]int, maxCols)
-	for _, row := range rows {
-		for c, item := range row {
-			w := runewidth.StringWidth(item.key)
-			if item.desc != "" {
-				w += 1 + runewidth.StringWidth(item.desc)
-			}
-			if w > colMinW[c] {
-				colMinW[c] = w
-			}
-		}
-	}
-
-	// Track which cells have content for conditional borders.
-	empty := make([][]bool, len(rows))
-
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		StyleFunc(func(row, col int) lipgloss.Style {
-			minW := 0
-			if col < len(colMinW) {
-				minW = colMinW[col]
-			}
-			if col == 0 || (row < len(empty) && col < len(empty[row]) && empty[row][col]) {
-				return cellStyle.Width(minW)
-			}
-			return cellWithBorder.Width(minW + 2) // +2 for ▕ border + padding
-		}).
-		Wrap(false)
-
-	for ri, row := range rows {
-		styled := make([]string, maxCols)
-		empty[ri] = make([]bool, maxCols)
-		for i, item := range row {
-			if item.desc != "" {
-				styled[i] = helpKeyStyle.Render(item.key) + " " + helpDescStyle.Render(item.desc)
-			} else {
-				styled[i] = helpKeyStyle.Render(item.key)
-			}
-		}
-		for i := len(row); i < maxCols; i++ {
-			empty[ri][i] = true
-		}
-		t = t.Row(styled...)
-	}
-
-	return t.Render()
+	return helplayout.ReflowRows(nonempty, width, helprender.ColumnGap)
 }
 
 // fullSHAPattern matches a 40-character hex git SHA (not ranges or branch names)
@@ -257,33 +130,49 @@ func sanitizeForDisplay(s string) string {
 }
 
 type model struct {
-	endpoint         daemon.DaemonEndpoint
-	daemonVersion    string
-	client           *http.Client
-	api              *roborevclient.Client
-	glamourStyle     gansi.StyleConfig // detected once at init
-	jobs             []storage.ReviewJob
-	jobStats         storage.JobStats       // aggregate done/closed/open from server
-	cost             *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
-	costSeq          int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq
-	status           storage.DaemonStatus
-	selectedIdx      int
-	selectedJobID    int64                          // Track selected job by ID to maintain position on refresh
-	expandedPanels   map[string]bool                // panel_run_uuid -> expanded
-	panelMembers     map[string][]storage.ReviewJob // panel_run_uuid -> side-fetched members
-	currentView      viewKind
-	currentReview    *storage.Review
-	currentResponses []storage.Response // Responses for current review (fetched with review)
-	currentBranch    string             // Cached branch name for current review (computed on load)
-	reviewScroll     int
-	promptScroll     int
-	promptFromQueue  bool // true if prompt view was entered from queue (not review)
-	width            int
-	height           int
-	err              error
-	updateAvailable  string // Latest version if update available, empty if up to date
-	updateIsDevBuild bool   // True if running a dev build
-	versionMismatch  bool   // True if daemon version doesn't match TUI version
+	endpoint             daemon.DaemonEndpoint
+	daemonVersion        string
+	client               *http.Client
+	api                  *roborevclient.Client
+	glamourStyle         gansi.StyleConfig // updated when the terminal reports its background
+	jobs                 []storage.ReviewJob
+	jobStats             storage.JobStats       // aggregate done/closed/open from server
+	jobsErr              error                  // latest full jobs-list request failure
+	cost                 *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
+	costSeq              int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq
+	status               storage.DaemonStatus
+	selectedIdx          int
+	selectedJobID        int64                             // Track selected job by ID to maintain position on refresh
+	expandedPanels       map[uuid.UUID]bool                // panel_run_uuid -> expanded
+	panelMembers         map[uuid.UUID][]storage.ReviewJob // panel_run_uuid -> side-fetched members
+	currentView          viewKind
+	telemetryGate        *telemetry.ClientGate
+	telemetryEnabled     bool
+	reviewReadSent       bool     // review_viewed issued on screenDay
+	screenDay            string   // UTC day that screensSent covers
+	screensSent          []string // screen requests issued on screenDay
+	rerunAgentJobID      int64
+	rerunAgentOptions    []string
+	rerunAgentSelected   int
+	currentReview        *storage.Review
+	currentResponses     []storage.Response // Responses for current review (fetched with review)
+	currentBranch        string             // Cached branch name for current review (computed on load)
+	reviewScroll         int
+	foldExpanded         bool
+	promptScroll         int
+	promptFromQueue      bool // true if prompt view was entered from queue (not review)
+	width                int
+	height               int
+	err                  error
+	updateAvailable      string // Latest version if update available, empty if up to date
+	updateIsDevBuild     bool   // True if running a dev build
+	versionMismatch      bool   // True if daemon version doesn't match TUI version
+	releaseNotes         []storage.ReleaseNote
+	releaseNotesErr      error
+	releaseNotesStale    bool
+	releaseNotesLoading  bool
+	releaseNotesScroll   int
+	releaseNotesFromView viewKind
 
 	// CLI-locked filters: set via --repo/--branch flags, cannot be cleared by the user
 	lockedRepoFilter   bool // true if repo filter was set via --repo flag
@@ -318,7 +207,7 @@ type model struct {
 
 	// Active filter (applied to queue view)
 	activeRepoFilter   []string // Empty = show all, otherwise repo root_paths to filter by
-	autoRepoFilter     bool     // true when activeRepoFilter came from auto_filter_repo
+	autoRepoFilter     bool     // true when activeRepoFilter came from [tui] filter_repo
 	activeBranchFilter string   // Empty = show all, otherwise branch name to filter by
 	filterStack        []string // Order of applied filters: "repo", "branch" - for escape to pop in order
 	hideClosed         bool     // When true, hide jobs with closed reviews
@@ -367,7 +256,12 @@ type model struct {
 	flashMessage   string
 	flashExpiresAt time.Time
 	flashView      viewKind // View where flash was triggered (only show in same view)
-	flashWarning   bool
+	// flashErrorKind names the core action whose failure the flash shows,
+	// until reportVisibleErrors counts it. flashErrorJobID is the review job
+	// for a review_viewed failure.
+	flashErrorKind  string
+	flashErrorJobID int64
+	flashWarning    bool
 
 	// Track config reload notifications
 	lastConfigReloadCounter uint64                 // Last known ConfigReloadCounter from daemon status
@@ -390,19 +284,12 @@ type model struct {
 	helpScroll   int      // Scroll position in help view
 
 	// Log view state
-	logJobID          int64                // Job being viewed
-	logLines          []logLine            // Buffer of output lines
-	logScroll         int                  // Scroll position
-	logStreaming      bool                 // True if job is still running
-	logFromView       viewKind             // View to return to
-	logReviewAnchored bool                 // Opened from a review-rooted context
-	logFollow         bool                 // True if auto-scrolling to bottom (follow mode)
-	logOffset         int64                // Byte offset for next incremental fetch
-	logFmtr           *streamfmt.Formatter // Persistent formatter across polls
-	logAgent          string               // Agent protocol identity retained across formatter rebuilds
-	logSource         string               // Job source retained for legacy mixed-log compatibility
-	logLoading        bool                 // True while a fetch is in-flight
-	logFetchSeq       uint64               // Monotonic seq to drop stale responses
+	fullLog           logStream // Stream of the job being viewed
+	logScroll         int       // Scroll position
+	logFromView       viewKind  // View to return to
+	logReviewAnchored bool      // Opened from a review-rooted context
+	logFollow         bool      // True if auto-scrolling to bottom (follow mode)
+	logLoading        bool      // True while a fetch is in-flight
 
 	// Command-line header expansion is independent by view. Prompt defaults to
 	// expanded so long invocations remain readable; Log retains its compact
@@ -430,6 +317,7 @@ type model struct {
 	// Fix task state
 	fixJobs              []storage.ReviewJob // Fix jobs for tasks view
 	fixSelectedIdx       int                 // Selected index in tasks view
+	fixPlanFirst         bool                // Plan before implementing an inline fix
 	fixPromptText        string              // Editable fix prompt text
 	fixPromptJobID       int64               // Parent job ID for fix prompt modal
 	fixShowHelp          bool                // Show help overlay in tasks view
@@ -497,11 +385,21 @@ type model struct {
 	taskColGen    int            // bumped when fixJobs/columns change
 
 	// Split layout state (see layout.go). layout/focus are only consulted
-	// when layout == layoutSplit; stacked mode behaves exactly as before.
-	layout          layoutMode
+	// when layout == splitlayout.Split; stacked mode behaves exactly as before.
+	layout          splitlayout.Mode
 	focus           focusPane
-	layoutLocked    bool       // true after a manual L toggle
-	preferredLayout layoutMode // the layout the user chose with L
+	layoutLocked    bool             // true after a manual L toggle
+	preferredLayout splitlayout.Mode // the layout the user chose with L
+
+	// Split pane sizing. splitListWidth is the persisted queue-pane width;
+	// 0 keeps the automatic clamp in splitLayoutConfig. The remaining
+	// fields track an in-progress divider drag.
+	splitListWidth      int
+	splitDragging       bool
+	splitDragStartX     int
+	splitDragStartWidth int
+	splitDragPrevWidth  int
+	splitDragTouched    bool
 
 	// detailFollowGen is a generation guard for in-flight review fetches:
 	// responses are stamped at dispatch, and the response handlers
@@ -604,17 +502,11 @@ type model struct {
 	panelRerunInFlight map[int64]bool
 
 	// Live log tail for a running job in the split detail pane.
-	// Independent of the full-screen log view's log* fields above so the
-	// two can't stomp on each other's offset/formatter/seq state.
-	paneLogJobID     int64                // job whose log is being tailed
-	paneLogLines     []logLine            // buffered rendered lines (capped, see paneLogMaxLines)
-	paneLogOffset    int64                // byte offset for next incremental fetch
-	paneLogFmtr      *streamfmt.Formatter // persistent formatter across polls
-	paneLogAgent     string               // agent protocol identity retained across formatter rebuilds
-	paneLogSource    string               // job source retained for legacy mixed-log compatibility
-	paneLogSeq       uint64               // monotonic seq; drops stale responses
-	paneLogStreaming bool                 // true while the tailed job is still running
-	paneLogPaused    bool                 // tail invalidated while a transient view hid the pane; resume on return
+	// Independent of the full-screen log view's fullLog so the two can't
+	// stomp on each other's offset/formatter/seq state. Its lines are
+	// capped, see paneLogMaxLines.
+	paneLog       logStream
+	paneLogPaused bool // tail invalidated while a transient view hid the pane; resume on return
 
 	// splitDetailErr records a failure that struck the split detail pane
 	// while it awaited content in the background (a follow fetchReview
@@ -623,6 +515,14 @@ type model struct {
 	// review..." stuck forever. Cleared on every
 	// scheduleDetailFollow (a fresh follow supersedes any earlier failure).
 	splitDetailErr error
+
+	// reviewErrReportedJobID is the job whose shown review-load failure was
+	// already counted. Background follow retries reuse it; a cursor move, an
+	// explicit open, or a loaded review clears it.
+	reviewErrReportedJobID int64
+	// paneErrorJobID is a job whose split pane load error has not yet been
+	// on screen.
+	paneErrorJobID int64
 
 	// paneReviewSeenNonTerminalJob is a state-machine signal for
 	// splitReconcileDetail's Done/Failed idempotency checks, precision-
@@ -861,13 +761,15 @@ func isConnectionError(err error) bool {
 }
 
 // newClipboard returns the appropriate ClipboardWriter for the current environment.
-// When running over SSH (detected via SSH_TTY, SSH_CLIENT, or SSH_CONNECTION env vars),
-// it returns an osc52Clipboard that writes clipboard data through OSC52 terminal escape
-// sequences — this works without X11 forwarding and is supported by all modern terminals.
-// Otherwise, it falls back to realClipboard which uses the local system clipboard tools.
+// Over SSH (SSH_TTY, SSH_CLIENT, or SSH_CONNECTION set), or when no local
+// clipboard tool is installed, it returns an osc52Clipboard that sends the text
+// through the terminal with an OSC52 escape sequence. It writes to stdout, the
+// stream the TUI draws on, so a redirected stderr never receives the text.
+// Otherwise it returns realClipboard, which uses the local clipboard tool.
 func newClipboard() ClipboardWriter {
-	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_CONNECTION") != "" {
-		return &osc52Clipboard{output: os.Stderr}
+	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_CONNECTION") != "" ||
+		clipboard.Unsupported {
+		return &osc52Clipboard{output: os.Stdout}
 	}
 	return &realClipboard{}
 }
@@ -901,12 +803,13 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 
 	daemonVersion := "?"
 	hideClosed := false
-	autoFilterRepo := false
-	autoFilterBranch := false
+	var autoFilterRepoCfg, autoFilterBranchCfg *bool
 	mouseEnabled := true
 	tabWidth := 2
 	columnBorders := false
 	tasksEnabled := false
+	splitListWidth := 0
+	layoutPref := ""
 	hiddenCols := parseHiddenColumns(nil)
 	colOrder := parseColumnOrder(nil)
 	taskColOrder := parseTaskColumnOrder(nil)
@@ -923,14 +826,16 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		if cfg, err := config.LoadGlobal(); err == nil {
 			globalCfg = cfg
 			hideClosed = cfg.HideClosedByDefault
-			autoFilterRepo = cfg.AutoFilterRepo
-			autoFilterBranch = cfg.AutoFilterBranch
+			autoFilterRepoCfg = cfg.TUI.FilterRepo
+			autoFilterBranchCfg = cfg.TUI.FilterBranch
 			mouseEnabled = cfg.MouseEnabled
 			if cfg.TabWidth > 0 {
 				tabWidth = cfg.TabWidth
 			}
 			columnBorders = cfg.ColumnBorders
 			tasksEnabled = cfg.Advanced.TasksEnabled
+			splitListWidth = cfg.TUI.SplitListWidth
+			layoutPref = cfg.TUI.Layout
 
 			if migrateColumnConfig(cfg) {
 				if err := config.SaveGlobal(cfg); err != nil {
@@ -953,6 +858,16 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		sseStop = make(chan struct{})
 		go startSSESubscription(ep, sseCh, sseStop)
 	}
+
+	// Test override for launching from a detected checkout
+	if opt.cwdWorktreePath != "" {
+		cwdRepoRoot = opt.cwdRepoRoot
+		cwdWorktreePath = opt.cwdWorktreePath
+		cwdBranch = opt.cwdBranch
+	}
+	// Unset [tui] filter settings default to on.
+	autoFilterRepo := autoFilterRepoCfg == nil || *autoFilterRepoCfg
+	autoFilterBranch := autoFilterBranchCfg == nil || *autoFilterBranchCfg
 
 	// Test overrides for auto-filter simulation
 	if opt.autoFilterRepo {
@@ -999,10 +914,14 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		daemonVersion:       daemonVersion,
 		client:              httpClient,
 		api:                 newDaemonAPI(ep, httpClient),
-		glamourStyle:        streamfmt.GlamourStyle(),
+		glamourStyle:        streamfmt.InitialGlamourStyle(),
 		jobs:                []storage.ReviewJob{},
 		currentView:         viewQueue,
-		width:               80, // sensible defaults until we get WindowSizeMsg
+		screenDay:           time.Now().UTC().Format(time.DateOnly),
+		telemetryGate:       new(telemetry.ClientGate),
+		telemetryEnabled:    telemetry.EnabledFromEnv(),
+		screensSent:         []string{viewQueue.String()}, // Init reports the queue
+		width:               80,                           // sensible defaults until we get WindowSizeMsg
 		height:              24,
 		loadingJobs:         true, // Init() calls fetchJobs, so mark as loading
 		loadingStatus:       true, // Init() calls fetchStatus, so mark as loading
@@ -1028,6 +947,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		mdCache:             newMarkdownCache(tabWidth),
 		tasksEnabled:        tasksEnabled,
 		mouseEnabled:        mouseEnabled,
+		splitListWidth:      splitListWidth,
 		noQuit:              opt.noQuit,
 		ready:               make(chan struct{}),
 		sseCh:               sseCh,
@@ -1038,9 +958,13 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		taskColumnOrder:     taskColOrder,
 		queueColCache:       &colWidthCache{gen: -1},
 		taskColCache:        &colWidthCache{gen: -1},
-		expandedPanels:      map[string]bool{},
-		panelMembers:        map[string][]storage.ReviewJob{},
+		expandedPanels:      map[uuid.UUID]bool{},
+		panelMembers:        map[uuid.UUID][]storage.ReviewJob{},
 		promptCmdExpanded:   true,
+	}
+	if mode, ok := parseLayoutPreference(layoutPref); ok {
+		m.layoutLocked = true
+		m.preferredLayout = mode
 	}
 	// Seed the cached classify-visibility decision once so render and
 	// fetch can read m.classifyEffective without hitting disk.
@@ -1057,6 +981,12 @@ func (m model) Init() tea.Cmd {
 		m.fetchStatus(),
 		m.fetchRepoNames(),
 		m.checkForUpdate(),
+		m.reportAppOpened(),
+		m.reportScreenViewed(),
+	}
+	if autoColorMode() && (runtime.GOOS != "windows" || os.Getenv("WT_SESSION") != "") {
+		// Bubble Tea owns stdin and recognizes late replies alongside user input.
+		cmds = append(cmds, tea.RequestBackgroundColor)
 	}
 	if m.sseCh != nil {
 		cmds = append(cmds, waitForSSE(m.sseCh, m.sseStop))
@@ -1064,12 +994,24 @@ func (m model) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+func autoColorMode() bool {
+	switch strings.ToLower(os.Getenv("ROBOREV_COLOR_MODE")) {
+	case "dark", "light", "none":
+		return false
+	default:
+		return !termenv.EnvNoColor()
+	}
+}
+
 func (m model) tasksWorkflowEnabled() bool {
 	return m.tasksEnabled
 }
 
 func (m model) tasksDisabledMessage() string {
-	return "Tasks workflow disabled. Set advanced.tasks_enabled=true in global config to enable it."
+	if m.currentView == viewQueue {
+		return "Press o: Tasks workflow on"
+	}
+	return "Go queue, o: Tasks workflow on"
 }
 
 // shouldShowClassifyJobs returns the cached effective value computed
@@ -1121,7 +1063,7 @@ func (m *model) getDisplayName(repoPath, defaultName string) string {
 		return defaultName
 	}
 	// Cache miss - load from config (handles reviews for repos not in jobs list)
-	displayName := config.GetDisplayName(repoPath)
+	displayName := config.GetDisplayName(repoPath, m.globalCfg)
 	m.displayNames[repoPath] = displayName
 	if displayName != "" {
 		return displayName
@@ -1134,7 +1076,7 @@ func (m *model) getDisplayName(repoPath, defaultName string) string {
 func (m *model) updateDisplayNameCache(jobs []storage.ReviewJob) {
 	for _, repoPath := range uniqueJobRepoPaths(jobs) {
 		// Always refresh to pick up config changes
-		m.displayNames[repoPath] = config.GetDisplayName(repoPath)
+		m.displayNames[repoPath] = config.GetDisplayName(repoPath, m.globalCfg)
 	}
 }
 
@@ -1158,6 +1100,12 @@ func uniqueJobRepoPaths(jobs []storage.ReviewJob) []string {
 // if the stored branch is empty and the repo is available locally.
 // Results are cached to avoid repeated git calls on render.
 func (m *model) getBranchForJob(job storage.ReviewJob) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return m.getBranchForJobCtx(ctx, job)
+}
+
+func (m *model) getBranchForJobCtx(ctx context.Context, job storage.ReviewJob) string {
 	// Use stored branch if available
 	if job.Branch != "" {
 		return job.Branch
@@ -1170,14 +1118,14 @@ func (m *model) getBranchForJob(job storage.ReviewJob) string {
 		}
 	}
 
-	// For task jobs (run, analyze, custom) or dirty jobs, no branch makes sense
-	if job.IsTaskJob() || job.IsDirtyJob() {
+	// These jobs have no commit from which to derive a branch.
+	if job.IsTaskJob() || job.IsDirtyJob() || job.IsGoalReviewJob() {
 		return ""
 	}
 
 	// Fall back to git lookup if repo path exists locally and we have a SHA
 	// Only try if repo path is set and is not from a remote machine
-	if job.RepoPath == "" || (m.status.MachineID != "" && job.SourceMachineID != "" && job.SourceMachineID != m.status.MachineID) {
+	if job.RepoPath == "" || (m.status.MachineID != nil && job.SourceMachineID != nil && *job.SourceMachineID != *m.status.MachineID) {
 		// Don't cache - repo might become available later
 		return ""
 	}
@@ -1195,7 +1143,7 @@ func (m *model) getBranchForJob(job storage.ReviewJob) string {
 		sha = sha[idx+2:]
 	}
 
-	branch := git.GetBranchName(job.RepoPath, sha)
+	branch := git.GetBranchNameCtx(ctx, job.RepoPath, sha)
 	if branch == "" {
 		// The commit isn't reachable from any local branch - typically a
 		// commit made on top of a detached HEAD (e.g. mid git-bisect).
@@ -1215,7 +1163,7 @@ func (m *model) getBranchForJob(job storage.ReviewJob) string {
 // released to allow native terminal text selection (copy/paste).
 func mouseDisabledView(v viewKind) bool {
 	switch v {
-	case viewLog, viewReview, viewKindPrompt, viewPatch, viewCommitMsg:
+	case viewLog, viewReview, viewKindPrompt, viewPatch, viewCommitMsg, viewReleaseNotes:
 		return true
 	}
 	return false
@@ -1226,6 +1174,12 @@ func mouseCaptureEnabled(v viewKind, mouseEnabled bool) bool {
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	today := time.Now().UTC().Format(time.DateOnly)
+	if m.screenDay != today {
+		m.screenDay, m.screensSent = today, nil
+		m.reviewReadSent = false
+	}
+
 	// Signal that the event loop is running (once). The control
 	// listener waits on this before accepting connections.
 	if m.ready != nil {
@@ -1240,6 +1194,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if !autoColorMode() {
+			return m, nil
+		}
+		m.glamourStyle = streamfmt.GlamourStyleForBackground(msg.IsDark())
+		m.mdCache.glamourStyle = m.glamourStyle
+		m.mdCache.reviewWidth = -1
+		m.mdCache.promptWidth = -1
+		m.mdCache.releaseNotesWidth = -1
+		if m.currentView == viewHelp && m.helpFromView == viewLog {
+			// Hidden log responses are discarded. Rebuild after closing help.
+			m.fullLog.fmtr = nil
+		}
+		if m.currentView == viewLog || m.paneLog.streaming {
+			// Rebuild logs just as on resize; an in-flight fetch may still
+			// own the old formatter, so do not change it in place.
+			result, cmd = m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+		} else {
+			result = m
+		}
 	case tea.KeyMsg:
 		result, cmd = m.handleKeyMsg(msg)
 	case tea.MouseMsg:
@@ -1263,6 +1237,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result, cmd = m.handleCostMsg(msg)
 	case updateCheckMsg:
 		result, cmd = m.handleUpdateCheckMsg(msg)
+	case releaseNotesMsg:
+		m.releaseNotes = msg.releases
+		m.releaseNotesStale = msg.stale
+		m.releaseNotesLoading = false
+		m.releaseNotesErr = nil
+		result = m
+	case releaseNotesErrMsg:
+		m.releaseNotesLoading = false
+		m.releaseNotesErr = msg.err
+		result = m
 	case reviewMsg:
 		result, cmd = m.handleReviewMsg(msg)
 	case reviewErrMsg:
@@ -1281,8 +1265,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result, cmd = m.handlePaneLogOutputMsg(msg)
 	case paneLogTickMsg:
 		result, cmd = m.handlePaneLogTickMsg(msg)
-	case closedMsg:
-		result, cmd = m.handleClosedToggleMsg(msg)
 	case closedResultMsg:
 		result, cmd = m.handleClosedResultMsg(msg)
 	case cancelResultMsg:
@@ -1336,13 +1318,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			5*time.Second, m.currentView,
 		)
 		result = m
+	case screenDeliveryMsg:
+		if msg.day == m.screenDay && msg.err != nil {
+			if msg.screen == "" {
+				m.reviewReadSent = false
+			} else {
+				m.screensSent = slices.DeleteFunc(m.screensSent, func(screen string) bool { return screen == msg.screen })
+			}
+		}
+		result = m
 	case controlSocketReadyMsg:
 		m.controlSocket = msg.socketPath
 		result = m
-	case controlQueryMsg:
-		result, cmd = m.handleControlQuery(msg)
-	case controlMutationMsg:
-		result, cmd = m.handleControlMutation(msg)
+	case controlMsg:
+		result, cmd = m.handleControlMsg(msg)
 	default:
 		// Unknown message types cannot change the view, so no mouse
 		// toggle is needed. If a new message type is added that can
@@ -1366,12 +1355,46 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = tea.Batch(cmd, resumeCmd)
 			}
 		}
+
+		input, key := msg.(tea.KeyMsg)
+		_, mouse := msg.(tea.MouseMsg)
+		// A read is input while a loaded review is on screen; quitting is not reading.
+		quit := key && (input.String() == "ctrl+c" || input.String() == "ctrl+d")
+		read := (key || mouse) && !quit && (m.currentView == viewReview || m.splitActive()) &&
+			m.selectedReviewLoaded() && m.currentReview.ID != 0 &&
+			m.currentReview.Job != nil && m.currentReview.Job.IsReadableReview()
+		if read && !rm.reviewReadSent {
+			rm.reviewReadSent = true
+			cmd = tea.Batch(cmd, rm.reportAction(telemetry.EventReviewViewed, nil))
+		}
+		if errCmd := rm.reportVisibleErrors(); errCmd != nil {
+			cmd = tea.Batch(cmd, errCmd)
+		}
+		for _, screen := range rm.screensShown() {
+			if slices.Contains(rm.screensSent, screen) {
+				continue
+			}
+			if key || mouse || !slices.Contains(m.screensShown(), screen) {
+				rm.screensSent = append(rm.screensSent, screen)
+				cmd = tea.Batch(cmd, rm.postScreen(screen))
+			}
+		}
+		if m.currentView == viewHelp && rm.currentView == viewLog && rm.fullLog.fmtr == nil {
+			refreshed, refreshCmd := rm.handleWindowSizeMsg(tea.WindowSizeMsg{Width: rm.width, Height: rm.height})
+			return refreshed, tea.Batch(cmd, refreshCmd)
+		}
 		result = rm
 	}
 	return result, cmd
 }
 
 func (m model) viewContent() string {
+	if m.currentView == viewRerunAgent {
+		return m.renderRerunAgentView()
+	}
+	if m.currentView == viewReleaseNotes {
+		return m.renderReleaseNotesView()
+	}
 	if m.currentView == viewKindComment {
 		return m.renderRespondView()
 	}
@@ -1426,7 +1449,6 @@ func (m model) View() tea.View {
 
 // Config holds resolved parameters for running the TUI.
 type Config struct {
-	Context       context.Context
 	Endpoint      daemon.DaemonEndpoint
 	RepoFilter    string
 	BranchFilter  string
@@ -1434,19 +1456,19 @@ type Config struct {
 	NoQuit        bool   // Suppress keyboard quit (for managed TUI instances)
 }
 
-func programOptionsForModel(m model) []tea.ProgramOption {
+func programOptions() []tea.ProgramOption {
+	if strings.EqualFold(os.Getenv("ROBOREV_COLOR_MODE"), "none") {
+		return []tea.ProgramOption{tea.WithEnvironment(append(os.Environ(), "NO_COLOR=1"))}
+	}
 	return nil
 }
 
 // Run starts the interactive TUI.
-func Run(cfg Config) error {
+func Run(ctx context.Context, cfg Config) error {
 	// Clean up sockets from dead TUI processes before starting
-	CleanupStaleTUIRuntimes()
+	CleanupStaleTUIRuntimes(ctx)
 
-	var opts []option
-	if cfg.Context != nil {
-		opts = append(opts, withContext(cfg.Context))
-	}
+	opts := []option{withContext(ctx)}
 	if cfg.RepoFilter != "" {
 		opts = append(opts, withRepoFilter(cfg.RepoFilter))
 	}
@@ -1476,7 +1498,7 @@ func Run(cfg Config) error {
 	m := newModel(cfg.Endpoint, opts...)
 	p := tea.NewProgram(
 		m,
-		programOptionsForModel(m)...,
+		programOptions()...,
 	)
 
 	// Start the control listener after the event loop is running
@@ -1502,7 +1524,7 @@ func Run(cfg Config) error {
 				return
 			}
 
-			cleanup, err := startControlListener(socketPath, p)
+			cleanup, err := startControlListener(ctx, socketPath, p)
 			if err != nil {
 				log.Printf(
 					"warning: control socket disabled: %v", err,
@@ -1538,7 +1560,12 @@ func Run(cfg Config) error {
 		close(cleanupDone)
 	}
 
+	started := time.Now()
 	finalModel, err := p.Run()
+	elapsed := time.Since(started)
+	if fm, ok := finalModel.(model); ok {
+		fm.reportSessionEnded(elapsed)
+	}
 	// Stop SSE subscription goroutine. Use the final model (not the
 	// initial m) because reconnect may have replaced sseStop — closing
 	// the original would double-close.

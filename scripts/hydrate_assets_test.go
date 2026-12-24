@@ -55,7 +55,7 @@ func TestHydrateAssetsForceFetchesRemoteAssetBranches(t *testing.T) {
 	scriptPath := filepath.Join(docsAssetsDir, "hydrate-assets.sh")
 	require.NoError(t, os.WriteFile(scriptPath, script, 0o755))
 
-	cmd := exec.Command("bash", bashPath(t, scriptPath))
+	cmd := exec.CommandContext(t.Context(), "bash", bashPath(t, scriptPath))
 	cmd.Dir = localRepo
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -98,7 +98,7 @@ func TestAssetPublishersRejectUnexpectedFiles(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(sourceDir, ".env.local"), []byte("TOKEN=secret\n"), 0o600))
 
 			scriptPath := installAssetScript(t, repo, tc.scriptRel)
-			cmd := exec.Command("bash", bashPath(t, scriptPath), "--source", bashPath(t, sourceDir))
+			cmd := exec.CommandContext(t.Context(), "bash", bashPath(t, scriptPath), "--source", bashPath(t, sourceDir))
 			cmd.Dir = repo
 			output, err := cmd.CombinedOutput()
 
@@ -119,7 +119,7 @@ func TestGeneratedAssetPublisherRequiresBrowserScreenshot(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(sourceDir, "web-ui.png")))
 
 	scriptPath := installAssetScript(t, repo, filepath.Join("docs", "screenshots", "update-generated-assets-branch.sh"))
-	cmd := exec.Command("bash", bashPath(t, scriptPath), "--source", bashPath(t, sourceDir))
+	cmd := exec.CommandContext(t.Context(), "bash", bashPath(t, scriptPath), "--source", bashPath(t, sourceDir))
 	cmd.Dir = repo
 	output, err := cmd.CombinedOutput()
 
@@ -134,6 +134,13 @@ func installAssetScript(t *testing.T, repo, scriptRel string) string {
 	scriptPath := filepath.Join(repo, scriptRel)
 	require.NoError(t, os.MkdirAll(filepath.Dir(scriptPath), 0o755))
 	require.NoError(t, os.WriteFile(scriptPath, script, 0o755))
+	// The generated asset publisher reads its asset list from beside it.
+	list, err := os.ReadFile(filepath.Join("..", filepath.Dir(scriptRel), "expected-assets.txt"))
+	if err == nil {
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(scriptPath), "expected-assets.txt"), list, 0o644))
+	} else {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
 	return scriptPath
 }
 
@@ -165,6 +172,8 @@ func writeStaticAssets(t *testing.T, dir, content string) {
 		"logo.svg",
 		"og-image.png",
 		"og-image.svg",
+		"og-image-square.png",
+		"og-image-square.svg",
 	}
 	writeAssetFiles(t, dir, files, content)
 }
@@ -173,6 +182,8 @@ func writeGeneratedAssets(t *testing.T, dir, content string) {
 	t.Helper()
 	files := []string{
 		"web-ui.png",
+		"web-analytics.png",
+		"web-setup.png",
 		"tui-hero.svg",
 		"tui-queue.svg",
 		"tui-review.svg",
@@ -198,7 +209,7 @@ func writeAssetFiles(t *testing.T, dir string, files []string, content string) {
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -206,7 +217,7 @@ func git(t *testing.T, dir string, args ...string) {
 
 func gitOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))

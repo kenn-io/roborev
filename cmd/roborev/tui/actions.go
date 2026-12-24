@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	robogit "go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	daemonclient "go.kenn.io/roborev/pkg/client/generated"
 )
@@ -106,7 +106,7 @@ func (m model) postClosed(jobID int64, newState bool, notFoundMsg string) error 
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	if errors.Is(err, errNotFound) {
 		return fmt.Errorf("%s", notFoundMsg)
@@ -120,28 +120,17 @@ func (m model) postClosed(jobID int64, newState bool, notFoundMsg string) error 
 func (m model) closeReview(reviewID, jobID int64, newState, oldState bool, seq uint64) tea.Cmd {
 	return func() tea.Msg {
 		err := m.postClosed(jobID, newState, "review not found")
-		return closedResultMsg{reviewID: reviewID, jobID: jobID, reviewView: true, oldState: oldState, newState: newState, seq: seq, err: err}
+		return closedResultMsg{fromKey: true, reviewID: reviewID, jobID: jobID, reviewView: true, oldState: oldState, newState: newState, seq: seq, err: err}
 	}
 }
 
 // closeReviewInBackground updates closed status by job ID.
 // Used for optimistic updates from queue view - UI already updated, this syncs to server.
 // On error, returns closedResultMsg with oldState for rollback.
-func (m model) closeReviewInBackground(jobID int64, newState, oldState bool, seq uint64, restoreSelection bool) tea.Cmd {
+func (m model) closeReviewInBackground(msg closedResultMsg) tea.Cmd {
 	return func() tea.Msg {
-		err := m.postClosed(jobID, newState, "no review for this job")
-		return closedResultMsg{jobID: jobID, restoreSelection: restoreSelection, oldState: oldState, newState: newState, seq: seq, err: err}
-	}
-}
-
-func (m model) toggleClosedForJob(jobID int64, currentState *bool) tea.Cmd {
-	return func() tea.Msg {
-		newState := currentState == nil || !*currentState
-
-		if err := m.postClosed(jobID, newState, "no review for this job"); err != nil {
-			return errMsg(err)
-		}
-		return closedMsg(newState)
+		msg.err = m.postClosed(msg.jobID, msg.newState, "no review for this job")
+		return msg
 	}
 }
 
@@ -171,7 +160,7 @@ func (m model) cancelJob(
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return cancelResultMsg{
 			jobID:            jobID,
@@ -195,31 +184,63 @@ func (m model) callPauseAPI(paused bool) error {
 	if paused {
 		resp, err := m.api.PauseQueueWithResponse(m.apiContext())
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return err
 	}
 	resp, err := m.api.UnpauseQueueWithResponse(m.apiContext())
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	return err
+}
+
+// startRerun captures rollback state and updates the queue before sending the request.
+func (m *model) startRerun(job *storage.ReviewJob, selectedAgent string) tea.Cmd {
+	snap := rerunSnapshot{
+		jobID: job.ID, agent: selectedAgent, oldAgent: job.Agent,
+		oldStatus: job.Status, oldStartedAt: job.StartedAt,
+		oldFinishedAt: job.FinishedAt, oldError: job.Error,
+		oldClosed: job.Closed, oldVerdict: job.Verdict,
+		spawnsNewRun: job.IsSynthesisJob(),
+	}
+	if snap.spawnsNewRun {
+		// Panel reruns create a new run; the original row remains history.
+		m.markPanelRerunInFlight(job.ID)
+	} else {
+		if selectedAgent != "" {
+			job.Agent = selectedAgent
+		}
+		job.Status = storage.JobStatusQueued
+		job.StartedAt = nil
+		job.FinishedAt = nil
+		job.Error = ""
+		job.Closed = nil
+		job.Verdict = nil
+	}
+	return m.rerunJob(snap)
 }
 
 // rerunJob sends a rerun request to the server for failed/canceled jobs.
 func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 	return func() tea.Msg {
+		body := &daemonclient.RerunJobRequest{JobID: snap.jobID}
+		if snap.agent != "" {
+			body.Agent = &snap.agent
+		}
 		resp, err := m.api.RerunJobWithResponse(
 			m.apiContext(),
 			&daemonclient.RerunJobRequestOptions{
-				Body: &daemonclient.RerunJobRequest{JobID: snap.jobID},
+				Body: body,
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return rerunResultMsg{
 			jobID:         snap.jobID,
+			agent:         snap.agent,
+			oldAgent:      snap.oldAgent,
 			oldState:      snap.oldStatus,
 			oldStartedAt:  snap.oldStartedAt,
 			oldFinishedAt: snap.oldFinishedAt,
@@ -236,6 +257,8 @@ func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 // update so it can be rolled back if the server request fails.
 type rerunSnapshot struct {
 	jobID         int64
+	agent         string
+	oldAgent      string
 	oldStatus     storage.JobStatus
 	oldStartedAt  *time.Time
 	oldFinishedAt *time.Time
@@ -276,7 +299,7 @@ func (m model) submitComment(jobID int64, text string) tea.Cmd {
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusCreated {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		if err != nil {
 			return commentResultMsg{jobID: jobID, err: fmt.Errorf("submit comment: %w", err)}
@@ -290,10 +313,13 @@ func (m model) submitComment(jobID int64, text string) tea.Cmd {
 }
 
 // triggerFix triggers a background fix job for a parent review.
-func (m model) triggerFix(parentJobID int64, prompt, gitRef string) tea.Cmd {
+func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bool) tea.Cmd {
 	return func() tea.Msg {
 		req := daemonclient.FixJobRequest{
 			ParentJobID: parentJobID,
+		}
+		if planFirst {
+			req.PlanFirst = &planFirst
 		}
 		if prompt != "" {
 			req.Prompt = &prompt
@@ -310,7 +336,7 @@ func (m model) triggerFix(parentJobID int64, prompt, gitRef string) tea.Cmd {
 		}
 		if resp.StatusCode != http.StatusCreated {
 			return fixTriggerResultMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				err: apiStatusError(resp.StatusCode, resp.Body),
 			}
 		}
 		var job storage.ReviewJob
@@ -367,13 +393,13 @@ func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
 		}
 
 		removeWorktree := func() {
-			if err := exec.Command("git", "-C", jobDetail.RepoPath, "worktree", "remove", "--force", wtDir).Run(); err != nil {
+			if err := procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "remove", "--force", wtDir).Run(); err != nil {
 				os.RemoveAll(wtDir)
-				_ = exec.Command("git", "-C", jobDetail.RepoPath, "worktree", "prune").Run()
+				_ = procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "prune").Run()
 			}
 		}
 
-		cmd := exec.Command("git", "-C", jobDetail.RepoPath, "worktree", "add", wtDir, jobDetail.Branch)
+		cmd := procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "add", wtDir, jobDetail.Branch)
 		if out, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
 			os.RemoveAll(wtDir)
 			return applyPatchResultMsg{
@@ -418,7 +444,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	if pfErr != nil {
 		return applyPatchResultMsg{jobID: jobID, err: pfErr}
 	}
-	dirty, dirtyErr := dirtyPatchFiles(targetDir, patchedFiles)
+	dirty, dirtyErr := dirtyPatchFiles(ctx, targetDir, patchedFiles)
 	if dirtyErr != nil {
 		return applyPatchResultMsg{
 			jobID: jobID,
@@ -433,7 +459,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	}
 
 	// Dry-run check — only trigger rebase on actual merge conflicts
-	if err := gitworktree.CheckPatch(ctx, targetDir, patch); err != nil {
+	if err := robogit.CheckPatch(ctx, targetDir, patch); err != nil {
 		if _, ok := errors.AsType[*gitworktree.PatchConflictError](err); ok {
 			return applyPatchResultMsg{jobID: jobID, rebase: true, err: err}
 		}
@@ -454,7 +480,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	}
 
 	// Apply the patch
-	if err := gitworktree.ApplyPatch(ctx, targetDir, patch); err != nil {
+	if err := robogit.ApplyPatch(ctx, targetDir, patch); err != nil {
 		return applyPatchResultMsg{jobID: jobID, err: err}
 	}
 
@@ -469,7 +495,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 		ref := gitrepo.ShortSHA(jobDetail.GitRef)
 		commitMsg = fmt.Sprintf("fix: apply roborev fix for %s (job #%d)", ref, jobID)
 	}
-	if err := commitPatch(targetDir, patch, commitMsg, commitOpts); err != nil {
+	if err := commitPatch(ctx, targetDir, patch, commitMsg, commitOpts); err != nil {
 		return applyPatchResultMsg{
 			jobID: jobID, parentJobID: parentJobID, success: true,
 			commitFailed: true, err: fmt.Errorf("patch applied but commit failed: %w", err),
@@ -478,13 +504,13 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 
 	// Mark the fix job as applied on the server
 	resp, err := m.api.MarkJobAppliedWithResponse(
-		m.apiContext(),
+		ctx,
 		&daemonclient.MarkJobAppliedRequestOptions{
 			Body: &daemonclient.JobIDRequest{JobID: jobID},
 		},
 	)
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	if err != nil {
 		return applyPatchResultMsg{
@@ -497,7 +523,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 }
 
 // commitPatch stages only the files touched by patch and commits them.
-func commitPatch(repoPath, patch, message string, opts robogit.CommitOptions) error {
+func commitPatch(ctx context.Context, repoPath, patch, message string, opts robogit.CommitOptions) error {
 	files, err := patchFiles(patch)
 	if err != nil {
 		return err
@@ -506,7 +532,7 @@ func commitPatch(repoPath, patch, message string, opts robogit.CommitOptions) er
 		return fmt.Errorf("no files found in patch")
 	}
 	args := append([]string{"-C", repoPath, "add", "--"}, files...)
-	addCmd := exec.Command("git", args...)
+	addCmd := procutil.CommandContext(ctx, "git", args...)
 	addCmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
 	if out, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add: %w: %s", err, out)
@@ -520,7 +546,7 @@ func commitPatch(repoPath, patch, message string, opts robogit.CommitOptions) er
 	}
 	commitArgs = append(commitArgs, "--only", "-m", message, "--")
 	commitArgs = append(commitArgs, files...)
-	commitCmd := exec.Command("git", commitArgs...)
+	commitCmd := procutil.CommandContext(ctx, "git", commitArgs...)
 	commitCmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		if len(opts.CoAuthors) > 0 && robogit.IsUnsupportedCommitTrailerError(string(out)) {
@@ -535,12 +561,12 @@ func commitPatch(repoPath, patch, message string, opts robogit.CommitOptions) er
 }
 
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.
-func dirtyPatchFiles(repoPath string, files []string) ([]string, error) {
+func dirtyPatchFiles(ctx context.Context, repoPath string, files []string) ([]string, error) {
 	// git diff --name-only shows unstaged changes; --cached shows staged
-	cmd := exec.Command("git", "-C", repoPath, "diff", "--name-only", "HEAD", "--")
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "HEAD", "--")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff: %w", err)
+		return nil, fmt.Errorf("git diff: %w", procutil.WithStderr(err))
 	}
 	dirty := map[string]bool{}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
@@ -612,7 +638,7 @@ func (m model) triggerRebase(staleJobID int64) tea.Cmd {
 		if resp.StatusCode != http.StatusCreated {
 			return fixTriggerResultMsg{err: fmt.Errorf(
 				"trigger rebase: %w",
-				apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				apiStatusError(resp.StatusCode, resp.Body),
 			)}
 		}
 		var newJob storage.ReviewJob
@@ -630,7 +656,7 @@ func (m model) triggerRebase(staleJobID int64) tea.Cmd {
 				},
 			)
 			if resp != nil && resp.StatusCode != http.StatusOK {
-				err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+				err = apiStatusError(resp.StatusCode, resp.Body)
 			}
 			if err != nil {
 				warning = fmt.Sprintf(

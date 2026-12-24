@@ -2,6 +2,7 @@ package ghaction
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,12 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
-
-func TestDefaultConfig(t *testing.T) {
-	cfg := DefaultConfig()
-	require.Len(t, cfg.Agents, 1, "expected 1 agent, got %d", len(cfg.Agents))
-	require.Equal(t, "codex", cfg.Agents[0], "expected default agent to be codex")
-}
 
 func TestValidate(t *testing.T) {
 	tests := []struct {
@@ -34,8 +29,9 @@ func TestValidate(t *testing.T) {
 			},
 		},
 		{
-			name: "valid kiro agent",
-			cfg:  WorkflowConfig{Agents: []string{"kiro"}},
+			name:    "kiro is not allowed in CI",
+			cfg:     WorkflowConfig{Agents: []string{"kiro"}},
+			wantErr: "requires GitHub credentials",
 		},
 		{
 			name: "valid kilo agent",
@@ -44,6 +40,11 @@ func TestValidate(t *testing.T) {
 		{
 			name:    "pi is not allowed in CI",
 			cfg:     WorkflowConfig{Agents: []string{"pi"}},
+			wantErr: "invalid agent",
+		},
+		{
+			name:    "omp is not allowed in CI",
+			cfg:     WorkflowConfig{Agents: []string{"omp"}},
 			wantErr: "invalid agent",
 		},
 		{
@@ -79,8 +80,8 @@ func TestValidate(t *testing.T) {
 				require.Error(t, err, "expected error")
 				require.ErrorContains(t, err, tt.wantErr, "unexpected error")
 
-			} else if err != nil {
-				require.Failf(t, "unexpected error", "%v", err)
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}
@@ -104,7 +105,6 @@ func TestGenerate(t *testing.T) {
 				"Install agents",
 				"Run review",
 				"roborev ci review",
-				"--ref",
 				"--comment",
 				"--gh-repo",
 				"--pr",
@@ -118,7 +118,6 @@ func TestGenerate(t *testing.T) {
 				`"$HOME/.local/bin"`,
 				"$GITHUB_PATH",
 				`"$HOME/.local/bin/roborev" version`,
-				"api.github.com",
 				// Pin agent identity so Grok/Cursor collision and ambiguous
 				// fallback cannot silently rewrite the matrix.
 				`--agent "codex"`,
@@ -194,7 +193,7 @@ func TestGenerate(t *testing.T) {
 				"GH_TOKEN:",
 			},
 			envChecks: func(t *testing.T, env map[string]string) {
-				assert.NotContains(t, env, "GITHUB_TOKEN", "env block should not contain bare GITHUB_TOKEN: entry for copilot")
+				assert.Equal(t, "${{ secrets.COPILOT_GITHUB_TOKEN }}", env["COPILOT_GITHUB_TOKEN"])
 			},
 		},
 		{
@@ -207,7 +206,7 @@ func TestGenerate(t *testing.T) {
 				`ROBOREV_VERSION="0.33.1"`,
 			},
 			notWantStrs: []string{
-				"api.github.com",
+				"https://github.com/kenn-io/roborev/releases/latest",
 			},
 		},
 		{
@@ -245,20 +244,6 @@ func TestGenerate(t *testing.T) {
 			},
 			envChecks: func(t *testing.T, env map[string]string) {
 				assert.Contains(t, env, "ANTHROPIC_API_KEY", "expected ANTHROPIC_API_KEY in env")
-			},
-		},
-		{
-			name: "kiro skipped from env entries",
-			cfg: WorkflowConfig{
-				Agents: []string{"kiro"},
-			},
-			wantStrs: []string{
-				"kiro.dev",
-			},
-			notWantStrs: []string{
-				"OPENAI_API_KEY",
-				"ANTHROPIC_API_KEY",
-				"AWS_ACCESS_KEY_ID",
 			},
 		},
 		{
@@ -323,6 +308,116 @@ func TestGenerate(t *testing.T) {
 					assert.Equal(t, 1, envDefCount)
 				}
 			}
+		})
+	}
+}
+
+func TestGenerate_LatestVersionResolvesFromRedirect(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	out, err := Generate(DefaultConfig())
+	require.NoError(t, err)
+	start, end := strings.Index(out, "LATEST_URL="), strings.Index(out, "ARCHIVE=")
+	require.Positive(t, start)
+	require.Greater(t, end, start)
+	lookup := out[start:end]
+	for _, tt := range []struct{ name, url, want string }{
+		{"tag", "https://github.com/kenn-io/roborev/releases/tag/v0.52.0", "0.52.0"},
+		{"release page", "https://github.com/kenn-io/roborev/releases", ""},
+		{"unprefixed tag", "https://github.com/kenn-io/roborev/releases/tag/0.52.0", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := filepath.Join(t.TempDir(), "args")
+			fake := `curl() {
+local flags="" arg
+for arg in "$@"; do
+  case "$arg" in
+    https://*) printf '%s\n' "$arg" >> "$CURL_ARGS" ;;
+    -[!-]*) flags="$flags$arg" ;;
+  esac
+done
+case "$flags" in *f*L*|*L*f*) ;; *) return 1 ;; esac
+case " $* " in *" -w %{url_effective} "*) ;; *) return 1 ;; esac
+case " $* " in *" -o /dev/null "*) ;; *) return 1 ;; esac
+printf '%s' "$CURL_URL"
+}
+`
+			cmd := exec.CommandContext(t.Context(), bash, "-euo", "pipefail", "-c", fake+lookup+"\nprintf '%s' \"$ROBOREV_VERSION\"")
+			cmd.Env = append(os.Environ(), "CURL_ARGS="+args, "CURL_URL="+tt.url)
+			got, err := cmd.CombinedOutput()
+			if tt.want == "" {
+				require.Error(t, err)
+				assert.Contains(t, string(got), "could not resolve latest release tag")
+			} else {
+				require.NoError(t, err, "%s", got)
+				assert.Equal(t, tt.want, string(got))
+			}
+			called, err := os.ReadFile(args)
+			require.NoError(t, err)
+			assert.Equal(t, "https://github.com/kenn-io/roborev/releases/latest\n", string(called))
+		})
+	}
+}
+
+func TestGenerate_DraftPolicy(t *testing.T) {
+	defaultGuard := "${{ !github.event.pull_request.draft }}"
+	for _, tt := range []struct {
+		name          string
+		includeDrafts bool
+		wantGuard     *string
+	}{
+		{name: "default", wantGuard: &defaultGuard},
+		{name: "include drafts", includeDrafts: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.IncludeDrafts = tt.includeDrafts
+			out, err := Generate(cfg)
+			require.NoError(t, err)
+			var workflow struct {
+				On struct {
+					PullRequest struct {
+						Types []string `yaml:"types"`
+					} `yaml:"pull_request"`
+				} `yaml:"on"`
+				Concurrency map[string]any    `yaml:"concurrency"`
+				Permissions map[string]string `yaml:"permissions"`
+				Jobs        map[string]struct {
+					If    *string `yaml:"if"`
+					Steps []struct {
+						Name string            `yaml:"name"`
+						With map[string]any    `yaml:"with"`
+						Env  map[string]string `yaml:"env"`
+						Run  string            `yaml:"run"`
+					} `yaml:"steps"`
+				} `yaml:"jobs"`
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(out), &workflow))
+			assert := assert.New(t)
+			assert.Equal([]string{"opened", "synchronize", "reopened", "ready_for_review"}, workflow.On.PullRequest.Types)
+			assert.Equal(map[string]any{
+				"group":              "roborev-${{ github.workflow }}-${{ github.event.pull_request.number }}",
+				"cancel-in-progress": true,
+			}, workflow.Concurrency)
+			assert.Equal(map[string]string{"contents": "read", "pull-requests": "write"}, workflow.Permissions)
+			review, ok := workflow.Jobs["review"]
+			require.True(t, ok)
+			assert.Equal(tt.wantGuard, review.If)
+			require.Len(t, review.Steps, 4)
+			assert.Equal(false, review.Steps[0].With["persist-credentials"])
+			assert.Equal(0, review.Steps[0].With["fetch-depth"])
+			assert.Equal("${{ secrets.GITHUB_TOKEN }}", review.Steps[3].Env["GH_TOKEN"])
+			assert.Equal("${{ secrets.OPENAI_API_KEY }}", review.Steps[3].Env["OPENAI_API_KEY"])
+			assert.Equal(`set -euo pipefail
+roborev ci review \
+  --agent "codex" \
+  --synthesis-agent "codex" \
+  --comment \
+  --gh-repo "${{ github.repository }}" \
+  --pr "${{ github.event.pull_request.number }}"
+`, review.Steps[3].Run)
 		})
 	}
 }
@@ -478,7 +573,7 @@ func TestAgentEnvVar(t *testing.T) {
 		{"codex", "OPENAI_API_KEY"},
 		{"claude-code", "ANTHROPIC_API_KEY"},
 		{"gemini", "GOOGLE_API_KEY"},
-		{"copilot", "GITHUB_TOKEN"},
+		{"copilot", "COPILOT_GITHUB_TOKEN"},
 		{"opencode", "ANTHROPIC_API_KEY"},
 		{"kiro", "GITHUB_TOKEN"},
 		{"kilo", "ANTHROPIC_API_KEY"},
@@ -526,16 +621,16 @@ func TestAgentSecrets(t *testing.T) {
 			wantVars: []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"},
 		},
 		{
-			name:     "copilot alone produces empty list",
+			name:     "copilot has separate provider token",
 			agents:   []string{"copilot"},
-			wantLen:  0,
-			wantVars: nil,
+			wantLen:  1,
+			wantVars: []string{"COPILOT_GITHUB_TOKEN"},
 		},
 		{
-			name:     "copilot plus codex only codex secret",
+			name:     "copilot plus codex provider secrets",
 			agents:   []string{"copilot", "codex"},
-			wantLen:  1,
-			wantVars: []string{"OPENAI_API_KEY"},
+			wantLen:  2,
+			wantVars: []string{"COPILOT_GITHUB_TOKEN", "OPENAI_API_KEY"},
 		},
 	}
 

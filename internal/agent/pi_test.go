@@ -24,16 +24,84 @@ func TestParsePiJSON(t *testing.T) {
 
 	result, err := parsePiJSON(strings.NewReader(input))
 	require.NoError(t, err)
-	assert.Equal(t, "Hello\nWorld", result)
+	assert.Equal(t, "Hello\nWorld", result.Text)
+	assert.Empty(t, result.Error)
+}
+
+// piBedrockImageError is the final assistant event Pi printed when Amazon
+// Bedrock rejected an image read by a text-only model.
+const piBedrockImageError = `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"Validation error: This model doesn't support the image field for user messages. Remove image and try again."}}`
+
+func TestParsePiJSONProviderError(t *testing.T) {
+	tests := []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{
+			name:  "final message failed",
+			lines: []string{`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Reading files"}],"stopReason":"toolUse"}}`, piBedrockImageError},
+			want:  "Validation error: This model doesn't support the image field for user messages. Remove image and try again.",
+		},
+		{
+			name:  "failed without a message",
+			lines: []string{`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error"}}`},
+			want:  "request failed without an error message",
+		},
+		{
+			name:  "later message succeeded",
+			lines: []string{piBedrockImageError, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := parsePiJSON(strings.NewReader(strings.Join(tt.lines, "\n") + "\n"))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, result.Error)
+		})
+	}
+}
+
+// TestPiProviderErrorFailsOverWithoutRetry runs each Pi invocation against a
+// CLI that reports a provider rejection and exits 0 without output, as Pi does.
+func TestPiProviderErrorFailsOverWithoutRetry(t *testing.T) {
+	skipIfWindows(t)
+
+	cli := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\ncat <<'EOF'\n"+piBedrockImageError+"\nEOF\n")
+	pi := NewPiAgent(cli)
+	schema := jsonRaw(`{"type":"object"}`)
+	runs := map[string]func() error{
+		"review": func() error {
+			_, err := pi.Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
+			return err
+		},
+		"structured review": func() error {
+			_, err := pi.ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "review", schema, nil)
+			return err
+		},
+		"classifier": func() error {
+			_, err := pi.ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify", schema, nil)
+			return err
+		},
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			err := run()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "This model doesn't support the image field")
+			assert.NotContains(t, err.Error(), "result.json")
+			assert.Equal(t, LimitKindPermanent, ClassifyLimit("pi", err.Error()).Kind)
+		})
+	}
 }
 
 func TestParsePiJSONLargeMessage(t *testing.T) {
-	bigText := strings.Repeat("x", 128*1024)
+	bigText := strings.Repeat("x", 5*1024*1024)
 	input := `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"` + bigText + `"}]}}` + "\n"
 
 	result, err := parsePiJSON(strings.NewReader(input))
 	require.NoError(t, err)
-	assert.Equal(t, bigText, result)
+	assert.Equal(t, bigText, result.Text)
 }
 
 func TestResolvePiSessionPath(t *testing.T) {
@@ -78,15 +146,13 @@ func TestPiReviewSessionFlag(t *testing.T) {
 	})
 
 	a := NewPiAgent(mock.CmdPath).WithSessionID(sessionID).(*PiAgent)
-	result, err := a.Review(context.Background(), t.TempDir(), "HEAD", "prompt", &bytes.Buffer{})
+	result, err := a.Review(t.Context(), t.TempDir(), "HEAD", "prompt", &bytes.Buffer{})
 	require.NoError(t, err)
 	assert.Equal(t, "ok", result)
 
 	args := readMockArgs(t, mock.ArgsFile)
-	assertContainsArg(t, args, "--session")
-	assertContainsArg(t, args, sessionPath)
-	assertContainsArg(t, args, "--mode")
-	assertContainsArg(t, args, "json")
+	assertArgsContainContiguous(t, args, []string{"--session", sessionPath})
+	assertArgsContainContiguous(t, args, []string{"--mode", "json"})
 }
 
 func TestPiCommandLineOmitsResolvedSessionPath(t *testing.T) {
@@ -127,21 +193,48 @@ func TestPiLaunchArgsPrecedeManagedArgsForEveryInvocation(t *testing.T) {
 	}{
 		{
 			name:          "review",
-			withoutLaunch: base.buildArgs(""),
-			withLaunch:    configured.buildArgs(""),
-			managed:       []string{"-p", "--mode", "json", "--provider", "cpa", "--model", "gpt-test", "--thinking", "low"},
+			withoutLaunch: base.buildArgs("", false),
+			withLaunch:    configured.buildArgs("", false),
+			managed:       []string{"-p", "--mode", "json", "--tools", piReadOnlyTools, "--provider", "cpa", "--model", "gpt-test", "--thinking", "low"},
 		},
 		{
 			name:          "resumed review",
-			withoutLaunch: base.buildArgs("/tmp/pi-session.jsonl"),
-			withLaunch:    configured.buildArgs("/tmp/pi-session.jsonl"),
-			managed:       []string{"-p", "--mode", "json", "--session", "/tmp/pi-session.jsonl", "--provider", "cpa", "--model", "gpt-test", "--thinking", "low"},
+			withoutLaunch: base.buildArgs("/tmp/pi-session.jsonl", false),
+			withLaunch:    configured.buildArgs("/tmp/pi-session.jsonl", false),
+			managed:       []string{"-p", "--mode", "json", "--tools", piReadOnlyTools, "--session", "/tmp/pi-session.jsonl", "--provider", "cpa", "--model", "gpt-test", "--thinking", "low"},
+		},
+		{
+			name:          "structured review",
+			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false),
+			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false),
+			managed: []string{
+				"--mode", "json", "--extension", config.DefaultPiJSONSchemaExtension,
+				"--json-schema", string(schema), "--json-output", "result.json",
+				"--json-fallback", "none", "-p", "--tools",
+				piStructuredReviewReadOnlyTools, "--provider", "cpa",
+				"--model", "gpt-test", "--thinking", "low", "@prompt.md",
+				"Follow the attached instructions and write the result with the structured JSON output tool.",
+			},
+		},
+		{
+			name:          "structured resumed review",
+			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false),
+			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false),
+			managed: []string{
+				"--mode", "json", "--session", "/tmp/pi-session.jsonl", "--extension", config.DefaultPiJSONSchemaExtension,
+				"--json-schema", string(schema), "--json-output", "result.json",
+				"--json-fallback", "none", "-p", "--tools",
+				piStructuredReviewReadOnlyTools, "--provider", "cpa",
+				"--model", "gpt-test", "--thinking", "low", "@prompt.md",
+				"Follow the attached instructions and write the result with the structured JSON output tool.",
+			},
 		},
 		{
 			name:          "classifier",
 			withoutLaunch: base.classifyArgs("prompt.md", "result.json", schema),
 			withLaunch:    configured.classifyArgs("prompt.md", "result.json", schema),
 			managed: []string{
+				"--mode", "json",
 				"--no-session", "--no-extensions", "--no-builtin-tools", "--no-skills",
 				"--no-prompt-templates", "--no-themes", "--no-context-files",
 				"--extension", config.DefaultPiJSONSchemaExtension,
@@ -161,6 +254,65 @@ func TestPiLaunchArgsPrecedeManagedArgsForEveryInvocation(t *testing.T) {
 	}
 }
 
+func TestPiReviewToolPermissions(t *testing.T) {
+	skipIfWindows(t)
+
+	tests := []struct {
+		name      string
+		agentic   bool
+		unsafe    bool
+		wantTools string
+	}{
+		{name: "non-agentic review", wantTools: piReadOnlyTools},
+		{name: "agentic review", agentic: true},
+		{name: "unsafe override", unsafe: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withUnsafeAgents(t, tt.unsafe)
+			mock := mockAgentCLI(t, MockCLIOpts{
+				CaptureArgs: true,
+				StdoutLines: []string{
+					`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}`,
+				},
+			})
+
+			a := NewPiAgent(mock.CmdPath).WithAgentic(tt.agentic)
+			_, err := a.Review(t.Context(), t.TempDir(), "HEAD", "prompt", nil)
+			require.NoError(t, err)
+
+			args := readMockArgs(t, mock.ArgsFile)
+			assert.Equal(t, tt.wantTools, argAfter(args, "--tools"))
+		})
+	}
+}
+
+func TestPiStructuredReviewToolPermissions(t *testing.T) {
+	tests := []struct {
+		name        string
+		agenticMode bool
+		wantTools   string
+	}{
+		{name: "non-agentic review", wantTools: piStructuredReviewReadOnlyTools},
+		{name: "agentic review", agenticMode: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := NewPiAgent("pi").structuredReviewArgs(
+				"prompt.md",
+				"result.json",
+				jsonRaw(`{"type":"object"}`),
+				tt.agenticMode,
+				"",
+				false,
+			)
+			assert.Equal(t, tt.wantTools, argAfter(args, "--tools"))
+		})
+	}
+}
+
 func TestPiClassifyWithSchemaUsesLockedDownSchemaOutput(t *testing.T) {
 	skipIfWindows(t)
 
@@ -173,6 +325,7 @@ args_file=%q
 prompt_file=%q
 : > "$args_file"
 json_output=""
+mode=""
 prev=""
 for arg in "$@"; do
   printf '%%s\n' "$arg" >> "$args_file"
@@ -182,13 +335,20 @@ for arg in "$@"; do
   if [ "$prev" = "--json-output" ]; then
     json_output="$arg"
   fi
+  if [ "$prev" = "--mode" ]; then
+    mode="$arg"
+  fi
   prev="$arg"
 done
 if [ -z "$json_output" ]; then
   echo "missing --json-output" >&2
   exit 2
 fi
-echo "pi progress"
+if [ "$mode" = "json" ]; then
+  echo '{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"output":10,"cost":{"total":0.25}}}}'
+else
+  echo "pi progress"
+fi
 printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 `, argsFile, promptFile)
 
@@ -200,10 +360,10 @@ printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 
 	schema := jsonRaw(`{"type":"object","additionalProperties":false,"required":["design_review","reason"],"properties":{"design_review":{"type":"boolean"},"reason":{"type":"string"}}}`)
 	var output bytes.Buffer
-	result, err := agent.ClassifyWithSchema(context.Background(), t.TempDir(), "HEAD", "classify me", schema, &output)
+	result, err := agent.ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify me", schema, &output)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"design_review":false,"reason":"pi schema"}`, string(result))
-	assert.Contains(t, output.String(), "pi progress")
+	assert.JSONEq(t, `{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"output":10,"cost":{"total":0.25}}}}`, output.String())
 
 	args := readLineFile(t, argsFile)
 	for _, want := range []string{
@@ -229,80 +389,53 @@ printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 		assert.Contains(t, args, want)
 	}
 	assert.Equal(t, string(schema), argAfter(args, "--json-schema"))
+	assert.Equal(t, "json", argAfter(args, "--mode"))
 	assert.Contains(t, argAfter(args, "--json-output"), "result.json")
 	assert.Equal(t, "classify me", strings.TrimSpace(readTextFile(t, promptFile)))
 }
 
-func TestPiClassifyWithSchemaRejectsInvalidJSONOutput(t *testing.T) {
+func TestPiClassifyWithSchemaErrors(t *testing.T) {
 	skipIfWindows(t)
 
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-json_output=""
-prev=""
+	tests := []struct {
+		name        string
+		script      string
+		wantErrSubs []string
+	}{
+		{
+			name: "invalid JSON output",
+			script: `json_output=""; prev=""
 for arg in "$@"; do
-  if [ "$prev" = "--json-output" ]; then
-    json_output="$arg"
-  fi
+  if [ "$prev" = "--json-output" ]; then json_output="$arg"; fi
   prev="$arg"
 done
-printf '%s\n' 'not json' > "$json_output"
-`
+printf '%s\n' 'not json' > "$json_output"`,
+			wantErrSubs: []string{"not valid JSON"},
+		},
+		{
+			name:        "command failure",
+			script:      `echo "boom" >&2; exit 12`,
+			wantErrSubs: []string{"pi classifier failed", "boom"},
+		},
+		{
+			name:        "missing JSON schema extension hint",
+			script:      `echo "unknown option --json-schema" >&2; exit 2`,
+			wantErrSubs: []string{"Pi JSON Schema extension", "pi install npm:@nqbao/pi-json-schema"},
+		},
+	}
 
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		context.Background(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not valid JSON")
-}
-
-func TestPiClassifyWithSchemaReportsCommandFailure(t *testing.T) {
-	skipIfWindows(t)
-
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-echo "boom" >&2
-exit 12
-`
-
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		context.Background(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "pi classifier failed")
-	assert.Contains(t, err.Error(), "boom")
-}
-
-func TestPiClassifyWithSchemaHintsMissingJSONSchemaExtension(t *testing.T) {
-	skipIfWindows(t)
-
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-echo "unknown option --json-schema" >&2
-exit 2
-`
-
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		context.Background(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Pi JSON Schema extension")
-	assert.Contains(t, err.Error(), "pi install npm:@nqbao/pi-json-schema")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+tt.script+"\n")
+			_, err := NewPiAgent(cmd).ClassifyWithSchema(
+				t.Context(), t.TempDir(), "HEAD", "classify me", jsonRaw(`{"type":"object"}`), nil,
+			)
+			require.Error(t, err)
+			for _, sub := range tt.wantErrSubs {
+				assert.Contains(t, err.Error(), sub)
+			}
+		})
+	}
 }
 
 func jsonRaw(s string) []byte {
@@ -333,4 +466,143 @@ func argAfter(args []string, flag string) string {
 		}
 	}
 	return ""
+}
+
+func TestPiReviewWithSchemaUsesAnInstalledSchemaExtension(t *testing.T) {
+	skipIfWindows(t)
+
+	const otherVersion = `{"packages":["npm:@nqbao/pi-json-schema@0.0.9"]}`
+	const unrelated = `{"packages":["npm:@other/pi-tools@1.0.0"]}`
+	tests := []struct {
+		name           string
+		globalSettings string
+		repoSettings   string
+		planning       bool
+		launchArgs     []string
+		wantExplicit   bool
+	}{
+		{name: "nothing installed", wantExplicit: true},
+		{name: "installed globally at another version", globalSettings: otherVersion},
+		{name: "installed for the repository", repoSettings: `{"packages":[{"source":"npm:@nqbao/pi-json-schema"}]}`},
+		{name: "other packages installed", globalSettings: unrelated, wantExplicit: true},
+		{name: "planning disables discovered extensions", globalSettings: otherVersion, planning: true, wantExplicit: true},
+		{name: "launch args disable discovered extensions", globalSettings: otherVersion, launchArgs: []string{"--no-extensions"}, wantExplicit: true},
+		{name: "launch args disable discovered extensions by short flag", globalSettings: otherVersion, launchArgs: []string{"-ne"}, wantExplicit: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			argsFile := filepath.Join(tmpDir, "args.txt")
+			cli := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+: > %[1]q
+prev=""
+for arg in "$@"; do
+  printf '%%s\n' "$arg" >> %[1]q
+  if [ "$prev" = "--json-output" ]; then printf '{}\n' > "$arg"; fi
+  prev="$arg"
+done
+`, argsFile))
+			dataDir := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", dataDir)
+			if tt.globalSettings != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(tt.globalSettings), 0o600))
+			}
+			repoDir := t.TempDir()
+			if tt.repoSettings != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(repoDir, ".pi"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".pi", "settings.json"), []byte(tt.repoSettings), 0o600))
+			}
+			ctx := t.Context()
+			if tt.planning {
+				ctx = context.WithValue(ctx, planningContextKey{}, true)
+			}
+
+			pi := NewPiAgent(cli)
+			pi.LaunchArgs = tt.launchArgs
+			_, err := pi.ReviewWithSchema(ctx, repoDir, "HEAD", "review", jsonRaw(`{"type":"object"}`), nil)
+			require.NoError(t, err)
+
+			args := readLineFile(t, argsFile)
+			if tt.wantExplicit {
+				assert.Equal(t, config.DefaultPiJSONSchemaExtension, argAfter(args, "--extension"))
+			} else {
+				assert.NotContains(t, args, "--extension", "a second copy of an installed extension makes pi exit with a flag conflict")
+			}
+		})
+	}
+}
+
+// TestPiUntrustedCheckoutIgnoresProjectFiles runs each Pi entry point in an
+// untrusted checkout whose .pi/settings.json lists the schema package.
+func TestPiUntrustedCheckoutIgnoresProjectFiles(t *testing.T) {
+	skipIfWindows(t)
+	writePi := func(t *testing.T, help string) (string, string) {
+		argsFile := filepath.Join(t.TempDir(), "args.txt")
+		return writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; --help) echo %[2]q; exit 0;; esac
+: > %[1]q
+prev=""
+for arg in "$@"; do
+  printf '%%s\n' "$arg" >> %[1]q
+  if [ "$prev" = "--json-output" ]; then printf '{}\n' > "$arg"; fi
+  prev="$arg"
+done
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}'
+`, argsFile, help)), argsFile
+	}
+	calls := []struct {
+		name string
+		run  func(ctx context.Context, a *PiAgent, repo string) error
+	}{
+		{name: "Review", run: func(ctx context.Context, a *PiAgent, repo string) error {
+			_, err := a.Review(ctx, repo, "HEAD", "review", nil)
+			return err
+		}},
+		{name: "ReviewWithSchema", run: func(ctx context.Context, a *PiAgent, repo string) error {
+			_, err := a.ReviewWithSchema(ctx, repo, "HEAD", "review", jsonRaw(`{"type":"object"}`), nil)
+			return err
+		}},
+		{name: "ClassifyWithSchema", run: func(ctx context.Context, a *PiAgent, repo string) error {
+			_, err := a.ClassifyWithSchema(ctx, repo, "HEAD", "classify", jsonRaw(`{"type":"object"}`), nil)
+			return err
+		}},
+	}
+	for _, call := range calls {
+		t.Run(call.name, func(t *testing.T) {
+			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			repo := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(repo, ".pi"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".pi", "settings.json"),
+				[]byte(`{"packages":["`+config.DefaultPiJSONSchemaExtension+`"]}`), 0o600))
+
+			cli, argsFile := writePi(t, "--no-approve --no-session")
+			require.NoError(t, call.run(t.Context(), NewPiAgent(cli), repo))
+			assert.NotContains(t, readLineFile(t, argsFile), "--no-approve")
+
+			cli, argsFile = writePi(t, "--no-approve --no-session")
+			require.NoError(t, call.run(WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo))
+			args := readLineFile(t, argsFile)
+			assert.Contains(t, args, "--no-approve")
+			if call.name == "ClassifyWithSchema" {
+				assert.Contains(t, args, "--no-session")
+				assert.NotContains(t, args, "--session-dir")
+			} else {
+				// A project sessionDir must not choose where the session is
+				// saved, so the run names Pi's default directory for the cwd.
+				want := filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "sessions",
+					"--"+strings.NewReplacer("/", "-", ":", "-").Replace(strings.TrimPrefix(repo, "/"))+"--")
+				assert.Equal(t, want, argAfter(args, "--session-dir"))
+				assert.NotContains(t, args, "--no-session")
+			}
+			if call.name == "ReviewWithSchema" {
+				// The checkout's package list does not count once Pi ignores it.
+				assert.Equal(t, config.DefaultPiJSONSchemaExtension, argAfter(args, "--extension"))
+			}
+
+			cli, _ = writePi(t, "--no-session")
+			err := call.run(WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo)
+			require.ErrorContains(t, err, "--no-approve")
+		})
+	}
 }

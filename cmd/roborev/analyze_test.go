@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -22,15 +25,375 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
+	root := writeTestFiles(t, map[string]string{"local.go": "package local\n"})
+	outside := writeTestFiles(t, map[string]string{"other.go": "package other\n"})
+	if err := os.Symlink(outside, filepath.Join(root, "external")); err != nil {
+		t.Skipf("cannot create directory link: %v", err)
+	}
+	files, err := expandAndReadFiles(t.Context(), root, root, []string{"*"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"local.go"}, normalizeAnalysisFiles(files))
+}
+
+func TestExpandAndReadFilesCheckoutCase(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/sample.go", "package src\n", "add sample")
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	workDir := strings.ToUpper(root)
+	if _, err := os.Stat(workDir); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	}
+	files, err := expandAndReadFiles(t.Context(), workDir, root, []string{"src/sample.go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/sample.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), root, files))
+}
+
+func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "add a")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Dir, link); err != nil {
+		t.Skipf("cannot create checkout link: %v", err)
+	}
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	files, err := expandAndReadFiles(t.Context(), link, root, []string{"a.go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, files))
+	files, err = expandAndReadFiles(t.Context(), link, root, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
+
+	repo.CommitFile("pkg/rule.go", "package pkg\n", "add rule")
+	require.NoError(t, os.Symlink("pkg", filepath.Join(root, "alias")))
+	require.NoError(t, os.Symlink(".", filepath.Join(root, "back")))
+	for pattern, want := range map[string]string{
+		"alias/rule.go": "alias/rule.go",
+		"alias/*.go":    "alias/rule.go",
+		"back/pkg":      "back/pkg/rule.go",
+	} {
+		files, err := expandAndReadFiles(t.Context(), link, root, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, []string{want}, normalizeAnalysisFiles(files), pattern)
+		assert.Equal(t, want, normalizeListFile(root, filepath.Join(link, want)))
+	}
+	require.NoError(t, os.Rename(filepath.Join(root, "pkg"), filepath.Join(root, "old")))
+	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(link, "pkg/rule.go")))
+}
+
+func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/pkg/app.go", "app", "add app")
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(root, "src"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := filepath.Join(link, "pkg", "app.go")
+	files, err := expandAndReadFiles(t.Context(), root, root, []string{path})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/pkg/app.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), root, files))
+	assert.Equal(t, "src/pkg/app.go", normalizeListFile(root, path))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "src", "pkg")))
+	assert.Equal(t, "src/pkg/app.go", normalizeListFile(root, path))
+}
+
+func TestExpandAndReadFilesLinkedAncestor(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/pkg/app.go", "old", "add old")
+	repo.WriteFile("app.go", "app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	locked := t.TempDir()
+	require.NoError(t, os.Chmod(locked, 0o600))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	for name, target := range map[string]string{"loop": "old", "inaccessible": locked} {
+		t.Run(name, func(t *testing.T) {
+			link := filepath.Join(repo.Dir, "old")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
+			files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"app.go": "app"}, files)
+		})
+	}
+}
+
+func TestExpandAndReadFilesGitIgnore(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("svc/app.go", "tracked", "add app")
+	repo.WriteFile(".gitignore", "app.go\n*.json\nlocal/\n")
+	repo.WriteFile("svc/app.go", "edited")
+	repo.WriteFile("svc/new.go", "new")
+	repo.WriteFile("svc/config.json", "private")
+	repo.WriteFile("svc/local/notes.md", "notes")
+
+	for _, pattern := range []string{"svc", "svc/*", "./...", "..."} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			filepath.Join("svc", "app.go"): "edited",
+			filepath.Join("svc", "new.go"): "new",
+		}, files, pattern)
+	}
+	path := filepath.Join("svc", "config.json")
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"svc", path})
+	require.NoError(t, err)
+	assert.Equal(t, "private", files[path])
+}
+
+func TestExpandAndReadFilesNestedRepos(t *testing.T) {
+	repo := newTestGitRepo(t)
+	source := newTestGitRepo(t)
+	source.CommitFile("app.go", "tracked", "add app")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.WriteFile(".gitignore", "clone/\n")
+	for _, dir := range []string{"nested", "clone"} {
+		repo.Run("init", dir)
+		repo.WriteFile(dir+"/app.go", "new")
+	}
+	for _, dir := range []string{"sub", "nested", "clone"} {
+		repo.WriteFile(dir+"/.gitignore", "private.go\n")
+		repo.WriteFile(dir+"/private.go", "private")
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		filepath.Join("sub", "app.go"):    "tracked",
+		filepath.Join("nested", "app.go"): "new",
+	}, files)
+
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, "sub", ".git")))
+	files, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{filepath.Join("nested", "app.go"): "new"}, files)
+}
+
+func TestExpandAndReadFilesSubmoduleWithoutGit(t *testing.T) {
+	repo := newTestGitRepo(t)
+	source := newTestGitRepo(t)
+	source.CommitFile("app.go", "tracked", "add app")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, "sub", ".git")))
+	for _, pattern := range []string{"sub/*", "*/*"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err, pattern)
+		assert.NotContains(t, files, filepath.Join("sub", "app.go"), pattern)
+	}
+}
+
+func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"app/.gitignore":       "credentials.json\n",
+		"app/app.go":           "app",
+		"app/credentials.json": "private",
+		"lib/lib.go":           "lib",
+	})
+	newTestGitRepo(t).Run("init", filepath.Join(dir, "app"))
+
+	for _, pattern := range []string{".", "./..."} {
+		files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			filepath.Join("app", "app.go"): "app",
+			filepath.Join("lib", "lib.go"): "lib",
+		}, files, pattern)
+	}
+}
+
+func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "clone/\n")
+	repo.Run("init", "clone")
+	repo.WriteFile("clone/app.go", "private")
+	repo.WriteFile("clone/pkg/app.go", "private")
+	repo.WriteFile("clone/.gitignore", "secret.go\n")
+	repo.WriteFile("clone/secret.go", "secret")
+	for _, pattern := range []string{"*", "*/*.go", "*/*/*.go"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		assert.NotContains(t, files, filepath.Join("clone", "app.go"), pattern)
+		assert.NotContains(t, files, filepath.Join("clone", "pkg", "app.go"), pattern)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"clone"})
+	require.NoError(t, err)
+	assert.Equal(t, "private", files[filepath.Join("clone", "app.go")])
+	assert.NotContains(t, files, filepath.Join("clone", "secret.go"))
+
+	clone := filepath.Join(repo.Dir, "clone")
+	files, err = expandAndReadFiles(t.Context(), clone, clone, []string{"pkg", "*.go"})
+	require.NoError(t, err)
+	assert.Len(t, files, 2)
+}
+
+func TestExpandAndReadFilesGlobSkipsIgnoredFileReplacingFolder(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("data.json/app.go", "app", "add app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "data.json")))
+	repo.WriteFile(".gitignore", "data.json\n")
+	repo.WriteFile("data.json", "private")
+	repo.WriteFile("public.json", "public")
+
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*.json"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"public.json": "public"}, files)
+}
+
+func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/app.go", "app", "add app")
+	repo.CommitFile("old/pkg/app.go", "app", "add pkg")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	repo.WriteFile("old", "file")
+	repo.WriteFile("new.go", "new")
+
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"new.go": "new"}, files)
+}
+
+func TestExpandAndReadFilesColon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("colon in filename")
+	}
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "*.go\n")
+	repo.WriteFile(":private.go", "private")
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestExpandAndReadFilesLinks(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/app.go", "app", "add app")
+	repo.WriteFile(".gitignore", "private/\n")
+	repo.WriteFile("private/app.go", "secret")
+	repo.WriteFile("src/app.go", "app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	if err := os.Symlink("src", filepath.Join(repo.Dir, "alias")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink("private", filepath.Join(repo.Dir, "old")))
+	require.NoError(t, os.Symlink(filepath.Join("private", "app.go"), filepath.Join(repo.Dir, "link.go")))
+	for _, pattern := range []string{".", "./...", "alias", "link.go"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		switch pattern {
+		case "alias":
+			assert.Equal(t, map[string]string{filepath.Join("alias", "app.go"): "app"}, files)
+		case "link.go":
+			assert.Equal(t, map[string]string{"link.go": "secret"}, files)
+		default:
+			assert.Equal(t, map[string]string{filepath.Join("src", "app.go"): "app"}, files)
+		}
+	}
+}
+
+func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "private/\n")
+	repo.WriteFile("private/app.go", "secret")
+	repo.WriteFile("app.go", "app")
+	if err := os.Symlink(filepath.Join("private", "app.go"), filepath.Join(repo.Dir, "link.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink("private", filepath.Join(repo.Dir, "alias")))
+	repo.Run("init", "private")
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*.go", "al*", "al*/*.go"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app.go": "app"}, files)
+}
+
+func TestExpandAndReadFilesDirectoryCase(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("src/app.go", "app", "add app")
+	want := map[string]string{filepath.Join("SRC", "app.go"): "app"}
+	if _, err := os.Stat(filepath.Join(repo.Dir, "SRC")); os.IsNotExist(err) {
+		repo.WriteFile("SRC/other.go", "other")
+		want = map[string]string{filepath.Join("SRC", "other.go"): "other"}
+	} else {
+		require.NoError(t, err)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"SRC"})
+	require.NoError(t, err)
+	assert.Equal(t, want, files)
+}
+
+func TestExpandAndReadFilesExcludedPermissions(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"app.go": "app", "vendor/lib.go": "lib"})
+	locked := filepath.Join(dir, "vendor")
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app.go": "app"}, files)
+}
+
+func TestExpandAndReadFilesPlainLinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data")
+	require.NoError(t, os.WriteFile(target, []byte("secret"), 0o600))
+	if err := os.Symlink(target, filepath.Join(dir, "link.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("locked/app.go", "locked", "add locked")
+	repo.WriteFile("svc/app.go", "app")
+	repo.Run("init", "broken")
+	repo.WriteFile("broken/.git/config", "[")
+	plain := writeTestFiles(t, map[string]string{"svc/app.go": "app", "locked/app.go": "locked"})
+	for _, dir := range []string{repo.Dir, plain} {
+		locked := filepath.Join(dir, "locked")
+		require.NoError(t, os.Chmod(locked, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+		for _, pattern := range []string{"svc", "s*"} {
+			files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
+			require.NoError(t, err, pattern)
+			assert.Equal(t, map[string]string{filepath.Join("svc", "app.go"): "app"}, files, pattern)
+		}
+	}
+}
+
+func TestExpandAndReadFilesInaccessibleLiteral(t *testing.T) {
+	const path = "pages/[id]/index.tsx"
+	dir := writeTestFiles(t, map[string]string{path: "literal", "pages/i/index.tsx": "other"})
+	locked := filepath.Join(dir, "pages/[id]")
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	if _, err := os.Stat(filepath.Join(dir, path)); err == nil {
+		t.Skip("directory permissions don't prevent access")
+	}
+
+	_, err := expandAndReadFiles(t.Context(), dir, dir, []string{path})
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
-		"main.go":            "package main\n",
-		"util.go":            "package main\n// util\n",
-		"sub/helper.go":      "package sub\n",
-		"sub/helper_test.go": "package sub\n// test\n",
-		"data.json":          `{"key": "value"}`,
-		"README.md":          "# README\n",
-		".hidden/secret.go":  "package hidden\n",
+		"pages/[id]/index.tsx": "literal",
+		"pages/i/index.tsx":    "other",
+		"pages/d/index.tsx":    "third",
+		"main.go":              "package main\n",
+		"util.go":              "package main\n// util\n",
+		"sub/helper.go":        "package sub\n",
+		"sub/helper_test.go":   "package sub\n// test\n",
+		"data.json":            `{"key": "value"}`,
+		"README.md":            "# README\n",
+		".hidden/secret.go":    "package hidden\n",
 	})
 
 	tests := []struct {
@@ -39,6 +402,21 @@ func TestExpandAndReadFiles(t *testing.T) {
 		wantKeys []string
 		wantErr  bool
 	}{
+		{
+			name:     "literal bracketed path",
+			patterns: []string{"pages/[id]/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx"},
+		},
+		{
+			name:     "shell expanded pages",
+			patterns: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+		},
+		{
+			name:     "quoted pages glob",
+			patterns: []string{"pages/*/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx", "pages/d/index.tsx"},
+		},
 		{
 			name:     "single file",
 			patterns: []string{"main.go"},
@@ -83,7 +461,7 @@ func TestExpandAndReadFiles(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files, err := expandAndReadFiles(tmpDir, tmpDir, tt.patterns)
+			files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, tt.patterns)
 			if tt.wantErr {
 				require.Error(t, err, "expected error, got nil")
 				return
@@ -92,6 +470,83 @@ func TestExpandAndReadFiles(t *testing.T) {
 
 			assertFilesExist(t, files, tt.wantKeys)
 		})
+	}
+}
+
+func TestExpandAndReadFilesDanglingBracketedLink(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
+	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"[id].go"})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Empty(t, files)
+}
+
+func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"[id]/index.tsx": "literal",
+		"i/index.tsx":    "other",
+	})
+	root := filepath.Join(dir, "[id]")
+	files, err := expandAndReadFiles(t.Context(), root, root, []string{"*.tsx"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"index.tsx": "literal"}, files)
+}
+
+func TestExpandAndReadFilesGlobInEscapedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses backslashes as separators")
+	}
+	dir := writeTestFiles(t, map[string]string{"my dir/main.go": "source"})
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{`my\ dir/*.go`})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"my dir/main.go": "source"}, files)
+}
+
+func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids these directory names")
+	}
+	for name, workDir := range map[string]string{
+		"question":  "a?c",
+		"star":      "a*c",
+		"backslash": "a\\bc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTestFiles(t, map[string]string{
+				workDir + "/main.go": "literal",
+				"abc/other.go":       "other",
+			})
+			root := filepath.Join(dir, workDir)
+			files, err := expandAndReadFiles(t.Context(), root, root, []string{"*.go"})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"main.go": "literal"}, files)
+		})
+	}
+}
+
+func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		".dotfiles/main.go":           "package main",
+		".dotfiles/.hidden/secret.go": "package hidden",
+	})
+	root := filepath.Join(dir, ".dotfiles")
+	files, err := expandAndReadFiles(t.Context(), root, root, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main.go": "package main"}, files)
+}
+
+func TestExpandAndReadFilesJavaScriptModules(t *testing.T) {
+	tmpDir := writeTestFiles(t, map[string]string{
+		"lib/index.mjs": "export default 1",
+		"lib/index.cjs": "module.exports = 1",
+	})
+	for _, pattern := range []string{"lib", "./..."} {
+		files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{pattern})
+		require.NoError(t, err)
+		assertFilesExist(t, files, []string{"lib/index.mjs", "lib/index.cjs"})
 	}
 }
 
@@ -104,7 +559,7 @@ func TestExpandAndReadFilesRecursive(t *testing.T) {
 		".git/config":       "[core]",      // Should be skipped
 	})
 
-	result, err := expandAndReadFiles(tmpDir, tmpDir, []string{"./..."})
+	result, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{"./..."})
 	require.NoError(t, err, "expandAndReadFiles error")
 
 	// Should include main.go, cmd/app/app.go, internal/util.go
@@ -133,7 +588,7 @@ func TestExpandAndReadFiles_ShellExpanded(t *testing.T) {
 	workDir := filepath.Join(tmpDir, "sub")
 
 	// Shell in sub/ expands *.go → ["helper.go", "helper_test.go"]
-	files, err := expandAndReadFiles(workDir, repoRoot, []string{"helper.go", "helper_test.go"})
+	files, err := expandAndReadFiles(t.Context(), workDir, repoRoot, []string{"helper.go", "helper_test.go"})
 	require.NoError(t, err)
 
 	// Keys should be relative to repoRoot
@@ -151,7 +606,7 @@ func TestExpandAndReadFiles_RecursiveFromSubdir(t *testing.T) {
 	repoRoot := tmpDir
 	workDir := filepath.Join(tmpDir, "sub")
 
-	files, err := expandAndReadFiles(workDir, repoRoot, []string{"./..."})
+	files, err := expandAndReadFiles(t.Context(), workDir, repoRoot, []string{"./..."})
 	require.NoError(t, err)
 
 	// Should find files across the entire repo, not just the subdirectory
@@ -205,7 +660,7 @@ func TestBuildFixPrompt(t *testing.T) {
 ## REFACTORING SUGGESTIONS
 - Extract method for repeated code`
 
-	prompt := buildFixPrompt(analysisType, analysisOutput)
+	prompt := buildFixPromptWithMetadata(analysisType, analysisOutput, config.FixCommitMetadata{})
 
 	assertContains(t, prompt, "refactor", "prompt should include analysis type name")
 	assertContains(t, prompt, "CODE SMELLS", "prompt should include analysis output")
@@ -213,6 +668,8 @@ func TestBuildFixPrompt(t *testing.T) {
 	assertContains(t, prompt, "apply the suggested changes", "prompt should include fix instructions")
 	assertContains(t, prompt, "compiles", "prompt should mention verification steps")
 	assertContains(t, prompt, "tests", "prompt should mention verification steps")
+	assertContains(t, prompt, "inspect the relevant repository history", "prompt should include restoration guidance")
+	assertContains(t, prompt, "schema object names", "prompt should preserve established identities")
 }
 
 func TestBuildFixPromptWithCommitMetadata(t *testing.T) {
@@ -243,24 +700,6 @@ func TestBuildFixPromptOmitsEmptyCommitMetadata(t *testing.T) {
 	assert.NotContains(t, prompt, "## Commit Metadata")
 }
 
-func TestAnalyzeOptionsDefaults(t *testing.T) {
-	opts := analyzeOptions{
-		agentName: "gemini",
-		fix:       true,
-	}
-
-	// fixAgent should default to agentName when empty
-	fixAgent := opts.fixAgent
-	if fixAgent == "" {
-		fixAgent = opts.agentName
-	}
-	require.Equal(t, "gemini", fixAgent, "fixAgent should default to agentName")
-
-	// When fixAgent is set, it should be used
-	opts.fixAgent = "claude-code"
-	require.Equal(t, "claude-code", opts.fixAgent, "fixAgent should be 'claude-code'")
-}
-
 func TestWaitForAnalysisJob_Timeout(t *testing.T) {
 	// Test that context timeout is respected
 	// JobIDStart: 43 means the initial job ID (without enqueue) is 42.
@@ -273,7 +712,7 @@ func TestWaitForAnalysisJob_Timeout(t *testing.T) {
 	// but good practice if waitForAnalysisJob used the global.
 	// Here waitForAnalysisJob takes the url arg.
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the job stays queued, so only the context ends the poll
 	defer cancel()
 
 	_, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), 42)
@@ -314,8 +753,9 @@ func TestMarkJobClosed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := mockCloseServer(t, 123, tt.statusCode)
 			defer ts.Close()
+			patchServerAddr(t, ts.URL)
 
-			err := markJobClosed(context.Background(), ts.URL, 123)
+			err := markJobClosed(t.Context(), ts.URL, 123)
 
 			if tt.wantErr {
 				require.Error(t, err, "expected error, got nil")
@@ -329,9 +769,7 @@ func TestMarkJobClosed(t *testing.T) {
 
 func TestRunFixAgent(t *testing.T) {
 	tmpDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755); err != nil {
-		require.NoError(t, err, "MkdirAll: %v")
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
 
 	cmd, output := newTestCmd(t)
 
@@ -349,7 +787,7 @@ func TestBuildCommitPrompt(t *testing.T) {
 		Description: "Find code duplication",
 	}
 
-	prompt := buildCommitPrompt(analysisType)
+	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{}, "")
 
 	// Should mention the analysis type
 	assert.Contains(t, prompt, "duplication", "prompt should reference the analysis type")
@@ -371,7 +809,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildCommitPromptWithMetadata(analysisType, metadata)
+	prompt := buildCommitPromptWithMetadata(analysisType, metadata, "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -443,6 +881,74 @@ func TestShowPromptRequiresType(t *testing.T) {
 	assert.Contains(t, err.Error(), "requires an analysis type", "error should mention 'requires an analysis type'")
 }
 
+func perFileJobs(t *testing.T, first, second storage.JobStatus) http.HandlerFunc {
+	t.Helper()
+	var polled [2]atomic.Bool
+	t.Cleanup(func() {
+		for i := range polled {
+			assert.True(t, polled[i].Load(), "job %d was never polled", i+1)
+		}
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		var job storage.ReviewJob
+		switch r.URL.Query().Get("id") {
+		case "1":
+			job.ID, job.Status = 1, first
+		case "2":
+			job.ID, job.Status = 2, second
+		default:
+			http.Error(w, "unexpected job ID", http.StatusBadRequest)
+			return
+		}
+		polled[job.ID-1].Store(true)
+		writeJobs(w, []storage.ReviewJob{job})
+	}
+}
+
+func TestPerFileAnalysisWait(t *testing.T) {
+	for _, tc := range []struct {
+		first   storage.JobStatus
+		quiet   bool
+		wantErr string
+	}{
+		{storage.JobStatusFailed, false, "job 1: prompt failed"},
+		{storage.JobStatusCanceled, true, "job 1: prompt was canceled"},
+	} {
+		t.Run(string(tc.first), func(t *testing.T) {
+			ts, _ := newMockServer(t, MockServerOpts{
+				OnJobs: perFileJobs(t, tc.first, storage.JobStatusDone),
+			})
+			patchServerAddr(t, ts.URL)
+			cmd, output := newTestCmd(t)
+			files := map[string]string{"a.go": "package a", "b.go": "package b"}
+			opts := analyzeOptions{wait: true, quiet: tc.quiet}
+			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
+
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), "job 2")
+			if tc.quiet {
+				assert.NotContains(t, output.String(), "Warning:")
+			} else {
+				assert.Contains(t, output.String(), "Result (by test)")
+			}
+		})
+	}
+}
+
+func TestPerFileAnalysisFix(t *testing.T) {
+	ts, _ := newMockServer(t, MockServerOpts{
+		OnJobs: perFileJobs(t, storage.JobStatusFailed, storage.JobStatusCanceled),
+	})
+	patchServerAddr(t, ts.URL)
+	cmd, output := newTestCmd(t)
+	files := map[string]string{"a.go": "package a", "b.go": "package b"}
+	err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
+
+	require.ErrorContains(t, err, "job 1 (a.go): analysis failed")
+	require.ErrorContains(t, err, "job 2 (b.go): analysis failed")
+	assert.Contains(t, output.String(), "Warning: fix for job 1 failed")
+}
+
 func TestPerFileAnalysis(t *testing.T) {
 	ts, state := newMockServer(t, MockServerOpts{})
 
@@ -452,7 +958,7 @@ func TestPerFileAnalysis(t *testing.T) {
 		"c.go": "package c\n",
 	})
 
-	files, err := expandAndReadFiles(tmpDir, tmpDir, []string{"*.go"})
+	files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{"*.go"})
 	require.NoError(t, err, "expandAndReadFiles")
 
 	cmd, output := newTestCmd(t)
@@ -470,27 +976,196 @@ func TestPerFileAnalysis(t *testing.T) {
 }
 
 func TestEnqueueAnalysisJob(t *testing.T) {
-	ts, _ := newMockServer(t, MockServerOpts{
-		JobIDStart: 42,
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.EnqueueRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			assert.True(t, req.Agentic, "agentic should be true for analysis")
-			assert.NotEmpty(t, req.CustomPrompt, "custom_prompt should be set")
+	for _, fix := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fix=%t", fix), func(t *testing.T) {
+			ts, _ := newMockServer(t, MockServerOpts{
+				JobIDStart: 42,
+				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.EnqueueRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					assert.False(t, req.Agentic, "analysis must not request edit access")
+					assert.NotEmpty(t, req.CustomPrompt, "custom_prompt should be set")
 
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(storage.ReviewJob{
-				ID:     42,
-				Agent:  "test",
-				Status: storage.JobStatusQueued,
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(storage.ReviewJob{
+						ID:     42,
+						Agent:  "test",
+						Status: storage.JobStatusQueued,
+					})
+				},
 			})
+
+			job, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "test prompt", "", "test-fixtures", nil, analyzeOptions{agentName: "test", fix: fix})
+			require.NoError(t, err, "enqueueAnalysisJob")
+
+			assert.Equal(t, int64(42), job.ID, "job.ID")
+		})
+	}
+}
+
+func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
+	var got daemon.EnqueueRequest
+	ts, _ := newMockServer(t, MockServerOpts{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42, Agent: "test", Status: storage.JobStatusQueued})
 		},
 	})
 
-	job, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "test prompt", "", "test-fixtures", analyzeOptions{agentName: "test"})
-	require.NoError(t, err, "enqueueAnalysisJob")
+	_, err := enqueueAnalysisJob(
+		t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "prompt", "", "refactor",
+		[]string{filepath.Join("pkg", "b.go"), filepath.Join("pkg", "a.go")},
+		analyzeOptions{analysisCommitSHA: "head-sha"},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "refactor", got.AnalysisType)
+	assert.Equal(t, []string{"pkg/a.go", "pkg/b.go"}, got.AnalysisFiles)
+	assert.Equal(t, "head-sha", got.AnalysisCommitSHA)
 
-	assert.Equal(t, int64(42), job.ID, "job.ID")
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "add a")
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, map[string]string{
+		"a.go": "package a\n",
+	}))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "a.go"), []byte("dirty\n"), 0o644))
+	assert.Empty(t, analysisCommitSHAForFiles(t.Context(), repo.Dir, map[string]string{
+		"a.go": "dirty\n",
+	}))
+	assert.Empty(t, analysisCommitSHAForFiles(t.Context(), repo.Dir, map[string]string{
+		"untracked.go": "package untracked\n",
+	}))
+}
+
+func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/app.go", "package app\n", "add app")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(repo.Dir, "src"), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	t.Chdir(link)
+
+	var got daemon.EnqueueRequest
+	NewMockDaemon(t, MockRefineHooks{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return true
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42, Agent: "test", Status: storage.JobStatusQueued})
+			return true
+		},
+	})
+	cmd, _ := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	require.NoError(t, runAnalysis(cmd, "refactor", []string{"app.go"}, analyzeOptions{quiet: true}))
+	assert.Equal(t, []string{"src/app.go"}, got.AnalysisFiles)
+	assert.Equal(t, sha, got.AnalysisCommitSHA)
+}
+
+func TestAnalysisAttributionModes(t *testing.T) {
+	capture := func(t *testing.T, run func(daemon.DaemonEndpoint) error) []daemon.EnqueueRequest {
+		t.Helper()
+		requests := make([]daemon.EnqueueRequest, 0, 2)
+		ts, _ := newMockServer(t, MockServerOpts{
+			OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				assert.False(t, req.Agentic, "analysis must not request edit access")
+				requests = append(requests, req)
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: int64(len(requests)), Agent: "test", Status: storage.JobStatusQueued})
+			},
+		})
+		require.NoError(t, run(mustParseEndpoint(t, ts.URL)))
+		return requests
+	}
+
+	t.Run("single embedded", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		sha := repo.CommitFile("a.go", "package a\n", "add a")
+		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+			cmd, _ := newTestCmd(t)
+			return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{"a.go": "package a\n"}, analyzeOptions{quiet: true}, config.DefaultMaxPromptSize)
+		})
+		require.Len(t, requests, 1)
+		assert.Equal(t, []string{"a.go"}, requests[0].AnalysisFiles)
+		assert.Equal(t, sha, requests[0].AnalysisCommitSHA)
+	})
+
+	t.Run("per-file embedded", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.CommitFile("a.go", "package a\n", "add a")
+		repo.CommitFile("b.go", "package b\n", "add b")
+		sha := repo.HeadSHA()
+		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+			cmd, _ := newTestCmd(t)
+			return runPerFileAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), map[string]string{
+				"a.go": "package a\n",
+				"b.go": "package b\n",
+			}, analyzeOptions{quiet: true}, config.DefaultMaxPromptSize)
+		})
+		require.Len(t, requests, 2)
+		for _, req := range requests {
+			assert.Equal(t, sha, req.AnalysisCommitSHA)
+		}
+	})
+
+	t.Run("large branch prompts", func(t *testing.T) {
+		repo := setupBranchTestRepo(t)
+		sha := repo.HeadSHA()
+		repo.Checkout("main")
+
+		cmd, _ := newTestCmd(t)
+		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
+		files, revision, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
+		require.NoError(t, err)
+		opts.analysisCommitSHA = revision
+		for _, perFile := range []bool{false, true} {
+			run := runSingleAnalysis
+			if perFile {
+				run = runPerFileAnalysis
+			}
+			requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+				return run(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, opts, 128)
+			})
+			require.Len(t, requests, 1)
+			req := requests[0]
+			assert.Equal(t, "feature", req.Branch)
+			assert.Equal(t, sha, req.AnalysisCommitSHA)
+			assert.NotContains(t, req.CustomPrompt, repo.Dir)
+			assert.Equal(t, []string{"new.go"}, req.AnalysisFiles)
+			assert.Contains(t, req.CustomPrompt, files["new.go"])
+		}
+	})
+
+	t.Run("dirty and path-only inputs leave SHA empty", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		sha := repo.CommitFile("a.go", "package a\n", "add a")
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "a.go"), []byte("dirty\n"), 0o644))
+		for _, tc := range []struct {
+			name  string
+			files map[string]string
+			max   int
+		}{
+			{name: "dirty", files: map[string]string{"a.go": "dirty\n"}, max: config.DefaultMaxPromptSize},
+			{name: "path-only", files: map[string]string{"a.go": strings.Repeat("x", 1024)}, max: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+					cmd, _ := newTestCmd(t)
+					return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), tc.files, analyzeOptions{analysisCommitSHA: sha, quiet: true}, tc.max)
+				})
+				require.Len(t, requests, 1)
+				assert.Empty(t, requests[0].AnalysisCommitSHA)
+			})
+		}
+	})
 }
 
 func TestEnqueueSecurityAnalysisJobUsesSecurityReviewType(t *testing.T) {
@@ -513,7 +1188,7 @@ func TestEnqueueSecurityAnalysisJobUsesSecurityReviewType(t *testing.T) {
 		},
 	})
 
-	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "security", analyzeOptions{agentName: "test"})
+	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "security", nil, analyzeOptions{agentName: "test"})
 	require.NoError(t, err, "enqueueAnalysisJob")
 
 	assert.Equal(t, "security", gotReviewType, "security analysis should resolve security workflow config")
@@ -525,8 +1200,8 @@ func TestEnqueueAnalysisJobAppliesAnalyzeConfig(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".roborev.toml"), []byte(`
 [analyze.refactor]
 agent = "gemini"
-model = "configured-model"
-reasoning = "fast"
+model = "type-model"
+reasoning = "low"
 `), 0o644))
 
 	var got daemon.EnqueueRequest
@@ -546,13 +1221,11 @@ reasoning = "fast"
 		},
 	})
 
-	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "refactor", analyzeOptions{})
-	require.NoError(t, err, "enqueueAnalysisJob")
-
+	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "test prompt", "", "refactor", nil, analyzeOptions{})
+	require.NoError(t, err)
 	assert.Equal(t, "gemini", got.Agent)
-	assert.Equal(t, "configured-model", got.Model)
-	assert.Equal(t, "fast", got.Reasoning)
-	assert.Empty(t, got.ReviewType)
+	assert.Equal(t, "low", got.Reasoning)
+	assert.Empty(t, got.Model)
 }
 
 func TestEnqueueAnalysisJobBranchName(t *testing.T) {
@@ -579,7 +1252,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("no branch flag uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", analyzeOptions{})
+		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
@@ -587,7 +1260,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("branch=HEAD uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", analyzeOptions{branch: "HEAD"})
+		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "HEAD"})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
@@ -595,7 +1268,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 	t.Run("named branch overrides current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
-		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", analyzeOptions{branch: "feature-xyz"})
+		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "feature-xyz"})
 		require.NoError(t, err, "enqueueAnalysisJob")
 		assert.Equal(t, "feature-xyz", *gotBranch, "expected branch 'feature-xyz'")
 	})
@@ -613,18 +1286,85 @@ func setupBranchTestRepo(t *testing.T) *TestGitRepo {
 	return repo
 }
 
+func TestGetBranchFilesNonUTF8Path(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot pass a non-UTF-8 path to git")
+	}
+	for _, ext := range []string{".go", ".md"} {
+		t.Run(ext, func(t *testing.T) {
+			repo := setupBranchTestRepo(t)
+			blob := strings.TrimSpace(repo.Run("rev-parse", "HEAD:new.go"))
+			repo.Run("update-index", "--add", "--cacheinfo", "100644", blob, "zz\xff"+ext)
+			repo.Run("commit", "-m", "add non-UTF-8 name")
+			cmd, _ := newTestCmd(t)
+
+			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+			if ext == ".md" {
+				require.NoError(t, err)
+				assert.Len(t, files, 1)
+				assert.Contains(t, files, "new.go")
+				return
+			}
+			require.ErrorContains(t, err, "UTF-8")
+			require.ErrorContains(t, err, `zz\xff`+ext)
+			assert.Empty(t, files)
+		})
+	}
+}
+
 func TestGetBranchFiles(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 
+	t.Run("fix refuses another branch", func(t *testing.T) {
+		repo := setupBranchTestRepo(t)
+		repo.SetHeadBranch("main")
+
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+			branch: "feature", baseBranch: "main", fix: true,
+		})
+		require.EqualError(t, err, `not on branch "feature" (currently on "main") -- check out a local branch and pass its name to --branch`)
+	})
+
+	for _, branch := range []string{"HEAD", "feature"} {
+		t.Run("fix accepts "+branch, func(t *testing.T) {
+			repo := setupBranchTestRepo(t)
+			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+				branch: branch, baseBranch: "main", fix: true,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, files, "new.go")
+		})
+	}
+
 	t.Run("filters to code files only", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
-		files, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, commitSHA, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
 		require.NoError(t, err, "getBranchFiles")
 		assert.Len(t, files, 1, "expected 1 code file")
 		assert.Contains(t, files, "new.go", "expected new.go in results")
+		assert.Equal(t, repo.HeadSHA(), commitSHA, "branch analysis should record the selected target SHA")
+	})
+
+	t.Run("includes JavaScript modules and skips documentation", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("old.mjs", "export default 0", "add old module")
+		repo.CheckoutNewBranch("modules")
+		repo.Run("rm", "old.mjs")
+		repo.Run("commit", "-m", "remove old module")
+		repo.CommitFile("index.mjs", "export default 1", "add ES module")
+		repo.CommitFile("index.cjs", "module.exports = 1", "add CommonJS module")
+		repo.CommitFile("README.md", "# Modules", "add docs")
+		repo.Run("checkout", "main")
+
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "modules", baseBranch: "main"})
+		require.NoError(t, err)
+		assert.Len(t, files, 2)
+		assert.Contains(t, files, "index.mjs")
+		assert.Contains(t, files, "index.cjs")
 	})
 
 	t.Run("reads from git not working tree", func(t *testing.T) {
@@ -632,7 +1372,7 @@ func TestGetBranchFiles(t *testing.T) {
 		// Modify working tree — should NOT affect branch analysis
 		_ = os.WriteFile(filepath.Join(repo.Dir, "new.go"), []byte("DIRTY"), 0o644)
 
-		files, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -642,12 +1382,33 @@ func TestGetBranchFiles(t *testing.T) {
 		assert.Contains(t, content, "func New()", "expected committed content")
 	})
 
+	t.Run("uses exact paths surviving on the named branch", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("rule.go", "package neighbor", "add unchanged neighbor")
+		repo.CommitFile("old.go", "package old", "add old file")
+		repo.CheckoutNewBranch("feature")
+		repo.Run("rm", "old.go")
+		repo.Run("commit", "-m", "remove old file")
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		require.ErrorContains(t, err, "no code files changed")
+
+		repo.CommitFile(" rule.go", "package changed", "add spaced name")
+		repo.CommitFile("東京.go", "package tokyo", "add Unicode name")
+		repo.Run("checkout", "main")
+		repo.Run("config", "core.quotePath", "true")
+
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{" rule.go": "package changed", "東京.go": "package tokyo"}, files)
+	})
+
 	t.Run("named branch reads from that branch", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		// Switch back to main, analyze feature branch by name
 		repo.SetHeadBranch("main")
 
-		files, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "feature",
 			baseBranch: "main",
 		})
@@ -660,7 +1421,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CheckoutNewBranch("docs-only", "main")
 		repo.CommitFile("readme.md", "# Hello", "add readme")
 
-		_, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -672,7 +1433,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		repo.SetHeadBranch("main")
 
-		_, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -704,7 +1465,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 		repo.CommitFile("only-new.go", "package main\nfunc New() {}", "feature work")
 
-		files, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
 		require.NoError(t, err)
 		// b.go was already merged to upstream/main; must not be analyzed.
 		assert.NotContains(t, files, "b.go",
@@ -722,7 +1483,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.SetBranchConfig("main", "remote", "upstream")
 		repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-		_, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
 		require.Error(t, err, "expected error when on base branch")
 		assert.Contains(t, err.Error(), "already on main", "unexpected error")
 	})
@@ -739,6 +1500,14 @@ func TestAnalyzeBranchSpaceSeparated(t *testing.T) {
 }
 
 func TestAnalyzeBranchFlagValidation(t *testing.T) {
+	t.Run("base requires branch", func(t *testing.T) {
+		cmd := analyzeCmd()
+		cmd.SetArgs([]string{"refactor", "main.go", "--base", "develop"})
+
+		err := cmd.Execute()
+		require.ErrorContains(t, err, "--base requires --branch")
+	})
+
 	t.Run("branch requires analysis type", func(t *testing.T) {
 		cmd := analyzeCmd()
 		cmd.SetArgs([]string{"--branch=feature"})
@@ -757,6 +1526,27 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 }
 
 func TestAnalyzeJSONOutput(t *testing.T) {
+	t.Run("invalid UTF-8 filename", func(t *testing.T) {
+		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
+		ep := mustParseEndpoint(t, ts.URL)
+		files := map[string]string{"b\xff\xfe.go": "package b"}
+		for _, perFile := range []bool{false, true} {
+			run := runSingleAnalysis
+			if perFile {
+				run = runPerFileAnalysis
+			}
+			cmd, output := newTestCmd(t)
+			require.NoError(t, run(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize))
+			var result AnalyzeResult
+			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+			assert.Equal(t, []string{"b�.go"}, result.Files)
+			if perFile {
+				require.Len(t, result.Jobs, 1)
+				assert.Equal(t, "b�.go", result.Jobs[0].File)
+			}
+		}
+	})
+
 	t.Run("single analysis JSON output", func(t *testing.T) {
 		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
 
@@ -819,4 +1609,23 @@ func assertFilesExist(t *testing.T, files map[string]string, wantKeys []string) 
 		nativeKey := filepath.FromSlash(key)
 		require.Contains(t, files, nativeKey, "missing expected file %q, got keys: %v", nativeKey, testutil.MapKeys(files))
 	}
+}
+
+func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
+	ts, _ := newMockServer(t, MockServerOpts{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, "caf�", req.CustomPrompt)
+			assert.Equal(t, []string{"b�.go"}, req.AnalysisFiles)
+			assert.Empty(t, req.AnalysisCommitSHA)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42})
+		},
+	})
+	ep := mustParseEndpoint(t, ts.URL)
+	_, err := enqueueAnalysisJob(t.Context(), ep, "/repo", "caf\xe9", "", "refactor", []string{"b\xe9.go"}, analyzeOptions{agentName: "test", analysisCommitSHA: "head-sha"})
+	require.NoError(t, err)
+	_, err = enqueueAnalysisJob(t.Context(), ep, "/repo", "prompt", "", "refactor", nil, analyzeOptions{agentName: "test", branch: "caf\xe9"})
+	require.ErrorContains(t, err, "encode enqueue request")
 }

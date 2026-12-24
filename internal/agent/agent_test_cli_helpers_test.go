@@ -1,14 +1,16 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // writeTempCommand writes script to a temporary executable file and returns
@@ -67,14 +69,14 @@ func writeTempCommand(t *testing.T, script string) string {
 	}
 	const maxRetries = 10
 	for i := range maxRetries {
-		_, err = exec.Command(path, "--help-probe-etxtbsy").CombinedOutput()
+		_, err = exec.CommandContext(t.Context(), path, "--help-probe-etxtbsy").CombinedOutput()
 		if err == nil || !strings.Contains(err.Error(), "text file busy") {
 			break
 		}
 		if i == maxRetries-1 {
 			t.Fatalf("write temp command: ETXTBSY persisted after %d retries", maxRetries)
 		}
-		time.Sleep(time.Duration(1<<i) * time.Millisecond)
+		time.Sleep(time.Duration(1<<i) * time.Millisecond) //nolint:kennlint // sleeptest: backs off until the kernel stops reporting ETXTBSY
 	}
 	return path
 }
@@ -88,24 +90,31 @@ type MockCLIOpts struct {
 	CaptureEnv   bool
 	StdoutLines  []string
 	StderrLines  []string
+	Version      string // --version output; default "0.34.0"
 }
 
 // MockCLIResult holds paths to the mock command and any capture files.
 type MockCLIResult struct {
 	CmdPath   string
-	ArgsFile  string
+	ArgsFile  string // NUL-terminated arguments; empty when invoked without arguments.
 	StdinFile string
 	EnvFile   string
 }
 
-// readMockArgs reads the captured arguments from a mock CLI's ArgsFile and splits them into a slice.
+func mockCLIVersionBlock(version string) string {
+	return fmt.Sprintf("if [ \"$1\" = \"--version\" ]; then echo %q; exit 0; fi\n", version)
+}
+
+// readMockArgs decodes the NUL-terminated argument vector from a mock CLI.
 func readMockArgs(t *testing.T, path string) []string {
 	t.Helper()
 	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("failed to read args file %s: %v", path, err)
+	require.NoError(t, err)
+	if len(content) == 0 {
+		return []string{}
 	}
-	return strings.Split(strings.TrimSpace(string(content)), " ")
+	require.Equal(t, byte(0), content[len(content)-1], "argument capture must end with NUL")
+	return strings.Split(string(content[:len(content)-1]), "\x00")
 }
 
 // readMockEnv reads the captured env from a mock CLI's EnvFile.
@@ -121,6 +130,19 @@ func readMockEnv(t *testing.T, path string) []string {
 		return nil
 	}
 	return strings.Split(trimmed, "\n")
+}
+
+// assertArgsContainContiguous checks that want appears as a contiguous subsequence of args.
+func assertArgsContainContiguous(t *testing.T, args, want []string) {
+	t.Helper()
+	require.Condition(t, func() bool {
+		for i := 0; i+len(want) <= len(args); i++ {
+			if slices.Equal(args[i:i+len(want)], want) {
+				return true
+			}
+		}
+		return false
+	}, "args %v does not contain contiguous subsequence %v", args, want)
 }
 
 // assertContainsArg checks that args contains target, failing with a descriptive message.
@@ -159,9 +181,15 @@ func mockAgentCLI(t *testing.T, opts MockCLIOpts) *MockCLIResult {
 		script.WriteString(fmt.Sprintf(`case "$*" in *--help*) cat %q; exit 0;; esac`, helpFile) + "\n")
 	}
 
+	version := opts.Version
+	if version == "" {
+		version = "0.34.0"
+	}
+	script.WriteString(mockCLIVersionBlock(version))
+
 	if opts.CaptureArgs {
 		result.ArgsFile = filepath.Join(tmpDir, "args.txt")
-		fmt.Fprintf(&script, "echo \"$@\" > %q\n", result.ArgsFile)
+		fmt.Fprintf(&script, "{ for arg do printf '%%s\\0' \"$arg\"; done; } > %q\n", result.ArgsFile)
 	}
 
 	if opts.CaptureStdin {
@@ -204,21 +232,6 @@ func mockAgentCLI(t *testing.T, opts MockCLIOpts) *MockCLIResult {
 	return result
 }
 
-// makeToolCallJSON returns a JSON string representing a tool call with the
-// given name and arguments. It is useful for building test inputs that
-// contain tool-call lines without hardcoding brittle JSON strings.
-func makeToolCallJSON(name string, args map[string]any) string {
-	m := map[string]any{
-		"name":      name,
-		"arguments": args,
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		panic(fmt.Sprintf("makeToolCallJSON: %v", err))
-	}
-	return string(b)
-}
-
 // ScriptBuilder helps construct shell scripts for mocking CLI output in tests.
 type ScriptBuilder struct {
 	lines []string
@@ -232,14 +245,6 @@ func NewScriptBuilder() *ScriptBuilder {
 // AddOutput adds a line that echoes the given string to stdout.
 func (b *ScriptBuilder) AddOutput(s string) *ScriptBuilder {
 	b.lines = append(b.lines, fmt.Sprintf("echo %q", s))
-	return b
-}
-
-// AddToolCall adds a line that prints a tool-call JSON object to stdout.
-func (b *ScriptBuilder) AddToolCall(name string, args map[string]any) *ScriptBuilder {
-	j := makeToolCallJSON(name, args)
-	escaped := strings.ReplaceAll(j, "'", "'\\''")
-	b.lines = append(b.lines, fmt.Sprintf("printf '%%s\\n' '%s'", escaped))
 	return b
 }
 

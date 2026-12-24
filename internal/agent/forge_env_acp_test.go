@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -14,7 +13,7 @@ import (
 // variable, so a real terminal launch can be inspected end to end.
 const echoTerminalEnvScript = `#!/bin/sh
 echo "gitlab=[$GITLAB_TOKEN] gh=[$GH_TOKEN] github=[$GITHUB_TOKEN] cijob=[$CI_JOB_TOKEN]"
-echo "extra=[$ACP_EXTRA] gac=[$GOOGLE_APPLICATION_CREDENTIALS]"
+echo "extra=[$ACP_EXTRA] gac=[$GOOGLE_APPLICATION_CREDENTIALS] askpass=[$GIT_ASKPASS]"
 `
 
 // newTerminalTestClient builds an acpClient permitted to create terminals.
@@ -45,12 +44,19 @@ func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
 
 	tests := []struct {
 		name  string
+		ci    bool
 		env   []acp.EnvVariable
 		wants []string
 	}{
 		{
 			name:  "NoCallerEnv",
 			wants: []string{"extra=[]"},
+		},
+		{
+			name:  "CICallerCannotRestoreCredentials",
+			ci:    true,
+			env:   []acp.EnvVariable{{Name: "GH_TOKEN", Value: "caller-token"}, {Name: "GIT_ASKPASS", Value: "caller-helper"}},
+			wants: []string{"askpass=[]"},
 		},
 		{
 			name:  "WithCallerEnv",
@@ -65,8 +71,14 @@ func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
 			forgeCredentialTestEnv(t)
 			cmdPath := writeTempCommand(t, echoTerminalEnvScript)
 			client := newTerminalTestClient(t, t.TempDir())
+			if tt.ci {
+				ctx, cleanup, err := WithCIReview(t.Context())
+				require.NoError(t, err)
+				t.Cleanup(cleanup)
+				client.ciReviewDir = ciReviewDir(ctx)
+			}
 
-			created, err := client.CreateTerminal(context.Background(),
+			created, err := client.CreateTerminal(t.Context(),
 				acp.CreateTerminalRequest{
 					SessionId: acp.SessionId("session-1"),
 					Command:   cmdPath,
@@ -74,14 +86,14 @@ func TestACPCreateTerminalStripsForgeCredentials(t *testing.T) {
 				})
 			require.NoError(t, err)
 
-			_, err = client.WaitForTerminalExit(context.Background(),
+			_, err = client.WaitForTerminalExit(t.Context(),
 				acp.WaitForTerminalExitRequest{
 					SessionId:  acp.SessionId("session-1"),
 					TerminalId: created.TerminalId,
 				})
 			require.NoError(t, err)
 
-			out, err := client.TerminalOutput(context.Background(),
+			out, err := client.TerminalOutput(t.Context(),
 				acp.TerminalOutputRequest{
 					SessionId:  acp.SessionId("session-1"),
 					TerminalId: created.TerminalId,
@@ -114,7 +126,7 @@ func TestRemovedEnvKeysReportsNamesOnly(t *testing.T) {
 		"GITLAB_TOKEN=glpat-secret",
 		"GH_TOKEN=gh-secret",
 	}
-	removed := removedEnvKeys(before, StripForgeCredentials(before))
+	removed := removedEnvKeys(before, StripUntrustedEnv(before))
 
 	assert.ElementsMatch([]string{"GITLAB_TOKEN", "GH_TOKEN"}, removed)
 	// Values must never appear in something destined for a log line.
@@ -126,7 +138,7 @@ func TestRemovedEnvKeysReportsNamesOnly(t *testing.T) {
 
 func TestRemovedEnvKeysEmptyWhenNothingStripped(t *testing.T) {
 	before := []string{"PATH=/bin", "HOME=/root"}
-	assert.Empty(t, removedEnvKeys(before, StripForgeCredentials(before)))
+	assert.Empty(t, removedEnvKeys(before, StripUntrustedEnv(before)))
 }
 
 func TestStripUntrustedEnvLoggedStripsAndReturns(t *testing.T) {

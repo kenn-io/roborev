@@ -16,15 +16,22 @@ import (
 // Allowed values for validation (prevent injection).
 // Pi remains local-only: its review mode does not yet disable builtin tools,
 // so it must not receive generated-workflow credentials on untrusted PRs.
+// Muse remains local-only: the workflow generator has no Muse install or auth step.
+// omp remains local-only: it cannot review an untrusted checkout.
 var (
 	allowedAgents = []string{
 		"codex", "claude-code", "gemini",
 		"copilot", "opencode", "cursor",
-		"kiro", "kilo", "droid", "grok",
+		"kilo", "droid", "grok",
 	}
 	safeVersionRE = regexp.MustCompile(
 		`^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$`)
 )
+
+// AllowedAgentNames lists valid workflow agents for help and error messages.
+func AllowedAgentNames() string {
+	return strings.Join(allowedAgents, ", ")
+}
 
 // WorkflowConfig holds the parameters for generating a GitHub
 // Actions workflow.
@@ -38,6 +45,9 @@ type WorkflowConfig struct {
 	// RoborevVersion is the roborev release version to
 	// install. Empty means "latest".
 	RoborevVersion string
+
+	// IncludeDrafts allows reviews to run on draft pull requests.
+	IncludeDrafts bool
 }
 
 // DefaultConfig returns a WorkflowConfig with sensible defaults.
@@ -62,10 +72,14 @@ func (c *WorkflowConfig) Validate() error {
 		return fmt.Errorf("at least one agent is required")
 	}
 	for _, ag := range c.Agents {
+		if ag == "kiro" {
+			return fmt.Errorf(
+				"agent %q requires GitHub credentials and cannot run in generated CI reviews", ag)
+		}
 		if !contains(allowedAgents, ag) {
 			return fmt.Errorf(
 				"invalid agent %q (valid: %s)",
-				ag, strings.Join(allowedAgents, ", "))
+				ag, AllowedAgentNames())
 		}
 	}
 	if c.RoborevVersion != "" &&
@@ -93,10 +107,10 @@ func AgentEnvVar(agentName string) string {
 	case "gemini":
 		return "GOOGLE_API_KEY"
 	case "copilot":
-		return "GITHUB_TOKEN"
+		return "COPILOT_GITHUB_TOKEN"
 	case "kiro":
-		// kiro-cli is not CI-compatible yet; use GITHUB_TOKEN
-		// so envEntries skips it (same as copilot).
+		// kiro-cli requires separate login setup; it has no API-key
+		// secret to include in the generated workflow.
 		return "GITHUB_TOKEN"
 	case "kilo":
 		return "ANTHROPIC_API_KEY"
@@ -172,8 +186,7 @@ func buildAgentInfos(agents []string) []AgentInfo {
 
 // envEntries deduplicates agent infos by env var so the env
 // block doesn't repeat the same variable. GITHUB_TOKEN is
-// skipped because the workflow template already provides it
-// via the hardcoded GH_TOKEN line.
+// skipped for Kiro, which requires separate login setup.
 func envEntries(infos []AgentInfo) []AgentInfo {
 	seen := make(map[string]bool)
 	var entries []AgentInfo
@@ -216,6 +229,7 @@ func Generate(cfg WorkflowConfig) (string, error) {
 		RoborevVersion: cfg.RoborevVersion,
 		AgentCSV:       strings.Join(agentNames, ","),
 		SynthesisAgent: synthesis,
+		IncludeDrafts:  cfg.IncludeDrafts,
 	}
 
 	tmpl, err := template.New("workflow").Parse(
@@ -269,6 +283,7 @@ func WriteWorkflow(
 }
 
 type templateData struct {
+	IncludeDrafts  bool
 	Agents         []AgentInfo
 	EnvEntries     []AgentInfo
 	RoborevVersion string
@@ -287,7 +302,10 @@ var workflowTemplate = `# roborev CI Review
 #
 # Required setup:
 {{- range .EnvEntries }}
-{{- if or (eq .Name "opencode") (eq .Name "kilo") }}
+{{- if eq .Name "copilot" }}
+#   - Add "COPILOT_GITHUB_TOKEN" with only the Copilot Requests permission.
+#     Do not grant it repository write permissions or reuse the publishing token.
+{{- else if or (eq .Name "opencode") (eq .Name "kilo") }}
 #   - Add a repository secret named "{{ .SecretName }}" (default for {{ .Name }}).
 #     If you use a different model provider, replace with the appropriate key
 #     (e.g., OPENAI_API_KEY, GOOGLE_API_KEY) and update the env block below.
@@ -303,7 +321,11 @@ name: roborev
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: roborev-${{"{{"}} github.workflow {{"}}"}}-${{"{{"}} github.event.pull_request.number {{"}}"}}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -311,12 +333,16 @@ permissions:
 
 jobs:
   review:
+    {{- if not .IncludeDrafts }}
+    if: ${{"{{"}} !github.event.pull_request.draft {{"}}"}}
+    {{- end }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install roborev
         run: |
@@ -324,11 +350,16 @@ jobs:
           {{- if .RoborevVersion }}
           ROBOREV_VERSION="{{ .RoborevVersion }}"
           {{- else }}
-          ROBOREV_VERSION=$(curl -sfL https://api.github.com/repos/roborev-dev/roborev/releases/latest | grep '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/')
+          LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/kenn-io/roborev/releases/latest)
+          case "$LATEST_URL" in
+            */releases/tag/v?*) ;;
+            *) echo "Error: could not resolve latest release tag from $LATEST_URL" >&2; exit 1 ;;
+          esac
+          ROBOREV_VERSION="${LATEST_URL##*/releases/tag/v}"
           {{- end }}
           ARCHIVE="roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz"
-          curl -sfLO "https://github.com/roborev-dev/roborev/releases/download/v${ROBOREV_VERSION}/${ARCHIVE}"
-          curl -sfLO "https://github.com/roborev-dev/roborev/releases/download/v${ROBOREV_VERSION}/SHA256SUMS"
+          curl -sfLO "https://github.com/kenn-io/roborev/releases/download/v${ROBOREV_VERSION}/${ARCHIVE}"
+          curl -sfLO "https://github.com/kenn-io/roborev/releases/download/v${ROBOREV_VERSION}/SHA256SUMS"
           grep -F "  ${ARCHIVE}" SHA256SUMS > verify.txt
           sha256sum --check verify.txt
           mkdir -p "$HOME/.local/bin"
@@ -357,7 +388,6 @@ jobs:
           roborev ci review \
             --agent "{{ .AgentCSV }}" \
             --synthesis-agent "{{ .SynthesisAgent }}" \
-            --ref "${{"{{"}} github.event.pull_request.base.sha {{"}}"}}..${{"{{"}} github.event.pull_request.head.sha {{"}}"}}" \
             --comment \
             --gh-repo "${{"{{"}} github.repository {{"}}"}}" \
             --pr "${{"{{"}} github.event.pull_request.number {{"}}"}}"

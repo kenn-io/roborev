@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 )
 
 func TestTUIActiveSnoozeRequiresExactFilteredCheckout(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 8, 10, 15, 0, 0, 0, time.UTC)
 	until := now.Add(time.Hour)
 	base := model{
@@ -71,12 +71,13 @@ func TestTUIActiveSnoozeRequiresExactFilteredCheckout(t *testing.T) {
 }
 
 func TestDetectCwdRepoContextPreservesLinkedWorktree(t *testing.T) {
+	t.Parallel()
 	repo := testutil.NewTestRepoWithCommit(t)
 	worktree := filepath.Join(t.TempDir(), "status-worktree")
 	repo.Run("worktree", "add", "-b", "feature/status", worktree)
 
 	repoRoot, _, worktreePath, branch := detectCwdRepoContext(
-		context.Background(), worktree,
+		t.Context(), worktree,
 	)
 	expectedRepoRoot, err := filepath.EvalSymlinks(repo.Path())
 	require.NoError(t, err)
@@ -88,10 +89,9 @@ func TestDetectCwdRepoContextPreservesLinkedWorktree(t *testing.T) {
 }
 
 func TestTUIQueueTitleShowsExactSnooze(t *testing.T) {
+	t.Parallel()
 	until := time.Now().Add(time.Hour)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.activeRepoFilter = []string{"/repos/roborev"}
 	m.activeBranchFilter = "feature/status"
 	m.cwdRepoRoot = "/repos/roborev"
@@ -104,15 +104,15 @@ func TestTUIQueueTitleShowsExactSnooze(t *testing.T) {
 		SnoozedUntil: until,
 	}}
 
-	out := stripTestANSI(m.renderQueueView())
+	out := stripANSI(m.renderQueueView())
 	assert.Contains(t, out,
 		"[SNOOZED until "+until.Local().Format("Jan 02 15:04")+"]")
 
 	m.height = 10
-	compact := stripTestANSI(m.renderQueueView())
+	compact := stripANSI(m.renderQueueView())
 	assert.Contains(t, compact, "[SNOOZED")
 
 	m.activeBranchFilter = "main"
-	differentBranch := stripTestANSI(m.renderQueueView())
+	differentBranch := stripANSI(m.renderQueueView())
 	assert.NotContains(t, differentBranch, "[SNOOZED")
 }

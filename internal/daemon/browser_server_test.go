@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 	webassets "go.kenn.io/roborev/internal/web"
 )
@@ -22,7 +23,7 @@ func TestBrowserServerStartsReadyAndKeepsShutdownPrivate(t *testing.T) {
 	server.allowWebCompilationStub = true
 	cfg := config.DefaultConfig()
 	cfg.Web.Listen = "127.0.0.1:0"
-	runtime, err := server.startBrowserServer(cfg.Web)
+	runtime, err := server.startBrowserServer(t.Context(), cfg.Web)
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 	assert.NotEmpty(t, runtime.Address)
@@ -34,12 +35,14 @@ func TestBrowserServerStartsReadyAndKeepsShutdownPrivate(t *testing.T) {
 	assert.Equal(t, 2*time.Minute, server.browserServer.IdleTimeout)
 	assert.Zero(t, server.browserServer.WriteTimeout, "streaming responses must not have a server write deadline")
 
-	response, err := http.Get("http://" + runtime.Address + "/api/ping")
+	pingRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/ping", nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(pingRequest)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 
-	shutdownRequest, err := http.NewRequest(http.MethodPost, "http://"+runtime.Address+"/api/shutdown", nil)
+	shutdownRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+runtime.Address+"/api/shutdown", nil)
 	require.NoError(t, err)
 	shutdownResponse, err := http.DefaultClient.Do(shutdownRequest)
 	require.NoError(t, err)
@@ -53,11 +56,11 @@ func TestBrowserServerUsesConfiguredBasePathForRequestsAndCookies(t *testing.T) 
 	cfg := config.DefaultConfig()
 	cfg.Web.Listen = "127.0.0.1:0"
 	cfg.Web.BasePath = "/roborev-ci"
-	runtime, err := server.startBrowserServer(cfg.Web)
+	runtime, err := server.startBrowserServer(t.Context(), cfg.Web)
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 
-	request, err := http.NewRequest(
+	request, err := http.NewRequestWithContext(t.Context(),
 		http.MethodPost, runtime.Origin+"/roborev-ci/api/ui/session/bootstrap", bytes.NewBufferString("{}"),
 	)
 	require.NoError(t, err)
@@ -81,11 +84,11 @@ func TestBrowserServerProxyAuthBootstrapsWithoutToken(t *testing.T) {
 	cfg.Web.Listen = "127.0.0.1:0"
 	cfg.Web.PublicOrigin = "https://reviews.example.com"
 	cfg.Web.AuthMode = config.WebAuthModeProxy
-	runtime, err := server.startBrowserServer(cfg.Web)
+	runtime, err := server.startBrowserServer(t.Context(), cfg.Web)
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 
-	request, err := http.NewRequest(
+	request, err := http.NewRequestWithContext(t.Context(),
 		http.MethodPost,
 		"http://"+runtime.Address+"/api/ui/session/bootstrap",
 		bytes.NewBufferString("{}"),
@@ -114,7 +117,7 @@ func TestBrowserServerSkipsCompilationStubOutsideDevelopment(t *testing.T) {
 	}
 	server, _, _ := newTestServer(t)
 	server.allowWebCompilationStub = false
-	runtime, err := server.startBrowserServer(config.DefaultConfig().Web)
+	runtime, err := server.startBrowserServer(t.Context(), config.DefaultConfig().Web)
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 	assert.Empty(t, runtime.Origin)
@@ -125,13 +128,13 @@ func TestBrowserServerCannotStartAfterStop(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	server.allowWebCompilationStub = true
 	require.NoError(t, server.Stop())
-	runtime, err := server.startBrowserServer(config.DefaultConfig().Web)
-	require.Error(t, err)
+	runtime, err := server.startBrowserServer(t.Context(), config.DefaultConfig().Web)
+	require.ErrorIs(t, err, http.ErrServerClosed)
 	assert.Nil(t, runtime)
 }
 
 func TestBrowserServerClosesListenerWhenStartupRacesWithStop(t *testing.T) {
-	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	reserved, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	address := reserved.Addr().String()
 	require.NoError(t, reserved.Close())
@@ -141,31 +144,26 @@ func TestBrowserServerClosesListenerWhenStartupRacesWithStop(t *testing.T) {
 	require.NoError(t, server.Stop())
 	cfg := config.DefaultConfig()
 	cfg.Web.Listen = address
-	runtime, err := server.startBrowserServer(cfg.Web)
-	require.Error(t, err)
+	runtime, err := server.startBrowserServer(t.Context(), cfg.Web)
+	require.ErrorIs(t, err, http.ErrServerClosed)
 	assert.Nil(t, runtime)
 
-	rebound, err := net.Listen("tcp", address)
+	rebound, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
 	require.NoError(t, err)
 	require.NoError(t, rebound.Close())
 }
 
 func TestBrowserServerDisabled(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	runtime, err := server.startBrowserServer(config.WebConfig{Enabled: false})
+	runtime, err := server.startBrowserServer(t.Context(), config.WebConfig{Enabled: false})
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 	assert.Empty(t, runtime.Origin)
 	assert.Equal(t, WebDisabledReasonConfig, runtime.DisabledReason)
 }
 
-func TestBrowserDevelopmentOriginOption(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	WithWebDevelopmentOrigin("http://127.0.0.1:5173")(server)
-	assert.Equal(t, "http://127.0.0.1:5173", server.webDevOrigin)
-}
-
 func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
+	testenv.SetDataDir(t)
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
@@ -179,7 +177,7 @@ func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
 	assert.Equal(t, "http://"+runtime.WebAddress, runtime.WebOrigin)
 	assert.ElementsMatch(t, browserCapabilities, runtime.WebCapabilities)
 
-	request, err := http.NewRequest(http.MethodGet, runtime.WebOrigin+"/reviews/7", nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.WebOrigin+"/reviews/7", nil)
 	require.NoError(t, err)
 	request.Header.Set("Accept", "text/html")
 	response, err := http.DefaultClient.Do(request)
@@ -190,19 +188,30 @@ func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 	assert.Contains(t, string(body), "Roborev")
 
-	response, err = http.Get(runtime.WebOrigin + "/api/status")
+	statusRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.WebOrigin+"/api/status", nil)
+	require.NoError(t, err)
+	response, err = http.DefaultClient.Do(statusRequest)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 
 	stopTestServer(t, server, errCh)
+	// Wall-clock wait: real browser listener and runtime publication.
 	assert.Eventually(t, func() bool {
-		client := &http.Client{Timeout: 50 * time.Millisecond}
-		coreResponse, coreErr := client.Get("http://" + runtime.Address + "/api/ping")
+		client := &http.Client{Timeout: time.Second}
+		coreRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/ping", nil)
+		if err != nil {
+			return false
+		}
+		coreResponse, coreErr := client.Do(coreRequest)
 		if coreResponse != nil {
 			_ = coreResponse.Body.Close()
 		}
-		browserResponse, browserErr := client.Get(runtime.WebOrigin + "/api/ping")
+		browserRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.WebOrigin+"/api/ping", nil)
+		if err != nil {
+			return false
+		}
+		browserResponse, browserErr := client.Do(browserRequest)
 		if browserResponse != nil {
 			_ = browserResponse.Body.Close()
 		}
@@ -211,6 +220,7 @@ func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
 }
 
 func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
+	testenv.SetDataDir(t)
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
@@ -220,7 +230,7 @@ func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
 	errCh, runtime := startServerAndWaitForRuntime(t, server)
 	credentials, cookie := bootstrapLocalBrowserSession(t, runtime.WebOrigin)
 
-	request, err := http.NewRequest(http.MethodGet, runtime.WebOrigin+"/api/stream/events", nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.WebOrigin+"/api/stream/events", nil)
 	require.NoError(t, err)
 	request.AddCookie(cookie)
 	request.Header.Set(WebSessionHeader, credentials.Session)
@@ -235,6 +245,7 @@ func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
 		}
 		responseCh <- response
 	}()
+	// Wall-clock wait: real browser listener shutdown and stream delivery.
 	require.Eventually(t, func() bool {
 		return server.broadcaster.SubscriberCount() > initialSubscribers
 	}, time.Second, 10*time.Millisecond)
@@ -261,13 +272,15 @@ func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
 			_ = server.browserServer.Close()
 		}
 	})
+	// Wall-clock wait: real browser listener shutdown and stream delivery.
 	require.Eventually(t, func() bool { return len(stopped) == 1 }, time.Second, 10*time.Millisecond)
 	require.NoError(t, <-stopped)
 	assert.NoError(t, <-errCh)
 }
 
 func TestServerBrowserBindFailureAbortsWithoutRuntime(t *testing.T) {
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	testenv.SetDataDir(t)
+	occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, occupied.Close()) })
 	db, _ := testutil.OpenTestDBWithDir(t)
@@ -283,6 +296,7 @@ func TestServerBrowserBindFailureAbortsWithoutRuntime(t *testing.T) {
 }
 
 func TestServerDisabledBrowserOmitsRuntimeMetadata(t *testing.T) {
+	testenv.SetDataDir(t)
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
@@ -299,6 +313,7 @@ func TestServerDisabledBrowserOmitsRuntimeMetadata(t *testing.T) {
 }
 
 func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
+	testenv.SetDataDir(t)
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
@@ -316,7 +331,7 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 	assert.NotEqual(t, firstCookie.Name, secondCookie.Name)
 	assert.NotEqual(t, firstCredentials.Session, secondCredentials.Session)
 
-	request, err := http.NewRequest(http.MethodGet, secondRuntime.WebOrigin+"/api/status", nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, secondRuntime.WebOrigin+"/api/status", nil)
 	require.NoError(t, err)
 	request.AddCookie(firstCookie)
 	request.Header.Set(WebSessionHeader, firstCredentials.Session)
@@ -329,7 +344,7 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 
 func bootstrapLocalBrowserSession(t *testing.T, origin string) (WebSessionCredentials, *http.Cookie) {
 	t.Helper()
-	request, err := http.NewRequest(
+	request, err := http.NewRequestWithContext(t.Context(),
 		http.MethodPost, origin+"/api/ui/session/bootstrap", bytes.NewBufferString("{}"),
 	)
 	require.NoError(t, err)

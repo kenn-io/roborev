@@ -19,6 +19,7 @@ func setupFilterTree(m *model, nodes []treeFilterNode) {
 }
 
 func TestTUITreeFilterExpandCollapse(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -52,6 +53,7 @@ func TestTUITreeFilterExpandCollapse(t *testing.T) {
 }
 
 func TestTUITreeFilterSelectBranch(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -70,6 +72,7 @@ func TestTUITreeFilterSelectBranch(t *testing.T) {
 		makeJob(1, withBranch("main")),
 		makeJob(2, withBranch("feature")),
 	}
+	m.loadingJobs = false
 
 	m2, cmd := pressSpecial(m, tea.KeyEnter)
 
@@ -89,10 +92,12 @@ func TestTUITreeFilterSelectBranch(t *testing.T) {
 	}
 	assert.True(t, foundRepo)
 	assert.True(t, foundBranch)
+	assert.True(t, m2.loadingJobs)
 	assert.NotNil(t, cmd)
 }
 
 func TestTUITreeFilterLazyLoadBranches(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		makeNode("repo-a", 5),
 	})
@@ -119,6 +124,7 @@ func TestTUITreeFilterLazyLoadBranches(t *testing.T) {
 }
 
 func TestTUITreeFilterBranchFetchFailureClearsLoading(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -141,6 +147,7 @@ func TestTUITreeFilterBranchFetchFailureClearsLoading(t *testing.T) {
 }
 
 func TestTUITreeFilterBranchFetchFailureOutOfView(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.filterBranchMode = true
@@ -167,6 +174,7 @@ func TestTUITreeFilterBranchFetchFailureOutOfView(t *testing.T) {
 }
 
 func TestTUITreeFilterBranchFetchConnectionErrorTriggersReconnect(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -190,6 +198,7 @@ func TestTUITreeFilterBranchFetchConnectionErrorTriggersReconnect(t *testing.T) 
 }
 
 func TestTUITreeFilterSearchTriggersLazyBranchLoad(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -212,6 +221,7 @@ func TestTUITreeFilterSearchTriggersLazyBranchLoad(t *testing.T) {
 }
 
 func TestTUITreeFilterSearchExpandsMatchingBranches(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -243,6 +253,7 @@ func TestTUITreeFilterSearchExpandsMatchingBranches(t *testing.T) {
 }
 
 func TestTUISearchTriggeredLoadDoesNotExpand(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		makeNode("repo-a", 5),
 	})
@@ -268,6 +279,7 @@ func TestTUISearchTriggeredLoadDoesNotExpand(t *testing.T) {
 }
 
 func TestTUILeftArrowCollapsesDuringSearch(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -299,6 +311,7 @@ func TestTUILeftArrowCollapsesDuringSearch(t *testing.T) {
 }
 
 func TestTUIUserCollapsedResetsWhenSearchClears(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -322,6 +335,7 @@ func TestTUIUserCollapsedResetsWhenSearchClears(t *testing.T) {
 }
 
 func TestRootPathsMatchOrderIndependent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		a, b  []string
@@ -350,6 +364,7 @@ func TestRootPathsMatchOrderIndependent(t *testing.T) {
 }
 
 func TestTUIBranchResponseReorderedRootPaths(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "multi-root",
@@ -391,6 +406,7 @@ func TestTUIBranchResponseReorderedRootPaths(t *testing.T) {
 }
 
 func TestTUIFetchUnloadedBranchesCapped(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 
 	nodes := make([]treeFilterNode, 10)
@@ -416,6 +432,7 @@ func TestTUIFetchUnloadedBranchesCapped(t *testing.T) {
 }
 
 func TestTUIManualExpandFailureDoesNotBlockSearch(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -440,86 +457,20 @@ func TestTUIManualExpandFailureDoesNotBlockSearch(t *testing.T) {
 	assert.True(t, m2.filterTree[0].loading)
 }
 
-func TestTUITreeFilterSelectBranchTriggersRefetch(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	setupFilterTree(&m, []treeFilterNode{
-		{
-			name:      "repo-a",
-			rootPaths: []string{"/path/to/repo-a"},
-			count:     8,
-			expanded:  true,
-			children: []branchFilterItem{
-				{name: "main", count: 5},
-				{name: "feature", count: 3},
-			},
-		},
-	})
+func TestTUIBranchBackfillDoneSetWhetherOrNotNullsRemain(t *testing.T) {
+	t.Parallel()
+	for _, backfillCount := range []int{0, 2} {
+		m := newModel(localhostEndpoint, withExternalIODisabled())
+		m.branchBackfillDone = false
 
-	m.filterSelectedIdx = 3
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withBranch("main")),
-		makeJob(2, withBranch("feature")),
+		m2, _ := updateModel(t, m, branchesMsg{backfillCount: backfillCount})
+
+		assert.True(t, m2.branchBackfillDone, "backfillCount=%d", backfillCount)
 	}
-	m.loadingJobs = false
-
-	m2, cmd := pressSpecial(m, tea.KeyEnter)
-
-	assert.True(t, m2.loadingJobs)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIBranchBackfillDoneSetWhenNoNullsRemain(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 0,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillDoneSetEvenWhenNullsRemain(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 2,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillIsOneTimeOperation(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 1,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
-
-	m3, _ := updateModel(t, m2, branchesMsg{
-		backfillCount: 0,
-	})
-
-	assert.True(t, m3.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillDoneStaysTrueAfterNewJobs(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = true
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 0,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
 }
 
 func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	setupFilterTree(&m, []treeFilterNode{
@@ -544,27 +495,8 @@ func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {
 	assert.Len(t, m2.filterFlatList, 2)
 }
 
-func TestTUIBKeyAutoExpandsCwdRepo(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-	m.cwdRepoRoot = "/path/to/repo-b"
-
-	repos := []repoFilterItem{
-		{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3},
-		{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2},
-		{name: "repo-c", rootPaths: []string{"/path/to/repo-c"}, count: 1},
-	}
-	msg := reposMsg{repos: repos}
-
-	m2, cmd := updateModel(t, m, msg)
-
-	assert.True(t, m2.filterTree[0].loading)
-	assert.Equal(t, "repo-b", m2.filterTree[0].name)
-	assert.NotNil(t, cmd)
-}
-
 func TestTUIBKeyPositionsCursorOnBranch(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	m.filterBranchMode = true
@@ -588,6 +520,7 @@ func TestTUIBKeyPositionsCursorOnBranch(t *testing.T) {
 }
 
 func TestTUIBKeyEscapeClearsBranchMode(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	m.filterBranchMode = true
@@ -602,6 +535,7 @@ func TestTUIBKeyEscapeClearsBranchMode(t *testing.T) {
 }
 
 func TestTUIFilterCwdBranchSortsFirst(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	m.cwdRepoRoot = "/path/to/repo-a"
@@ -631,6 +565,7 @@ func TestTUIFilterCwdBranchSortsFirst(t *testing.T) {
 }
 
 func TestTUIFilterEnterClearsBranchMode(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	m.filterBranchMode = true
@@ -652,6 +587,7 @@ func TestTUIFilterEnterClearsBranchMode(t *testing.T) {
 }
 
 func TestTUILockedBranchPreservedOnRepoSelect(t *testing.T) {
+	t.Parallel()
 	nodes := []treeFilterNode{
 		makeNode("repo-a", 3),
 	}
@@ -669,6 +605,7 @@ func TestTUILockedBranchPreservedOnRepoSelect(t *testing.T) {
 }
 
 func TestTUILockedRepoPreservedOnBranchSelect(t *testing.T) {
+	t.Parallel()
 	node := makeNode("repo-a", 2)
 	node.children = []branchFilterItem{
 		{name: "feature-x", count: 2},

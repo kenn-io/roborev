@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,85 +20,49 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestEnqueueIfNeeded(t *testing.T) {
-	// Constants used across tests
 	const sha = "abc123def456"
-
-	tests := []struct {
-		name             string
-		jobResponses     []any
-		expectedChecks   int32
-		expectedEnqueues int32
-		minChecks        int32
-		checkExact       bool
+	for _, tc := range []struct {
+		name string
+		hook bool
 	}{
-		{
-			name: "SkipsWhenJobAppearsAfterWait",
-			jobResponses: []any{
-				map[string]any{"jobs": []any{}},                         // First call
-				map[string]any{"jobs": []any{map[string]any{"id": 42}}}, // Second call
-			},
-			expectedChecks:   2,
-			expectedEnqueues: 0,
-			checkExact:       true,
-		},
-		{
-			name: "EnqueuesWhenNoJobExists",
-			jobResponses: []any{
-				map[string]any{"jobs": []any{}},
-			},
-			minChecks:        1,
-			expectedEnqueues: 1,
-			checkExact:       false,
-		},
-	}
-
-	tmpDir := initTestGitRepo(t)
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var jobCheckCalls atomic.Int32
-			var enqueueCalls atomic.Int32
-
-			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		{name: "no hook"},
+		{name: "installed hook without a job", hook: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			if tc.hook {
+				repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+			}
+			var checks, enqueues atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/jobs":
-					n := jobCheckCalls.Add(1)
-					if len(tt.jobResponses) == 0 {
-						assert.Equal(t, false, len(tt.jobResponses) == 0, "jobResponses must not be empty")
-						http.Error(w, "jobResponses empty", http.StatusInternalServerError)
-						return
-					}
-					// Return the response corresponding to the call sequence, or the last one
-					idx := int(n - 1)
-					if idx >= len(tt.jobResponses) {
-						idx = len(tt.jobResponses) - 1
-					}
-					json.NewEncoder(w).Encode(tt.jobResponses[idx])
+					checks.Add(1)
+					writeJobs(w, []storage.ReviewJob{})
 				case "/api/enqueue":
-					enqueueCalls.Add(1)
+					enqueues.Add(1)
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					assert.Equal(t, storage.JobSourcePostCommit, req.Source)
+					assert.Equal(t, sha, req.GitRef)
 					w.WriteHeader(http.StatusCreated)
-					json.NewEncoder(w).Encode(map[string]any{"id": 99})
 				default:
-					w.WriteHeader(http.StatusNotFound)
+					http.NotFound(w, r)
 				}
-			})
-			ts := httptest.NewServer(handler)
+			}))
 			defer ts.Close()
+			patchServerAddr(t, ts.URL)
 
-			err := enqueueIfNeeded(context.Background(), ts.URL, tmpDir, sha)
-			require.NoError(t, err, "enqueueIfNeeded: %v")
-
-			if tt.checkExact {
-				assert.Equal(t, false, jobCheckCalls.Load() != tt.expectedChecks)
-			} else {
-				assert.Equal(t, false, jobCheckCalls.Load() < tt.minChecks)
-			}
-
-			assert.Equal(t, false, enqueueCalls.Load() != tt.expectedEnqueues)
+			require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), sha))
+			assert.EqualValues(t, 1, checks.Load())
+			assert.EqualValues(t, 1, enqueues.Load())
 		})
 	}
 }
@@ -201,6 +167,79 @@ func TestRunFix_ResumeChainsSessionAcrossSingleJobCalls(t *testing.T) {
 		"third call resumes session 1 — chain preserved because the test agent echoes incoming IDs")
 }
 
+func TestFixCmdResumeExistingSession(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			tester := withFreshTestAgent(t)
+			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			jobs := []storage.ReviewJob{
+				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+			}
+			newMockDaemonBuilder(t).WithJobs(jobs).
+				WithReview(11, "Issue 1").
+				WithReview(12, "Issue 2").
+				Build()
+
+			const sessionID = "test-session-from-earlier-run"
+			args := []string{"--agent", "test", "--resume-session", sessionID, "11", "12"}
+			if mode == "batch" {
+				args = append(args, "--batch-size", "1")
+			}
+			out, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+				cmd := fixCmd()
+				cmd.SetOut(parent.OutOrStdout())
+				cmd.SetArgs(args)
+				return cmd.ExecuteContext(parent.Context())
+			})
+			require.NoError(t, err)
+
+			calls := tester.Calls()
+			require.Len(t, calls, 2)
+			assert := assert.New(t)
+			assert.Equal(sessionID, calls[0].SessionID)
+			assert.Equal(sessionID, calls[1].SessionID)
+			assert.Equal(2, strings.Count(out, "Resuming session test-session"))
+			t.Logf("First and second fix calls received session ID %q and %q", calls[0].SessionID, calls[1].SessionID)
+		})
+	}
+}
+
+func TestFixCmdResumeExistingSessionStopsWhenFirstCallFails(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			tester := withFreshTestAgent(t)
+			tester.Fail = true
+			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			jobs := []storage.ReviewJob{
+				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+			}
+			newMockDaemonBuilder(t).WithJobs(jobs).
+				WithReview(11, "Issue 1").
+				WithReview(12, "Issue 2").
+				Build()
+
+			args := []string{"--agent", "test", "--resume-session", "test-session-from-earlier-run", "11", "12"}
+			if mode == "batch" {
+				// Batch mode otherwise warns and continues past a failed batch.
+				args = append(args, "--batch-size", "1")
+			}
+			_, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+				cmd := fixCmd()
+				cmd.SetOut(parent.OutOrStdout())
+				cmd.SetArgs(args)
+				return cmd.ExecuteContext(parent.Context())
+			})
+			require.ErrorIs(t, err, errStartFixSession)
+
+			calls := tester.Calls()
+			require.Len(t, calls, 1, "no fresh session starts after the supplied session fails")
+			assert.Equal(t, "test-session-from-earlier-run", calls[0].SessionID)
+		})
+	}
+}
+
 func TestRunFix_BatchSizeAndResumeCombined(t *testing.T) {
 	tester := withFreshTestAgent(t)
 
@@ -234,6 +273,56 @@ func TestRunFix_BatchSizeAndResumeCombined(t *testing.T) {
 	require.Len(t, calls, 2, "6 jobs / batch-size 3 = 2 invocations")
 	assert.Empty(t, calls[0].SessionID)
 	assert.Equal(t, "test-session-1", calls[1].SessionID)
+}
+
+// resumeDirAgent records the directories its resume check is asked about.
+type resumeDirAgent struct {
+	*agent.TestAgent
+	dirs *[]string
+}
+
+func (a resumeDirAgent) CheckSessionResume(sessionID, dir string) error {
+	*a.dirs = append(*a.dirs, dir)
+	return nil
+}
+
+// A batch fix runs its agent in the current checkout, so the resume check must
+// ask about that checkout, not the main repository the jobs were reviewed in.
+func TestRunFixBatch_ChecksResumeInCurrentWorktree(t *testing.T) {
+	withFreshTestAgent(t)
+
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+
+	jobs := []storage.ReviewJob{
+		{ID: 41, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+		{ID: 42, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+	}
+	_ = newMockDaemonBuilder(t).
+		WithJobs(jobs).
+		WithReview(41, "issue 1").
+		WithReview(42, "issue 2").
+		Build()
+
+	var dirs []string
+	_, err := runWithOutput(t, worktree, func(cmd *cobra.Command) error {
+		tracker := &fixSessionTracker{
+			enabled: true,
+			base:    resumeDirAgent{TestAgent: agent.NewTestAgent(), dirs: &dirs},
+			quiet:   true,
+			out:     cmd.OutOrStdout(),
+		}
+		return runFixBatch(cmd, []int64{41, 42}, "", false, false, false, 1, fixOptions{agentName: "test", quiet: true, resume: true}, tracker)
+	})
+	require.NoError(t, err)
+
+	require.Len(t, dirs, 1, "only the second batch has a session to check")
+	want, err := filepath.EvalSymlinks(worktree)
+	require.NoError(t, err)
+	got, err := filepath.EvalSymlinks(dirs[0])
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 // failOnNthAgent wraps an Agent and returns an error on the failOn-th
@@ -466,4 +555,47 @@ func TestRunFix_QuietSuppressesResumeAndUnsupportedWarnings(t *testing.T) {
 	assert.Equal(t, 2, stub.calls, "both jobs should reach the agent")
 	assert.NotContains(t, out, "does not support session resume")
 	assert.NotContains(t, out, "Resuming session")
+}
+
+// unresumableTestAgent is the test agent with a resume check that always fails.
+type unresumableTestAgent struct{ *agent.TestAgent }
+
+func (a unresumableTestAgent) CheckSessionResume(id, dir string) error {
+	return errors.New("recorded in another directory")
+}
+
+func TestRunFix_ResumeWarningPrintsInsideTheBatchItAffects(t *testing.T) {
+	withFreshTestAgent(t)
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+
+	jobs := []storage.ReviewJob{
+		{ID: 31, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+		{ID: 32, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+	}
+	_ = newMockDaemonBuilder(t).
+		WithJobs(jobs).
+		WithReview(31, "Issue 1").
+		WithReview(32, "Issue 2").
+		Build()
+
+	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		opts := fixOptions{agentName: "test", resume: true}
+		base, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "test"})
+		if err != nil {
+			return err
+		}
+		tracker := &fixSessionTracker{
+			enabled: true,
+			base:    unresumableTestAgent{base.(*agent.TestAgent)},
+			out:     cmd.OutOrStdout(),
+		}
+		return runFixBatch(cmd, []int64{31, 32}, "", false, false, false, 1, opts, tracker)
+	})
+	require.NoError(t, err)
+	header2 := strings.Index(out, "=== Batch 2/2")
+	warning := strings.Index(out, "cannot resume session")
+	require.NotEqual(t, -1, header2, out)
+	require.NotEqual(t, -1, warning, out)
+	assert.Greater(t, warning, header2, "warning must follow the header of the batch it affects:\n%s", out)
+	assert.Less(t, warning, strings.Index(out, "Job 32 findings"), out)
 }

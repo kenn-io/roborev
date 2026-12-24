@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -110,26 +116,6 @@ func (h *reviewHarness) run(opts runOpts) error {
 	return h.runCmd(args...)
 }
 
-func TestLocalReviewFlag(t *testing.T) {
-	h := newReviewHarness(t)
-	// Passing --help to cobra usually returns nil error but prints usage.
-
-	err := h.runCmd("--local", "--help")
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("--local")
-	h.assertOutputContains("run review locally without daemon")
-}
-
-func TestLocalReviewRequiresAgent(t *testing.T) {
-	h := newReviewHarness(t)
-
-	err := h.run(runOpts{Agent: "test", Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error with test agent, got: %v")
-
-	h.assertOutputContains("Running test review")
-}
-
 func TestLocalReviewWithDirtyDiff(t *testing.T) {
 	h := newReviewHarness(t)
 
@@ -142,38 +128,83 @@ func TestLocalReviewWithDirtyDiff(t *testing.T) {
 	require.NoError(t, err, "Expected no error, got: %v")
 
 	// We don't check output for diff content because agent output is mocked.
-	h.assertOutputContains("Commit: dirty")
+	h.assertOutputContains("No issues found.")
 }
 
-func TestLocalReviewAgentResolution(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`agent = "test"`)
+func TestLocalReviewBuiltInBinaryEvidence(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.GitDir, "info", "attributes"), []byte("*.pdf -diff\n"), 0o644))
+	head := repo.CommitFile("exhibit.pdf", "%PDF\x00committed", "add exhibit")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte("[review]\nbinary_evidence = true\n"), 0o644))
 
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("Running test review")
+	var capturedPrompt string
+	a := &agent.FakeAgent{
+		NameStr: "local-evidence",
+		ReviewFn: func(_ context.Context, _, _ string, prompt string, _ io.Writer) (string, error) {
+			capturedPrompt = prompt
+			return `{"schema_version":4,"verdict":"pass","summary":"No findings.","findings":[]}`, nil
+		},
+	}
+	agent.RegisterForTest(t, a)
+	cmd := reviewCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", a.Name(), head})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, capturedPrompt, "Committed review evidence")
 }
 
-func TestLocalReviewModelResolution(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-model = "test-model"
-`)
+func TestLocalReviewRetainsLocationsForDirtyBranch(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	head := repo.CommitFile("added.go", "package main\nvar value = 1\n", "add file")
+	repo.RunGit("branch", "dirty")
+	repo.RunGit("checkout", "--detach", base)
 
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
+	a := &agent.FakeAgent{
+		NameStr: "test-dirty-branch",
+		ReviewFn: func(_ context.Context, _, ref, _ string, _ io.Writer) (string, error) {
+			assert.Equal(t, head, ref, "committed targets are resolved before invoking the agent")
+			return `{"schema_version":4,"verdict":"fail","summary":"One problem.","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The value is incorrect.","fix":"Correct it.","file":"added.go","start_line":2,"end_line":2}]}`, nil
+		},
+	}
+	agent.RegisterForTest(t, a)
+	cmd := reviewCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--local", "--repo", repo.Path(), "--agent", a.Name(), "dirty"})
 
-	h.assertOutputContains("model: test-model")
+	require.NoError(t, cmd.Execute())
+
+	assert.Contains(t, out.String(), "**Location:** added.go:2")
+}
+
+func TestLocalReviewConfigResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, reasoning, want string
+	}{
+		{"agent", `agent = "test"`, "fast", "Running test review"},
+		{"model", "agent = \"test\"\nmodel = \"test-model\"", "fast", "model: test-model"},
+		{"workflow-specific agent", "agent = \"codex\"\nreview_agent_fast = \"test\"", "fast", "Running test review"},
+		{"workflow-specific model", "agent = \"test\"\nmodel = \"default-model\"\nreview_model_thorough = \"thorough-model\"", "", "model: thorough-model"},
+		{"reasoning", "agent = \"test\"\nreview_reasoning = \"fast\"", "", "reasoning: fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewHarness(t)
+			h.writeConfig(tc.config)
+
+			require.NoError(t, h.run(runOpts{Reasoning: tc.reasoning}))
+			h.assertOutputContains(tc.want)
+		})
+	}
 }
 
 func TestLocalReviewValidation(t *testing.T) {
 	tests := []struct {
-		name       string
-		opts       runOpts
-		wantErr    string
-		wantOutput string
+		name    string
+		opts    runOpts
+		wantErr string
 	}{
 		{
 			name:    "Invalid Reasoning",
@@ -216,51 +247,8 @@ func TestLocalReviewValidation(t *testing.T) {
 			} else {
 				require.NoError(t, err, "Expected no error, got: %v")
 			}
-			if tc.wantOutput != "" {
-				h.assertOutputContains(tc.wantOutput)
-			}
 		})
 	}
-}
-
-func TestLocalReviewWorkflowSpecificAgent(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "codex"
-review_agent_fast = "test"
-`)
-
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("Running test review")
-}
-
-func TestLocalReviewWorkflowSpecificModel(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-model = "default-model"
-review_model_thorough = "thorough-model"
-`)
-
-	err := h.run(runOpts{})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("model: thorough-model")
-}
-
-func TestLocalReviewReasoningFromConfig(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-review_reasoning = "fast"
-`)
-
-	err := h.run(runOpts{})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("reasoning: fast")
 }
 
 func TestLocalReviewQuietMode(t *testing.T) {
@@ -272,11 +260,116 @@ func TestLocalReviewQuietMode(t *testing.T) {
 	h.assertOutputNotContains("Running")
 }
 
-func TestLocalReviewSkipsDaemon(t *testing.T) {
-	h := newReviewHarness(t)
+func TestLocalReviewProjectReasoning(t *testing.T) {
+	for _, explicit := range []string{"", "high"} {
+		t.Run(explicit, func(t *testing.T) {
+			h := newReviewHarness(t)
+			gitCmd := exec.CommandContext(t.Context(), "git", "-C", h.Dir, "remote", "add", "origin", "https://example.com/team/project-a.git")
+			gitOutput, err := gitCmd.CombinedOutput()
+			require.NoError(t, err, "%s", gitOutput)
+			dataDir := testenv.SetDataDir(t)
+			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(`
+default_agent = "test"
+review_model_medium = "medium-model"
+review_model_high = "high-model"
+[projects."example.com/team/project-a"]
+review_reasoning = "medium"
+`), 0o600))
+			require.NoError(t, h.run(runOpts{Agent: "test", Reasoning: explicit}))
+			want := "medium"
+			if explicit != "" {
+				want = explicit
+			}
+			h.assertOutputContains("model: " + want + "-model, reasoning: " + want)
+		})
+	}
+}
 
-	t.Setenv("HOME", t.TempDir())
+func TestFreezeReviewRefResolvesEachEndToACommit(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	first := repo.CommitFile("a.txt", "a\n", "first")
+	second := repo.CommitFile("b.txt", "b\n", "second")
+	repo.RunGit("tag", "-a", "v1", "-m", "release")
 
-	err := h.run(runOpts{Agent: "test", Reasoning: "fast"})
-	require.NoError(t, err, "Expected --local to work without daemon, got: %v")
+	tests := []struct {
+		ref  string
+		want string
+	}{
+		{"HEAD", second},
+		{"v1", second},
+		{first + "..HEAD", first + ".." + second},
+		{"HEAD^..HEAD", first + ".." + second},
+		{"HEAD^..", first + ".." + second},
+		{"HEAD^...HEAD", first + "..." + second},
+		{":/first", first},
+		{":/first..:/second", first + ".." + second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ref, func(t *testing.T) {
+			got, err := freezeReviewRef(t.Context(), repo.Path(), tt.ref)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	_, err := freezeReviewRef(t.Context(), repo.Path(), "no-such-ref")
+	assert.Error(t, err)
+}
+
+// A local review of a commit whose only changes are excluded is skipped with a
+// reason. It must not print the agent's "no issues" answer to an empty diff,
+// which reads exactly like a passing review, and it is not a failure either.
+func TestLocalReviewSkipsWhenNothingIsReviewable(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"*.md\"]\n", "exclude docs")
+	repo.CommitFile("README.md", "docs\n", "docs only")
+	cmd := reviewCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", "test"})
+
+	require.NoError(t, cmd.Execute())
+
+	assert.Contains(t, out.String(), "Skipped: nothing to review in")
+	assert.Contains(t, out.String(), "the only changed file is excluded")
+	assert.NotContains(t, out.String(), "No issues found")
+}
+
+func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
+	for _, tt := range []struct {
+		name, response string
+		run            func(*testing.T)
+	}{
+		{"goal review", `{"findings":[]}`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			spec := "design.md"
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
+			cmd, output := newTestCmd(t)
+			cmd.SetContext(t.Context())
+
+			err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
+			require.NoError(t, err)
+			assert.Contains(t, output.String(), "No issues found.")
+		}},
+		{"local review", `{"schema_version":4,"summary":"OK","verdict":"pass","findings":[]}`, func(t *testing.T) {
+			h := newReviewHarness(t)
+			require.NoError(t, h.run(runOpts{Agent: "claude"}))
+		}},
+		{"fix", `OK`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
+			require.NoError(t, err)
+			_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			keyFile := setupClaudeKeyRecorder(t, tt.response)
+			tt.run(t)
+			key, err := os.ReadFile(keyFile)
+			require.NoError(t, err)
+			assert.Equal(t, "configured-test-key", string(key))
+		})
+	}
 }

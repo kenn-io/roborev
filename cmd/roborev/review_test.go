@@ -15,6 +15,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // tryBranchReview exercises tryBranchReviewForRef against the current
@@ -294,6 +295,32 @@ func TestWaitQuietVerdictExitCode(t *testing.T) {
 	})
 }
 
+// A skipped review ran no agent and has no verdict. --wait reports the reason
+// and exits zero: having nothing to review is not a failure.
+func TestWaitForJobSkipped(t *testing.T) {
+	setupFastPolling(t)
+	repo, mux := setupTestEnvironment(t)
+	setupRepoWithCommits(t, repo,
+		repoCommitSpec{"file.txt", "content", "initial commit"},
+	)
+	mockEnqueueQueued(mux, "abc123")
+	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		respondJSON(w, http.StatusOK, map[string]any{
+			"jobs": []storage.ReviewJob{{
+				ID: 1, GitRef: "abc123", Agent: "test", Status: storage.JobStatusSkipped,
+				SkipReason: "nothing to review in abc123: the diff is empty",
+			}},
+			"has_more": false,
+		})
+	})
+
+	stdout, _, err := executeReviewCmd("--repo", repo.Dir, "--wait")
+
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Skipped: nothing to review in abc123: the diff is empty")
+	assert.Equal(t, 1, strings.Count(strings.ToLower(stdout), "skipped"), "the outcome is printed once")
+}
+
 func TestWaitForJobUnknownStatus(t *testing.T) {
 	setupFastPolling(t)
 
@@ -312,8 +339,8 @@ func TestWaitForJobUnknownStatus(t *testing.T) {
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
-		assertErrorContains(t, err, "unknown status")
-		assertErrorContains(t, err, "daemon may be newer than CLI")
+		require.ErrorContains(t, err, "unknown status")
+		require.ErrorContains(t, err, "daemon may be newer than CLI")
 
 		assert.Equal(t, 10, callCount)
 	})
@@ -330,10 +357,11 @@ func TestWaitForJobUnknownStatus(t *testing.T) {
 		mux.HandleFunc("/api/jobs", poller.HandleJobs)
 		mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			respondJSON(w, http.StatusOK, storage.Review{
-				ID:     1,
-				JobID:  1,
-				Agent:  "test",
-				Output: "No issues found. LGTM!",
+				VerdictBool: testutil.ReviewFixtureVerdict("No issues found. LGTM!"),
+				ID:          1,
+				JobID:       1,
+				Agent:       "test",
+				Output:      "No issues found. LGTM!",
 			})
 		})
 
@@ -413,7 +441,7 @@ func TestReviewFlagValidation(t *testing.T) {
 				append([]string{"--repo", repo.Dir}, tt.args...)...,
 			)
 			for _, w := range tt.want {
-				assertErrorContains(t, err, w)
+				require.ErrorContains(t, err, w)
 			}
 		})
 	}
@@ -442,7 +470,7 @@ func TestReviewSinceFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "nonexistent123", "--quiet")
-		assertErrorContains(t, err, "invalid --since commit")
+		require.ErrorContains(t, err, "invalid --since commit")
 	})
 
 	t.Run("since with no commits ahead fails", func(t *testing.T) {
@@ -450,7 +478,7 @@ func TestReviewSinceFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "HEAD", "--quiet")
-		assertErrorContains(t, err, "no commits since")
+		require.ErrorContains(t, err, "no commits since")
 	})
 }
 
@@ -461,7 +489,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
-		assertErrorContains(t, err, "already on main")
+		require.ErrorContains(t, err, "already on main")
 	})
 
 	t.Run("branch with no commits fails", func(t *testing.T) {
@@ -471,7 +499,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		repo.CheckoutNewBranch("feature")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
-		assertErrorContains(t, err, "no commits on branch")
+		require.ErrorContains(t, err, "no commits on branch")
 	})
 
 	t.Run("branch review succeeds with commits", func(t *testing.T) {
@@ -568,6 +596,76 @@ func TestReviewBranchFlag(t *testing.T) {
 	})
 }
 
+func TestReviewBranchMissingUpstream(t *testing.T) {
+	newFeatureRepo := func(t *testing.T, remote, merge string) (*TestGitRepo, *http.ServeMux, string) {
+		t.Helper()
+		repo, mux := setupTestEnvironment(t)
+		mainSHA := repo.CommitFile("main.txt", "main", "initial")
+		repo.AddRemote("origin", "/dev/null")
+		repo.SetRef("refs/remotes/origin/main", mainSHA)
+		repo.SetRemoteHead("origin", "main")
+		repo.CheckoutNewBranch("feature")
+		repo.CommitFile("feature.txt", "feature", "feature commit")
+		repo.SetBranchConfig("feature", "remote", remote)
+		repo.SetBranchConfig("feature", "merge", merge)
+		return repo, mux, mainSHA
+	}
+
+	t.Run("PR head missing in linked worktree falls back to default branch", func(t *testing.T) {
+		repo, mux, mainSHA := newFeatureRepo(t, "origin", "refs/pull/123/head")
+		reqCh := mockEnqueue(t, mux)
+		worktree := filepath.Join(t.TempDir(), "checkout")
+		repo.Run("checkout", "main")
+		repo.Run("worktree", "add", worktree, "feature")
+
+		_, _, err := executeReviewCmd("--repo", worktree, "--branch", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, mainSHA+"..HEAD", (<-reqCh).GitRef)
+	})
+
+	t.Run("missing feature counterpart falls back to default branch", func(t *testing.T) {
+		repo, mux, mainSHA := newFeatureRepo(t, "origin", "refs/heads/feature")
+		reqCh := mockEnqueue(t, mux)
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, mainSHA+"..HEAD", (<-reqCh).GitRef)
+	})
+
+	t.Run("missing trunk upstream still fails closed", func(t *testing.T) {
+		repo, _, _ := newFeatureRepo(t, "upstream", "refs/heads/main")
+		repo.AddRemote("upstream", "/dev/null")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
+		require.ErrorContains(t, err, `upstream "upstream/main" for HEAD does not resolve locally`)
+	})
+
+	t.Run("explicit base overrides missing PR upstream", func(t *testing.T) {
+		repo, mux, _ := newFeatureRepo(t, "origin", "refs/pull/123/head")
+		reqCh := mockEnqueue(t, mux)
+		developSHA := repo.Run("rev-parse", "HEAD")
+		repo.SetRef("refs/remotes/origin/develop", developSHA)
+		repo.Run("commit", "--allow-empty", "-m", "second feature commit")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--base", "origin/develop", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, developSHA+"..HEAD", (<-reqCh).GitRef)
+	})
+
+	t.Run("configured base overrides missing PR upstream", func(t *testing.T) {
+		repo, mux, _ := newFeatureRepo(t, "origin", "refs/pull/123/head")
+		reqCh := mockEnqueue(t, mux)
+		developSHA := repo.Run("rev-parse", "HEAD")
+		repo.SetRef("refs/remotes/origin/develop", developSHA)
+		repo.Run("commit", "--allow-empty", "-m", "second feature commit")
+		repo.SetBranchConfig("feature", "base", "origin/develop")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, developSHA+"..HEAD", (<-reqCh).GitRef)
+	})
+}
+
 func TestReviewFastFlag(t *testing.T) {
 	t.Run("fast flag sets reasoning to fast", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
@@ -608,7 +706,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--dirty")
-	assertErrorContains(t, err, "cannot use --branch with --dirty")
+	require.ErrorContains(t, err, "cannot use --branch with --dirty")
 
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, statErr := os.Stat(
@@ -862,35 +960,30 @@ func TestTryBranchReview(t *testing.T) {
 }
 
 func TestReviewIgnoresBranchConfig(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	for _, tc := range []struct {
+		name      string
+		extraArgs []string
+	}{
+		{name: "default"},
+		{name: "quiet", extraArgs: []string{"--quiet"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueue(t, mux)
 
-	repo.CommitFile("file.txt", "content", "initial")
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+			repo.CommitFile("file.txt", "content", "initial")
+			repo.CheckoutNewBranch("feature")
+			repo.CommitFile("feature.txt", "feature", "feature commit")
+			writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
-	_, _, err := executeReviewCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+			args := append([]string{"--repo", repo.Dir}, tc.extraArgs...)
+			_, _, err := executeReviewCmd(args...)
+			require.NoError(t, err)
 
-	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
-}
-
-func TestReviewQuietIgnoresBranchConfig(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-
-	repo.CommitFile("file.txt", "content", "initial")
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
-
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--quiet")
-	require.NoError(t, err)
-
-	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+			req := <-reqCh
+			assert.Equal(t, "HEAD", req.GitRef)
+		})
+	}
 }
 
 func TestFindChildGitRepos(t *testing.T) {
@@ -931,6 +1024,7 @@ func TestFindChildGitRepos(t *testing.T) {
 
 func TestFindChildGitReposHintPaths(t *testing.T) {
 	parent := t.TempDir()
+	testutil.NonGitDir(t, parent)
 
 	repoDir := filepath.Join(parent, "my-repo")
 	os.Mkdir(repoDir, 0o755)
@@ -942,4 +1036,24 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 	errMsg := err.Error()
 	expectedPath := filepath.Join(parent, "my-repo")
 	assert.Contains(t, errMsg, expectedPath, "Hint should contain full path %q, got: %s", expectedPath, errMsg)
+}
+
+func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("large.txt", "initial\n", "initial")
+	content := strings.Repeat("added line\n", 40000) + "final finding line\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "large.txt"), []byte(content), 0o600))
+	var received string
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DiffContent string `json:"diff_content"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		received = req.DiffContent
+		respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})
+	})
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
+	require.NoError(t, err)
+	assert.Contains(t, received, "+final finding line\n")
+	assert.Greater(t, len(received), 200*1024)
 }

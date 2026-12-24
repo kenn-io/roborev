@@ -16,6 +16,7 @@ func waitCmd() *cobra.Command {
 		shaFlag    string
 		forceJobID bool
 		quiet      bool
+		all        bool
 	)
 
 	cmd := &cobra.Command{
@@ -62,6 +63,18 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
 			}
 
+			if getDaemonEndpoint().IsRemote() {
+				if !forceJobID || len(args) == 0 || shaFlag != "" {
+					return usageErr(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
+				}
+				for _, arg := range args {
+					id, err := strconv.ParseInt(arg, 10, 64)
+					if err != nil || id <= 0 {
+						return validationErr(cmd, fmt.Errorf("remote wait requires positive numeric job IDs"))
+					}
+				}
+			}
+
 			// Multiple args: wait for all concurrently
 			if len(args) > 1 {
 				return waitMultiple(ctx, cmd, args, forceJobID, quiet)
@@ -80,7 +93,7 @@ Examples:
 					// --job flag: treat as job ID directly
 					id, err := strconv.ParseInt(arg, 10, 64)
 					if err != nil || id <= 0 {
-						return fmt.Errorf("invalid job ID: %s", arg)
+						return validationErr(cmd, fmt.Errorf("invalid job ID: %s", arg))
 					}
 					jobID = id
 				} else {
@@ -95,7 +108,7 @@ Examples:
 						if id, err := strconv.ParseInt(arg, 10, 64); err == nil && id > 0 {
 							jobID = id
 						} else {
-							return fmt.Errorf("argument %q is not a valid git ref or job ID", arg)
+							return validationErr(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
 						}
 					}
 				}
@@ -109,14 +122,14 @@ Examples:
 				repoRoot, _ := gitrepo.Root(ctx, ".")
 				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
 				if err != nil {
-					return fmt.Errorf("invalid git ref: %s", ref)
+					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
 				}
 				sha = resolved
 			}
 
 			// All local validation passed — now ensure daemon is running
 			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
+				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			// If we have a ref to resolve, use findJobForCommit
@@ -125,7 +138,7 @@ Examples:
 				if mainRoot == "" {
 					mainRoot, _ = gitrepo.Root(ctx, ".")
 				}
-				job, err := findJobForCommit(mainRoot, sha)
+				job, err := findJobForCommit(ctx, mainRoot, sha)
 				if err != nil {
 					return err
 				}
@@ -139,7 +152,7 @@ Examples:
 			}
 
 			ep := getDaemonEndpoint()
-			waitErr := waitForJob(cmd, ep, jobID, quiet)
+			waitErr := waitForJob(cmd, ep, jobID, quiet, all)
 			if waitErr != nil {
 				// Map ErrJobNotFound to exit 1 with a user-facing message
 				// (waitForJob returns a plain error to stay compatible with reviewCmd)
@@ -157,6 +170,7 @@ Examples:
 		},
 	}
 
+	cmd.Flags().BoolVar(&all, "all", false, "list low-severity and unlikely findings instead of folding them")
 	cmd.Flags().StringVar(&shaFlag, "sha", "", "git ref to find the most recent job for")
 	cmd.Flags().BoolVar(&forceJobID, "job", false, "force arguments to be treated as job IDs")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress informational output and the usage block; runtime errors are still printed")
@@ -187,7 +201,7 @@ func waitMultiple(
 		if forceJobID {
 			id, err := strconv.ParseInt(arg, 10, 64)
 			if err != nil || id <= 0 {
-				return fmt.Errorf("invalid job ID: %s", arg)
+				return validationErr(cmd, fmt.Errorf("invalid job ID: %s", arg))
 			}
 			resolved = append(resolved, resolvedArg{jobID: id})
 		} else {
@@ -203,10 +217,8 @@ func waitMultiple(
 			} else {
 				id, err := strconv.ParseInt(arg, 10, 64)
 				if err != nil || id <= 0 {
-					return fmt.Errorf(
-						"argument %q is not a valid git ref or job ID",
-						arg,
-					)
+					return validationErr(cmd, fmt.Errorf(
+						"argument %q is not a valid git ref or job ID", arg))
 				}
 				resolved = append(resolved, resolvedArg{jobID: id})
 			}
@@ -215,7 +227,7 @@ func waitMultiple(
 
 	// Phase 2: Ensure daemon is running.
 	if err := ensureDaemon(); err != nil {
-		return fmt.Errorf("daemon not running: %w", err)
+		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
 	// Phase 3: Resolve git refs to job IDs via daemon.
@@ -229,7 +241,7 @@ func waitMultiple(
 		if mainRoot == "" {
 			mainRoot = repoRoot
 		}
-		job, err := findJobForCommit(mainRoot, r.sha)
+		job, err := findJobForCommit(ctx, mainRoot, r.sha)
 		if err != nil {
 			return err
 		}
@@ -257,7 +269,7 @@ func waitMultiple(
 		wg.Add(1)
 		go func(idx int, jobID int64) {
 			defer wg.Done()
-			err := waitForJob(cmd, ep, jobID, true)
+			err := waitForJob(cmd, ep, jobID, true, false)
 			results[idx] = result{jobID: jobID, err: err}
 		}(i, id)
 	}

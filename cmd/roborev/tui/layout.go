@@ -1,28 +1,13 @@
 package tui
 
 import (
-	"io"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/streamfmt"
 )
-
-type layoutMode int
-
-const (
-	layoutStacked layoutMode = iota
-	layoutSplit
-)
-
-func (l layoutMode) String() string {
-	if l == layoutSplit {
-		return "split"
-	}
-	return "stacked"
-}
 
 type focusPane int
 
@@ -38,52 +23,67 @@ func (f focusPane) String() string {
 	return "list"
 }
 
-// Split layout breakpoints and pane sizing. Detail-first allocation: the
-// review pane reserves splitDetailReservedWidth cells; the list takes the
-// remainder clamped to [splitListMinWidth, splitListMaxWidth].
+var splitLayoutConfig = splitlayout.Config{
+	ListMinWidth:        50,
+	ListMaxWidth:        90,
+	DetailReservedWidth: 100,
+	MinBodyHeight:       5,
+}
+
+// Drag-resize bounds. The stock policy caps the list at 90 columns; a
+// configured width may exceed that, but never at the cost of a detail pane
+// narrower than splitDetailMinWidth.
 const (
-	splitMinWidth            = 140
-	splitMinHeight           = 36
-	splitDetailReservedWidth = 100
-	splitListMinWidth        = 50
-	splitListMaxWidth        = 90
+	splitListMinWidth   = 40
+	splitDetailMinWidth = 60
 )
+
+func clampSplitListWidth(width, terminalWidth int) int {
+	maxWidth := max(terminalWidth-splitDetailMinWidth, splitListMinWidth)
+	return min(max(width, splitListMinWidth), maxWidth)
+}
+
+// splitConfig returns the splitlayout policy for the current width. With no
+// configured width it is the stock policy, byte-for-byte. Otherwise the list
+// bounds collapse to the configured width so ListWidth returns it exactly.
+func (m model) splitConfig(width int) splitlayout.Config {
+	cfg := splitLayoutConfig
+	if m.splitListWidth > 0 {
+		listWidth := clampSplitListWidth(m.splitListWidth, width)
+		cfg.ListMinWidth = listWidth
+		cfg.ListMaxWidth = listWidth
+		cfg.DetailReservedWidth = width - listWidth
+	}
+	return cfg
+}
+
+func (m model) splitGeometry(width, height, footerLines int) splitlayout.Geom {
+	return m.splitConfig(width).Geometry(width, height, footerLines)
+}
+
+func layoutString(layout splitlayout.Mode) string {
+	if layout == splitlayout.Split {
+		return "split"
+	}
+	return "stacked"
+}
+
+// parseLayoutPreference reads the [tui] layout setting. It reports false for
+// an empty or unknown value, which leaves the layout to the terminal size.
+func parseLayoutPreference(value string) (splitlayout.Mode, bool) {
+	switch value {
+	case "split":
+		return splitlayout.Split, true
+	case "stacked":
+		return splitlayout.Stacked, true
+	default:
+		return splitlayout.Stacked, false
+	}
+}
 
 // detailFollowDebounce coalesces held-down queue navigation into a single
 // detail fetch (kata uses the same value).
 const detailFollowDebounce = 75 * time.Millisecond
-
-// splitGeom is the single source of truth for split-layout pane math.
-// Outer sizes include the 1-cell border on each side; inner sizes are the
-// content area inside the border.
-type splitGeom struct {
-	listOuterW, detailOuterW, bodyH                    int
-	listInnerW, listInnerH, detailInnerW, detailInnerH int
-}
-
-// splitGeometry computes pane rectangles for the given terminal size.
-// Bands: title(1) + body(bodyH) + info(1) + footer(footerLines).
-func splitGeometry(width, height, footerLines int) splitGeom {
-	listW := min(max(width-splitDetailReservedWidth, splitListMinWidth), splitListMaxWidth)
-	detailW := width - listW
-	bodyH := max(height-2-footerLines, 5)
-	return splitGeom{
-		listOuterW:   listW,
-		detailOuterW: detailW,
-		bodyH:        bodyH,
-		listInnerW:   listW - 2,
-		listInnerH:   bodyH - 2,
-		detailInnerW: detailW - 2,
-		detailInnerH: bodyH - 2,
-	}
-}
-
-func pickLayout(width, height int) layoutMode {
-	if width >= splitMinWidth && height >= splitMinHeight {
-		return layoutSplit
-	}
-	return layoutStacked
-}
 
 // resolveLayout picks the layout for the current terminal size, honoring a
 // manual L-toggle lock: a locked stacked preference always wins; a locked
@@ -94,13 +94,13 @@ func pickLayout(width, height int) layoutMode {
 // violate it -- so while it is active the layout is stacked regardless of
 // terminal size or lock, and every consumer keyed on m.layout (rendering,
 // mouse routing, tab, reconcile) follows automatically.
-func (m model) resolveLayout() layoutMode {
+func (m model) resolveLayout() splitlayout.Mode {
 	if m.distractionFree {
-		return layoutStacked
+		return splitlayout.Stacked
 	}
-	fits := pickLayout(m.width, m.height)
-	if m.layoutLocked && m.preferredLayout == layoutStacked {
-		return layoutStacked
+	fits := splitlayout.PickLayout(m.width, m.height)
+	if m.layoutLocked && m.preferredLayout == splitlayout.Stacked {
+		return splitlayout.Stacked
 	}
 	return fits
 }
@@ -120,7 +120,7 @@ func (m model) splitActive() bool {
 	if m.currentView == viewReview && m.reviewFromView == viewTasks {
 		return false
 	}
-	return m.layout == layoutSplit &&
+	return m.layout == splitlayout.Split &&
 		(m.currentView == viewQueue || m.currentView == viewReview)
 }
 
@@ -130,12 +130,12 @@ func (m model) splitActive() bool {
 // updated -- focus/currentView/currentReview are left untouched so the
 // transient view's in-progress state (e.g. a comment being typed) survives
 // a resize. normalizeSplitState reconciles focus once such a view exits.
-func (m *model) applyLayout(target layoutMode) {
+func (m *model) applyLayout(target splitlayout.Mode) {
 	if m.layout == target {
 		return
 	}
 	m.layout = target
-	if target != layoutSplit && m.paneLogStreaming {
+	if target != splitlayout.Split && m.paneLog.streaming {
 		// Leaving split kills the pane log's poll chain: the pending
 		// paneLogTickMsg is dropped by handlePaneLogTickMsg's layout gate
 		// and nothing re-arms it. Invalidate the tail explicitly (the same
@@ -143,19 +143,19 @@ func (m *model) applyLayout(target layoutMode) {
 		// visible thing) so the model stops claiming an active tail --
 		// otherwise toggling back to split with the same running job still
 		// selected finds startPaneLog's "already tailing this job" early
-		// return and splitReconcileDetail's `!paneLogStreaming` guard both
+		// return and splitReconcileDetail's `!paneLog.streaming` guard both
 		// satisfied, and the pane sits on frozen stale lines until the job
 		// completes. Bumping the seq also rejects any response still in
 		// flight from the tail we just abandoned. Done before the
 		// transient-view early return below: the poll chain dies whether
 		// or not a transient view happens to be open over the split.
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 	}
 	if m.currentView != viewQueue && m.currentView != viewReview {
 		return
 	}
-	if target == layoutSplit {
+	if target == splitlayout.Split {
 		if m.currentView == viewReview && m.currentReview != nil {
 			m.focus = focusDetail
 		} else {
@@ -246,7 +246,7 @@ func (m model) followSelectionChange(prevSelected int64) (model, tea.Cmd) {
 	// NOT reach these). See disarmPendingReviewOpen's doc.
 	m.disarmPendingReviewOpen()
 	m.abandonInFlightSelectionRequests()
-	if m.layout != layoutSplit {
+	if m.layout != splitlayout.Split {
 		// Outside split only the PENDING half of the fix intent is
 		// selection-bound (the same asymmetry as handleJobsMsg's
 		// normalization epilogue): F was pressed with the selection on the
@@ -338,17 +338,18 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 	gen := m.detailFollowGen
 	m.reviewScroll = 0
 	m.splitDetailErr = nil
+	m.reviewErrReportedJobID = 0
 	// The selection moved to a different job -- invalidate any in-flight
 	// pane log fetch/poll for the job we just navigated away from by
-	// bumping paneLogSeq, so a response for it (including a late-arriving
+	// bumping paneLog.seq, so a response for it (including a late-arriving
 	// error) fails handlePaneLogOutputMsg/handlePaneLogTickMsg's seq gate
 	// instead of landing after the fact and getting misattributed (via
-	// splitDetailErr) to the newly selected job. paneLogSeq alone gates
+	// splitDetailErr) to the newly selected job. paneLog.seq alone gates
 	// those handlers, not jobID, so this is the one place that must catch
 	// every selection change.
-	if m.paneLogStreaming && m.paneLogJobID != m.selectedJobID {
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+	if m.paneLog.streaming && m.paneLog.jobID != m.selectedJobID {
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 	}
 	// NEITHER pending intent (pendingReviewOpen*, the fix panel) is
 	// touched here. Both disarms live in followSelectionChange, behind
@@ -372,7 +373,7 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 	// -- narrowing the window where a genuine need to re-dispatch for that
 	// same job, were the user to return to it before the stale response
 	// lands, would otherwise still be (correctly, if unnecessarily)
-	// suppressed. Same idiom as paneLogStreaming above.
+	// suppressed. Same idiom as paneLog.streaming above.
 	m.reconcileFetchJobID = 0
 	m.reconcileFetchSeq = 0
 	return m, tea.Tick(detailFollowDebounce, func(time.Time) tea.Msg {
@@ -395,7 +396,7 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 // splitReconcileDetail's twin: this only runs on a fresh selection change,
 // and reconcile self-heals that narrower imprecision within one refresh.
 func (m model) handleDetailFollowTick(msg detailFollowTickMsg) (tea.Model, tea.Cmd) {
-	if msg.gen != m.detailFollowGen || m.layout != layoutSplit {
+	if msg.gen != m.detailFollowGen || m.layout != splitlayout.Split {
 		return m, nil
 	}
 	job, ok := m.selectedJob()
@@ -551,7 +552,7 @@ func reviewJobCompletionChanged(review *storage.Review, job *storage.ReviewJob) 
 // own "open the review" intent is still exactly what the user wants
 // served once a response lands, and must survive this call.
 func (m model) maybeBootstrapDetail() (model, tea.Cmd) {
-	if m.layout != layoutSplit {
+	if m.layout != splitlayout.Split {
 		return m, nil
 	}
 	// A tasks-origin review renders full-screen even while split is engaged
@@ -611,7 +612,7 @@ func (m model) maybeBootstrapDetail() (model, tea.Cmd) {
 // Stacked layout (no persistent pane to retain it for) and split with no
 // matching review both keep the prior nil-and-reload behavior.
 func (m model) preserveOrClearReviewOnQueueReturn() model {
-	if m.layout == layoutSplit && m.currentReview != nil && m.currentReview.JobID == m.selectedJobID {
+	if m.layout == splitlayout.Split && m.currentReview != nil && m.currentReview.JobID == m.selectedJobID {
 		return m
 	}
 	m.currentReview = nil
@@ -626,24 +627,22 @@ func (m model) preserveOrClearReviewOnQueueReturn() model {
 // drift apart.
 func (m model) paneLogWidth() int {
 	footerRows := m.splitFooterRows()
-	g := splitGeometry(m.width, m.height, len(reflowHelpRows(footerRows, m.width)))
-	return g.detailInnerW
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+	return g.DetailInnerW
 }
 
 // startPaneLog begins tailing a running job's log in the detail pane
 // Resets the pane's log state and kicks off the first fetch;
 // a no-op if the pane is already tailing this same job.
 func (m model) startPaneLog(job storage.ReviewJob) (tea.Model, tea.Cmd) {
-	if m.paneLogJobID == job.ID && m.paneLogStreaming {
+	if m.paneLog.jobID == job.ID && m.paneLog.streaming {
 		return m, nil // already tailing this job
 	}
-	m.paneLogJobID = job.ID
-	m.paneLogAgent = job.Agent
-	m.paneLogSource = job.Source
-	m.paneLogLines = nil
-	m.paneLogOffset = 0
-	m.paneLogSeq++
-	m.paneLogStreaming = true
+	m.paneLog.jobID = job.ID
+	m.paneLog.agent = job.Agent
+	m.paneLog.source = job.Source
+	m.paneLog.restart(m.paneLogWidth(), m.glamourStyle)
+	m.paneLog.streaming = true
 	m.paneLogPaused = false
 	// A fresh tail makes any prior detail-pane error stale by definition:
 	// whatever failed belonged to the previous tail (or to a previous job
@@ -654,10 +653,6 @@ func (m model) startPaneLog(job storage.ReviewJob) (tea.Model, tea.Cmd) {
 	// job's live tail indefinitely. This is the single chokepoint: every
 	// new tail starts here.
 	m.splitDetailErr = nil
-	m.paneLogFmtr = streamfmt.NewWithWidth(
-		io.Discard, m.paneLogWidth(), m.glamourStyle,
-		decoderForJobLog(m.paneLogAgent, m.paneLogSource),
-	)
 	return m, m.fetchPaneLog(job.ID)
 }
 
@@ -718,7 +713,7 @@ func (m model) startPaneLog(job storage.ReviewJob) (tea.Model, tea.Cmd) {
 // exactly outside the run window -- narrow enough not to warrant more
 // persisted state for it.
 func (m model) splitReconcileDetail() (model, tea.Cmd) {
-	if m.layout != layoutSplit {
+	if m.layout != splitlayout.Split {
 		return m, nil
 	}
 	job, ok := m.selectedJob()
@@ -744,9 +739,9 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 	}
 	switch job.Status {
 	case storage.JobStatusDone:
-		if m.paneLogJobID == job.ID && m.paneLogStreaming {
-			m.paneLogSeq++
-			m.paneLogStreaming = false
+		if m.paneLog.jobID == job.ID && m.paneLog.streaming {
+			m.paneLog.seq++
+			m.paneLog.streaming = false
 		}
 		// job.FinishedAt is stamped fresh by the daemon on every completion
 		// (including a rerun's); reviewJobCompletionChanged compares it
@@ -820,9 +815,9 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 	case storage.JobStatusFailed:
 		// Stop any live or stale tail before applying the failed-review
 		// idempotency checks below.
-		if m.paneLogJobID == job.ID && m.paneLogStreaming {
-			m.paneLogSeq++
-			m.paneLogStreaming = false
+		if m.paneLog.jobID == job.ID && m.paneLog.streaming {
+			m.paneLog.seq++
+			m.paneLog.streaming = false
 		}
 		// The idempotency check composes THREE signals: same job ID with no
 		// observed queued/running window since load
@@ -854,7 +849,7 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 		cmd := m.acceptSynthesizedFailure(job.ID, fresh)
 		return m, cmd
 	case storage.JobStatusRunning:
-		if m.paneLogJobID != job.ID || !m.paneLogStreaming {
+		if m.paneLog.jobID != job.ID || !m.paneLog.streaming {
 			// Restarting the tail invalidates any earlier error; clear it
 			// here as well as in startPaneLog so this reconcile pass is
 			// self-contained (startPaneLog can no-op if it is already
@@ -939,7 +934,7 @@ func (m model) normalizeSplitState() model {
 		m.reviewFixPanelFocused = false
 	}
 
-	if m.layout != layoutSplit {
+	if m.layout != splitlayout.Split {
 		return m
 	}
 	switch m.currentView {

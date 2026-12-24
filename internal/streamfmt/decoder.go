@@ -1,6 +1,6 @@
 package streamfmt
 
-import "strings"
+import "go.kenn.io/roborev/internal/agentname"
 
 // Decoder converts one provider stream line into neutral events.
 type Decoder interface {
@@ -10,22 +10,30 @@ type Decoder interface {
 
 // DecoderForAgent returns a fresh decoder selected only from agent identity.
 func DecoderForAgent(agent string) Decoder {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
-	case "claude", "claude-code", "cursor":
+	switch agentname.FormatOf(agent) {
+	case agentname.FormatClaude:
 		return &claudeDecoder{}
-	case "gemini":
+	case agentname.FormatGemini:
 		return &geminiDecoder{}
-	case "codex":
+	case agentname.FormatCodex:
 		return &codexDecoder{}
-	case "opencode", "kilo":
+	case agentname.FormatOpenCode:
 		return &openCodeDecoder{}
-	case "pi":
+	case agentname.FormatPi:
 		return &piDecoder{}
-	case "grok", "grok-build":
+	case agentname.FormatGrok:
 		return &grokDecoder{}
 	default:
 		return &literalDecoder{}
 	}
+}
+
+// AgentUsesJSONL reports whether the agent's live log is newline-delimited JSON.
+// Literal-text agents, including ACP, are false so a running job can stream an
+// unterminated tail.
+func AgentUsesJSONL(agent string) bool {
+	_, literal := DecoderForAgent(agent).(*literalDecoder)
+	return !literal
 }
 
 type literalDecoder struct{}

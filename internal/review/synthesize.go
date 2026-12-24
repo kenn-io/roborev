@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strings"
 	"time"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -32,11 +34,16 @@ var getAvailableWithConfig = func(repoPath string, preferred string, cfg *config
 // SynthesizeOpts controls synthesis behavior.
 type SynthesizeOpts struct {
 	// Agent name for synthesis (empty = first available).
-	Agent string
+	Agent       string
+	BackupAgent string
 	// Model override for the synthesis agent.
 	Model string
-	// MinSeverity filters findings below this level.
+	// Reasoning override (empty preserves the agent default).
+	Reasoning string
+	// MinSeverity is the lowest severity that fails the combined review.
+	// Findings below it are hidden in the comment but retained in review data.
 	MinSeverity string
+	ShowAll     bool
 	// RepoPath is the working directory for the synthesis agent.
 	RepoPath string
 	// GitRef is the reviewed git ref, passed to the synthesis agent.
@@ -47,8 +54,14 @@ type SynthesizeOpts struct {
 	GlobalConfig *config.Config
 }
 
-// Synthesize combines multiple review results into a single
-// formatted comment string.
+// SynthesisResult separates complete review output from GitHub presentation.
+type SynthesisResult struct {
+	Output        string
+	GitHubComment string
+}
+
+// Synthesize combines reviews and renders both complete output and the
+// filtered GitHub comment. Callers choose the appropriate publication channel.
 //
 // Single successful result: returns it directly (no LLM call).
 // All failed: returns failure comment.
@@ -58,54 +71,54 @@ func Synthesize(
 	ctx context.Context,
 	results []ReviewResult,
 	opts SynthesizeOpts,
-) (string, error) {
+) (SynthesisResult, error) {
+	results = slices.Clone(results)
 	for i := range results {
-		results[i] = results[i].FilterStructured(opts.MinSeverity)
+		results[i] = results[i].ApplyMinSeverity(opts.MinSeverity)
 	}
+	opts.MinSeverity = ResolveSynthesisMinSeverity(results, opts.MinSeverity)
+	commentConfig := CommentConfig{MinSeverity: opts.MinSeverity, ShowAll: opts.ShowAll}
 
-	successCount := 0
-	for _, r := range results {
-		if IsSubstantiveOutput(r) {
-			successCount++
-		}
-	}
+	successCount := countResults(results, IsSubstantiveOutput)
 
 	// All failed
 	if successCount == 0 {
 		comment := FormatAllFailedComment(
 			results, opts.HeadSHA)
-		// Quota skips and completed reviews without output are not
-		// actionable. Preserve their successful no-output outcome.
-		nonActionable := CountQuotaFailures(results)
-		for _, r := range results {
-			if r.Status == ResultDone && !IsSubstantiveOutput(r) {
-				nonActionable++
-			}
-		}
+		nonActionable := countResults(results, func(r ReviewResult) bool {
+			return r.Skipped || r.Status == ResultSkipped || IsQuotaFailure(r) ||
+				IsTransientFailure(r) || (r.Status == ResultDone && !IsSubstantiveOutput(r))
+		})
 		if len(results) > 0 && nonActionable == len(results) {
-			return comment, nil
+			return SynthesisResult{Output: comment, GitHubComment: comment}, nil
 		}
-		return comment, ErrAllFailed
+		return SynthesisResult{Output: comment, GitHubComment: comment}, ErrAllFailed
 	}
 
-	// Single result — return directly unless CI min-severity
-	// filtering is needed (synthesis applies the filter).
-	// "low" means no filtering, so treat same as empty.
-	if len(results) == 1 && successCount == 1 &&
-		(opts.MinSeverity == "" || opts.MinSeverity == "low" ||
-			results[0].Structured != nil) {
-		return formatSingleResult(
-			results[0], opts.HeadSHA), nil
+	// Single result — return directly. Its verdict already honors
+	// opts.MinSeverity, so there is nothing for a synthesis agent to add.
+	if len(results) == 1 && successCount == 1 {
+		return SynthesisResult{
+			Output:        formatSingleResult(results[0], opts.HeadSHA, nil),
+			GitHubComment: formatSingleResult(results[0], opts.HeadSHA, &commentConfig),
+		}, nil
 	}
 
 	// Multiple results — synthesize with LLM
-	comment, err := runSynthesis(ctx, results, opts)
+	comment, err := runSynthesis(ctx, results, opts, commentConfig)
+	if err != nil && opts.BackupAgent != "" {
+		log.Printf("ci review: synthesis failed: %v (trying %s)", err, opts.BackupAgent)
+		opts.Agent, opts.Model = opts.BackupAgent, ""
+		comment, err = runSynthesis(ctx, results, opts, commentConfig)
+	}
 	if err != nil {
 		log.Printf(
 			"ci review: synthesis failed: %v "+
 				"(falling back to raw format)", err)
-		return FormatRawBatchComment(
-			results, opts.HeadSHA), nil
+		return SynthesisResult{
+			Output:        formatRawBatchOutput(results, opts.HeadSHA, nil),
+			GitHubComment: FormatRawBatchComment(commentConfig, results, opts.HeadSHA),
+		}, nil
 	}
 	return comment, nil
 }
@@ -113,6 +126,7 @@ func Synthesize(
 func formatSingleResult(
 	r ReviewResult,
 	headSHA string,
+	commentConfig *CommentConfig,
 ) string {
 	passed := r.Passed()
 	if r.Verdict == storage.VerdictUnknown &&
@@ -130,41 +144,79 @@ func formatSingleResult(
 			gitrepo.ShortSHA(headSHA))
 	}
 
-	return header + TruncateComment(r.Output)
+	output := r.Output
+	if commentConfig != nil {
+		body, foldAt := FormatCommentWithFold(PrepareComment(*commentConfig, r))
+		output = TruncateCommentTo(body, foldAt, MaxCommentLen-len(CommentMarker)-1-len(header), CommentTruncSuffix)
+	}
+	return header + output
 }
 
 func runSynthesis(
 	ctx context.Context,
 	results []ReviewResult,
 	opts SynthesizeOpts,
-) (string, error) {
+	commentConfig CommentConfig,
+) (SynthesisResult, error) {
 	synthAgent, err := getAvailableWithConfig(opts.RepoPath, opts.Agent, opts.GlobalConfig)
 	if err != nil {
-		return "", fmt.Errorf("get synthesis agent: %w", err)
+		return SynthesisResult{}, fmt.Errorf("get synthesis agent: %w", err)
 	}
 
 	if opts.Model != "" {
 		synthAgent = synthAgent.WithModel(opts.Model)
 	}
 
+	if opts.Reasoning != "" {
+		reasoning, err := config.NormalizeReasoning(opts.Reasoning)
+		if err != nil {
+			return SynthesisResult{}, fmt.Errorf("synthesis reasoning: %w", err)
+		}
+		synthAgent = synthAgent.WithReasoning(agent.ParseReasoningLevel(reasoning))
+	}
+
+	// results is the unfiltered input set, so failed custom voters count.
+	// This path runs the agents x review_types matrix, which has no panel to
+	// supply synthesis instructions.
 	synthPrompt := BuildSynthesisPrompt(
-		results, opts.MinSeverity)
+		results, NeedsNeutralSynthesis(results), "")
 
 	synthCtx, cancel := context.WithTimeout(
 		ctx, 5*time.Minute)
 	defer cancel()
 
-	var output string
-	if sa, ok := synthAgent.(agent.SynthesisAgent); ok {
-		output, err = sa.Synthesize(synthCtx, synthPrompt, nil)
-	} else {
-		output, err = synthAgent.Review(
-			synthCtx, opts.RepoPath, opts.GitRef, synthPrompt, nil)
-	}
+	doc, _, err := RunSynthesisAgent(synthCtx, synthAgent, results, synthPrompt, opts.MinSeverity, nil, SynthesisHooks{
+		ConfigRepoPath: opts.RepoPath,
+		GlobalConfig:   opts.GlobalConfig,
+		Checkout: func() (SynthesisCheckout, error) {
+			return SynthesisCheckout{RepoPath: opts.RepoPath, GitRef: opts.GitRef}, nil
+		},
+	})
 	if err != nil {
-		return "", fmt.Errorf("synthesis review: %w", err)
+		return SynthesisResult{}, fmt.Errorf("synthesis review: %w", err)
 	}
 
-	return FormatSynthesizedComment(
-		output, results, opts.HeadSHA), nil
+	comment := PrepareComment(commentConfig, ReviewResult{Structured: &doc})
+	failed, _ := RequiredMemberFailures(results)
+	comment.requiredReviewerFailed = failed > 0
+	body, foldAt := FormatCommentWithFold(comment)
+	if foldAt != nil {
+		wrapperLen := len(FormatSynthesizedComment("", results, opts.HeadSHA))
+		body = TruncateCommentTo(body, foldAt, MaxCommentLen-len(CommentMarker)-1-wrapperLen, CommentTruncSuffix)
+	}
+	output := doc.Markdown(opts.MinSeverity)
+	if failed > 0 && !doc.UnableToReview() && doc.Passed(opts.MinSeverity) {
+		switch summary := strings.TrimSpace(doc.Summary); {
+		case len(doc.Findings) > 0:
+			output = failedReviewerVerdict + "\n\n" + output
+		case summary == "" || summary == "No issues found.":
+			output = failedReviewerVerdict + "\n"
+		default:
+			output = failedReviewerVerdict + "\n\n## Summary\n\n" + summary + "\n"
+		}
+	}
+	return SynthesisResult{
+		Output:        FormatSynthesizedComment(output, results, opts.HeadSHA),
+		GitHubComment: FormatSynthesizedComment(body, results, opts.HeadSHA),
+	}, nil
 }

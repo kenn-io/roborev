@@ -1,35 +1,47 @@
-import { Effect, Option } from "effect";
-import type { AppRuntime } from "../../runtime/runtime";
+import { Setting, type SettingCodec } from "@kenn-io/kit-ui";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import {
   executeRoborevRequest,
-  type RoborevClient,
+  isAbortError,
+  linkAbortController,
+  retryIdempotentRead,
+  RoborevHTTPError,
   RoborevStreamError,
 } from "../../api/client";
-import type { components, operations } from "../../api/generated";
 import {
-  isPanelParent,
-  panelCostUsd,
-  panelElapsedStart,
-} from "../../utils/roborev-panel";
+  cancelJob as cancelJobRequest,
+  listJobs,
+  rerunJob as rerunJobRequest,
+} from "../../api/generated/jobs/jobs";
+import type {
+  CancelJobOutputBody,
+  JobStats,
+  ListJobsParams,
+  ReviewJob,
+} from "../../api/generated/models";
+import { isPanelParent } from "../../utils/roborev-panel";
+import { reportCoreAction } from "../../utils/app-opened";
 import {
+  createRoborevWorkflow,
   makeRoborevOwner,
   RoborevMutationError,
   roborevMutationFailureMessage,
   RoborevResponseError,
-  RoborevWorkflow,
+  type RoborevWorkflow,
 } from "./workflow";
+import { type DaemonLoadFailure, describeFailure } from "./daemon.svelte";
 
-type ReviewJob = components["schemas"]["ReviewJob"];
-type JobStats = components["schemas"]["JobStats"];
-type CancelJobResponse = components["schemas"]["CancelJobOutputBody"];
-type ListJobsQuery = NonNullable<
-  operations["list-jobs"]["parameters"]["query"]
->;
+type CancelJobResponse = CancelJobOutputBody;
+type ListJobsQuery = ListJobsParams;
 
 export interface JobsStoreOptions {
-  client: RoborevClient;
-  runtime: AppRuntime;
-  owner: string;
+  api?: {
+    readonly cancelJob: typeof cancelJobRequest;
+    readonly listJobs: typeof listJobs;
+    readonly rerunJob: typeof rerunJobRequest;
+  };
+  workflow?: RoborevWorkflow;
+  owner?: string;
   navigate: (jobId?: number) => void;
   onError?: (msg: string) => void;
 }
@@ -41,24 +53,32 @@ export interface JobStatusCounts {
   failed: number;
 }
 
+export interface CancelableSearch {
+  readonly abort: () => void;
+  readonly promise: Promise<void>;
+}
+
 interface JobsAuthority {
   readonly jobs: ReadonlyArray<ReviewJob>;
   readonly hasMore: boolean;
   readonly nextCursor: string | undefined;
   readonly stats: JobStats;
-  readonly filteredStatusCounts: Option.Option<JobStatusCounts>;
+  readonly filteredStatusCounts: JobStatusCounts | undefined;
   readonly countScope: string;
   readonly queryScope: string;
 }
 
-type SortColumn =
+export type SortColumn =
   | "id"
+  | "repo"
+  | "closed"
   | "status"
   | "verdict"
   | "agent"
+  | "review_type"
   | "elapsed"
   | "cost"
-  | "job_type"
+  | "findings"
   | "enqueued_at";
 type SortDirection = "asc" | "desc";
 type StringFilterKey = "repo" | "branch" | "status" | "search" | "jobType";
@@ -68,28 +88,25 @@ type FilterKey = StringFilterKey | BooleanFilterKey;
 const HIDE_CLOSED_STORAGE_KEY = "roborev:web:hideClosed";
 const SHOW_AUTO_DESIGN_STORAGE_KEY = "roborev:web:showAutoDesign";
 const DEFAULT_PAGE_LIMIT = 50;
+// Numeric and time columns open largest or newest first.
+const DESCENDING_FIRST = new Set<SortColumn>([
+  "id",
+  "elapsed",
+  "cost",
+  "findings",
+  "enqueued_at",
+]);
 const MAX_LOADED_JOBS = 10_000;
 const booleanFilterPreferences = $state<Record<BooleanFilterKey, boolean>>({
   hideClosed: false,
   showAutoDesign: false,
 });
 const booleanFilterSubscribers = new Map<symbol, () => void>();
-
-function readBooleanPreference(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeBooleanPreference(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, value ? "1" : "0");
-  } catch {
-    // Storage is best-effort; reactive state still owns this store instance.
-  }
-}
+const booleanCodec: SettingCodec<boolean> = {
+  parse: (text) => (text === "1" ? true : text === "0" ? false : undefined),
+  format: (value) => (value ? "1" : "0"),
+};
+const savedFilters: Partial<Record<BooleanFilterKey, Setting<boolean>>> = {};
 
 function notifyBooleanFilterSubscribers(origin?: symbol): void {
   for (const [owner, refresh] of booleanFilterSubscribers) {
@@ -98,8 +115,18 @@ function notifyBooleanFilterSubscribers(origin?: symbol): void {
 }
 
 function hydrateBooleanFilterPreferences(): void {
-  const hideClosed = readBooleanPreference(HIDE_CLOSED_STORAGE_KEY);
-  const showAutoDesign = readBooleanPreference(SHOW_AUTO_DESIGN_STORAGE_KEY);
+  savedFilters.hideClosed = new Setting(
+    HIDE_CLOSED_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
+  savedFilters.showAutoDesign = new Setting(
+    SHOW_AUTO_DESIGN_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
+  const hideClosed = savedFilters.hideClosed!.value;
+  const showAutoDesign = savedFilters.showAutoDesign!.value;
   if (
     hideClosed === booleanFilterPreferences.hideClosed &&
     showAutoDesign === booleanFilterPreferences.showAutoDesign
@@ -118,18 +145,28 @@ function setBooleanFilterPreference(
 ): void {
   if (booleanFilterPreferences[key] === value) return;
   booleanFilterPreferences[key] = value;
-  writeBooleanPreference(
-    key === "hideClosed"
-      ? HIDE_CLOSED_STORAGE_KEY
-      : SHOW_AUTO_DESIGN_STORAGE_KEY,
-    value,
-  );
+  savedFilters[key]!.set(value);
   notifyBooleanFilterSubscribers(origin);
 }
 
+/** A failed setup action, with Retry when another try can work. */
+export type RepositoryReviewFailure = {
+  message: string;
+  retry?: () => void;
+  /** The unanswered review request that Retry resends. */
+  requestID?: string;
+};
+
 export function createJobsStore(opts: JobsStoreOptions) {
-  const client = opts.client;
-  const filterOwner = Symbol(opts.owner);
+  const api = opts.api ?? {
+    cancelJob: cancelJobRequest,
+    listJobs,
+    rerunJob: rerunJobRequest,
+  };
+  const ownsWorkflow = opts.workflow === undefined;
+  const workflow = opts.workflow ?? createRoborevWorkflow();
+  const owner = opts.owner ?? makeRoborevOwner("roborev-jobs");
+  const filterOwner = Symbol(owner);
   let disposed = false;
 
   if (booleanFilterSubscribers.size === 0) hydrateBooleanFilterPreferences();
@@ -137,6 +174,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
   // State
   let jobs = $state<ReviewJob[]>([]);
   let loading = $state(false);
+  // Identifies the request that set `loading`. A replaced request finishes
+  // after its successor starts and must not clear the successor's flag.
+  let loadingRequest = 0;
   let hasMore = $state(false);
   let allResultsLoaded = $state(true);
   let nextCursor: string | undefined;
@@ -152,22 +192,42 @@ export function createJobsStore(opts: JobsStoreOptions) {
   });
   let filteredStatusCounts = $state<JobStatusCounts | undefined>(undefined);
   let filteredStatusCountsScope: string | undefined;
-  let storeError = $state<string | null>(null);
+  let storeError = $state.raw<DaemonLoadFailure | null>(null);
+  let loadMoreError = $state<string | null>(null);
+  // A sort change replaces the rows with a fresh first page. Until a load
+  // publishes rows in the new order, the header names a sort the rows do
+  // not show yet; sortError holds the failure of that reload.
+  let sortPending = $state(false);
+  let sortError = $state<string | null>(null);
   let selectedJobId = $state<number | undefined>(undefined);
   let selectedReviewRevision = $state(0);
   let highlightedJobId = $state<number | undefined>(undefined);
   let rerunningJobIds = $state<Set<number>>(new Set());
+  const pendingRepositoryReviews = new SvelteSet<string>();
+  // Kept here so a failure outlives the setup page that started the review.
+  const repositoryReviewFailures = new SvelteMap<
+    string,
+    RepositoryReviewFailure
+  >();
   let loadedLimit = DEFAULT_PAGE_LIMIT;
   let jobsAuthorityGeneration = 0;
+  let publishedJobsRevision = 0;
+  let publishedJobsAuthority = $state.raw<JobsAuthority | undefined>(undefined);
+  // filterScope() of the rows and cursor in `jobs`. A page loaded for an
+  // older filter or sort must not continue or extend the current list.
+  let pageScope: string | undefined;
 
   // Filters
   let filterRepo = $state<string | undefined>(undefined);
   let filterBranch = $state<string | undefined>(undefined);
   let filterStatus = $state<string | undefined>(undefined);
-  let filterSearch = $state<string | undefined>(undefined);
+  // A new object on every write, so clearing an already empty search still
+  // reaches the search box and drops what was typed there.
+  let filterSearch = $state.raw<{ value?: string | undefined }>({});
   let filterJobType = $state<string | undefined>(undefined);
 
-  // Sorting (client-side)
+  // Sorting runs in the daemon. Every list request carries the sort, and
+  // pages arrive in that order.
   let sortColumn = $state<SortColumn>("enqueued_at");
   let sortDirection = $state<SortDirection>("desc");
 
@@ -185,12 +245,18 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let activeEventOwner: string | undefined;
 
   function buildQuery(): ListJobsQuery {
-    const q: ListJobsQuery = { limit: loadedLimit, omit_prompt: "true" };
+    const q: ListJobsQuery = {
+      limit: loadedLimit,
+      omit_prompt: "true",
+      include_findings: "true",
+      sort: sortColumn,
+      direction: sortDirection,
+    };
     if (filterRepo) q.repo = [filterRepo];
     if (filterBranch === "(none)") q.branch_empty = "true";
     else if (filterBranch) q.branch = filterBranch;
     if (filterStatus) q.status = filterStatus;
-    if (filterSearch) q.git_ref = filterSearch;
+    if (filterSearch.value) q.search = filterSearch.value;
     if (booleanFilterPreferences.hideClosed) q.closed = "false";
     if (filterJobType) q.job_type = filterJobType;
     if (!booleanFilterPreferences.showAutoDesign) q.hide_classify_jobs = "true";
@@ -209,7 +275,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       query.branch ||
       query.branch_empty ||
       query.status ||
-      query.git_ref ||
+      query.search ||
       query.closed ||
       query.job_type ||
       query.hide_classify_jobs,
@@ -220,28 +286,13 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return queryHasActiveFilters(buildQuery());
   }
 
-  function statusCountsFromStats(stats: JobStats): JobStatusCounts {
+  function statusCountsFromStats(s: JobStats): JobStatusCounts {
     return {
-      queued: stats.queued ?? 0,
-      running: stats.running ?? 0,
-      done: stats.done,
-      failed: stats.failed ?? 0,
+      queued: s.queued ?? 0,
+      running: s.running ?? 0,
+      done: s.done,
+      failed: s.failed ?? 0,
     };
-  }
-
-  function getElapsedSeconds(job: ReviewJob): number {
-    const startedAt = panelElapsedStart(job, getPanelMembersForJob(job));
-    if (!startedAt) return -1;
-    const start = new Date(startedAt).getTime();
-    const end = job.finished_at
-      ? new Date(job.finished_at).getTime()
-      : Date.now();
-    return Math.max(0, Math.floor((end - start) / 1000));
-  }
-
-  function getPanelMembersForJob(job: ReviewJob): ReviewJob[] | undefined {
-    const runUuid = job.panel_run_uuid;
-    return runUuid ? panelMembers[runUuid] : undefined;
   }
 
   function getPanelParentForMemberId(memberId: number): ReviewJob | undefined {
@@ -259,64 +310,38 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return expandedPanels[runUuid] === true || interestedPanelRun === runUuid;
   }
 
-  function getSortValue(job: ReviewJob, col: SortColumn): string | number {
-    switch (col) {
-      case "id":
-        return job.id;
-      case "status":
-        return job.status;
-      case "verdict":
-        return job.verdict ?? "";
-      case "agent":
-        return job.agent;
-      case "elapsed":
-        return getElapsedSeconds(job);
-      case "cost":
-        return panelCostUsd(job, getPanelMembersForJob(job)) ?? -1;
-      case "job_type":
-        return job.job_type;
-      case "enqueued_at":
-        return job.enqueued_at;
-      default:
-        return job.id;
-    }
-  }
-
-  function sortJobs(list: ReviewJob[]): ReviewJob[] {
-    // The daemon already returns this order using its cursor-compatible,
-    // normalized timestamp expression. Preserve it exactly, including for
-    // legacy rows whose timestamp text uses a different format.
-    if (sortColumn === "enqueued_at" && sortDirection === "desc") {
-      return [...list];
-    }
-    const dir = sortDirection === "asc" ? 1 : -1;
-    return [...list].sort((a, b) => {
-      const av = getSortValue(a, sortColumn);
-      const bv = getSortValue(b, sortColumn);
-      if (av < bv) return -1 * dir;
-      if (av > bv) return 1 * dir;
-      return 0;
-    });
-  }
-
-  const fetchJobsAuthority = Effect.fn("RoborevJobs.fetchAuthority")(function* (
+  async function fetchJobsAuthority(
     query: ListJobsQuery,
-  ) {
+    signal: AbortSignal,
+  ): Promise<JobsAuthority> {
     const filtered = queryHasActiveFilters(query);
     const countScope = JSON.stringify(query);
-    const result = yield* executeRoborevRequest("list Roborev jobs", (signal) =>
-      client.GET("/api/jobs", { params: { query }, signal }),
-    );
-    if (result.error !== undefined) {
-      return yield* Effect.fail(
-        RoborevResponseError.make({
-          operation: "list Roborev jobs",
-          message: "Failed to load jobs",
-          cause: result.error,
-        }),
+    let result;
+    try {
+      result = await retryIdempotentRead(
+        (attemptSignal) =>
+          executeRoborevRequest(
+            "list Roborev jobs",
+            (requestSignal) =>
+              api.listJobs(
+                filtered ? query : { ...query, omit_stats: "true" },
+                { signal: requestSignal },
+              ),
+            attemptSignal,
+          ),
+        signal,
       );
+    } catch (cause) {
+      if (cause instanceof RoborevHTTPError) {
+        throw new RoborevResponseError(
+          "list Roborev jobs",
+          "Failed to load jobs",
+          cause,
+        );
+      }
+      throw cause;
     }
-    const stats = result.data?.stats ?? {
+    const nextStats = result.stats ?? {
       queued: 0,
       running: 0,
       done: 0,
@@ -326,186 +351,250 @@ export function createJobsStore(opts: JobsStoreOptions) {
       closed: 0,
       open: 0,
     };
-    const exactStats = result.data?.filtered_stats ?? stats;
+    const exactStats = result.filtered_stats ?? nextStats;
     return {
-      jobs: result.data?.jobs ?? [],
-      hasMore: result.data?.has_more ?? false,
-      nextCursor: result.data?.next_cursor ?? undefined,
-      stats,
+      jobs: result.jobs ?? [],
+      hasMore: result.has_more ?? false,
+      nextCursor: result.next_cursor ?? undefined,
+      stats: nextStats,
       filteredStatusCounts: filtered
-        ? Option.some(statusCountsFromStats(exactStats))
-        : Option.none(),
+        ? statusCountsFromStats(exactStats)
+        : undefined,
       countScope,
       queryScope: JSON.stringify(query),
-    } satisfies JobsAuthority;
-  });
+    };
+  }
 
-  const publishJobsAuthority = (authority: JobsAuthority, generation: number) =>
-    Effect.sync(() => {
-      if (generation !== jobsAuthorityGeneration) return [];
-      if (JSON.stringify(buildQuery()) !== authority.queryScope) return [];
-      if (authority.hasMore) {
-        sortColumn = "enqueued_at";
-        sortDirection = "desc";
-      }
-      jobs = sortJobs([...authority.jobs]);
-      hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
-      allResultsLoaded = !authority.hasMore;
-      nextCursor = authority.nextCursor;
-      stats = authority.stats;
-      if (Option.isSome(authority.filteredStatusCounts)) {
-        filteredStatusCounts = authority.filteredStatusCounts.value;
-        filteredStatusCountsScope = authority.countScope;
-      }
-      const runs = new Set<string>();
-      for (const job of jobs) {
-        const runUuid = job.panel_run_uuid;
-        if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
-      }
-      if (interestedPanelRun) runs.add(interestedPanelRun);
-      adjustHiddenHighlight();
-      return Array.from(runs);
-    });
+  function publishJobsAuthority(
+    authority: JobsAuthority,
+    generation: number,
+  ): string[] {
+    if (generation !== jobsAuthorityGeneration) return [];
+    if (JSON.stringify(buildQuery()) !== authority.queryScope) return [];
+    publishedJobsRevision += 1;
+    publishedJobsAuthority = authority;
+    pageScope = filterScope();
+    sortPending = false;
+    sortError = null;
+    jobs = [...authority.jobs];
+    hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
+    allResultsLoaded = !authority.hasMore;
+    nextCursor = authority.nextCursor;
+    stats = authority.stats;
+    if (authority.filteredStatusCounts !== undefined) {
+      filteredStatusCounts = authority.filteredStatusCounts;
+      filteredStatusCountsScope = authority.countScope;
+    }
+    const runs = new Set<string>();
+    for (const job of jobs) {
+      const runUuid = job.panel_run_uuid;
+      if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
+    }
+    if (interestedPanelRun) runs.add(interestedPanelRun);
+    for (const runUuid of Object.keys(panelMembers)) {
+      if (!runs.has(runUuid)) delete panelMembers[runUuid];
+    }
+    adjustHiddenHighlight();
+    return Array.from(runs);
+  }
 
-  const refreshJobsAuthority = (query: ListJobsQuery) =>
-    Effect.gen(function* () {
-      const generation = yield* Effect.sync(() => {
-        jobsAuthorityGeneration += 1;
-        return jobsAuthorityGeneration;
-      });
-      const authority = yield* fetchJobsAuthority(query);
-      const expandedRuns = yield* publishJobsAuthority(authority, generation);
-      yield* Effect.forEach(expandedRuns, fetchPanelMembersEffect, {
-        discard: true,
-      });
-      return authority;
-    });
-
-  const loadJobsRequestEffect = (requestOwner = opts.owner) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      const query = buildQuery();
-      return yield* workflow.jobs(
-        requestOwner,
-        Effect.sync(() => {
-          loading = true;
-          storeError = null;
-          const countScope = JSON.stringify(query);
-          if (hasActiveFilters() && filteredStatusCountsScope !== countScope)
-            filteredStatusCounts = undefined;
-        }).pipe(
-          Effect.andThen(refreshJobsAuthority(query)),
-          Effect.asVoid,
-          Effect.ensuring(
-            Effect.sync(() => {
-              loading = false;
-            }),
-          ),
-        ),
-      );
-    });
-
-  const loadJobsEffect = () =>
-    loadJobsRequestEffect().pipe(
-      Effect.catch((failure) =>
-        Effect.sync(() => {
-          storeError =
+  // A failed request reports its error only while no newer request has
+  // started. A newer request owns the rows, and its result replaces them.
+  // The newest request also decides a pending sort, whoever started it: a
+  // sort reload's own response is discarded once a newer request starts.
+  async function refreshJobsAuthority(
+    query: ListJobsQuery,
+    signal: AbortSignal,
+    reportFailure = false,
+  ): Promise<JobsAuthority> {
+    const generation = ++jobsAuthorityGeneration;
+    let authority: JobsAuthority;
+    try {
+      authority = await fetchJobsAuthority(query, signal);
+    } catch (failure) {
+      if (
+        !signal.aborted &&
+        !isAbortError(failure) &&
+        generation === jobsAuthorityGeneration
+      ) {
+        if (sortPending) {
+          sortPending = false;
+          sortError =
             failure instanceof Error ? failure.message : String(failure);
-        }),
-      ),
-    );
+        } else if (
+          reportFailure ||
+          (jobs.length === 0 && pageScope !== filterScope())
+        ) {
+          // A silent live reload over an empty table still reports when
+          // the current filters and sort never loaded, so it cannot pass
+          // a failed load off as no jobs.
+          storeError = describeFailure(
+            failure instanceof RoborevResponseError ? failure.cause : failure,
+          );
+        }
+      }
+      throw failure;
+    }
+    const expandedRuns = publishJobsAuthority(authority, generation);
+    for (const runUuid of expandedRuns) fetchPanelMembers(runUuid);
+    return authority;
+  }
 
-  function loadJobs(): void {
-    opts.runtime.runCommand(loadJobsEffect(), {
-      operation: "load Roborev jobs",
-      safeContext: { owner: opts.owner },
-      onFailure: () => {},
+  function startLoading(): number {
+    loadingRequest += 1;
+    loading = true;
+    return loadingRequest;
+  }
+
+  function finishLoading(request: number): void {
+    if (request === loadingRequest) loading = false;
+  }
+
+  async function loadJobsRequest(
+    requestOwner = owner,
+    reportFailure = true,
+  ): Promise<JobsAuthority> {
+    const query = buildQuery();
+    let request = 0;
+    return await workflow.jobs(requestOwner, async (signal) => {
+      request = startLoading();
+      storeError = null;
+      loadMoreError = null;
+      const countScope = JSON.stringify(query);
+      if (hasActiveFilters() && filteredStatusCountsScope !== countScope) {
+        filteredStatusCounts = undefined;
+      }
+      try {
+        return await refreshJobsAuthority(query, signal, reportFailure);
+      } finally {
+        finishLoading(request);
+      }
     });
   }
 
-  const loadMoreEffect = () =>
-    Effect.gen(function* () {
-      if (!hasMore || loading || jobs.length === 0) return;
-      if (jobs.length >= MAX_LOADED_JOBS) {
-        hasMore = false;
-        return;
-      }
-      const workflow = yield* RoborevWorkflow;
-      const query = buildQuery();
-      query.limit = DEFAULT_PAGE_LIMIT;
-      if (nextCursor) {
-        query.cursor = nextCursor;
-      } else {
-        query.before = jobs.reduce((oldest, candidate) => {
-          const candidateTime = Date.parse(candidate.enqueued_at);
-          const oldestTime = Date.parse(oldest.enqueued_at);
-          return candidateTime < oldestTime ||
-            (candidateTime === oldestTime && candidate.id < oldest.id)
-            ? candidate
-            : oldest;
-        }).id;
-      }
-      yield* workflow.jobs(
-        opts.owner,
-        Effect.gen(function* () {
-          yield* Effect.sync(() => {
-            loading = true;
-            storeError = null;
-          });
-          const result = yield* executeRoborevRequest(
-            "load more Roborev jobs",
-            (signal) => client.GET("/api/jobs", { params: { query }, signal }),
-          );
-          if (result.error) {
-            return yield* Effect.fail(
-              RoborevResponseError.make({
-                operation: "load more Roborev jobs",
-                message: "Failed to load more jobs",
-                cause: result.error,
-              }),
-            );
-          }
-          yield* Effect.sync(() => {
-            const existingIds = new Set(jobs.map((job) => job.id));
-            const remaining = MAX_LOADED_JOBS - jobs.length;
-            const fresh = (result.data?.jobs ?? [])
-              .filter((job) => !existingIds.has(job.id))
-              .slice(0, remaining);
-            jobs = sortJobs([...jobs, ...fresh]);
-            hasMore =
-              (result.data?.has_more ?? false) && jobs.length < MAX_LOADED_JOBS;
-            allResultsLoaded = !(result.data?.has_more ?? false);
-            nextCursor = result.data?.next_cursor ?? undefined;
-            loadedLimit = Math.max(DEFAULT_PAGE_LIMIT, jobs.length);
-          });
-        }).pipe(
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              storeError =
-                failure instanceof Error ? failure.message : String(failure);
-            }),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              loading = false;
-            }),
-          ),
-        ),
-      );
-    });
+  function loadJobs(): Promise<void> {
+    return loadJobsRequest().then(
+      () => undefined,
+      () => undefined,
+    );
+  }
 
-  function loadMore(): void {
-    opts.runtime.runCommand(loadMoreEffect(), {
-      operation: "load more Roborev jobs",
-      safeContext: { owner: opts.owner },
-      onFailure: () => {},
-    });
+  async function loadMore(): Promise<void> {
+    if (!hasMore || loading || jobs.length === 0) return;
+    const scope = filterScope();
+    if (pageScope !== scope) return;
+    if (jobs.length >= MAX_LOADED_JOBS) {
+      hasMore = false;
+      return;
+    }
+    const query = buildQuery();
+    query.limit = DEFAULT_PAGE_LIMIT;
+    if (nextCursor === undefined) return;
+    query.cursor = nextCursor;
+    query.omit_stats = "true";
+    // Live updates reload the list under their own owner, so they never
+    // cancel this request. A page fetched for a list that a newer load has
+    // since replaced would skip the rows between the two, so its result
+    // and its error are dropped. A reload that started before this request
+    // can still publish during it, so both counters are checked.
+    const generation = jobsAuthorityGeneration;
+    const revision = publishedJobsRevision;
+    const pageStillApplies = () =>
+      generation === jobsAuthorityGeneration &&
+      revision === publishedJobsRevision;
+    let request = 0;
+    try {
+      await workflow.jobs(owner, async (signal) => {
+        request = startLoading();
+        loadMoreError = null;
+        try {
+          let result;
+          try {
+            result = await retryIdempotentRead(
+              (attemptSignal) =>
+                executeRoborevRequest(
+                  "load more Roborev jobs",
+                  (requestSignal) =>
+                    api.listJobs(query, { signal: requestSignal }),
+                  attemptSignal,
+                ),
+              signal,
+            );
+          } catch (cause) {
+            if (cause instanceof RoborevHTTPError) {
+              throw new RoborevResponseError(
+                "load more Roborev jobs",
+                "Failed to load more jobs",
+                cause,
+              );
+            }
+            throw cause;
+          }
+          if (signal.aborted || pageScope !== scope || !pageStillApplies()) {
+            return;
+          }
+          const existingIds = new Set(jobs.map((job) => job.id));
+          const remaining = MAX_LOADED_JOBS - jobs.length;
+          const fresh = (result.jobs ?? [])
+            .filter((job) => !existingIds.has(job.id))
+            .slice(0, remaining);
+          jobs = [...jobs, ...fresh];
+          hasMore = (result.has_more ?? false) && jobs.length < MAX_LOADED_JOBS;
+          allResultsLoaded = !(result.has_more ?? false);
+          nextCursor = result.next_cursor ?? undefined;
+          loadedLimit = Math.max(DEFAULT_PAGE_LIMIT, jobs.length);
+        } catch (failure) {
+          if (signal.aborted || isAbortError(failure) || !pageStillApplies()) {
+            return;
+          }
+          loadMoreError =
+            failure instanceof Error ? failure.message : String(failure);
+        } finally {
+          finishLoading(request);
+        }
+      });
+    } catch {
+      // Errors and aborts are handled inside the request callback.
+    }
   }
 
   // Filter actions
+  function submitSearch(value: string): CancelableSearch {
+    applyFilter("search", value || undefined);
+    let aborted = false;
+    const promise = loadJobsRequest().then(
+      (authority) => {
+        if (
+          !aborted &&
+          value.trim() &&
+          authority === publishedJobsAuthority &&
+          authority.jobs.length === 0
+        ) {
+          reportCoreAction("search_empty");
+        }
+      },
+      () => undefined,
+    );
+    return {
+      abort: () => {
+        aborted = true;
+        workflow.stopJobs(owner);
+      },
+      promise,
+    };
+  }
+
   function setFilter(key: StringFilterKey, value: string | undefined): void;
   function setFilter(key: BooleanFilterKey, value: boolean): void;
   function setFilter(
+    key: FilterKey,
+    value: string | boolean | undefined,
+  ): void {
+    applyFilter(key, value);
+    void loadJobs();
+  }
+
+  function applyFilter(
     key: FilterKey,
     value: string | boolean | undefined,
   ): void {
@@ -525,7 +614,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         break;
       case "search":
         if (typeof value === "boolean") return;
-        filterSearch = value;
+        filterSearch = { value };
         break;
       case "hideClosed":
         if (typeof value !== "boolean") return;
@@ -541,7 +630,17 @@ export function createJobsStore(opts: JobsStoreOptions) {
         break;
     }
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
-    loadJobs();
+  }
+
+  function clearFilters(): void {
+    const previousScope = filterScope();
+    filterRepo = undefined;
+    filterBranch = undefined;
+    filterStatus = undefined;
+    filterSearch = {};
+    filterJobType = undefined;
+    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    void loadJobs();
   }
 
   function setRepoBranchFilter(
@@ -552,281 +651,281 @@ export function createJobsStore(opts: JobsStoreOptions) {
     filterRepo = repo;
     filterBranch = branch;
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
-    loadJobs();
+    void loadJobs();
   }
 
   function setSortColumn(col: SortColumn): void {
-    if (!canSortJobs()) return;
     if (sortColumn === col) {
       sortDirection = sortDirection === "asc" ? "desc" : "asc";
     } else {
       sortColumn = col;
-      sortDirection = col === "id" ? "desc" : "asc";
+      sortDirection = DESCENDING_FIRST.has(col) ? "desc" : "asc";
     }
-    jobs = sortJobs(jobs);
+    loadedLimit = DEFAULT_PAGE_LIMIT;
+    reloadSortedJobs();
+  }
+
+  function reloadSortedJobs(): void {
+    sortPending = true;
+    sortError = null;
+    void loadJobs();
   }
 
   // Job actions
-  const fetchJobAuthority = Effect.fn("RoborevJobs.fetchJobAuthority")(
-    function* (id: number) {
-      const result = yield* executeRoborevRequest(
+  async function fetchJobAuthority(
+    id: number,
+    signal: AbortSignal,
+  ): Promise<ReviewJob | undefined> {
+    try {
+      const result = await executeRoborevRequest(
         "load authoritative Roborev job",
-        (signal) =>
-          client.GET("/api/jobs", {
-            params: {
-              query: {
-                id,
-                limit: 1,
-                omit_prompt: "true",
-              } satisfies ListJobsQuery,
-            },
-            signal,
-          }),
+        (requestSignal) =>
+          api.listJobs(
+            {
+              id,
+              limit: 1,
+              omit_prompt: "true",
+            } satisfies ListJobsQuery,
+            { signal: requestSignal },
+          ),
+        signal,
       );
-      if (result.error !== undefined) {
-        return yield* Effect.fail(
-          RoborevResponseError.make({
-            operation: "load authoritative Roborev job",
-            message: "Failed to revalidate job",
-            cause: result.error,
-          }),
+      return result.jobs?.[0];
+    } catch (cause) {
+      if (cause instanceof RoborevHTTPError) {
+        throw new RoborevResponseError(
+          "load authoritative Roborev job",
+          "Failed to revalidate job",
+          cause,
         );
       }
-      return result.data?.jobs?.[0];
-    },
-  );
+      throw cause;
+    }
+  }
 
-  const reconcileJobMutation = <A>(
+  // The page reload builds its query when reconciliation starts. A query built
+  // before the mutation would miss a sort or filter the user changed while it
+  // ran, and its newer generation would discard that change's reload. The
+  // reload holds the loading state, so a page of older jobs waits for it: a
+  // page appended first would change the list size the reload was built for,
+  // and publishing would discard the reload's rows.
+  async function reconcileJobMutation<A>(
     id: number,
-    query: ListJobsQuery,
-    acknowledged: Option.Option<A>,
+    acknowledged:
+      | { readonly acknowledged: true; readonly value: A }
+      | { readonly acknowledged: false },
     observedValue: A,
     isApplied: (job: ReviewJob) => boolean,
-  ) =>
-    Effect.all(
-      {
-        target: fetchJobAuthority(id),
-        page: refreshJobsAuthority(query),
-      },
-      { concurrency: "unbounded" },
-    ).pipe(
-      Effect.map(({ target }) =>
-        target !== undefined && isApplied(target)
-          ? Option.some(Option.getOrElse(acknowledged, () => observedValue))
-          : Option.none<A>(),
-      ),
+    signal: AbortSignal,
+  ): Promise<
+    { readonly found: true; readonly value: A } | { readonly found: false }
+  > {
+    // A failed lookup must not interrupt the page reload: the reload has
+    // replaced any pending sort reload, and only its outcome settles
+    // that sort. The lookup failure is reported once both finish.
+    const { controller, unlink } = linkAbortController(signal);
+    const targetPromise = fetchJobAuthority(id, controller.signal).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
     );
+    const pagePromise = (async () => {
+      const request = startLoading();
+      try {
+        await refreshJobsAuthority(buildQuery(), signal);
+      } finally {
+        finishLoading(request);
+      }
+    })();
 
-  const cancelJobEffect = (id: number) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      const query = buildQuery();
-      const observedValue = { success: true } satisfies CancelJobResponse;
-      const response = yield* workflow.mutate({
+    const [target] = await Promise.all([targetPromise, pagePromise]).finally(
+      () => {
+        unlink();
+        controller.abort();
+      },
+    );
+    if (!target.ok) throw target.error;
+    if (target.value !== undefined && isApplied(target.value)) {
+      return {
+        found: true,
+        value: acknowledged.acknowledged ? acknowledged.value : observedValue,
+      };
+    }
+    return { found: false };
+  }
+
+  function cancelJob(id: number): Promise<void> {
+    const observedValue = { success: true } satisfies CancelJobResponse;
+    return workflow
+      .mutate({
         key: `job:${id}`,
         operation: "cancel Roborev job",
-        mutation: executeRoborevRequest("cancel Roborev job", (signal) =>
-          client.POST("/api/job/cancel", {
-            body: { job_id: id },
-            signal,
-          }),
-        ).pipe(
-          Effect.flatMap((result) =>
-            result.error || !result.data
-              ? Effect.fail(
-                  RoborevMutationError.make({
-                    operation: "cancel Roborev job",
-                    cause:
-                      result.error ??
-                      new Error("Roborev cancellation response was empty"),
-                  }),
-                )
-              : Effect.succeed(result.data),
-          ),
-        ),
-        reconcile: (acknowledged) =>
+        mutation: async (signal) => {
+          try {
+            return await executeRoborevRequest(
+              "cancel Roborev job",
+              (requestSignal) =>
+                api.cancelJob({ job_id: id }, { signal: requestSignal }),
+              signal,
+            );
+          } catch (cause) {
+            if (cause instanceof RoborevHTTPError) {
+              throw new RoborevMutationError("cancel Roborev job", cause);
+            }
+            throw cause;
+          }
+        },
+        reconcile: (acknowledged, signal) =>
           reconcileJobMutation(
             id,
-            query,
             acknowledged,
             observedValue,
             (job) => job.status === "canceled",
+            signal,
           ),
         onAcknowledgedRefreshFailure: () =>
-          Effect.sync(() =>
-            opts.onError?.(
-              "Job was canceled, but the refreshed job list is unavailable",
-            ),
+          opts.onError?.(
+            "Job was canceled, but the refreshed job list is unavailable",
           ),
-      });
-      yield* Effect.sync(() => {
-        if (selectedJobId === id) selectedReviewRevision += 1;
-      });
-      return response;
-    });
-
-  function cancelJob(id: number): void {
-    opts.runtime.runCommand(cancelJobEffect(id), {
-      operation: "cancel Roborev job",
-      safeContext: { job_id: id, owner: opts.owner },
-      onFailure: (failure) =>
-        opts.onError?.(
-          roborevMutationFailureMessage("Failed to cancel job", failure),
-        ),
-    });
+      })
+      .then(
+        () => {
+          if (selectedJobId === id) selectedReviewRevision += 1;
+        },
+        (failure: unknown) => {
+          if (isAbortError(failure)) return;
+          opts.onError?.(
+            roborevMutationFailureMessage("Failed to cancel job", failure),
+          );
+        },
+      );
   }
 
-  const rerunJobEffect = (id: number) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      const query = buildQuery();
-      const requestID = globalThis.crypto.randomUUID();
-      const submit = executeRoborevRequest("rerun Roborev job", (signal) =>
-        client.POST("/api/job/rerun", {
-          body: { job_id: id, request_id: requestID },
+  function rerunJob(id: number, agent?: string): Promise<void> {
+    if (rerunningJobIds.has(id)) return Promise.resolve();
+    rerunningJobIds = new Set(rerunningJobIds).add(id);
+    const requestID = globalThis.crypto.randomUUID();
+    const submit = async (signal: AbortSignal) => {
+      try {
+        return await executeRoborevRequest(
+          "rerun Roborev job",
+          (requestSignal) =>
+            api.rerunJob(
+              { job_id: id, request_id: requestID, ...(agent && { agent }) },
+              { signal: requestSignal },
+            ),
           signal,
-        }),
-      ).pipe(
-        Effect.flatMap((result) =>
-          result.error || !result.data
-            ? Effect.fail(
-                RoborevMutationError.make({
-                  operation: "rerun Roborev job",
-                  cause:
-                    result.error ??
-                    new Error("Roborev rerun response was empty"),
-                }),
-              )
-            : Effect.succeed(result.data),
-        ),
-      );
-      const response = yield* workflow.mutate({
+        );
+      } catch (cause) {
+        if (cause instanceof RoborevHTTPError) {
+          throw new RoborevMutationError("rerun Roborev job", cause);
+        }
+        throw cause;
+      }
+    };
+
+    return workflow
+      .mutate({
         key: `job:${id}`,
         operation: "rerun Roborev job",
         mutation: submit,
-        reconcile: (acknowledged) =>
-          Option.match(acknowledged, {
-            onNone: () => submit,
-            onSome: Effect.succeed,
-          }).pipe(
-            Effect.flatMap((result) =>
-              reconcileJobMutation(
-                result.job_id,
-                query,
-                Option.some(result),
-                result,
-                () => true,
-              ),
-            ),
-          ),
-        onAcknowledgedRefreshFailure: () =>
-          Effect.sync(() =>
-            opts.onError?.(
-              "Job was rerun, but the refreshed job list is unavailable",
-            ),
-          ),
-      });
-      yield* Effect.sync(() => {
-        if (selectedJobId === id) selectedReviewRevision += 1;
-      });
-      if (response.job_id !== id) {
-        yield* Effect.sync(() => opts.navigate(response.job_id));
-      }
-      return response;
-    });
-
-  function rerunJob(id: number): void {
-    if (rerunningJobIds.has(id)) return;
-    rerunningJobIds = new Set(rerunningJobIds).add(id);
-    const rerun = rerunJobEffect(id).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          const next = new Set(rerunningJobIds);
-          next.delete(id);
-          rerunningJobIds = next;
-        }),
-      ),
-    );
-    opts.runtime.runCommand(rerun, {
-      operation: "rerun Roborev job",
-      safeContext: { job_id: id, owner: opts.owner },
-      onFailure: (failure) =>
-        opts.onError?.(
-          roborevMutationFailureMessage("Failed to rerun job", failure),
-        ),
-    });
-  }
-
-  function isRerunning(id: number): boolean {
-    return rerunningJobIds.has(id);
-  }
-
-  const fetchPanelMembersEffect = (runUuid: string) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      yield* workflow.panel(opts.owner, runUuid, {
-        onStart: Effect.sync(() => {
-          loadingMembers = { ...loadingMembers, [runUuid]: true };
-          const startedErrors = { ...panelMemberErrors };
-          delete startedErrors[runUuid];
-          panelMemberErrors = startedErrors;
-        }),
-        read: executeRoborevRequest("load Roborev panel members", (signal) =>
-          client.GET("/api/jobs", {
-            params: {
-              query: { panel_run: runUuid, limit: 0, omit_prompt: "true" },
-            },
+        reconcile: async (acknowledged, signal) => {
+          const result = acknowledged.acknowledged
+            ? acknowledged.value
+            : await submit(signal);
+          return await reconcileJobMutation(
+            result.job_id,
+            { acknowledged: true, value: result },
+            result,
+            () => true,
             signal,
-          }),
-        ).pipe(
-          Effect.flatMap((result) =>
-            result.error
-              ? Effect.fail(
-                  RoborevResponseError.make({
-                    operation: "load Roborev panel members",
-                    message: "Failed to load panel members",
-                    cause: result.error,
-                  }),
-                )
-              : Effect.succeed(
-                  (result.data?.jobs ?? [])
-                    .filter((job) => job.panel_role === "member")
-                    .sort(
-                      (a, b) =>
-                        (a.panel_member_index ?? 0) -
-                        (b.panel_member_index ?? 0),
-                    ),
-                ),
+          );
+        },
+        onAcknowledgedRefreshFailure: () =>
+          opts.onError?.(
+            "Job was rerun, but the refreshed job list is unavailable",
           ),
-        ),
-        onSuccess: (members) =>
-          Effect.sync(() => {
-            panelMembers = { ...panelMembers, [runUuid]: members };
-            const memberErrors = { ...panelMemberErrors };
-            delete memberErrors[runUuid];
-            panelMemberErrors = memberErrors;
-            adjustHiddenHighlight(runUuid);
-            if (sortColumn === "cost" || sortColumn === "elapsed")
-              jobs = sortJobs(jobs);
-          }),
-        onFailure: (failure) =>
-          Effect.sync(() => {
-            const message =
-              failure instanceof Error ? failure.message : String(failure);
-            panelMemberErrors = { ...panelMemberErrors, [runUuid]: message };
-            opts.onError?.(message);
-          }),
-        onSettled: Effect.sync(() => {
-          loadingMembers = { ...loadingMembers, [runUuid]: false };
-        }),
+      })
+      .then(
+        (response) => {
+          if (selectedJobId === id) selectedReviewRevision += 1;
+          if (response.job_id !== id) opts.navigate(response.job_id);
+        },
+        (failure: unknown) => {
+          if (isAbortError(failure)) return;
+          opts.onError?.(
+            roborevMutationFailureMessage("Failed to rerun job", failure),
+          );
+        },
+      )
+      .finally(() => {
+        const next = new Set(rerunningJobIds);
+        next.delete(id);
+        rerunningJobIds = next;
       });
-    });
+  }
 
   function fetchPanelMembers(runUuid: string): void {
-    opts.runtime.runCommand(fetchPanelMembersEffect(runUuid), {
-      operation: "load Roborev panel members",
-      safeContext: { owner: opts.owner },
-      onFailure: () => {},
+    workflow.panel(owner, runUuid, {
+      onStart: () => {
+        loadingMembers = { ...loadingMembers, [runUuid]: true };
+        const startedErrors = { ...panelMemberErrors };
+        delete startedErrors[runUuid];
+        panelMemberErrors = startedErrors;
+      },
+      read: async (signal) => {
+        let result;
+        try {
+          result = await retryIdempotentRead(
+            (attemptSignal) =>
+              executeRoborevRequest(
+                "load Roborev panel members",
+                (requestSignal) =>
+                  api.listJobs(
+                    {
+                      panel_run: runUuid,
+                      limit: 0,
+                      omit_prompt: "true",
+                      omit_stats: "true",
+                      include_findings: "true",
+                    },
+                    { signal: requestSignal },
+                  ),
+                attemptSignal,
+              ),
+            signal,
+          );
+        } catch (cause) {
+          if (cause instanceof RoborevHTTPError) {
+            throw new RoborevResponseError(
+              "load Roborev panel members",
+              "Failed to load panel members",
+              cause,
+            );
+          }
+          throw cause;
+        }
+        return (result.jobs ?? [])
+          .filter((job) => job.panel_role === "member")
+          .sort(
+            (a, b) => (a.panel_member_index ?? 0) - (b.panel_member_index ?? 0),
+          );
+      },
+      onSuccess: (members) => {
+        panelMembers = { ...panelMembers, [runUuid]: members };
+        const memberErrors = { ...panelMemberErrors };
+        delete memberErrors[runUuid];
+        panelMemberErrors = memberErrors;
+        adjustHiddenHighlight(runUuid);
+      },
+      onFailure: (failure) => {
+        const message =
+          failure instanceof Error ? failure.message : String(failure);
+        panelMemberErrors = { ...panelMemberErrors, [runUuid]: message };
+        opts.onError?.(message);
+      },
+      onSettled: () => {
+        loadingMembers = { ...loadingMembers, [runUuid]: false };
+      },
     });
   }
 
@@ -882,22 +981,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
     highlightedJobId = parent?.id;
   }
 
-  function isPanelExpanded(runUuid: string): boolean {
-    return expandedPanels[runUuid] === true;
-  }
-
-  function getPanelMembers(runUuid: string): ReviewJob[] | undefined {
-    return panelMembers[runUuid];
-  }
-
-  function getPanelMemberError(runUuid: string): string | undefined {
-    return panelMemberErrors[runUuid];
-  }
-
-  function isLoadingMembers(runUuid: string): boolean {
-    return loadingMembers[runUuid] === true;
-  }
-
   // Selection — setSelectedJobId sets state only (no
   // navigation), used by the route-sync effect to avoid
   // an infinite effect_update_depth_exceeded cycle.
@@ -916,73 +999,68 @@ export function createJobsStore(opts: JobsStoreOptions) {
     opts.navigate();
   }
 
-  const connectEventStreamEffect = (baseUrl: string, eventOwner: string) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      const liveReconcileOwner = `${eventOwner}:reconcile`;
-      // Stream reconciliation has independent latest-request ownership. UI
-      // filtering, pagination, and refreshes intentionally cancel one another,
-      // but must never interrupt the stream callback that keeps live state in
-      // sync.
-      const reconcile = (owner: string) =>
-        loadJobsRequestEffect(owner).pipe(
-          Effect.provideService(RoborevWorkflow, workflow),
-          Effect.mapError((cause) =>
-            RoborevStreamError.make({
-              operation: "reconcile Roborev jobs from live events",
-              retryable: true,
-              cause,
-            }),
-          ),
-        );
-      yield* workflow.connectEvents({
-        owner: eventOwner,
-        baseUrl,
-        onInitialOpen: reconcile(eventOwner),
-        onOpen: Effect.sync(() => {
-          if (activeEventOwner !== eventOwner) return;
-          eventStreamConnected = true;
-        }),
-        onEvent: (event) =>
-          Effect.sync(() => {
-            if (
-              activeEventOwner === eventOwner &&
-              selectedJobId !== undefined &&
-              (selectedJobId === event.job_id ||
-                event.type === "review.commented")
-            ) {
-              selectedReviewRevision += 1;
-            }
-          }),
-        onEventReconcile: reconcile(liveReconcileOwner),
-        onReconnect: () =>
-          Effect.sync(() => {
-            if (
-              activeEventOwner === eventOwner &&
-              selectedJobId !== undefined
-            ) {
-              // The connection may have missed any job or review-state event
-              // while it was down, so revalidate the selected authority once
-              // before resuming the stream.
-              selectedReviewRevision += 1;
-            }
-          }).pipe(Effect.andThen(reconcile(eventOwner))),
-        onError: () =>
-          Effect.sync(() => {
-            if (activeEventOwner !== eventOwner) return;
-            eventStreamConnected = false;
-          }),
-      });
-    });
-
   function connectEventStream(baseUrl: string): string {
-    const eventOwner = makeRoborevOwner(`${opts.owner}:events`);
+    const eventOwner = makeRoborevOwner(`${owner}:events`);
+    const liveReconcileOwner = `${eventOwner}:reconcile`;
     activeEventOwner = eventOwner;
     eventStreamConnected = false;
-    opts.runtime.runCommand(connectEventStreamEffect(baseUrl, eventOwner), {
-      operation: "connect Roborev event stream",
-      safeContext: { owner: eventOwner },
-      onFailure: () => {
+
+    // Stream reconciliation has independent latest-request ownership. UI
+    // filtering, pagination, and refreshes intentionally cancel one another,
+    // but must never interrupt the stream callback that keeps live state in
+    // sync.
+    const reconcile = async (
+      reconcileOwner: string,
+      signal: AbortSignal,
+    ): Promise<void> => {
+      const onAbort = () => workflow.stopJobs(reconcileOwner);
+      signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        await loadJobsRequest(reconcileOwner, false);
+      } catch (cause) {
+        if (signal.aborted || isAbortError(cause)) throw cause;
+        throw new RoborevStreamError(
+          "reconcile Roborev jobs from live events",
+          {
+            retryable: true,
+            cause,
+          },
+        );
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    workflow.connectEvents({
+      owner: eventOwner,
+      baseUrl,
+      onInitialOpen: (signal) => reconcile(eventOwner, signal),
+      onOpen: () => {
+        if (activeEventOwner !== eventOwner) return;
+        eventStreamConnected = true;
+      },
+      onEvent: (event) => {
+        if (
+          activeEventOwner === eventOwner &&
+          selectedJobId !== undefined &&
+          (selectedJobId === event.job_id ||
+            event.type === "review.updated" ||
+            event.type === "review.commented")
+        ) {
+          selectedReviewRevision += 1;
+        }
+      },
+      onEventReconcile: (signal) => reconcile(liveReconcileOwner, signal),
+      onReconnect: (_checkpoint, signal) => {
+        if (activeEventOwner === eventOwner && selectedJobId !== undefined) {
+          // The connection may have missed any job or review-state event
+          // while it was down, so revalidate the selected authority once
+          // before resuming the stream.
+          selectedReviewRevision += 1;
+        }
+        return reconcile(eventOwner, signal);
+      },
+      onError: () => {
         if (activeEventOwner !== eventOwner) return;
         eventStreamConnected = false;
       },
@@ -990,24 +1068,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return eventOwner;
   }
 
-  const disconnectEventStreamEffect = (eventOwner: string) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      yield* workflow.stop(eventOwner);
-      yield* workflow.stop(`${eventOwner}:reconcile`);
-      yield* Effect.sync(() => {
-        if (activeEventOwner !== eventOwner) return;
-        activeEventOwner = undefined;
-        eventStreamConnected = false;
-      });
-    });
-
   function disconnectEventStream(eventOwner: string): void {
-    opts.runtime.runCommand(disconnectEventStreamEffect(eventOwner), {
-      operation: "disconnect Roborev event stream",
-      safeContext: { owner: eventOwner },
-      onFailure: () => {},
-    });
+    workflow.stop(eventOwner);
+    workflow.stop(`${eventOwner}:reconcile`);
+    if (activeEventOwner !== eventOwner) return;
+    activeEventOwner = undefined;
+    eventStreamConnected = false;
   }
 
   // Selection helpers for keyboard nav
@@ -1019,9 +1085,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return;
     }
     const idx = visibleJobs.findIndex((j) => j.id === selectedJobId);
-    if (idx < visibleJobs.length - 1) {
-      selectJob(visibleJobs[idx + 1]!.id);
-    }
+    if (idx < visibleJobs.length - 1) selectJob(visibleJobs[idx + 1]!.id);
   }
 
   function selectPrevJob(): void {
@@ -1032,9 +1096,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return;
     }
     const idx = visibleJobs.findIndex((j) => j.id === selectedJobId);
-    if (idx > 0) {
-      selectJob(visibleJobs[idx - 1]!.id);
-    }
+    if (idx > 0) selectJob(visibleJobs[idx - 1]!.id);
   }
 
   function getVisibleJobs(): ReviewJob[] {
@@ -1079,133 +1141,110 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return;
     }
     const idx = visibleJobs.findIndex((j) => j.id === highlightedJobId);
-    if (idx > 0) {
-      highlightedJobId = visibleJobs[idx - 1]!.id;
-    }
+    if (idx > 0) highlightedJobId = visibleJobs[idx - 1]!.id;
   }
 
-  // Getters
-  function getJobs(): ReviewJob[] {
-    return jobs;
+  function hasLoadedJobs(): boolean {
+    return publishedJobsAuthority !== undefined;
   }
-  function isLoading(): boolean {
-    return loading;
-  }
-  function getHasMore(): boolean {
-    return hasMore;
-  }
-  function getStats(): JobStats {
-    return stats;
-  }
-  function getFilteredStatusCounts(): JobStatusCounts | undefined {
-    return filteredStatusCounts;
-  }
-  function usesFilteredStatusCounts(): boolean {
-    return hasActiveFilters();
-  }
-  function getError(): string | null {
-    return storeError;
-  }
-  function getSelectedJobId(): number | undefined {
-    return selectedJobId;
-  }
-  function getSelectedReviewRevision(): number {
-    return selectedReviewRevision;
-  }
-  function getHighlightedJobId(): number | undefined {
-    return highlightedJobId;
-  }
-  function getFilterRepo(): string | undefined {
-    return filterRepo;
-  }
-  function getFilterBranch(): string | undefined {
-    return filterBranch;
-  }
-  function getFilterStatus(): string | undefined {
-    return filterStatus;
-  }
-  function getFilterSearch(): string | undefined {
-    return filterSearch;
-  }
-  function getFilterHideClosed(): boolean {
-    return booleanFilterPreferences.hideClosed;
-  }
-  function getFilterJobType(): string | undefined {
-    return filterJobType;
-  }
-  function getFilterShowAutoDesign(): boolean {
-    return booleanFilterPreferences.showAutoDesign;
-  }
-  function getSortColumn(): SortColumn {
-    return sortColumn;
-  }
-  function getSortDirection(): SortDirection {
-    return sortDirection;
-  }
-  function canSortJobs(): boolean {
-    return allResultsLoaded && !loading;
-  }
-  function isEventStreamConnected(): boolean {
-    return eventStreamConnected;
+
+  // A scope with no reviews at all, which the first-review page replaces the
+  // list for. A list emptied by a chosen filter, or by hiding closed reviews
+  // that exist, keeps the filter message instead.
+  function isFirstReviewEligible(): boolean {
+    return (
+      hasLoadedJobs() &&
+      storeError === null &&
+      jobs.length === 0 &&
+      !filterRepo &&
+      !filterBranch &&
+      !filterStatus &&
+      !filterSearch.value &&
+      !filterJobType &&
+      !(
+        booleanFilterPreferences.hideClosed &&
+        stats.closed + stats.failed + stats.canceled > 0
+      )
+    );
   }
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
     booleanFilterSubscribers.delete(filterOwner);
+    if (activeEventOwner !== undefined) {
+      disconnectEventStream(activeEventOwner);
+    }
+    if (ownsWorkflow) workflow.dispose();
+    else workflow.stop(owner);
   }
 
   booleanFilterSubscribers.set(filterOwner, () => {
     if (!disposed) {
       loadedLimit = DEFAULT_PAGE_LIMIT;
-      loadJobs();
+      void loadJobs();
     }
   });
 
   return {
-    getJobs,
+    getJobs: () => jobs,
     getVisibleJobs,
-    isLoading,
-    getHasMore,
-    getStats,
-    getFilteredStatusCounts,
-    usesFilteredStatusCounts,
-    getError,
-    getSelectedJobId,
-    getSelectedReviewRevision,
-    getHighlightedJobId,
-    getFilterRepo,
-    getFilterBranch,
-    getFilterStatus,
-    getFilterSearch,
-    getFilterHideClosed,
-    getFilterJobType,
-    getFilterShowAutoDesign,
-    getSortColumn,
-    getSortDirection,
-    canSortJobs,
-    isEventStreamConnected,
+    isLoading: () => loading,
+    hasLoadedJobs,
+    isFirstReviewEligible,
+    getHasMore: () => hasMore,
+    getStats: () => stats,
+    getFilteredStatusCounts: () => filteredStatusCounts,
+    usesFilteredStatusCounts: hasActiveFilters,
+    getError: () => storeError,
+    getLoadMoreError: () => loadMoreError,
+    isSortPending: () => sortPending,
+    getSortError: () => sortError,
+    getSelectedJobId: () => selectedJobId,
+    getSelectedReviewRevision: () => selectedReviewRevision,
+    getHighlightedJobId: () => highlightedJobId,
+    getFilterRepo: () => filterRepo,
+    getFilterBranch: () => filterBranch,
+    getFilterStatus: () => filterStatus,
+    getFilterSearch: () => filterSearch.value,
+    getFilterHideClosed: () => booleanFilterPreferences.hideClosed,
+    getFilterJobType: () => filterJobType,
+    getFilterShowAutoDesign: () => booleanFilterPreferences.showAutoDesign,
+    getSortColumn: () => sortColumn,
+    getSortDirection: () => sortDirection,
+    areAllJobsLoaded: () => allResultsLoaded,
+    isEventStreamConnected: () => eventStreamConnected,
     dispose,
     togglePanel,
     ensurePanelMembers,
     setPanelMemberInterest,
     refreshPanelMembers,
-    isPanelExpanded,
-    getPanelMembers,
-    getPanelMemberError,
-    isLoadingMembers,
+    isPanelExpanded: (runUuid: string) => expandedPanels[runUuid] === true,
+    getPanelMembers: (runUuid: string) => panelMembers[runUuid],
+    getPanelMemberError: (runUuid: string) => panelMemberErrors[runUuid],
+    isLoadingMembers: (runUuid: string) => loadingMembers[runUuid] === true,
+    repositoryReviewFailures,
+    isRepositoryReviewPending: (rootPath: string) =>
+      pendingRepositoryReviews.has(rootPath),
+    beginRepositoryReview: (rootPath: string) => {
+      if (pendingRepositoryReviews.has(rootPath)) return false;
+      pendingRepositoryReviews.add(rootPath);
+      return true;
+    },
+    endRepositoryReview: (rootPath: string) =>
+      pendingRepositoryReviews.delete(rootPath),
     loadJobs,
-    loadJobsEffect,
+    stopJobs: () => workflow.stopJobs(owner),
     loadMore,
-    loadMoreEffect,
     setFilter,
+    submitSearch,
     setRepoBranchFilter,
+    clearFilters,
     setSortColumn,
+    retrySort: reloadSortedJobs,
     cancelJob,
-    cancelJobEffect,
     rerunJob,
-    rerunJobEffect,
-    isRerunning,
+    isRerunning: (id: number) => rerunningJobIds.has(id),
     setSelectedJobId,
     selectJob,
     deselectJob,
@@ -1215,9 +1254,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     highlightNextJob,
     highlightPrevJob,
     connectEventStream,
-    connectEventStreamEffect,
     disconnectEventStream,
-    disconnectEventStreamEffect,
   };
 }
 

@@ -6,11 +6,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestTUIReviewNavigation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                 string
 		initialJobs          []storage.ReviewJob
@@ -175,6 +177,7 @@ func TestTUIReviewNavigation(t *testing.T) {
 }
 
 func TestTUIReviewStaleResponseIgnored(t *testing.T) {
+	t.Parallel()
 	// Test that stale review responses are ignored (race condition fix)
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
@@ -201,30 +204,41 @@ func TestTUIReviewStaleResponseIgnored(t *testing.T) {
 }
 
 func TestTUIReviewMsgWithMatchingJobID(t *testing.T) {
-	// Test that review responses with matching job ID are accepted
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+	t.Parallel()
+	// A response for the selected job is accepted, opens the review view, and
+	// sets the branch; ranges have no branch, so an empty one clears it.
+	for _, tc := range []struct {
+		name, ref, priorBranch, branch string
+	}{
+		{name: "commit", ref: "abc123", branch: "main"},
+		{name: "range", ref: "abc123..def456", priorBranch: "feature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{makeJob(1, withRef(tc.ref))}
+			m.selectedIdx = 0
+			m.selectedJobID = 1
+			m.currentView = viewQueue // Still in queue view, waiting for fetch
+			m.currentBranch = tc.priorBranch
 
-	m.jobs = []storage.ReviewJob{
-		makeJob(1),
+			m2, _ := updateModel(t, m, reviewMsg{
+				review:     makeReview(10, &storage.ReviewJob{ID: 1, GitRef: tc.ref}, withReviewOutput("New review")),
+				jobID:      1,
+				branchName: tc.branch,
+			})
+
+			assert.Equal(t, viewReview, m2.currentView)
+			require.NotNil(t, m2.currentReview)
+			assert.Equal(t, "New review", m2.currentReview.Output)
+			assert.Equal(t, 0, m2.reviewScroll)
+			assert.Equal(t, tc.branch, m2.currentBranch)
+		})
 	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.currentView = viewQueue // Still in queue view, waiting for fetch
-
-	validMsg := reviewMsg{
-		review: makeReview(10, &storage.ReviewJob{ID: 1}, withReviewOutput("New review")),
-		jobID:  1,
-	}
-
-	m2, _ := updateModel(t, m, validMsg)
-
-	// Should accept the response and switch to review view
-	assert.Equal(t, viewReview, m2.currentView)
-	assert.False(t, m2.currentReview == nil || m2.currentReview.Output != "New review")
-	assert.Equal(t, 0, m2.reviewScroll)
 }
 
 func TestTUISelectionSyncInReviewView(t *testing.T) {
+	t.Parallel()
 	// Test that selectedIdx syncs with currentReview.Job.ID when jobs refresh
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 
@@ -255,6 +269,7 @@ func TestTUISelectionSyncInReviewView(t *testing.T) {
 }
 
 func TestTUIJobsRefreshDuringReviewNavigation(t *testing.T) {
+	t.Parallel()
 	// Test that jobs refresh during review navigation doesn't reset selection
 	// This tests the race condition fix: user navigates to job 3, but jobs refresh
 	// arrives before the review loads. Selection should stay on job 3, not revert
@@ -305,6 +320,7 @@ func TestTUIJobsRefreshDuringReviewNavigation(t *testing.T) {
 }
 
 func TestTUIEmptyRefreshWhileViewingReview(t *testing.T) {
+	t.Parallel()
 	// Test that transient empty jobs refresh doesn't break selection
 	// when viewing a review. Selection should restore to displayed review
 	// when jobs repopulate.
@@ -343,6 +359,7 @@ func TestTUIEmptyRefreshWhileViewingReview(t *testing.T) {
 }
 
 func TestTUIEmptyRefreshSeedsFromCurrentReview(t *testing.T) {
+	t.Parallel()
 	// Test that if selectedJobID somehow becomes 0 while viewing a review,
 	// it gets seeded from the current review when jobs repopulate
 	m := newModel(localhostEndpoint, withExternalIODisabled())

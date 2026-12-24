@@ -3,6 +3,8 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,11 +16,23 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 var jobLogOpenRetryInterval = 5 * time.Second
+
+// jobLogFiles serializes opening job log files with removing them, and counts
+// each job's open log writers so cleanup skips their logs. Without it, cleanup
+// could remove a log a rerun has just reopened; on Unix the job would keep
+// writing to the deleted file and its log would be lost.
+var jobLogFiles = struct {
+	sync.Mutex
+	writers map[int64]int
+}{writers: map[int64]int{}}
 
 const (
 	maxBufferedJobLogBytes     = 256 * 1024
@@ -92,6 +106,25 @@ func ResolveJobLogIdentity(job *storage.ReviewJob) (JobLogIdentity, error) {
 	return identity, nil
 }
 
+// parseJobLogUsage reads token usage from a job's log in the event format of
+// the agent that wrote it. jobAgent is the job row's agent, used when the log
+// does not record which agent owns it.
+func parseJobLogUsage(jobID int64, jobAgent string) (*tokens.Usage, error) {
+	agentName := jobAgent
+	if recorded, err := JobLogAgent(jobID); err == nil &&
+		recorded != storage.AutoDesignAgentSentinel {
+		agentName = recorded
+	}
+	return tokens.ParseJobLogUsageFile(agent.CanonicalName(agentName), JobLogPath(jobID))
+}
+
+// logUsageCoversSeveralSessions reports whether log usage sums more than one
+// provider session. A single provider lookup covers one session, so merging
+// its total would replace the sum with one session's share.
+func logUsageCoversSeveralSessions(logUsage *tokens.Usage) bool {
+	return logUsage != nil && logUsage.ExpectedProviderSessions > 1
+}
+
 func jobLogAppendMarkerPath(jobID int64) string {
 	return filepath.Join(JobLogDir(), fmt.Sprintf("%d.append", jobID))
 }
@@ -136,7 +169,9 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 		log.Printf("Warning: cannot chmod job log dir: %v", err)
 	}
 	path := JobLogPath(jobID)
+	jobLogFiles.Lock()
 	f, err := os.OpenFile(path, flags, 0o600)
+	jobLogFiles.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("open job log file for job %d: %w", jobID, err)
 	}
@@ -145,18 +180,6 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 		log.Printf("Warning: cannot chmod job log file: %v", err)
 	}
 	return f, nil
-}
-
-// openJobLog creates the log directory and opens a log file for the
-// given job. Returns nil if the file cannot be created (logged, not
-// fatal — the review still runs without disk logging).
-func openJobLog(jobID int64) *os.File {
-	f, err := openJobLogFile(jobID, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
-	if err != nil {
-		log.Printf("Warning: cannot create job log file for job %d: %v", jobID, err)
-		return nil
-	}
-	return f
 }
 
 // CleanJobLogs removes log files older than maxAge and returns the
@@ -169,8 +192,14 @@ func CleanJobLogs(maxAge time.Duration) int {
 	}
 	cutoff := time.Now().Add(-maxAge)
 	removed := 0
+	jobLogFiles.Lock()
+	defer jobLogFiles.Unlock()
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		jobID, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".log"), 10, 64)
+		if err == nil && jobLogFiles.writers[jobID] > 0 {
 			continue
 		}
 		info, err := e.Info()
@@ -186,12 +215,6 @@ func CleanJobLogs(maxAge time.Duration) int {
 		}
 	}
 	return removed
-}
-
-// ReadJobLog returns the contents of the log file for a job, or an
-// error if the file doesn't exist.
-func ReadJobLog(jobID int64) ([]byte, error) {
-	return os.ReadFile(JobLogPath(jobID))
 }
 
 // readNormalizedJobOutput returns the tail of a persisted job log in the same
@@ -263,26 +286,6 @@ func JobLogIsCurrentAttempt(jobID int64, startedAt *time.Time) (bool, error) {
 	return !info.ModTime().Before(*startedAt), nil
 }
 
-// JobLogExists reports whether a log file exists for the given job.
-func JobLogExists(jobID int64) bool {
-	_, err := os.Stat(JobLogPath(jobID))
-	return err == nil
-}
-
-// ParseJobIDFromLogName extracts the job ID from a log file name
-// like "42.log". Returns 0, false if the name doesn't match.
-func ParseJobIDFromLogName(name string) (int64, bool) {
-	base, ok := strings.CutSuffix(name, ".log")
-	if !ok {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(base, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, false
-	}
-	return id, true
-}
-
 type jobLogOpenMode int
 
 const (
@@ -304,6 +307,7 @@ type jobLogWriter struct {
 	noticed         int
 	truncatePending bool
 	agent           string
+	registered      bool
 }
 
 func newJobLogWriter(jobID int64) *jobLogWriter {
@@ -325,9 +329,26 @@ func newJobLogWriterWithMode(
 		jobID:           jobID,
 		truncatePending: mode == jobLogTruncate,
 		agent:           agent,
+		registered:      true,
 	}
+	jobLogFiles.Lock()
+	jobLogFiles.writers[jobID]++
+	jobLogFiles.Unlock()
 	w.tryOpenLocked()
 	return w
+}
+
+// unregisterLocked lets cleanup remove the log again once the writer is done.
+func (w *jobLogWriter) unregisterLocked() {
+	if !w.registered {
+		return
+	}
+	w.registered = false
+	jobLogFiles.Lock()
+	defer jobLogFiles.Unlock()
+	if jobLogFiles.writers[w.jobID]--; jobLogFiles.writers[w.jobID] <= 0 {
+		delete(jobLogFiles.writers, w.jobID)
+	}
 }
 
 func (w *jobLogWriter) Write(p []byte) (int, error) {
@@ -364,6 +385,7 @@ func (w *jobLogWriter) Write(p []byte) (int, error) {
 func (w *jobLogWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.unregisterLocked()
 	if w.f == nil {
 		w.tryOpenLocked()
 	}
@@ -474,4 +496,128 @@ func (w *jobLogWriter) flushBufferLocked(buf *bytes.Buffer) error {
 		}
 	}
 	return nil
+}
+
+// piJobLogSink keeps compaction state for one output stream. The Pi adapter
+// serializes writes to that stream. It compacts repeated usage in stored Pi
+// events. Compaction leaves live rendering and invocation capture unchanged.
+type piJobLogSink struct {
+	out       io.Writer
+	pending   []byte
+	assistant bool
+	usage     jsontext.Value
+}
+
+// newPiInvocationLogWriter creates separate compaction state for each output
+// stream.
+func newPiInvocationLogWriter(name string, out io.Writer) io.Writer {
+	if agentname.FormatOf(name) == agentname.FormatPi {
+		return &piJobLogSink{out: out}
+	}
+	return out
+}
+
+func (w *piJobLogSink) Write(p []byte) (int, error) {
+	var output bytes.Buffer
+	for rest := p; len(rest) > 0; {
+		end := bytes.IndexByte(rest, '\n') + 1
+		if end == 0 {
+			end = len(rest)
+		}
+		record := rest[:end]
+		rest = rest[end:]
+		if len(w.pending) == 0 && record[end-1] == '\n' {
+			output.Write(w.compact(record))
+			continue
+		}
+		// Store split-record bytes now; observe the record once it completes.
+		output.Write(record)
+		w.pending = append(w.pending, record...)
+		if record[end-1] == '\n' {
+			w.compact(w.pending)
+			w.pending = nil
+		}
+	}
+	if _, err := w.out.Write(output.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (w *piJobLogSink) compact(line []byte) []byte {
+	var ev struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role string `json:"role"`
+		} `json:"message"`
+		Event struct {
+			Type string `json:"type"`
+		} `json:"assistantMessageEvent"`
+		Usage jsontext.Value `json:"usage"`
+	}
+	err := json.Unmarshal(line, &ev)
+	if err != nil || ev.Type != "message_update" {
+		w.assistant = err == nil && ev.Type == "message_start" && ev.Message.Role == "assistant"
+		w.usage = nil
+		return line
+	}
+	if !w.assistant {
+		return line
+	}
+	if len(ev.Usage) == 0 || ev.Event.Type == "" {
+		w.usage = nil
+		return line
+	}
+	delta := ev.Usage.Kind() == '{' && (ev.Event.Type == "text_delta" ||
+		ev.Event.Type == "thinking_delta" || ev.Event.Type == "toolcall_delta")
+	same := bytes.Equal(ev.Usage, w.usage)
+	if delta && same {
+		return removePiUsage(line)
+	}
+	if delta {
+		w.usage = ev.Usage
+	} else if !same {
+		w.usage = nil
+	}
+	return line
+}
+
+// removePiUsage splices the member from an already validated event without
+// changing the spelling, ordering, or whitespace of the remaining members.
+func removePiUsage(line []byte) []byte {
+	dec := jsontext.NewDecoder(bytes.NewReader(line))
+	if _, err := dec.ReadToken(); err != nil {
+		return line
+	}
+	for dec.PeekKind() != '}' {
+		start := int(dec.InputOffset())
+		key, err := dec.ReadToken()
+		if err != nil {
+			return line
+		}
+		isUsage := key.String() == "usage"
+		if _, err := dec.ReadValue(); err != nil {
+			return line
+		}
+		if !isUsage {
+			continue
+		}
+		end := int(dec.InputOffset())
+		i := start
+		for i < end && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+			i++
+		}
+		if line[i] != ',' {
+			i = end
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+				i++
+			}
+			if i >= len(line) || line[i] != ',' {
+				return line
+			}
+			end = i + 1
+		}
+		return append(append([]byte{}, line[:start]...), line[end:]...)
+	}
+	return line
 }

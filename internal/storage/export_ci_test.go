@@ -1,13 +1,13 @@
 package storage
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +22,7 @@ import (
 // snapshots — falling back to the run's earliest job enqueue when the
 // attempt row was cleaned up.
 func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
+	t.Parallel()
 	tmpl, err := getTemplatePath()
 	require.NoError(t, err)
 	data, err := os.ReadFile(tmpl)
@@ -54,7 +55,7 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 
 	// (e) Member rows gone entirely: the outcome is unrecoverable.
 	noJobs := seedPostedPanel(t, db, 64, "sha-no-jobs", PanelOutcomeReviewPosted)
-	_, err = db.Exec(`DELETE FROM review_jobs WHERE panel_run_uuid = ?`, noJobs.PanelRunUUID)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE panel_run_uuid = ?`, noJobs.PanelRunUUID)
 	require.NoError(t, err)
 	require.NoError(t, db.DeleteReviewAttempt("o/r", 64, "sha-no-jobs"))
 
@@ -74,9 +75,10 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 	failSynthesisWithError(t, db, *quotaGiveup.SynthesisJobID, "quota: session limit reached")
 
 	// Simulate rows finalized before the terminal-metrics columns existed.
-	_, err = db.Exec(`UPDATE ci_pr_panels
+	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels
 		SET outcome = NULL, first_attempt_at = NULL, attempt_count = NULL`)
 	require.NoError(t, err)
+	forgetSchemaVersion(t, db)
 	require.NoError(t, db.Close())
 
 	reopened, err := Open(dbPath)
@@ -126,7 +128,7 @@ func TestMigrationBackfillsPanelTerminalMetrics(t *testing.T) {
 // synthesis failure that still posted the raw member fallback.
 func failSynthesisWithError(t *testing.T, db *DB, jobID int64, errText string) {
 	t.Helper()
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'failed', error = ? WHERE id = ?`,
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'failed', error = ? WHERE id = ?`,
 		errText, jobID)
 	require.NoError(t, err)
 }
@@ -138,6 +140,7 @@ func failSynthesisWithError(t *testing.T, db *DB, jobID int64, errText string) {
 // the pair from the synthesis job, so the export still reports the model
 // after the repo (and its review_jobs rows) are deleted.
 func TestMigrationBackfillsSynthesisSnapshotSurvivesCascade(t *testing.T) {
+	t.Parallel()
 	tmpl, err := getTemplatePath()
 	require.NoError(t, err)
 	data, err := os.ReadFile(tmpl)
@@ -159,12 +162,13 @@ func TestMigrationBackfillsSynthesisSnapshotSurvivesCascade(t *testing.T) {
 	require.True(t, runCreated)
 	panel, err := db.GetCIPanelByPRSHA("o/r", 70, "sha-cascade-pre")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(panel.ID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(panel.ID, PanelOutcomeReviewPosted, "", ""))
 	// Simulate a row finalized before the snapshot columns existed: clear
 	// the snapshot so only the live synthesis job carries the model.
-	_, err = db.Exec(`UPDATE ci_pr_panels
+	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels
 		SET synthesis_agent = NULL, synthesis_model = NULL WHERE id = ?`, panel.ID)
 	require.NoError(t, err)
+	forgetSchemaVersion(t, db)
 	require.NoError(t, db.Close())
 
 	// Reopen to run the backfill, THEN cascade-delete the repo.
@@ -185,10 +189,10 @@ func TestMigrationBackfillsSynthesisSnapshotSurvivesCascade(t *testing.T) {
 }
 
 // panelMemberID returns the id of a panel run's single seeded member job.
-func panelMemberID(t *testing.T, db *DB, runUUID string) int64 {
+func panelMemberID(t *testing.T, db *DB, runUUID uuid.UUID) int64 {
 	t.Helper()
 	var id int64
-	require.NoError(t, db.QueryRow(`SELECT id FROM review_jobs
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs
 		WHERE panel_run_uuid = ? AND panel_role = 'member'`, runUUID).Scan(&id))
 	return id
 }
@@ -196,12 +200,12 @@ func panelMemberID(t *testing.T, db *DB, runUUID string) int64 {
 // completeMemberWithOutput marks a panel run's member job done and stores a
 // review row with the given output — the evidence the outcome backfill keys
 // on.
-func completeMemberWithOutput(t *testing.T, db *DB, runUUID, output string) {
+func completeMemberWithOutput(t *testing.T, db *DB, runUUID uuid.UUID, output string) {
 	t.Helper()
 	id := panelMemberID(t, db, runUUID)
 	setStatus(t, db, id, JobStatusDone)
-	_, err := db.Exec(`INSERT INTO reviews (job_id, agent, prompt, output)
-		VALUES (?, 'test', 'p', ?)`, id, output)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output)
+		VALUES (?, 'test', ?)`, id, output)
 	require.NoError(t, err)
 }
 
@@ -213,15 +217,15 @@ func seedPostedPanel(t *testing.T, db *DB, pr int, sha, outcome string) *CIPanel
 	require.NoError(t, err)
 	require.True(t, created)
 	panel, _ := seedPanelRunForRepo(t, db, repo.ID, "o/r", pr, sha)
-	require.NoError(t, db.MarkPanelPosted(panel.ID, outcome))
+	require.NoError(t, db.MarkPanelPosted(panel.ID, outcome, "", ""))
 	got, err := db.GetCIPanelByPRSHA("o/r", pr, sha)
 	require.NoError(t, err)
 	return got
 }
 
 func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	posted := seedPostedPanel(t, db, 1, "sha-posted", PanelOutcomeReviewPosted)
 	assignment := &ExperimentAssignmentInput{
@@ -231,14 +235,14 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 		EffectiveConfigJSON: `{"members":[]}`,
 	}
 	require.NoError(t, insertExperimentAssignmentTx(
-		context.Background(), db, ReviewUnitPanel, posted.PanelRunUUID,
-		assignment, "test-machine", time.Now(),
+		t.Context(), db, ReviewUnitPanel, posted.PanelRunUUID,
+		assignment, testUUID("test-machine"), time.Now(),
 	))
 	members, err := db.GetPanelMembers(posted.PanelRunUUID)
 	require.NoError(t, err)
 	require.NotEmpty(t, members)
-	_, err = db.Exec(`UPDATE review_jobs SET resume_source_job_uuid = ? WHERE id = ?`,
-		"source-job-uuid", members[0].ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET resume_source_job_uuid = ? WHERE id = ?`,
+		testUUID("source-job"), members[0].ID)
 	require.NoError(t, err)
 	// An unposted panel must not export.
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo2"))
@@ -267,7 +271,7 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 		assert.NotEmpty(t, j.Agent)
 		assert.NotEmpty(t, j.Status)
 		if j.ResumeSourceJobUUID != nil {
-			assert.Equal(t, "source-job-uuid", *j.ResumeSourceJobUUID)
+			assert.Equal(t, testUUID("source-job"), *j.ResumeSourceJobUUID)
 			lineageFound = true
 		}
 	}
@@ -277,12 +281,12 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 }
 
 func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	panel := seedPostedPanel(t, db, 3, "sha-legacy", PanelOutcomeReviewPosted)
 	// Simulate a row finalized before outcome persistence existed.
-	_, err := db.Exec(`UPDATE ci_pr_panels
+	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels
 		SET outcome = NULL, first_attempt_at = NULL, attempt_count = NULL
 		WHERE id = ?`, panel.ID)
 	require.NoError(t, err)
@@ -302,8 +306,8 @@ func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
 // its review_jobs rows are cascade-deleted. Jobs, which is sourced live from
 // review_jobs by panel_run_uuid, is expected to come back empty in that case.
 func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
@@ -321,7 +325,7 @@ func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 
 	panel, err := db.GetCIPanelByPRSHA("o/r", 42, "sha-cascade")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(panel.ID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(panel.ID, PanelOutcomeReviewPosted, "", ""))
 
 	require.NoError(t, db.DeleteRepo(repo.ID, true))
 
@@ -337,8 +341,8 @@ func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 }
 
 func TestExportCIMetricsCursorPagination(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	seedPostedPanel(t, db, 10, "sha-a", PanelOutcomeReviewPosted)
 	seedPostedPanel(t, db, 11, "sha-b", PanelOutcomeGiveupPosted)
@@ -356,14 +360,69 @@ func TestExportCIMetricsCursorPagination(t *testing.T) {
 	assert.NotEqual(t, first.Panels[0].HeadSHA, second.Panels[0].HeadSHA)
 }
 
-func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
+func TestExportCIMetricsPagesTiedPanelsWithTheirOwnRecords(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	jobs, experiments := map[string][]uuid.UUID{}, map[string][]string{}
+	for i, panel := range []struct{ sha, posted, experiment string }{
+		{"sha-a", "2026-07-01 10:00:00", "exp-a"},
+		{"sha-b", "2026-07-01T10:00:00Z", "exp-b"},
+		{"sha-c", "2026-07-01T12:00:00.5+02:00", ""},
+		{"sha-d", "2026-07-01 09:59:59", "exp-d"},
+	} {
+		seeded := seedPostedPanel(t, db, 10+i, panel.sha, PanelOutcomeReviewPosted)
+		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = ? WHERE id = ?`, panel.posted, seeded.ID)
+		require.NoError(t, err)
+		experiments[panel.sha] = []string{}
+		if panel.experiment != "" {
+			assignExperiment(t, db, ReviewUnitPanel, seeded.PanelRunUUID, panel.experiment)
+			experiments[panel.sha] = []string{panel.experiment}
+		}
+		members, err := db.GetPanelMembers(seeded.PanelRunUUID)
+		require.NoError(t, err)
+		require.NotEmpty(t, members)
+		for _, member := range members {
+			jobs[panel.sha] = append(jobs[panel.sha], *member.UUID)
+		}
+	}
+
+	// Each page must release its connection before it reads anything else.
+	db.SetMaxOpenConns(1)
+	for _, limit := range []int{1, 2} {
+		var shas []string
+		opts := ExportCIMetricsOptions{Limit: limit}
+		for {
+			page, err := db.ExportCIMetrics(opts)
+			require.NoError(t, err)
+			require.Len(t, page.Panels, limit)
+			for _, panel := range page.Panels {
+				shas = append(shas, panel.HeadSHA)
+				assert.Equal(t, experiments[panel.HeadSHA], experimentIDs(panel.Experiments), panel.HeadSHA)
+				var memberIDs []uuid.UUID
+				for _, job := range panel.Jobs {
+					if job.Role == PanelRoleMember {
+						memberIDs = append(memberIDs, job.JobUUID)
+					}
+				}
+				assert.Equal(t, jobs[panel.HeadSHA], memberIDs, panel.HeadSHA)
+			}
+			if !page.Truncated {
+				break
+			}
+			opts.Cursor = *page.NextCursor
+		}
+		assert.Equal(t, []string{"sha-d", "sha-a", "sha-b", "sha-c"}, shas)
+	}
+}
+
+func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
 
 	seedPostedPanel(t, db, 20, "sha-c", PanelOutcomeReviewPosted)
 	raw, err := json.Marshal(ciMetricsCursor{
 		Version:    ciMetricsCursorVersion,
-		DatabaseID: "some-other-database",
+		DatabaseID: testUUID("some-other-database"),
 		PostedAt:   "2026-07-01T00:00:00Z",
 		PanelID:    1,
 	})
@@ -386,7 +445,7 @@ func seedLegacyCIJob(t *testing.T, db *DB, repoID int64, gitRef, agent string, e
 		Agent: agent, Model: "legacy-model", Provider: "legacy-provider",
 	})
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE review_jobs
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs
 		SET status = 'done', enqueued_at = ?, started_at = ?, finished_at = ?
 		WHERE id = ?`, enqueued, enqueued, finished, job.ID)
 	require.NoError(t, err)
@@ -398,7 +457,7 @@ func seedLegacyCIJob(t *testing.T, db *DB, repoID int64, gitRef, agent string, e
 // only legacy jobs enqueued earlier remain exportable.
 func seedPanelEraMarker(t *testing.T, db *DB, createdAt string) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO ci_pr_panels
+	_, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels
 		(github_repo, pr_number, head_sha, panel_run_uuid, created_at)
 		VALUES ('era/marker', 999999, ?, ?, ?)`,
 		"sha-era-"+createdAt, "era-"+createdAt, createdAt)
@@ -406,8 +465,8 @@ func seedPanelEraMarker(t *testing.T, db *DB, createdAt string) {
 }
 
 func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -419,7 +478,7 @@ func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 	// every member was terminal, so its finish extends the wall clock.
 	failed := seedLegacyCIJob(t, db, repo.ID, "base..head-legacy", "codex",
 		"2026-03-01 10:00:00", "2026-03-01 10:30:00")
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'failed' WHERE id = ?`, failed.ID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'failed' WHERE id = ?`, failed.ID)
 	require.NoError(t, err)
 	// A singleton review of another ref is a manual one-off, not a
 	// pseudopanel, and must not export.
@@ -446,9 +505,9 @@ func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 	assert.Nil(t, p.SynthesisModel, "pseudopanels had no synthesis")
 
 	require.Len(t, p.Jobs, 3)
-	assert.Equal(t, jobA.UUID, p.Jobs[0].JobUUID)
-	assert.Equal(t, jobB.UUID, p.Jobs[1].JobUUID)
-	assert.Equal(t, failed.UUID, p.Jobs[2].JobUUID)
+	assert.Equal(t, *jobA.UUID, p.Jobs[0].JobUUID)
+	assert.Equal(t, *jobB.UUID, p.Jobs[1].JobUUID)
+	assert.Equal(t, *failed.UUID, p.Jobs[2].JobUUID)
 	assert.Equal(t, string(JobStatusDone), p.Jobs[0].Status)
 	assert.Equal(t, string(JobStatusDone), p.Jobs[1].Status)
 	assert.Equal(t, string(JobStatusFailed), p.Jobs[2].Status)
@@ -470,8 +529,8 @@ func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 // modes as terminal and posted the available output), while a group with no
 // successful job posted nothing reviewable and is excluded.
 func TestExportCIMetricsLegacyPartialSuccessUnit(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -491,11 +550,11 @@ func TestExportCIMetricsLegacyPartialSuccessUnit(t *testing.T) {
 	allFailedB := seedLegacyCIJob(t, db, repo.ID, "base..head-all-failed", "gemini",
 		"2026-03-02 10:00:00", "2026-03-02 10:06:00")
 	for _, id := range []int64{partialFailed.ID, allFailedA.ID} {
-		_, err := db.Exec(`UPDATE review_jobs SET status = 'failed' WHERE id = ?`, id)
+		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'failed' WHERE id = ?`, id)
 		require.NoError(t, err)
 	}
 	for _, id := range []int64{canceledSibling.ID, allFailedB.ID} {
-		_, err := db.Exec(`UPDATE review_jobs SET status = 'canceled' WHERE id = ?`, id)
+		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'canceled' WHERE id = ?`, id)
 		require.NoError(t, err)
 	}
 
@@ -527,8 +586,8 @@ func TestExportCIMetricsLegacyPartialSuccessUnit(t *testing.T) {
 // wall clock to the migration's timestamp), leaving its lone done job a
 // singleton.
 func TestExportCIMetricsLegacyExcludesUnfinishedMigrationCancels(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -536,7 +595,7 @@ func TestExportCIMetricsLegacyExcludesUnfinishedMigrationCancels(t *testing.T) {
 		"2026-03-01 10:00:00", "2026-03-01 10:05:00")
 	superseded := seedLegacyCIJob(t, db, repo.ID, "base..head-inflight", "gemini",
 		"2026-03-01 10:00:00", "2026-03-01 10:06:00")
-	_, err := db.Exec(`UPDATE review_jobs
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs
 		SET status = 'canceled', error = 'superseded by panel migration', finished_at = NULL
 		WHERE id = ?`, superseded.ID)
 	require.NoError(t, err)
@@ -552,8 +611,8 @@ func TestExportCIMetricsLegacyExcludesUnfinishedMigrationCancels(t *testing.T) {
 // checkout basename, so same-named clones of different repositories are not
 // conflated.
 func TestExportCIMetricsLegacyUsesRepoIdentity(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"),
 		"git@github.com:owner/project.git")
@@ -575,8 +634,8 @@ func TestExportCIMetricsLegacyUsesRepoIdentity(t *testing.T) {
 // units, so post-panel manual reviews of the same ref never appear as new
 // pseudopanels, and a database with no panel activity exports nothing.
 func TestExportCIMetricsLegacyBoundedToPrePanelEra(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedLegacyCIJob(t, db, repo.ID, "base..head-pre", "codex",
@@ -610,8 +669,8 @@ func TestExportCIMetricsLegacyBoundedToPrePanelEra(t *testing.T) {
 // must not stretch the unit's wall clock (a production ref re-reviewed 12
 // days later inflated its turnaround to 290 hours before this bound).
 func TestExportCIMetricsLegacyExcludesNonAdjacentReReview(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -633,8 +692,8 @@ func TestExportCIMetricsLegacyExcludesNonAdjacentReReview(t *testing.T) {
 }
 
 func TestExportCIMetricsLegacyPagination(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -662,8 +721,8 @@ func TestExportCIMetricsLegacyPagination(t *testing.T) {
 }
 
 func TestExportCIMetricsRejectsCursorModeMismatch(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPostedPanel(t, db, 40, "sha-panel", PanelOutcomeReviewPosted)
@@ -690,8 +749,8 @@ func TestExportCIMetricsRejectsCursorModeMismatch(t *testing.T) {
 }
 
 func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPostedPanel(t, db, 50, "sha-panel-only", PanelOutcomeReviewPosted)
@@ -711,4 +770,17 @@ func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
 	require.Len(t, legacyPage.Panels, 1, "posted panels must not appear in the legacy export")
 	assert.Equal(t, "sha-legacy-only", legacyPage.Panels[0].HeadSHA)
 	assert.Equal(t, PanelOutcomeLegacyReview, legacyPage.Panels[0].Outcome)
+}
+
+func TestExportCIMetricsSuppressedReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	seedPostedPanel(t, db, 71, "head-suppressed", "review_suppressed")
+	page, err := db.ExportCIMetrics(ExportCIMetricsOptions{})
+	require.NoError(t, err)
+	require.Len(t, page.Panels, 1)
+	assert.Equal(t, "review_suppressed", page.Panels[0].Outcome)
+	posted, err := db.HasPostedCIReview("o/r", 71, "head-suppressed")
+	require.NoError(t, err)
+	assert.True(t, posted, "suppression is completed usable review history")
 }

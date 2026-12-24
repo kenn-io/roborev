@@ -6,10 +6,14 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // identityProbeTimeout is the context deadline for version probes used to
@@ -20,7 +24,7 @@ import (
 // single probe invocation is approximately timeout + WaitDelay: CommandContext
 // kills the process at the deadline, and WaitDelay bounds how long Wait may
 // block on unclosed stdout/stderr pipes held by orphan descendants.
-var identityProbeTimeout = 2 * time.Second
+var identityProbeTimeout = 5 * time.Second
 
 // identityProbeWaitDelay is the post-kill Wait bound for identity probes.
 // WaitDelay == 0 (the CombinedOutput default) can leave Wait blocked forever
@@ -77,21 +81,6 @@ func clearIdentityProbeCache() {
 	identityProbeCache = map[string]identityProbeCacheEntry{}
 }
 
-// commandLooksLikeGrok reports whether command is the Grok Build CLI
-// (or a symlink/copy of it). Used so Cursor's "agent" command is not
-// claimed when only Grok's agent alias is installed.
-//
-// Resolution order:
-//  1. LookPath / absolute path existence
-//  2. SameFile against a resolved "grok" binary (Unix symlinks)
-//  3. Bounded version probe for Windows copies and ambiguous paths
-//
-// Does not hash the binary. False when command is unavailable or identity
-// is inconclusive.
-func commandLooksLikeGrok(command string) bool {
-	return resolveCommandIdentity(command) == identityGrok
-}
-
 // commandIsUsableCursorCandidate reports whether command can be treated as a
 // Cursor agent candidate: it exists, answers a version flag with non-empty
 // short output, and that output is not Grok. It does not prove the binary is
@@ -107,7 +96,7 @@ func resolveCommandIdentity(command string) commandIdentity {
 	if err != nil {
 		return identityUnknown
 	}
-	if grokPath, err := exec.LookPath(defaultGrokCommand); err == nil {
+	if grokPath, err := pathenv.LookPath(defaultGrokCommand); err == nil {
 		if sameFile(resolved, grokPath) {
 			return identityGrok
 		}
@@ -119,13 +108,13 @@ func resolveExecutable(command string) (string, error) {
 	if command == "" {
 		return "", os.ErrNotExist
 	}
-	return exec.LookPath(command)
+	return pathenv.LookPath(command)
 }
 
 func sameFile(a, b string) bool {
 	// Resolve symlinks when possible so agent → grok links match.
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
+	ra, errA := pathresolve.EvalSymlinks(a)
+	rb, errB := pathresolve.EvalSymlinks(b)
 	if errA == nil {
 		a = ra
 	}
@@ -177,21 +166,26 @@ func versionProbeIdentity(command string) commandIdentity {
 	return id
 }
 
-// versionOutputLooksLikeGrok is kept for tests that assert the probe path
-// without going through resolveCommandIdentity's SameFile short-circuit.
-func versionOutputLooksLikeGrok(command string) bool {
-	return versionProbeIdentity(command) == identityGrok
+func probeVersionIdentity(command string) commandIdentity {
+	return probeVersionIdentityWithRunner(command, runIdentityProbe)
 }
 
-func probeVersionIdentity(command string) commandIdentity {
+func probeVersionIdentityWithRunner(command string, runProbe func(context.Context, string, string) ([]byte, error)) commandIdentity {
 	ctx, cancel := context.WithTimeout(context.Background(), identityProbeTimeout)
 	defer cancel()
+	// Availability checks run before an agent is selected and have no review
+	// context. Version identification never needs Git credentials or helpers.
+	ctx, cleanup, err := WithCIReview(ctx)
+	if err != nil {
+		return identityUnknown
+	}
+	defer cleanup()
 
 	for _, arg := range identityProbeArgs {
 		if ctx.Err() != nil {
 			return identityUnknown
 		}
-		out, err := runIdentityProbe(ctx, command, arg)
+		out, err := runProbe(ctx, command, arg)
 		// Timeout, WaitDelay, oversize dump, crash, or empty → try next flag
 		// or fail closed as unknown. Never treat these as NotGrok.
 		if errors.Is(err, errProbeOutputExceeded) ||
@@ -249,11 +243,9 @@ func (w *limitedProbeWriter) Bytes() []byte {
 }
 
 func runIdentityProbe(ctx context.Context, command string, arg string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, command, arg)
-	configureCapabilityProbe(cmd)
-	// No stdin. Environment is inherited (probes are not env-sanitized);
-	// configureCapabilityProbe only hides the console on Windows and moves
-	// the working directory to os.TempDir().
+	cmd := procutil.CommandContext(ctx, command, arg)
+	configureCapabilityProbe(ctx, cmd)
+	// No stdin. The probe uses the same credential filtering as agent runs.
 	cmd.Stdin = nil
 	// Non-zero WaitDelay so Wait returns after context kill even when an
 	// orphan descendant keeps stdout/stderr pipes open.

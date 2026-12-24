@@ -7,9 +7,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTUIFilterSearch(t *testing.T) {
+	t.Parallel()
 	testNodes := []treeFilterNode{
 		{name: "repo-alpha", count: 5},
 		{name: "repo-beta", count: 3},
@@ -37,71 +39,39 @@ func TestTUIFilterSearch(t *testing.T) {
 			if tc.query == "all" && len(m.filterFlatList) > 0 {
 				assert.Equal(t, -1, m.filterFlatList[0].repoIdx)
 			}
+			if tc.query == "alpha" && len(m.filterFlatList) > 0 {
+				entry := m.filterFlatList[0]
+				assert.NotEqual(t, -1, entry.repoIdx)
+				assert.Equal(t, "repo-alpha", m.filterTree[entry.repoIdx].name)
+			}
 		})
 	}
 }
 
-func TestTUIFilterSearchSequential(t *testing.T) {
-	m := initFilterModel([]treeFilterNode{
-		makeNode("repo-alpha", 5),
-		makeNode("repo-beta", 3),
-		makeNode("other", 2),
-	})
-
-	assert.Len(t, m.filterFlatList, 4)
-
-	m.filterSearch = "repo"
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 2)
-
-	m.filterSearch = "alpha"
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 1)
-	assert.Len(t, m.filterFlatList, 1, "expected one match")
-	entry := m.filterFlatList[0]
-	assert.NotEqual(t, -1, entry.repoIdx, "expected valid repo index")
-	assert.Equal(t, "repo-alpha", m.filterTree[entry.repoIdx].name)
-
-	m.filterSearch = ""
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 4)
-}
-
 func TestTUIFilterTypingSearch(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withCurrentView(viewFilter),
 		withFilterTree([]treeFilterNode{makeNode("repo-a", 5)}),
 		withFilterSelectedIdx(1),
 	)
 
-	steps := []struct {
-		action func(m model) (model, tea.Cmd)
-		assert func(t *testing.T, m model)
-	}{
-		{
-			action: func(m model) (model, tea.Cmd) { return pressKey(m, 'a') },
-			assert: func(t *testing.T, m model) {
-				assertSearch(t, m, "a")
-				assert.Equal(t, 0, m.filterSelectedIdx)
-			},
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressKey(m, 'b') },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "ab") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a") },
-		},
-	}
+	m, _ = pressKey(m, 'a')
+	assert.Equal(t, "a", m.filterSearch)
+	assert.Equal(t, 0, m.filterSelectedIdx, "typing resets the selection")
 
-	for _, step := range steps {
-		m, _ = step.action(m)
-		step.assert(t, m)
-	}
+	// Backspace removes one whole rune, not one byte of a multi-byte one.
+	m, _ = pressKeys(m, []rune("\xf0\x9f\x98\x8a"))
+	m, _ = pressKey(m, 'b')
+	assert.Equal(t, "a\xf0\x9f\x98\x8ab", m.filterSearch)
+	m, _ = pressSpecial(m, tea.KeyBackspace)
+	assert.Equal(t, "a\xf0\x9f\x98\x8a", m.filterSearch)
+	m, _ = pressSpecial(m, tea.KeyBackspace)
+	assert.Equal(t, "a", m.filterSearch)
 }
 
 func TestTUIFilterTypingHAndL(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "highlight",
@@ -123,6 +93,7 @@ func TestTUIFilterTypingHAndL(t *testing.T) {
 // vim-style navigation/quit shortcuts instead of being appended to
 // the search text.
 func TestTUIFilterTypingJKQ(t *testing.T) {
+	t.Parallel()
 	for _, r := range []rune{'j', 'k', 'q'} {
 		t.Run(string(r), func(t *testing.T) {
 			m := initFilterModel([]treeFilterNode{
@@ -141,22 +112,8 @@ func TestTUIFilterTypingJKQ(t *testing.T) {
 	}
 }
 
-func TestTUIFilterSearchByRepoPath(t *testing.T) {
-	m := initFilterModel([]treeFilterNode{
-		{name: "backend", rootPaths: []string{"/path/to/backend-dev", "/path/to/backend-prod"}, count: 2},
-		{name: "frontend", rootPaths: []string{"/path/to/frontend"}, count: 1},
-	})
-
-	m.filterSearch = "backend-dev"
-	m.rebuildFilterFlatList()
-
-	assert.Len(t, m.filterFlatList, 1)
-	if len(m.filterFlatList) > 0 && m.filterFlatList[0].repoIdx != 0 {
-		assert.Equal(t, 0, m.filterFlatList[0].repoIdx, "Expected to find 'backend' group at repoIdx 0")
-	}
-}
-
 func TestTUIFilterSearchByDisplayName(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{name: "My Project", rootPaths: []string{"/home/user/my-project-repo"}, count: 2},
 
@@ -179,44 +136,12 @@ func TestTUIFilterSearchByDisplayName(t *testing.T) {
 
 	m.filterSearch = "api-server"
 	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 1)
-}
-
-func TestTUIFilterBackspaceMultiByte(t *testing.T) {
-	m := initTestModel(
-		withCurrentView(viewFilter),
-		withFilterTree([]treeFilterNode{makeNode("repo-a", 10)}),
-	)
-
-	steps := []struct {
-		action func(m model) (model, tea.Cmd)
-		assert func(t *testing.T, m model)
-	}{
-		{
-			action: func(m model) (model, tea.Cmd) {
-				m, _ = pressKey(m, 'a')
-				m, _ = pressKeys(m, []rune("\xf0\x9f\x98\x8a"))
-				return pressKey(m, 'b')
-			},
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a\xf0\x9f\x98\x8ab") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a\xf0\x9f\x98\x8a") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a") },
-		},
-	}
-
-	for _, step := range steps {
-		m, _ = step.action(m)
-		step.assert(t, m)
-	}
+	require.Len(t, m.filterFlatList, 1)
+	assert.Equal(t, 2, m.filterFlatList[0].repoIdx, "a path match selects its group")
 }
 
 func TestTUIRightArrowDuringSearchLoad(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -244,6 +169,7 @@ func TestTUIRightArrowDuringSearchLoad(t *testing.T) {
 }
 
 func TestTUISearchFetchProgressiveLoading(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 
 	nodes := make([]treeFilterNode, 8)
@@ -290,6 +216,7 @@ func TestTUISearchFetchProgressiveLoading(t *testing.T) {
 }
 
 func TestTUISearchFetchErrorNoRetryLoop(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel(nil)
 
 	nodes := make([]treeFilterNode, 3)
@@ -328,6 +255,7 @@ func TestTUISearchFetchErrorNoRetryLoop(t *testing.T) {
 }
 
 func TestTUIFetchFailedResetsOnSearchClear(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -352,6 +280,7 @@ func TestTUIFetchFailedResetsOnSearchClear(t *testing.T) {
 }
 
 func TestTUILateErrorAfterSearchClear(t *testing.T) {
+	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
 		{
 			name:      "repo-a",
@@ -382,6 +311,7 @@ func TestTUILateErrorAfterSearchClear(t *testing.T) {
 // session. Scenario: type "f" → clear → type "m" → old error
 // arrives with stale searchSeq.
 func TestTUIStaleSearchErrorIgnored(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	setupFilterTree(&m, []treeFilterNode{
@@ -416,6 +346,7 @@ func TestTUIStaleSearchErrorIgnored(t *testing.T) {
 // search text before repos have loaded, fetchUnloadedBranches is
 // triggered once repos arrive via reposMsg.
 func TestTUISearchBeforeReposLoad(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 
@@ -447,6 +378,7 @@ func TestTUISearchBeforeReposLoad(t *testing.T) {
 // text (non-empty → non-empty) clears fetchFailed so previously
 // failed repos are retried with the new search.
 func TestTUISearchEditClearsFetchFailed(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewFilter
 	setupFilterTree(&m, []treeFilterNode{

@@ -7,29 +7,27 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
-const (
-	// Give os/exec a short output-drain window, then close descriptors inherited
-	// by descendants so they cannot keep an exited agent's stream open.
-	streamingCLIWaitDelay = 250 * time.Millisecond
-	// Bound unread stdout per agent so a stalled parser cannot exhaust daemon
-	// memory. The total stream remains unlimited when the parser keeps up.
-	streamingCLIMaxBufferedOutput = 1 << 20
-)
-
-var errStreamingCLIOutputBacklog = errors.New("agent stdout backlog exceeded 1 MiB limit")
+// Give os/exec a short output-drain window, then close descriptors inherited
+// by descendants so they cannot keep an exited agent's stream open.
+const streamingCLIWaitDelay = 250 * time.Millisecond
 
 // streamingBuffer lets os/exec drain the process pipe without waiting for the
 // parser. That keeps WaitDelay focused on descriptors held by descendants.
+// Unread output can grow with agent bursts; parser speed must not turn valid
+// output into an agent failure.
 type streamingBuffer struct {
 	mu     sync.Mutex
 	ready  *sync.Cond
 	buf    bytes.Buffer
 	closed bool
-	err    error
 }
 
 func newStreamingBuffer() *streamingBuffer {
@@ -46,9 +44,6 @@ func (b *streamingBuffer) Read(p []byte) (int, error) {
 		b.ready.Wait()
 	}
 	if b.buf.Len() == 0 {
-		if b.err != nil {
-			return 0, b.err
-		}
 		return 0, io.EOF
 	}
 	return b.buf.Read(p)
@@ -60,12 +55,6 @@ func (b *streamingBuffer) Write(p []byte) (int, error) {
 
 	if b.closed {
 		return 0, io.ErrClosedPipe
-	}
-	if len(p) > streamingCLIMaxBufferedOutput-b.buf.Len() {
-		b.err = errStreamingCLIOutputBacklog
-		b.closed = true
-		b.ready.Broadcast()
-		return 0, b.err
 	}
 	n, err := b.buf.Write(p)
 	b.ready.Signal()
@@ -80,18 +69,13 @@ func (b *streamingBuffer) Close() error {
 	return nil
 }
 
-func (b *streamingBuffer) Err() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.err
-}
-
 type streamingCLISpec struct {
 	Name          string
 	Command       string
 	Args          []string
 	Dir           string
 	Env           []string
+	Cancel        func() error
 	Stdin         io.Reader
 	Output        io.Writer
 	StreamStderr  bool
@@ -111,13 +95,16 @@ type streamingCLIResult struct {
 func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIResult, error) {
 	var result streamingCLIResult
 
-	cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
+	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
+	if spec.Cancel != nil {
+		cmd.Cancel = spec.Cancel
+	}
 	cmd.Dir = spec.Dir
 	if spec.Env != nil {
 		cmd.Env = append([]string(nil), spec.Env...)
 	}
 	cmd.Stdin = spec.Stdin
-	tracker := configureSubprocess(cmd)
+	tracker := configureSubprocess(ctx, cmd)
 	cmd.WaitDelay = streamingCLIWaitDelay
 
 	sw := newSyncWriter(spec.Output)
@@ -135,14 +122,19 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	stopClosingPipe := closeOnContextDone(ctx, stdout, tracker)
 	defer stopClosingPipe()
 
-	if err := cmd.Start(); err != nil {
+	var startOpts []proctrack.StartOption
+	if spec.Cancel != nil {
+		startOpts = append(startOpts, proctrack.WithStop(func() { _ = spec.Cancel() }))
+	}
+	proc, err := proctrack.Start(ctx, cmd, startOpts...)
+	if err != nil {
 		return result, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
 
 	var waitErr error
 	waitDone := make(chan struct{})
 	go func() {
-		waitErr = cmd.Wait()
+		waitErr = proc.Wait()
 		_ = stdout.Close()
 		close(waitDone)
 	}()
@@ -165,9 +157,6 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 
 	<-waitDone
 	result.WaitErr = waitErr
-	if stdoutErr := stdout.Err(); stdoutErr != nil {
-		result.WaitErr = stdoutErr
-	}
 	result.Stderr = stderrBuf.String()
 	result.Stdout = stdoutBuf.String()
 
@@ -186,4 +175,67 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	}
 
 	return result, nil
+}
+
+func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
+	var buf strings.Builder
+	if sw == nil {
+		_, err := io.Copy(&buf, r)
+		return strings.TrimSpace(buf.String()), err
+	}
+	_, err := io.Copy(io.MultiWriter(&buf, sw), r)
+	return strings.TrimSpace(buf.String()), err
+}
+
+type bufferedCLISpec struct {
+	Command        string
+	Args           []string
+	Dir            string
+	Env            []string
+	Stdin          io.Reader
+	Output         io.Writer
+	StreamStdout   bool
+	StreamStderr   bool
+	SubprocessOpts []subprocessOption
+}
+
+type bufferedCLIResult struct {
+	Stdout string
+	Stderr string
+	RunErr error
+	CtxErr error
+}
+
+func runBufferedCLI(ctx context.Context, spec bufferedCLISpec) bufferedCLIResult {
+	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
+	cmd.Dir = spec.Dir
+	if spec.Env != nil {
+		cmd.Env = append([]string(nil), spec.Env...)
+	}
+	cmd.Stdin = spec.Stdin
+	tracker := configureSubprocess(ctx, cmd, spec.SubprocessOpts...)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	if sw := newSyncWriter(spec.Output); sw != nil {
+		if spec.StreamStdout {
+			cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
+		}
+		if spec.StreamStderr {
+			cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
+		}
+	}
+
+	runErr := proctrack.Run(ctx, cmd)
+	var ctxErr error
+	if runErr != nil {
+		ctxErr = contextProcessError(ctx, tracker, runErr, nil)
+	}
+	return bufferedCLIResult{
+		Stdout: stdoutBuf.String(),
+		Stderr: stderrBuf.String(),
+		RunErr: runErr,
+		CtxErr: ctxErr,
+	}
 }

@@ -1,7 +1,14 @@
 <script lang="ts">
-  import { EmptyState } from "@kenn-io/kit-ui";
-  import { getAppRuntime } from "../runtime/context";
+  import { tick, untrack } from "svelte";
+  import {
+    EmptyState,
+    IconButton,
+    LoadError,
+    StatusBar,
+  } from "@kenn-io/kit-ui";
+  import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getReviewStores } from "../stores/context";
+  import { getSelectedJob } from "../stores/composition.svelte";
   import FilterBar from "../components/reviews/FilterBar.svelte";
   import DaemonStatus from "../components/reviews/DaemonStatus.svelte";
   import JobTable from "../components/reviews/JobTable.svelte";
@@ -19,7 +26,6 @@
   let { jobId }: Props = $props();
 
   const stores = getReviewStores();
-  const runtime = getAppRuntime();
 
   let helpOpen = $state(false);
   let activeTab = $state<"review" | "log" | "prompt">("review");
@@ -48,12 +54,54 @@
     }
   });
 
+  // Keeps Enter on the highlighted row, not the row last clicked, and scrolls
+  // it into view.
+  async function focusHighlightedRow(): Promise<void> {
+    await tick();
+    document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
+  }
+
+  // A reload that moves the focused row, as after `r`, drops its focus, and so
+  // does collapsing the panel around a focused member. Focus follows the
+  // highlight only from a row that already has it, so neither takes focus. This
+  // watches the rows because the daemon's event can reload them after the rerun
+  // call returns.
+  $effect.pre(() => {
+    stores.roborevJobs?.getVisibleJobs();
+    if (document.activeElement?.matches(".job-row.highlighted"))
+      void focusHighlightedRow();
+  });
+
+  // Keys that move through or act on the queue. While a filter or repository
+  // dropdown is open they work only on a queue row: a click in the menu can
+  // leave focus anywhere else.
+  const queueKeys = [
+    "j",
+    "k",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+    "h",
+    "x",
+    "r",
+  ];
+  const openMenu = ".kit-filter-dropdown__panel, .repo-picker .dropdown";
+
+  // The job `x` and `r` act on: the open review, else the highlighted row.
+  function actionTarget() {
+    const jobsStore = stores.roborevJobs;
+    const id =
+      jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
+    const job = getSelectedJob(stores, id);
+    return jobsStore && id !== undefined && job
+      ? { jobsStore, id, job }
+      : undefined;
+  }
+
   function handleKeydown(e: KeyboardEvent): void {
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-      return;
-    }
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -67,16 +115,28 @@
       return;
     }
 
+    // Settings stays mounted under a hidden container after browser Back.
+    if (document.querySelector('[aria-modal="true"]:not([hidden] *)')) return;
+
+    if (
+      queueKeys.includes(e.key) &&
+      !e.target.matches(".job-row") &&
+      document.querySelector(openMenu)
+    )
+      return;
+
     const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
 
     switch (e.key) {
       case "j":
         e.preventDefault();
         stores.roborevJobs?.highlightNextJob();
+        void focusHighlightedRow();
         break;
       case "k":
         e.preventDefault();
         stores.roborevJobs?.highlightPrevJob();
+        void focusHighlightedRow();
         break;
       case "ArrowRight":
       case "ArrowLeft": {
@@ -109,10 +169,10 @@
         break;
       }
       case "Enter": {
-        const highlighted = stores.roborevJobs?.getHighlightedJobId();
-        if (highlighted !== undefined && !drawerOpen) {
+        const id = stores.roborevJobs?.getHighlightedJobId();
+        if (id !== undefined && !drawerOpen && !e.target.closest("button, a")) {
           e.preventDefault();
-          stores.roborevJobs?.selectJob(highlighted);
+          stores.roborevJobs?.selectJob(id);
         }
         break;
       }
@@ -123,38 +183,23 @@
         }
         break;
       case "x": {
-        const jobsStore = stores.roborevJobs;
-        const xId = jobsStore?.getSelectedJobId();
-        const selected =
-          jobsStore?.getVisibleJobs().find((job) => job.id === xId) ??
-          stores.roborevReview?.getSelectedJob();
-        if (
-          jobsStore &&
-          xId !== undefined &&
-          selected &&
-          canCancelJob(selected, stores.getCapabilities())
-        ) {
+        const target = actionTarget();
+        if (target && canCancelJob(target.job, stores.getCapabilities())) {
           e.preventDefault();
-          jobsStore.cancelJob(xId);
+          target.jobsStore.cancelJob(target.id);
         }
         break;
       }
       case "r": {
-        const jobsStore = stores.roborevJobs;
-        const rId = jobsStore?.getSelectedJobId();
-        const selected =
-          jobsStore?.getVisibleJobs().find((job) => job.id === rId) ??
-          stores.roborevReview?.getSelectedJob();
+        const target = actionTarget();
         if (
-          jobsStore &&
-          rId !== undefined &&
-          selected &&
+          target &&
           stores.getCapabilities().rerunJob &&
-          canRerunJob(selected) &&
-          !jobsStore.isRerunning(rId)
+          canRerunJob(target.job) &&
+          !target.jobsStore.isRerunning(target.id)
         ) {
           e.preventDefault();
-          jobsStore.rerunJob(rId);
+          target.jobsStore.rerunJob(target.id);
         }
         break;
       }
@@ -230,12 +275,10 @@
   $effect(() => {
     const jobs = stores.roborevJobs;
     if (!jobs || !stores.roborevDaemon?.isAvailable()) return;
-    const execution = runtime.runCommand(jobs.loadJobsEffect(), {
-      operation: "hydrate mounted Roborev jobs",
-      safeContext: {},
-      onFailure: () => {},
-    });
-    return execution.interrupt;
+    // Loading reads the filters; untracked, a submitted search does not rerun
+    // this effect, which would abort that search and replace it silently.
+    untrack(() => void jobs.loadJobs());
+    return () => jobs.stopJobs();
   });
 
   $effect(() => {
@@ -250,12 +293,12 @@
     )
       return;
     void revision;
-    const execution = runtime.runCommand(review.loadReviewEffect(selectedId), {
-      operation: "hydrate mounted Roborev review",
-      safeContext: { jobId: selectedId },
-      onFailure: () => {},
-    });
-    return execution.interrupt;
+    void review.loadReview(selectedId);
+  });
+
+  $effect(() => {
+    const review = stores.roborevReview;
+    return () => review?.setSelectedJobId(undefined);
   });
 
   $effect(() => {
@@ -275,24 +318,25 @@
   {#if !stores.roborevDaemon}
     <EmptyState title="Roborev integration is not configured." />
   {:else if !stores.roborevDaemon.isAvailable() && !stores.roborevDaemon.getWasEverAvailable()}
-    <EmptyState
-      title="Roborev daemon not reachable"
-      description={stores.roborevDaemon.getEndpoint()}
-    >
-      <button
-        class="retry-btn"
-        onclick={() => stores.roborevDaemon?.checkHealth()}
-      >
-        Retry
-      </button>
-    </EmptyState>
+    {@const failure = stores.roborevDaemon.getLoadFailure()}
+    <LoadError
+      title="Can't reach Roborev"
+      code={failure?.code}
+      unreachable={failure?.unreachable ?? false}
+      message={failure?.message}
+      onretry={() => stores.roborevDaemon?.checkHealth()}
+    />
   {:else}
     <div class="reviews-header">
-      <FilterBar
-        onHelpClick={() => (helpOpen = true)}
-        disabled={!stores.roborevDaemon.isAvailable()}
-      />
-      <DaemonStatus />
+      <FilterBar disabled={!stores.roborevDaemon.isAvailable()} />
+      <IconButton
+        class="shortcuts-button"
+        ariaLabel="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+        onclick={() => (helpOpen = true)}
+      >
+        <KeyboardIcon size="16" strokeWidth="2" aria-hidden="true" />
+      </IconButton>
     </div>
     <div class="reviews-body">
       <div class="reviews-table">
@@ -300,6 +344,9 @@
       </div>
       <ReviewDrawer bind:activeTab />
     </div>
+    <StatusBar overflow="visible">
+      {#snippet left()}<DaemonStatus />{/snippet}
+    </StatusBar>
   {/if}
 </div>
 
@@ -315,7 +362,42 @@
   }
 
   .reviews-header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4) var(--space-7);
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-default);
+    background: var(--bg-surface);
     flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .reviews-header > :global(.shortcuts-button) {
+    margin-left: auto;
+  }
+
+  /* Once the filters wrap, the shortcuts button stays beside their first
+     line instead of taking a line of its own. */
+  @media (max-width: 640px) {
+    .reviews-header {
+      align-items: flex-start;
+    }
+
+    .reviews-header > :global(.filter-bar) {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  /* The bar grows when the daemon status wraps on a narrow screen. */
+  .reviews-view > :global(.kit-status-bar) {
+    height: auto;
+    min-height: var(--status-bar-height, 24px);
+    padding-block: var(--space-2);
+  }
+
+  .reviews-view :global(.kit-status-bar__section--left) {
+    flex: 1 1 auto;
   }
 
   .reviews-body {
@@ -332,19 +414,5 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-  }
-
-  .retry-btn {
-    padding: 6px 16px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--font-size-md);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--bg-surface-hover);
   }
 </style>

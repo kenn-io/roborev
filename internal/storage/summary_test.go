@@ -10,8 +10,8 @@ import (
 )
 
 func TestGetSummary_Empty(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-7 * 24 * time.Hour),
@@ -24,54 +24,32 @@ func TestGetSummary_Empty(t *testing.T) {
 	assert.Equal(t, 0, s.Failures.Total)
 }
 
-func TestGetSummary_Overview(t *testing.T) {
+func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
 
-	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123") // stays queued
-
-	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j1.ID, "codex", "prompt", "No issues found."))
-
-	claimJob(t, db, "w2")
-	require.NoError(t, db.CompleteJob(j2.ID, "codex", "prompt", "- Medium — Bug found"))
-
-	s, err := db.GetSummary(SummaryOptions{
-		Since: time.Now().Add(-1 * time.Hour),
-	})
-	require.NoError(t, err)
-
-	assert.Equal(t, 3, s.Overview.Total)
-	assert.Equal(t, 2, s.Overview.Done)
-	assert.Equal(t, 1, s.Overview.Queued)
-}
-
-func TestGetSummary_Verdicts(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	// 2 pass, 1 fail
-	for range 2 {
+	// 2 pass, 1 fail, 1 still queued
+	for _, output := range []string{"No issues found.", "No issues found.", "- High — Security issue"} {
 		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 		claimJob(t, db, "w1")
-		require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "No issues found."))
+		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", output))
 	}
-	j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "- High — Security issue"))
+	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	skipped := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	setJobStatus(t, db, skipped.ID, JobStatusSkipped)
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
 	})
 	require.NoError(t, err)
+
+	assert.Equal(t, 5, s.Overview.Total)
+	assert.Equal(t, 3, s.Overview.Done)
+	assert.Equal(t, 1, s.Overview.Queued)
+	assert.Equal(t, 1, s.Overview.Skipped)
 
 	assert.Equal(t, 3, s.Verdicts.Total)
 	assert.Equal(t, 2, s.Verdicts.Passed)
@@ -81,8 +59,8 @@ func TestGetSummary_Verdicts(t *testing.T) {
 }
 
 func TestGetSummary_ResolutionRate(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -91,7 +69,7 @@ func TestGetSummary_ResolutionRate(t *testing.T) {
 	for i := range 3 {
 		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 		claimJob(t, db, "w1")
-		require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "- High — Bug"))
+		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
 		if i < 2 {
 			require.NoError(t, db.MarkReviewClosedByJobID(j.ID, true))
 		}
@@ -108,8 +86,8 @@ func TestGetSummary_ResolutionRate(t *testing.T) {
 }
 
 func TestGetSummary_AgentBreakdown(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -120,7 +98,7 @@ func TestGetSummary_AgentBreakdown(t *testing.T) {
 		})
 		require.NoError(t, err)
 		claimJob(t, db, "w1")
-		require.NoError(t, db.CompleteJob(j.ID, agent, "p", "No issues found."))
+		require.NoError(t, completeReviewFixture(db, j.ID, agent, "p", "No issues found."))
 	}
 
 	s, err := db.GetSummary(SummaryOptions{
@@ -136,8 +114,8 @@ func TestGetSummary_AgentBreakdown(t *testing.T) {
 }
 
 func TestGetSummary_JobTypes(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -165,8 +143,8 @@ func TestGetSummary_JobTypes(t *testing.T) {
 }
 
 func TestGetSummary_Failures(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -195,8 +173,8 @@ func TestGetSummary_Failures(t *testing.T) {
 }
 
 func TestGetSummary_RepoFilter(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -224,8 +202,8 @@ func TestGetSummary_RepoFilter(t *testing.T) {
 }
 
 func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, `C:\Users\dev\Projects\repo`)
 	commit := createCommit(t, db, repo.ID, "aaa111")
@@ -241,8 +219,8 @@ func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 }
 
 func TestGetSummary_BranchFilter(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -264,8 +242,8 @@ func TestGetSummary_BranchFilter(t *testing.T) {
 }
 
 func TestGetSummary_SinceFilter(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -287,34 +265,45 @@ func TestGetSummary_SinceFilter(t *testing.T) {
 	assert.Equal(t, 1, s.Overview.Total)
 }
 
-func TestGetSummary_RFC3339Timestamps(t *testing.T) {
+func TestGetSummary_MixedTimestampBoundary(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	rfc3339Time := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
-	_, err := db.Exec("UPDATE review_jobs SET enqueued_at = ? WHERE id = ?", rfc3339Time, j.ID)
+	repo := createRepo(t, db, "/tmp/summary-boundary")
+	since := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+	for _, stamp := range []string{
+		"2026-01-01 11:59:59", "2026-01-01T06:59:59-05:00",
+		"2026-01-01 12:00:00", "2026-01-01T12:00:00Z", "2026-01-01T07:00:00-05:00",
+	} {
+		commit := createCommit(t, db, repo.ID, stamp)
+		job := enqueueJob(t, db, repo.ID, commit.ID, stamp)
+		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?,
+			status = 'done', agent_invoked = 1, started_at = ?, finished_at = ? WHERE id = ?`, stamp, stamp, stamp, job.ID)
+		require.NoError(t, err)
+	}
+	otherRepo := createRepo(t, db, "/tmp/another-summary-boundary")
+	otherCommit := createCommit(t, db, otherRepo.ID, "other")
+	otherJob := enqueueJob(t, db, otherRepo.ID, otherCommit.ID, "other")
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?,
+		status = 'done', agent_invoked = 1, started_at = ?, finished_at = ? WHERE id = ?`,
+		"2026-01-01 12:00:00", "2026-01-01 12:00:00", "2026-01-01 12:00:00", otherJob.ID)
 	require.NoError(t, err)
-
-	s, err := db.GetSummary(SummaryOptions{
-		Since: time.Now().Add(-2 * time.Hour),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, s.Overview.Total)
-
-	s, err = db.GetSummary(SummaryOptions{
-		Since: time.Now(),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, s.Overview.Total)
+	for _, scope := range []struct {
+		path string
+		want int
+	}{
+		{path: "", want: 4},
+		{path: repo.RootPath, want: 3},
+	} {
+		summary, err := db.GetSummary(SummaryOptions{Since: since, RepoPath: scope.path})
+		require.NoError(t, err)
+		assert.Equal(t, scope.want, summary.Overview.Total)
+		assert.Equal(t, scope.want, summary.Cost.JobsTotal)
+	}
 }
 
 func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -322,12 +311,12 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 	// Normal review (pass)
 	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j1.ID, "codex", "p", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
 
 	// Normal review (fail)
 	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j2.ID, "codex", "p", "- High — Bug found"))
+	require.NoError(t, completeReviewFixture(db, j2.ID, "codex", "p", "- High — Bug found"))
 
 	// Task job (no meaningful verdict)
 	j3, err := db.EnqueueJob(EnqueueOpts{
@@ -336,7 +325,7 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 	})
 	require.NoError(t, err)
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j3.ID, "codex", "", "some analysis output"))
+	require.NoError(t, completeReviewFixture(db, j3.ID, "codex", "", "some analysis output"))
 
 	// Fix job (no meaningful verdict)
 	j4, err := db.EnqueueJob(EnqueueOpts{
@@ -345,7 +334,7 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 	})
 	require.NoError(t, err)
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j4.ID, "codex", "", "applied fix"))
+	require.NoError(t, completeReviewFixture(db, j4.ID, "codex", "", "applied fix"))
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
@@ -366,8 +355,8 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 }
 
 func TestGetSummary_RepoBreakdown(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -377,16 +366,16 @@ func TestGetSummary_RepoBreakdown(t *testing.T) {
 	// repo1: 2 jobs (1 pass, 1 fail)
 	j := enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "No issues found."))
 
 	j = enqueueJob(t, db, repo1.ID, c1.ID, "aaa111")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "- High — Bug"))
+	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "- High — Bug"))
 
 	// repo2: 1 job (pass)
 	j = enqueueJob(t, db, repo2.ID, c2.ID, "bbb222")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j.ID, "codex", "p", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "No issues found."))
 
 	// All repos query includes repo breakdown
 	s, err := db.GetSummary(SummaryOptions{
@@ -409,8 +398,8 @@ func TestGetSummary_RepoBreakdown(t *testing.T) {
 }
 
 func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -425,8 +414,8 @@ func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
 }
 
 func TestBackfillVerdictBool(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -434,25 +423,33 @@ func TestBackfillVerdictBool(t *testing.T) {
 	// Create reviews with verdict_bool set (normal path)
 	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j1.ID, "codex", "p", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, j1.ID, "codex", "p", "No issues found."))
 
 	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(j2.ID, "codex", "p", "- High — Bug"))
+	require.NoError(t, completeReviewFixture(db, j2.ID, "codex", "p", "- High — Bug"))
+
+	j3 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, j3.ID, "codex", "p", "I am unable to read the diff file because it is ignored by configured ignore patterns."))
 
 	// Simulate legacy rows by nullifying verdict_bool
-	_, err := db.Exec(`UPDATE reviews SET verdict_bool = NULL`)
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL`)
+	require.NoError(t, err)
+	// Older parsers recorded unreadable-diff output as a failed review.
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, j3.ID)
 	require.NoError(t, err)
 
-	// Verify summary sees nothing before backfill
+	// Before backfill the summary sees only the bogus fail on the unreadable row
 	s, err := db.GetSummary(SummaryOptions{Since: time.Now().Add(-1 * time.Hour)})
 	require.NoError(t, err)
-	assert.Equal(t, 0, s.Verdicts.Total)
+	assert.Equal(t, 1, s.Verdicts.Total)
+	assert.Equal(t, 1, s.Verdicts.Failed)
 
-	// Backfill
+	// Backfill: two legacy rows gain a verdict, one unreadable row loses its bogus fail
 	count, err := db.BackfillVerdictBool()
 	require.NoError(t, err)
-	assert.Equal(t, 2, count)
+	assert.Equal(t, 3, count)
 
 	// Verify summary now sees the verdicts
 	s, err = db.GetSummary(SummaryOptions{Since: time.Now().Add(-1 * time.Hour)})
@@ -460,6 +457,12 @@ func TestBackfillVerdictBool(t *testing.T) {
 	assert.Equal(t, 2, s.Verdicts.Total)
 	assert.Equal(t, 1, s.Verdicts.Passed)
 	assert.Equal(t, 1, s.Verdicts.Failed)
+
+	var unknownVerdict sql.NullInt64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, j3.ID,
+	).Scan(&unknownVerdict))
+	assert.False(t, unknownVerdict.Valid, "unknown verdict must remain NULL")
 
 	// Running again is a no-op
 	count, err = db.BackfillVerdictBool()
@@ -470,18 +473,47 @@ func TestBackfillVerdictBool(t *testing.T) {
 // Older CompleteFixJob stored verdict_bool even for empty outputs. Listings
 // rely on non-NULL verdict_bool implying a non-empty output, so the startup
 // backfill pass must clear those legacy rows.
-func TestBackfillVerdictBoolClearsEmptyOutputVerdicts(t *testing.T) {
+func TestBackfillVerdictBoolSkipsFreeFormJobs(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	repo := createRepo(t, db, "/tmp/backfill-freeform-repo")
+
+	job, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, GitRef: "prompt", Agent: "test",
+		Prompt: "summarize the module", JobType: JobTypeTask,
+	})
+	require.NoError(t, err)
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", "The code has issues."))
+	// An older release parsed a verdict out of this prose.
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, job.ID)
+	require.NoError(t, err)
+
+	count, err := db.BackfillVerdictBool()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count, "the legacy task verdict is cleared")
+
+	var verdict sql.NullInt64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdict))
+	assert.False(t, verdict.Valid, "task output must not be re-parsed into a verdict")
+
+	count, err = db.BackfillVerdictBool()
+	require.NoError(t, err)
+	assert.Equal(t, 0, count, "a second run is a no-op")
+}
+
+func TestBackfillVerdictBoolClearsEmptyOutputVerdicts(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
 
 	repo := createRepo(t, db, "/tmp/backfill-clear-repo")
 	commit := createCommit(t, db, repo.ID, "clear123")
 	job := enqueueJob(t, db, repo.ID, commit.ID, "clear123")
 	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteJob(job.ID, "codex", "p", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, job.ID, "codex", "p", "No issues found."))
 
 	// Simulate a legacy empty-output row that still carries a verdict.
-	_, err := db.Exec(`UPDATE reviews SET output = '', verdict_bool = 0 WHERE job_id = ?`, job.ID)
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output = '', structured_output = NULL, verdict_bool = 0 WHERE job_id = ?`, job.ID)
 	require.NoError(t, err)
 
 	count, err := db.BackfillVerdictBool()
@@ -489,7 +521,7 @@ func TestBackfillVerdictBoolClearsEmptyOutputVerdicts(t *testing.T) {
 	assert.Equal(t, 1, count)
 
 	var vb sql.NullInt64
-	require.NoError(t, db.QueryRow(`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&vb))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&vb))
 	assert.False(t, vb.Valid, "empty-output rows must not keep a verdict")
 
 	count, err = db.BackfillVerdictBool()
@@ -498,6 +530,7 @@ func TestBackfillVerdictBoolClearsEmptyOutputVerdicts(t *testing.T) {
 }
 
 func TestPercentile(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		values []float64
@@ -520,6 +553,7 @@ func TestPercentile(t *testing.T) {
 }
 
 func TestCategorizeError(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		err  string
 		want string
@@ -536,4 +570,32 @@ func TestCategorizeError(t *testing.T) {
 			assert.Equal(t, tt.want, categorizeError(tt.err))
 		})
 	}
+}
+
+func TestGetSummary_PanelVerdict(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/test-repo")
+	synth, members := enqueuePanelRun(t, db, repo.ID, "trio", 3)
+	require.NoError(t, db.CancelJob(members[2].ID))
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, members[0].ID, "test", "p", "No issues found."))
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, members[1].ID, "test", "p", "- High — Bug"))
+	require.NoError(t, db.MarkReviewClosedByJobID(members[1].ID, true))
+	setStatus(t, db, synth.ID, JobStatusRunning)
+	require.NoError(t, completeReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
+	require.NoError(t, db.MarkReviewClosedByJobID(synth.ID, true))
+
+	s, err := db.GetSummary(SummaryOptions{AllRepos: true, Since: time.Now().Add(-time.Hour)})
+	require.NoError(t, err)
+	assert.Equal(t, OverviewStats{Total: 4, Done: 3, Canceled: 1}, s.Overview)
+	assert.Equal(t, VerdictStats{Total: 1, Failed: 1, Addressed: 1, ResolutionRate: 1}, s.Verdicts)
+	require.Len(t, s.Agents, 1)
+	assert.Equal(t, 1, s.Agents[0].Passed)
+	require.Len(t, s.Repos, 1)
+	assert.Equal(t, 4, s.Repos[0].Total)
+	assert.Equal(t, 0, s.Repos[0].Passed)
+	assert.Equal(t, 1, s.Repos[0].Failed)
+	assert.Equal(t, 1, s.Repos[0].Addressed)
 }

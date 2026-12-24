@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 )
 
 func TestReviewFixPanelOpenFromReview(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -28,6 +30,7 @@ func TestReviewFixPanelOpenFromReview(t *testing.T) {
 }
 
 func TestReviewFixPanelTabTogglesReviewFocus(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -45,6 +48,7 @@ func TestReviewFixPanelTabTogglesReviewFocus(t *testing.T) {
 }
 
 func TestReviewFixPanelTextInput(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -60,6 +64,7 @@ func TestReviewFixPanelTextInput(t *testing.T) {
 }
 
 func TestReviewFixPanelTextNotCapturedWhenUnfocused(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withCurrentView(viewReview),
 		withFixPanel(true, false),
@@ -70,6 +75,7 @@ func TestReviewFixPanelTextNotCapturedWhenUnfocused(t *testing.T) {
 }
 
 func TestReviewFixPanelEscWhenFocusedClosesPanel(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -85,6 +91,7 @@ func TestReviewFixPanelEscWhenFocusedClosesPanel(t *testing.T) {
 }
 
 func TestReviewFixPanelEscWhenUnfocusedClosesPanel(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -101,6 +108,7 @@ func TestReviewFixPanelEscWhenUnfocusedClosesPanel(t *testing.T) {
 }
 
 func TestReviewFixPanelPendingConsumedOnLoad(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withFixPanelPending(true),
 		withFixPrompt(5, ""),
@@ -115,6 +123,7 @@ func TestReviewFixPanelPendingConsumedOnLoad(t *testing.T) {
 }
 
 func TestReviewFixPanelEnterSubmitsAndNavigatesToTasks(t *testing.T) {
+	t.Parallel()
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(storage.ReviewJob{ID: 1})
 	})
@@ -132,6 +141,7 @@ func TestReviewFixPanelEnterSubmitsAndNavigatesToTasks(t *testing.T) {
 }
 
 func TestReviewFixPanelBackspaceDeletesRune(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withCurrentView(viewReview),
 		withFixPanel(true, true),
@@ -144,6 +154,7 @@ func TestReviewFixPanelBackspaceDeletesRune(t *testing.T) {
 }
 
 func TestFixKeyFromQueueFetchesReviewWithPendingFlag(t *testing.T) {
+	t.Parallel()
 	review := storage.Review{
 		ID: 1, JobID: 42,
 		Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone},
@@ -165,58 +176,76 @@ func TestFixKeyFromQueueFetchesReviewWithPendingFlag(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestFixKeyDisabledShowsFlash(t *testing.T) {
+func TestTasksKeysDisabledShowFlash(t *testing.T) {
+	t.Parallel()
 	job := makeJob(42)
-	m := initTestModel(
-		withCurrentView(viewQueue),
-		withTestJobs(job),
-		withSelection(0, 42),
-	)
+	views := []struct {
+		name string
+		opts []testModelOption
+		want string
+	}{
+		{"queue", []testModelOption{withCurrentView(viewQueue)}, "Press o: Tasks workflow on"},
+		{
+			"review",
+			[]testModelOption{
+				withCurrentView(viewReview),
+				withReview(&storage.Review{JobID: 42, Job: &job}),
+			},
+			"Go queue, o: Tasks workflow on",
+		},
+	}
+	for _, v := range views {
+		for _, key := range []rune{'F', 'T'} {
+			t.Run(fmt.Sprintf("%s/%c", v.name, key), func(t *testing.T) {
+				t.Parallel()
+				opts := append([]testModelOption{
+					withTestJobs(job),
+					withSelection(0, 42),
+				}, v.opts...)
+				m := initTestModel(opts...)
 
-	got, cmd := pressKey(m, 'F')
+				got, cmd := pressKey(m, key)
 
-	assert.Nil(t, cmd)
-	assert.False(t, got.reviewFixPanelPending)
-	assert.Contains(t, got.flashMessage, "Tasks workflow disabled")
+				assert.Nil(t, cmd)
+				assert.False(t, got.reviewFixPanelPending)
+				assert.Equal(t, v.want, got.flashMessage)
+			})
+		}
+	}
 }
 
-func TestFixPanelClosedOnReviewNavNext(t *testing.T) {
-	job1 := makeJob(1)
-	job2 := makeJob(2)
-	m := initTestModel(
-		withCurrentView(viewReview),
-		withReview(&storage.Review{JobID: 1, Job: &job1}),
-		withTestJobs(job1, job2),
-		withSelection(0, 1),
-		withFixPanel(true, false),
-		withFixPrompt(1, "some instructions"),
-	)
+func TestFixPanelClosedOnReviewNav(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		key         rune
+		selectedIdx int
+	}{
+		{"next", 'j', 0},
+		{"prev", 'k', 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			jobs := []storage.ReviewJob{makeJob(1), makeJob(2)}
+			selected := jobs[tt.selectedIdx]
+			m := initTestModel(
+				withCurrentView(viewReview),
+				withReview(&storage.Review{JobID: selected.ID, Job: &selected}),
+				withTestJobs(jobs...),
+				withSelection(tt.selectedIdx, selected.ID),
+				withFixPanel(true, false),
+				withFixPrompt(selected.ID, "some instructions"),
+			)
 
-	// Navigate to next review (j)
-	got, _ := pressKey(m, 'j')
-
-	assertFixPanelClosed(t, got)
-}
-
-func TestFixPanelClosedOnReviewNavPrev(t *testing.T) {
-	job1 := makeJob(1)
-	job2 := makeJob(2)
-	m := initTestModel(
-		withCurrentView(viewReview),
-		withReview(&storage.Review{JobID: 2, Job: &job2}),
-		withTestJobs(job1, job2),
-		withSelection(1, 2),
-		withFixPanel(true, false),
-		withFixPrompt(2, "fix it"),
-	)
-
-	// Navigate to previous review (k)
-	got, _ := pressKey(m, 'k')
-
-	assertFixPanelClosed(t, got)
+			got, _ := pressKey(m, tt.key)
+			assertFixPanelClosed(t, got)
+		})
+	}
 }
 
 func TestFixPanelClosedOnQuitFromReview(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -234,6 +263,7 @@ func TestFixPanelClosedOnQuitFromReview(t *testing.T) {
 }
 
 func TestFixPanelPendingNotConsumedByWrongReview(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withFixPanelPending(true),
 		withFixPrompt(5, ""),
@@ -255,6 +285,7 @@ func TestFixPanelPendingNotConsumedByWrongReview(t *testing.T) {
 }
 
 func TestFixPanelPendingClearedOnStaleFetch(t *testing.T) {
+	t.Parallel()
 	m := initTestModel(
 		withFixPanelPending(true),
 		withFixPrompt(5, ""),
@@ -271,6 +302,7 @@ func TestFixPanelPendingClearedOnStaleFetch(t *testing.T) {
 }
 
 func TestFixPanelClosedOnPromptKey(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),
@@ -293,6 +325,7 @@ func TestFixPanelClosedOnPromptKey(t *testing.T) {
 }
 
 func TestFixPanelPendingClearedOnEscFromReview(t *testing.T) {
+	t.Parallel()
 	job := makeJob(1)
 	m := initTestModel(
 		withCurrentView(viewReview),

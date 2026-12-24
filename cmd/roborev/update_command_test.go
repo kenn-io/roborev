@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/update"
+	"go.kenn.io/roborev/internal/version"
 )
 
 func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
@@ -62,20 +63,12 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 		reporter.Progress(got.Size, got.Size)
 		return nil
 	}
-	repairHooksForUpdateCommand = func(string, repairHookRunner) error { return nil }
-	updateSkillsForUpdateCommand = func(string) error { return nil }
+	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error { return nil }
+	updateSkillsForUpdateCommand = func(context.Context, string) error { return nil }
 	installedSkillsForUpdateCommand = func() bool { return true }
 	waitLegacyDaemonExitForCommand = func(context.Context, int) error { return nil }
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
 	return info
-}
-
-func TestUpdateRunningFlag(t *testing.T) {
-	cmd := updateCmd()
-	flag := cmd.Flags().Lookup("running")
-	require.NotNil(t, flag)
-	assert.Empty(t, flag.DefValue)
-	assert.Contains(t, flag.Usage, "wait, interrupt, or abort")
 }
 
 func TestParseRunningReviewPolicy(t *testing.T) {
@@ -229,7 +222,7 @@ func TestUpdateCommandReportsRunningReviewWait(t *testing.T) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo,
+		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
 	) error {
 		return nil
 	}
@@ -258,7 +251,7 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsBeforeInstall(t *testing.T) {
 		return runtimeInfo, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo,
+		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, _ *daemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Same(t, runtimeInfo, previous)
@@ -276,6 +269,8 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsBeforeInstall(t *testing.T) {
 
 func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 	stubUpdateCommand(t)
+	stubServiceRecovery(t)
+	restartThroughService = false
 	var discoveries atomic.Int32
 	var prepareCalls atomic.Int32
 	var restartCalls atomic.Int32
@@ -288,10 +283,11 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 		return runtimeInfo, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo,
+		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, owner *daemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Same(t, runtimeInfo, previous)
+		assert.Nil(t, owner)
 		return nil
 	}
 	cmd := updateCmd()
@@ -299,7 +295,7 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--yes"})
 
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	assert.Equal(t, int32(1), prepareCalls.Load())
 	assert.Equal(t, int32(1), restartCalls.Load())
 }
@@ -309,13 +305,13 @@ func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, errors.New("not running")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	repairHooksForUpdateCommand = func(string, repairHookRunner) error {
+	ctx, cancel := context.WithCancel(t.Context())
+	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error {
 		cancel()
 		return nil
 	}
 	var skillCalls atomic.Int32
-	updateSkillsForUpdateCommand = func(string) error {
+	updateSkillsForUpdateCommand = func(context.Context, string) error {
 		skillCalls.Add(1)
 		return nil
 	}
@@ -364,7 +360,7 @@ func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
 		cancel()
 		return nil
@@ -393,9 +389,9 @@ func TestUpdateCommandCancelAfterShutdownReportsFinishingState(t *testing.T) {
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo,
+		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
 	) error {
 		cancel()
 		return context.Canceled
@@ -423,7 +419,7 @@ func TestUpdateCommandRestartVerificationFailureSuppressesSuccess(t *testing.T) 
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo,
+		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
 	) error {
 		return errors.New("daemon version mismatch")
 	}
@@ -465,7 +461,7 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 		return nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, version string, previous *daemon.RuntimeInfo,
+		_ context.Context, _ string, version string, previous *daemon.RuntimeInfo, _ *daemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Equal(t, info.LatestVersion, version)
@@ -487,6 +483,13 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 
 func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 	stubUpdateCommand(t)
+	updateSkillsForUpdateCommand = func(context.Context, string) error {
+		return errors.New("kept customized skills; run roborev skills update --replace")
+	}
+	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error {
+		t.Error("hooks must not be updated")
+		return nil
+	}
 	var discoverCalls atomic.Int32
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoverCalls.Add(1)
@@ -501,6 +504,8 @@ func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, int32(0), discoverCalls.Load())
 	assert.Contains(t, out.String(), "Daemon       skipped (--no-restart)")
+	assert.Contains(t, out.String(), "Git hooks    skipped (--no-restart)")
+	assert.Contains(t, out.String(), "Skills       warning: kept customized skills; run roborev skills update --replace")
 }
 
 func TestUpdateCheckReturnsBeforeDaemonDiscovery(t *testing.T) {
@@ -517,6 +522,111 @@ func TestUpdateCheckReturnsBeforeDaemonDiscovery(t *testing.T) {
 
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, int32(0), discoverCalls.Load())
+}
+
+func stubDistribution(t *testing.T, distribution string) {
+	t.Helper()
+	original := version.Distribution
+	version.Distribution = distribution
+	t.Cleanup(func() { version.Distribution = original })
+}
+
+func TestUpdateCommandRefusesPackageManagedBuild(t *testing.T) {
+	for _, args := range [][]string{{"--yes"}, {"--yes", "--force"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			stubUpdateCommand(t)
+			stubDistribution(t, "homebrew")
+			var checks, installs atomic.Int32
+			checkForUpdateForCommand = func(bool) (*update.UpdateInfo, error) {
+				checks.Add(1)
+				return nil, errors.New("unexpected update check")
+			}
+			performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
+				installs.Add(1)
+				return errors.New("unexpected install")
+			}
+			var out bytes.Buffer
+			cmd := updateCmd()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs(args)
+
+			err := cmd.Execute()
+			require.EqualError(t, err, "self-update is disabled in this build: Homebrew manages this installation; use 'brew upgrade roborev' to update")
+			assert.Equal(t, int32(0), checks.Load())
+			assert.Equal(t, int32(0), installs.Load())
+		})
+	}
+}
+
+func TestUpdateCheckInPackageManagedBuildPointsToPackageManager(t *testing.T) {
+	stubUpdateCommand(t)
+	stubDistribution(t, "homebrew")
+	var installs atomic.Int32
+	performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
+		installs.Add(1)
+		return errors.New("unexpected install")
+	}
+	var out bytes.Buffer
+	cmd := updateCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--check"})
+
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, int32(0), installs.Load())
+	assert.Contains(t, out.String(), "Version  v1.0.0 -> v1.1.0")
+	assert.Contains(t, out.String(), "use 'brew upgrade roborev' to update")
+	assert.NotContains(t, out.String(), "--force")
+}
+
+// Official direct downloads ("kenn") update themselves, like builds with no
+// Distribution.
+func TestUpdateCommandInstallsSelfUpdatingBuild(t *testing.T) {
+	for _, distribution := range []string{"", "kenn"} {
+		t.Run("distribution="+distribution, func(t *testing.T) {
+			info := stubUpdateCommand(t)
+			stubDistribution(t, distribution)
+			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+				return nil, errors.New("not running")
+			}
+			var installs atomic.Int32
+			performUpdateForCommand = func(_ context.Context, got *update.UpdateInfo, reporter update.Reporter) error {
+				installs.Add(1)
+				reporter.Progress(got.Size, got.Size)
+				return nil
+			}
+			var out bytes.Buffer
+			cmd := updateCmd()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{"--yes"})
+
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, int32(1), installs.Load())
+			assert.Contains(t, out.String(), "Updated roborev to "+info.LatestVersion)
+		})
+	}
+}
+
+func TestUpdateCheckInSelfUpdatingBuildShowsNoPackageGuidance(t *testing.T) {
+	for _, distribution := range []string{"", "kenn"} {
+		t.Run("distribution="+distribution, func(t *testing.T) {
+			stubUpdateCommand(t)
+			stubDistribution(t, distribution)
+			var out bytes.Buffer
+			cmd := updateCmd()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{"--check"})
+
+			require.NoError(t, cmd.Execute())
+			assert.Contains(t, out.String(), "Version  v1.0.0 -> v1.1.0")
+			assert.Contains(t, out.String(), "Install  ")
+			assert.NotContains(t, out.String(), "brew")
+			assert.NotContains(t, out.String(), "manages this installation")
+		})
+	}
 }
 
 func updateDaemonHandler(
@@ -560,4 +670,166 @@ func updateDaemonHandler(
 func readRequestBody(r *http.Request) string {
 	body, _ := io.ReadAll(r.Body)
 	return string(body)
+}
+
+func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		refused, appeared bool
+	}{
+		{name: "owned"},
+		{name: "ownership error", refused: true},
+		{name: "appeared after install", appeared: true},
+		{name: "ownership error after install", appeared: true, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			stubUpdateCommand(t)
+			restartThroughService = true
+			owner := ownedDaemonService(t)
+			binDir := t.TempDir()
+			binary := updatedRoborevBinary(binDir)
+			require.NoError(t, os.WriteFile(binary, nil, 0o600))
+			var prepareCalls atomic.Int32
+			endpoint := updateTestEndpoint(t, updateDaemonHandler(0, &prepareCalls, nil, nil))
+			repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error {
+				assertRecoveryLock(t, true)
+				return nil
+			}
+			installed, restarted := false, false
+			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+				if tc.appeared && !installed {
+					return nil, os.ErrNotExist
+				}
+				return &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}, nil
+			}
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				assertRecoveryLock(t, false)
+				assert.Equal(t, os.Getpid(), pid)
+				if tc.refused {
+					return nil, errors.New("job unreadable")
+				}
+				return owner, nil
+			}
+			performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
+				installed = true
+				if tc.appeared {
+					owner.executable = binary
+				}
+				return nil
+			}
+			restartUpdatedDaemonForCommand = func(_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, got *daemonService) error {
+				assert.Equal(t, os.Getpid(), previous.PID)
+				assertRecoveryLock(t, false)
+				assert.Same(t, owner, got)
+				restarted = true
+				return nil
+			}
+			var out bytes.Buffer
+			err := runControlledUpdate(t.Context(), strings.NewReader(""), &out, &update.UpdateInfo{LatestVersion: "v1.1.0"}, binDir, policyWait, true, false)
+			assertRecoveryLock(t, true)
+			if tc.refused {
+				if tc.appeared {
+					require.ErrorContains(t, err, "binary installed")
+					assert.NotContains(t, err.Error(), "before install")
+				} else {
+					require.ErrorContains(t, err, "update stopped before install")
+					assert.Contains(t, err.Error(), "--no-restart")
+				}
+				assert.Zero(t, prepareCalls.Load())
+				assert.Equal(t, tc.appeared, installed)
+				assert.False(t, restarted)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, int32(1), prepareCalls.Load())
+				assert.True(t, restarted)
+			}
+		})
+	}
+}
+
+func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
+	stubServiceRecovery(t)
+	info := stubUpdateCommand(t)
+	restartThroughService = true
+	owner := ownedDaemonService(t)
+	var shutdowns atomic.Int32
+	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, &shutdowns))
+	previous := &daemon.RuntimeInfo{PID: 1 << 30, Network: endpoint.Network, Address: endpoint.Address}
+	current := &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}
+	discoveries := 0
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		discoveries++
+		if discoveries == 1 {
+			return previous, nil
+		}
+		return current, nil
+	}
+	lookups := 0
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		assert.Equal(t, current.PID, pid)
+		lookups++
+		return owner, nil
+	}
+	restarts := 0
+	restartUpdatedDaemonForCommand = func(_ context.Context, _, _ string, got *daemon.RuntimeInfo, service *daemonService) error {
+		assert.Same(t, current, got)
+		assert.Same(t, owner, service)
+		restarts++
+		return nil
+	}
+	var out bytes.Buffer
+	err := runControlledUpdate(t.Context(), strings.NewReader("y\n"), &out, info, t.TempDir(), policyWait, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, lookups)
+	assert.Equal(t, 1, restarts)
+	assert.Equal(t, int32(1), shutdowns.Load())
+}
+
+func TestUpdateCancellationWhileWaitingForRecovery(t *testing.T) {
+	stubServiceRecovery(t)
+	info := stubUpdateCommand(t)
+	restartThroughService = true
+	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, nil))
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}, nil
+	}
+	release, err := daemon.RuntimeStore().AcquireStartLock(t.Context())
+	require.NoError(t, err)
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lifecycleOut = streamOutputFunc(func(p []byte) (int, error) {
+		if bytes.Contains(p, []byte("Waiting for daemon recovery lock")) {
+			cancel()
+		}
+		return len(p), nil
+	})
+	installs := 0
+	performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
+		installs++
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runControlledUpdate(ctx, strings.NewReader(""), io.Discard, info, "", policyWait, true, false)
+	}()
+	// The file lock waits outside synctest's scheduler. Release it on failure
+	// and join the command so the test leaves no goroutine behind.
+	interrupted := false
+	select {
+	case err = <-done:
+		interrupted = true
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		release()
+		release = nil
+		<-done
+	}
+	assert.True(t, interrupted, "update must return on cancellation while the recovery lock is held")
+	assert.Zero(t, installs)
 }

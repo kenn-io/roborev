@@ -1,8 +1,10 @@
 package streamfmt
 
 import (
-	"encoding/json"
-	"strings"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
+	"go.kenn.io/roborev/internal/agentname"
 )
 
 type legacyProtocol uint8
@@ -70,18 +72,18 @@ func (d *legacyMixedDecoder) Flush() []Event {
 }
 
 func legacyProtocolForAgent(agent string) legacyProtocol {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
-	case "claude", "claude-code", "cursor":
+	switch agentname.FormatOf(agent) {
+	case agentname.FormatClaude:
 		return legacyClaude
-	case "gemini":
+	case agentname.FormatGemini:
 		return legacyGemini
-	case "codex":
+	case agentname.FormatCodex:
 		return legacyCodex
-	case "opencode", "kilo":
+	case agentname.FormatOpenCode:
 		return legacyOpenCode
-	case "pi":
+	case agentname.FormatPi:
 		return legacyPi
-	case "grok", "grok-build":
+	case agentname.FormatGrok:
 		return legacyGrok
 	default:
 		return legacyLiteral
@@ -89,9 +91,12 @@ func legacyProtocolForAgent(agent string) legacyProtocol {
 }
 
 func detectLegacyProtocol(line string) legacyProtocol {
-	var probe map[string]json.RawMessage
+	var probe map[string]jsontext.Value
 	if err := json.Unmarshal([]byte(line), &probe); err != nil {
 		return legacyLiteral
+	}
+	if isAntigravityEvent(line) {
+		return legacyGemini
 	}
 	var eventType string
 	if err := json.Unmarshal(probe["type"], &eventType); err != nil {

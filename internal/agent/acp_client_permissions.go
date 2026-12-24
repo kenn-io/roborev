@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -46,17 +47,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		} else if nonDestructiveKinds[toolKind] {
 			isDestructive = false
 			isKnownKind = true
-		} else {
-			// Unknown tool kind - explicitly deny
-			return acp.RequestPermissionResponse{
-				Outcome: selectPermissionOutcome(params.Options, false),
-			}, nil
 		}
-	} else {
-		// ToolCall.Kind is nil - invalid request
-		return acp.RequestPermissionResponse{
-			Outcome: selectPermissionOutcome(params.Options, false),
-		}, nil
 	}
 
 	// Apply permission logic based on effective permission mode.
@@ -64,9 +55,10 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 	// permission behavior in read-only mode by default.
 	effectiveMode := c.agent.effectivePermissionMode()
 
-	// In read-only mode, deny all destructive operations.
+	// In read-only mode, only allow known non-destructive operations.
 	if effectiveMode == c.agent.ReadOnlyMode {
-		if isDestructive {
+		if !isKnownKind || isDestructive {
+			c.recordToolRefusal()
 			return acp.RequestPermissionResponse{
 				Outcome: selectPermissionOutcome(params.Options, false),
 			}, nil
@@ -84,7 +76,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		}, nil
 	}
 
-	// This should not be reached due to earlier checks, but default to deny
+	// Deny unknown or missing kinds even in auto-approve mode.
 	return acp.RequestPermissionResponse{
 		Outcome: selectPermissionOutcome(params.Options, false),
 	}, nil
@@ -100,22 +92,115 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 		return nil
 	}
 
-	// Handle streaming updates from the agent
-	if params.Update.AgentMessageChunk != nil {
+	c.resultMutex.Lock()
+	defer c.resultMutex.Unlock()
+
+	switch {
+	case params.Update.AgentMessageChunk != nil:
 		if params.Update.AgentMessageChunk.Content.Text != nil {
+			messageID := ""
+			if id := params.Update.AgentMessageChunk.MessageId; id != nil {
+				messageID = *id
+			}
 			text := params.Update.AgentMessageChunk.Content.Text.Text
-			c.resultMutex.Lock()
 			if c.output != nil {
 				if _, err := c.output.Write([]byte(text)); err != nil {
-					c.resultMutex.Unlock()
 					return err
 				}
+				c.liveLogNeedNL = text != "" && !strings.HasSuffix(text, "\n")
+			}
+			if text != "" {
+				// Message IDs, when both chunks have one, decide the boundary;
+				// otherwise a tool call marks it.
+				newMessage := c.resultNeedNL
+				if messageID != "" && c.resultMessageID != "" {
+					newMessage = messageID != c.resultMessageID
+				}
+				if newMessage && c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
+					c.result.WriteByte('\n')
+				}
+				c.resultNeedNL = false
+				c.resultMessageID = messageID
 			}
 			c.result.WriteString(text)
-			c.resultMutex.Unlock()
 		}
+	case params.Update.ToolCall != nil:
+		c.resultNeedNL = true
+		return c.writeLiveLogLocked(formatACPToolCall(params.Update.ToolCall))
+	case params.Update.ToolCallUpdate != nil:
+		return c.writeLiveLogLocked(formatACPToolCallUpdate(params.Update.ToolCallUpdate))
 	}
 	return nil
+}
+
+func (c *acpClient) writeLiveLogLocked(line string) error {
+	if c.output == nil || line == "" {
+		return nil
+	}
+	if c.liveLogNeedNL {
+		if _, err := c.output.Write([]byte("\n")); err != nil {
+			return err
+		}
+		c.liveLogNeedNL = false
+	}
+	if !strings.HasSuffix(line, "\n") {
+		line += "\n"
+	}
+	_, err := c.output.Write([]byte(line))
+	return err
+}
+
+func formatACPToolCall(tc *acp.SessionUpdateToolCall) string {
+	if tc == nil {
+		return ""
+	}
+	title := strings.TrimSpace(tc.Title)
+	if title == "" {
+		title = string(tc.ToolCallId)
+	}
+	path := ""
+	if len(tc.Locations) > 0 {
+		path = strings.TrimSpace(tc.Locations[0].Path)
+	}
+	return formatACPToolLine(title, string(tc.Status), path)
+}
+
+func formatACPToolCallUpdate(tu *acp.SessionToolCallUpdate) string {
+	if tu == nil {
+		return ""
+	}
+	title := ""
+	if tu.Title != nil {
+		title = strings.TrimSpace(*tu.Title)
+	}
+	if title == "" {
+		title = string(tu.ToolCallId)
+	}
+	status := ""
+	if tu.Status != nil {
+		status = string(*tu.Status)
+	}
+	path := ""
+	if len(tu.Locations) > 0 {
+		path = strings.TrimSpace(tu.Locations[0].Path)
+	}
+	return formatACPToolLine(title, status, path)
+}
+
+func formatACPToolLine(title, status, path string) string {
+	var b strings.Builder
+	b.WriteString("[tool] ")
+	b.WriteString(title)
+	if status != "" {
+		b.WriteString(" (")
+		b.WriteString(status)
+		b.WriteString(")")
+	}
+	if path != "" {
+		b.WriteString(" ")
+		b.WriteString(path)
+	}
+	return b.String()
 }
 
 // validateAndResolvePath validates that a file path is within the repository root
@@ -241,4 +326,10 @@ func (a *ACPAgent) effectivePermissionMode() string {
 		return a.AutoApproveMode
 	}
 	return a.ReadOnlyMode
+}
+
+func (c *acpClient) recordToolRefusal() {
+	c.resultMutex.Lock()
+	c.refusedTool = true
+	c.resultMutex.Unlock()
 }

@@ -21,6 +21,13 @@ installed.
 | Kiro | `kiro-cli` | See [kiro.dev](https://kiro.dev/) |
 | Pi | `pi` | `npm install -g @mariozechner/pi-coding-agent` |
 | Grok Build | `grok` | `curl -fsSL https://x.ai/cli/install.sh \| bash` ([x.ai/cli](https://x.ai/cli)) |
+| Muse Code | `muse` | `curl -fsSL https://dev.meta.ai/install.sh \| sh` ([Meta installation guide](https://dev.meta.ai/docs/overview)) |
+| omp | `omp` | `curl -fsSL https://omp.sh/install \| sh` ([can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)) |
+
+For Claude Code, Codex, and Copilot, roborev checks the resolved executable's
+path, size, and modification time before reusing cached CLI capabilities. When
+an upgrade changes any of these, the next capability check refreshes the
+supported flags without a daemon restart.
 
 ## Auto-Detection
 
@@ -37,6 +44,8 @@ roborev auto-detects installed agents and falls back in this order:
 1. Droid
 1. Pi
 1. Grok Build
+1. Muse Code
+1. omp
 
 The first available agent is used unless you specify one explicitly.
 
@@ -66,8 +75,7 @@ default_agent = "codex"
 
 ## Model Selection
 
-You can override the default model for any agent using the `--model` / `-m`
-flag:
+You can override the default model for any agent using the `--model` flag:
 
 ```bash
 roborev review --model gpt-4.1 <sha>
@@ -84,11 +92,13 @@ roborev refine --model claude-sonnet-4-20250514
 | Copilot | OpenAI model name | `gpt-4.1` |
 | Cursor | Model name | `claude-sonnet-4-20250514`, `gpt-4.1` |
 | OpenCode | `provider/model` | `anthropic/claude-sonnet-4-20250514`, `openai/gpt-4.1` |
-| Droid | Factory model name | (see Factory.ai docs) |
+| Droid | Factory model ID, passed as `droid exec -m` | `claude-opus-5-5`, `custom:My-Model-0` |
 | Kilo | `provider/model` | `anthropic/claude-sonnet-4-20250514`, `openai/gpt-4.1` |
 | Kiro | Model name | (see Kiro docs) |
 | Pi | Model name | `claude-sonnet-4-20250514`, `gpt-4.1` |
 | Grok Build | xAI model ID | `grok-4.5` (see [x.ai/cli](https://x.ai/cli)) |
+| Muse Code | Meta model ID | `muse-spark-1.3` |
+| omp | Model name, or `provider/model` for an exact match | `claude-sonnet-4-5`, `anthropic/claude-sonnet-4-5` |
 
 ### Configuration
 
@@ -106,6 +116,46 @@ model = "gpt-4.1"  # Override for this repo
 
 Model resolution priority: CLI flag > per-repo config > global config > agent
 default.
+
+A workflow model such as `review_model` goes only to the agent its workflow
+selects. If you pick another agent with `--agent` and pass no `--model`, roborev
+skips that workflow model. The generic `model` or `default_model` still applies
+when you pick the default agent; any other agent runs on its own default model.
+See
+[Workflow-Specific Agent and Model](/docs/configuration/#workflow-specific-agent-and-model).
+
+## Strict Claude Code Reviews
+
+A custom review type with `tools.mode = "read-only"` runs as a strict review.
+Claude Code is the only agent that supports strict reviews; other agents fail
+before the review starts.
+
+A strict review starts a fresh, locked-down Claude session:
+
+- Only the built-in `Read`, `Glob`, and `Grep` tools are loaded, plus
+    `StructuredOutput` for schema output.
+- User, project, and local Claude settings are not loaded, so their hooks,
+    plugins, and permission rules cannot add tools. Managed settings still
+    apply.
+- To keep gateway, Bedrock, Vertex, and Foundry setups working, roborev copies
+    only the `env`, `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+    `gcpAuthRefresh`, `forceLoginMethod`, `forceLoginOrgUUID`, and
+    `modelOverrides` keys from your user settings file
+    (`$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`) into a
+    private settings file for the review. Hooks, permissions, and plugins are
+    never loaded.
+- MCP servers come only from a private config file that roborev writes for the
+    review and deletes afterwards. It lists only the servers the review was
+    granted, and only the granted tools are allowed.
+- Permissions use `dontAsk` mode with no prompts. Slash commands are disabled.
+- The session never resumes an earlier session, is not saved, and is never
+    reused by a later review.
+
+Before trusting the output, roborev checks Claude's startup report. If it shows
+a different tool set, a different permission mode, a missing or unconnected
+granted server, a missing granted tool, or any other MCP server, roborev stops
+Claude and fails the review. If the installed Claude Code CLI lacks a required
+flag, the review fails with an upgrade error instead of running.
 
 ## Routing Claude Code to a Proxy
 
@@ -240,19 +290,24 @@ when using `agy`. To avoid Antigravity's global settings and unsandboxed review
 path, pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
 another agent.
 
-Antigravity does not currently accept a `--model` flag, so an explicit `--model`
-returns an error whenever the Gemini agent resolves to `agy` — even when the
-legacy `gemini` CLI is also installed — rather than silently ignoring the
-override.
+A configured model reaches `agy` as `--model`. Use the names `agy models` lists,
+such as `gemini-4-neon-high`, which include the thinking level. The built-in
+default model belongs to the legacy CLI, so roborev sends `--model` to `agy`
+only when you configure one. Print mode before agy 1.1.10 ignores `--model`, so
+roborev fails the review there instead of running the wrong model.
 
-If you rely on model selection, pin the legacy CLI with `gemini_cmd = "gemini"`
-in your config, install only the legacy CLI, or shadow `agy` on your `PATH` with
-a wrapper that exec's `gemini`.
+Reviews on `agy` 1.1.8 and later return the review JSON through `--json-schema`,
+the same way Claude Code and Grok do, so the Gemini agent can run
+[custom review types](../advanced/custom-review-types.md) when it resolves to
+`agy`. The legacy `gemini` CLI has no schema option: it runs built-in review
+types and cannot run custom ones. `roborev config validate` reports a custom
+type, panel member, or CI review that would resolve to it. A Gemini backup agent
+that is not installed counts as `agy` when `gemini_cmd` names `agy`.
 
 ## Pi Structured Output
 
-Pi can run normal review jobs and can also serve as the auto design-review
-classifier. roborev uses Pi's JSON schema output extension for classifier jobs.
+Pi requires the JSON schema output extension for all review types and for
+classification, which decides whether a change needs an automatic design review.
 The default extension source is `npm:@nqbao/pi-json-schema@0.1.1`.
 
 Install the default extension in Pi:
@@ -261,9 +316,13 @@ Install the default extension in Pi:
 pi install npm:@nqbao/pi-json-schema
 ```
 
-roborev still passes the configured extension source explicitly when it invokes
-classifier jobs. Installing it in Pi makes setup visible in `pi list` and avoids
-runtime package-fetch surprises in offline or locked-down environments.
+When your global Pi settings or the repository's `.pi/settings.json` install
+that npm package, at any version, reviews use the installed copy. Loading a
+second copy would make Pi exit with a flag conflict. Otherwise roborev passes
+the configured extension source explicitly. Classifier jobs and planning runs
+turn off other extensions, so they always pass it explicitly. Installing it in
+Pi makes setup visible in `pi list` and avoids runtime package-fetch surprises
+in offline or locked-down environments.
 
 Override the extension source in global config if you vendor or mirror it:
 
@@ -280,31 +339,266 @@ explicitly on every Pi launch:
 launch_args = ["--extension", "npm:@example/pi-provider"]
 ```
 
-See [Pi Classifier Options](/configuration/#pi-classifier-options) for argument
-ordering and tokenization details.
+See [Pi Classifier Options](/docs/configuration/#pi-classifier-options) for
+argument ordering and tokenization details.
+
+Pi exits successfully even when the model provider rejects a request. roborev
+reads Pi's event stream and reports the provider's error message as the job
+error. Some providers reject image input for text-only models; Pi sends an image
+when the reviewer reads an image file. Amazon Bedrock reports this as
+`This model doesn't support the image field`. roborev treats that error as
+permanent: the job goes to the backup agent, or fails, without retries.
 
 ## Agentic Support
 
-Different agents have different levels of support for agentic mode (file edits
-and commands):
+Agents run in review mode by default and in agentic mode when a job may edit
+files and run commands. This table shows what roborev passes to each agent in
+both modes:
 
-| Agent | Agentic Support |
-|-------|-----------------|
-| Codex | Full (uses `--dangerously-bypass-approvals-and-sandbox`) |
-| Claude Code | Full (uses `--dangerously-skip-permissions`) |
-| Gemini (Antigravity) | Full (uses `--dangerously-skip-permissions`) |
-| Gemini (legacy) | Full (uses `--yolo` and `--allowed-tools`) |
-| Copilot | Limited (requires manual approval for actions) |
-| Cursor | Full (uses `--yolo` flag) |
-| OpenCode | Full (auto-approves in non-interactive mode) |
-| Droid | Full (runs autonomously) |
-| Kilo | Full (runs autonomously) |
-| Kiro | Full (uses `--trust-all-tools`) |
-| Pi | Full (tools execute without confirmation) |
-| Grok Build | Full (uses `--always-approve` in agentic mode; review uses layered read-only safety — see below) |
+| Agent | Review mode | Agentic mode |
+|-------|-------------|--------------|
+| Codex | `--sandbox read-only`, with Codex hooks off | `--dangerously-bypass-approvals-and-sandbox` |
+| Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
+| Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
+| Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
+| Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
+| Cursor | `--mode plan` | `--force` |
+| OpenCode | No permission flags | No permission flags |
+| Droid | `--auto low`, which permits file edits | `--auto medium` |
+| Kilo | No permission flags | `--auto` |
+| Kiro | No permission flags | `--trust-all-tools` |
+| Pi | `--tools read,grep,find,ls`, plus `json_output` for structured reviews; see [Pi](#pi) | No tool limits |
+| Grok Build | Layered read-only limits; see [Grok Build](#review-vs-agentic-launch-lines) | `--always-approve` |
+| Muse Code | Allows only `read_file` and `search` | `--yolo` |
+| omp | Allows only `read`, `grep`, and `glob` | `--approval-mode yolo` |
 
-See [Custom Tasks & Agentic Mode](/advanced/custom-tasks/) for details on review
-vs agentic modes.
+With `disable_codex_sandbox = true`, Codex reviews also run with
+`--dangerously-bypass-approvals-and-sandbox`. Copilot versions without
+`--allow-all-tools` get no permission flags in either mode.
+
+ACP agents aren't in the table because their permissions come from the modes in
+their own `[acp.<name>]` configuration; see
+[ACP modes](/docs/advanced/acp/#modes).
+
+See [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/) for details on
+review vs agentic modes.
+
+## Sandboxed Codex runs
+
+The Codex backend can run agentic jobs inside nono. This is an internal API for
+callers that supply a job directory, read-only paths, an explicit environment, a
+memory cap in bytes, and a host Codex login file. The CI checker uses this API
+when
+[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting).
+
+The job can write its work directory and read the caller's read-only paths plus
+nono's default system paths. Keep the Git directory outside the work directory
+and grant it read access, so commands can inspect history while commits and
+local configuration changes fail. Put temporary files and writable caches inside
+the work directory too. Give nono a job-private, disposable `HOME` outside the
+work directory for its session state. nono refuses grants that overlap this
+state directory.
+
+Grant read access to the Codex launcher and its runtime files, including any
+symlink targets. Codex runs through the absolute launcher path the caller
+supplies, preserving its invocation name.
+
+Host requirements:
+
+- Linux x86_64.
+- nono 0.80.0 on PATH, using the x86_64-gnu release binary with SHA-256
+    `e02d003d52b3f65e8c75358eb73e339ad952a2876529047e61183b46eff1287d`.
+- A systemd user manager reachable through `XDG_RUNTIME_DIR` and, when needed,
+    `DBUS_SESSION_BUS_ADDRESS`. Each run uses a scope with the caller's
+    `MemoryMax` and `MemorySwapMax=0`.
+- A Codex login file with `tokens.access_token`, by default in the host's
+    `CODEX_HOME` or `~/.codex`.
+- `/bin/sh` for the scope launcher.
+- Bash, cat, touch, and rm under `/bin`, plus `/usr/bin/python3`, for the
+    self-check.
+
+Before each run, roborev verifies nono's checksum and runs a probe under the
+same policy. The probe checks work-directory writes, secret reads, network
+access, environment filtering, and access to the user D-Bus. Any mismatch or
+unenforceable policy stops the run before Codex starts.
+
+Codex runs in agentic mode with a private `CODEX_HOME`. By default, it is inside
+the job directory. When log retention is enabled, it is inside the configured
+log directory. Its provider uses nono's credential route. The nono supervisor
+reads the host login on demand and injects the access token into model requests.
+The job sees only a placeholder key and a loopback URL. Only `POST /responses`
+to the Codex upstream goes out. The configuration file contains provider
+settings. Web search is disabled. The host login and user D-Bus stay outside the
+sandbox. Planning refuses this agentic mode.
+
+Tests that start a loopback server, such as `httptest.NewServer`, fail inside
+this sandbox. Run `make test-sandbox-integration` with nono and Codex on PATH to
+exercise the policy with real binaries and a local stand-in Responses server. On
+Linux x86_64, `mise install` in a roborev checkout installs the pinned nono.
+
+## Pi
+
+Non-agentic Pi reviews use a positive read-only tool allowlist:
+
+```bash
+pi -p --mode json --tools read,grep,find,ls
+```
+
+Structured reviews also allow the `json_output` tool registered by the
+configured JSON schema extension. They cannot run commands or change files.
+Agentic jobs and runs with `allow_unsafe_agents = true` omit the allowlist and
+use Pi's default tools, including `bash`, `edit`, and `write`.
+
+Roborev appends the managed allowlist after `[agent.pi].launch_args`, so a
+duplicate `--tools` option in global configuration does not replace the review
+restriction.
+
+## Muse Code
+
+[Muse Code](https://dev.meta.ai/docs/muse-code) runs headlessly with
+`muse exec`. Authenticate with `muse login` or set `META_API_KEY`. Set
+`muse_cmd` in global config to use a custom binary path. Auto-detection uses the
+bare `muse` binary name, so another program with that name on `PATH` can be
+selected.
+
+Requires Muse Code 1.4.10 or later; the flags were verified against 1.4.10.
+
+Reviews and planning pass `-c 'run.toolset=["read_file","search"]'` to allow
+only native file reads and searches, excluding write, shell, web, MCP, and
+workflow tools regardless of saved Muse permissions. Reviews and planning don't
+start MCP servers. Fix and refine pass `--yolo`. Setting
+`allow_unsafe_agents = true` also enables that mode for reviews. Planning always
+uses the read-only allowlist. Reviews and planning also pass `-c 'hooks={}'` and
+`-c managed_hooks_path=null` to clear user and managed hooks for the run.
+Reviews and planning set `HOME` and `USERPROFILE` to one temporary home, with
+private `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and temp
+(`TMPDIR`, `TMP`, `TEMP`) directories under it. Muse's `auth.json` is copied,
+and a login Muse renews during the run is saved back if the original credentials
+are unchanged and no other Muse process holds the login lock. Its
+`settings.json` is copied with `mcpServers` and `mcp_servers` removed; only
+settings schema version 1 is accepted. Saved workspace trust and installed user
+plugins are excluded, so trusted project `.muse/hooks.json` hooks and user
+plugin hooks don't run. The `--no-foreign-personal-context` flag also excludes
+foreign personal rules and skills, including configured foreign roots. Muse's
+bundled plugins remain available. Agentic runs inherit your environment and
+plugins.
+
+The private home has only been verified on Linux; macOS Muse normally stores
+login credentials in Keychain. If a macOS review can't find saved credentials,
+set `META_API_KEY`, which reviews inherit.
+
+Muse has no session resume or rebuttal support. Muse has no structured-output
+(schema) review or classification support.
+
+roborev always passes `--contributor-mode off` to turn off Muse's subscription
+Contributor mode for the run. On pay-as-you-go, the tier follows the model name.
+Muse 1.4.10 defaults to `muse-spark-1.3-contributor`, so set
+`model = "muse-spark-1.3"` in roborev to keep pay-as-you-go reviews off that
+tier. roborev passes `--model` only when it has a model configured; otherwise,
+Muse uses its own model settings.
+
+## omp
+
+[omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) is a fork of Pi with its
+own tools, flags, and session store, so roborev runs it as a separate agent. Set
+`omp_cmd` in global config to a command name on `PATH` or an absolute path. The
+flags were verified against omp 19.5.1.
+
+roborev starts omp in a temporary directory of its own, which holds at most the
+output schema, and passes `--cwd` with the repository. omp loads the `.env` in
+the directory it starts in, so a repository's `.env` can't set omp's provider
+keys or base URLs. Tools, sessions, and context files such as `AGENTS.md` still
+use the repository. Put provider settings in the daemon's environment or in
+`~/.omp/agent/.env`. A version manager shim also resolves omp from the temporary
+directory, so an omp version pinned inside the repository doesn't apply.
+
+Reviews and planning run omp with a read-only tool allowlist:
+
+```bash
+omp -p --mode json --tools read,grep,glob --no-tools --approval-mode always-ask
+```
+
+- `--tools read,grep,glob` names the built-in tools the run may use. omp has no
+    `ls` tool, and its `find` tool is a semantic search that calls a second
+    model, so `glob` takes their place.
+- `--no-tools` leaves out MCP, extension, custom, and memory tools, and stops
+    extensions and LSP from loading.
+- `--approval-mode always-ask` refuses every tool call that needs approval, such
+    as a `read` of an `ssh://` path, because print mode has nobody to answer the
+    prompt.
+
+Reviews, rebuttals, and classification need omp 19.5.1 or later. Planning and
+other read-only runs, such as `roborev run` tasks and `roborev analyze`, need
+omp 19.2.0 or later. roborev checks `omp --version` before each run and fails it
+on an older release:
+
+- 19.2.0 is the first release whose `--no-tools` leaves out MCP, extension, and
+    custom tools. Earlier releases accept the flag but still add them.
+- 19.5.1 is the first release with `--output-schema`, which roborev needs for
+    every review, including built-in review types.
+
+Fix and refine use omp's default tools with `--approval-mode yolo`, whatever
+approval mode your omp settings choose. Per-tool `deny` rules and restricted
+folders in those settings still apply. Setting `allow_unsafe_agents = true` also
+enables that mode for reviews. Planning always uses the read-only allowlist.
+
+roborev passes `--model` only when it has a model configured; otherwise, omp
+uses its own default. omp matches a bare model name fuzzily; `provider/model`
+matches exactly. Reasoning levels map to `--thinking`, and `standard` leaves
+omp's default unchanged.
+
+When omp stops a run early, roborev reports why from omp's event stream: the
+model provider's error message, or the reason for a cost cap or an abort. A job
+that reaches omp's cost cap goes to the backup agent, or fails, without retries.
+
+roborev refuses to run omp on untrusted checkouts; see
+[Agent configuration in the pull request](/docs/integrations/github/#agent-configuration-in-the-pull-request).
+
+### omp Structured Output
+
+omp returns reviews, rebuttal assessments, and classifier decisions as JSON that
+matches roborev's schema, so it can run
+[custom review types](../advanced/custom-review-types.md) and serve as
+`classify_agent`. roborev writes the schema to a file and passes it with
+`--output-schema`:
+
+- Reviews and rebuttals keep the review flags above, plus the `yield` tool that
+    returns the result. A read-only review or a rebuttal still has only `read`,
+    `grep`, and `glob` besides `yield`.
+- Classification runs `--no-tools` without `--tools`, so `yield` is the only
+    tool, and `--no-session`, so the turn saves no session.
+- Agentic schema reviews (`--agentic` or `allow_unsafe_agents`) also pass
+    `--wait-async`. omp then waits for the background jobs and subagents it
+    started even when your `async.printWake` setting is off, where it would
+    otherwise exit with status 4. It also waits for background shell jobs that
+    have their own timeout, which omp otherwise only watches, so the model gets
+    their output. The job timeout bounds the wait.
+
+roborev reads the result from the last successful `yield` call in omp's event
+stream and accepts it only when omp exits with status 0. A run fails when omp
+exits with status 4, which means it has no valid result, or when the model sent
+its result in sections: omp assembles sections only in its text output, which
+roborev does not read.
+
+omp resumes sessions with `--resume`. roborev uses this for branch session
+reuse, `roborev fix` (its commit retry and `--resume` across calls), and
+rebuttals.
+
+For branch session reuse and `roborev fix`, roborev starts a fresh omp session
+instead of resuming when either of these holds:
+
+- The session was recorded in another checkout. omp resumes a session in the
+    directory where it was recorded and ignores `--cwd`, so resuming would run
+    omp in that other directory.
+- The session file is not in omp's default session store: `PI_CODING_AGENT_DIR`
+    when set, otherwise `$XDG_DATA_HOME/omp` on Linux and macOS once omp has
+    moved its data there, otherwise `~/.omp/agent`. This happens when omp keeps
+    its sessions elsewhere, such as with an omp profile or `PI_CONFIG_DIR`.
+
+A rebuttal must continue the review's own session, so roborev refuses it with a
+400 error in either case, before saving your explanation or queuing a job.
+`roborev fix --resume` prints one warning that omp cannot resume the session and
+runs a fresh session.
 
 ## Grok Build
 
@@ -330,8 +624,14 @@ in config when `grok` is not on `PATH`.
 
 Non-agentic review is **layered**, not absolute "all tools disabled":
 
-1. `--sandbox read-only` — OS-level filesystem/network sandbox
-1. `--tools read_file,grep,list_dir` — positive built-in allowlist
+1. `--sandbox read-only` — OS-level filesystem/network sandbox (see
+    [Sandbox profile](#sandbox-profile) to choose another profile)
+1. `--deny Edit` — Grok permission rule that blocks file edits and writes, even
+    under a sandbox profile that permits writes
+1. `--tools <reads and shell>` — positive built-in allowlist: `read_file`,
+    `grep`, `list_dir`, and the shell tools (`run_terminal_cmd`,
+    `run_terminal_command`, `bash`, and their background-output and kill
+    tools). The shell lets reviews run commands such as `git log` for context
 1. `--disallowed-tools <mutating + MCP meta>` — closes residual MCP
     `search_tool`/`use_tool` and other mutating defaults that can outlive the
     allowlist alone
@@ -339,7 +639,7 @@ Non-agentic review is **layered**, not absolute "all tools disabled":
 
 ```bash
 grok --no-auto-update --output-format streaming-json \
-  --sandbox read-only --tools read_file,grep,list_dir \
+  --sandbox read-only --deny Edit --tools <reads and shell> \
   --disallowed-tools <mutating defaults including search_tool,use_tool,...> \
   --no-subagents --disable-web-search \
   [--model <id>] [--reasoning-effort <level>] [--resume <id>] \
@@ -353,6 +653,48 @@ grok --no-auto-update --output-format streaming-json --always-approve \
   [--model <id>] [--reasoning-effort <level>] [--resume <id>] \
   --prompt-file <path>
 ```
+
+### Sandbox profile
+
+Grok's `read-only` and `strict` sandbox profiles hide container runtime sockets
+such as `/var/run/docker.sock` from the agent. If one of those sockets is a
+symlink, Grok refuses to start instead of hiding the link's target. OrbStack
+sets up `/var/run/docker.sock` this way, so non-agentic Grok reviews fail with
+an error like:
+
+```text
+could not resolve runtime-socket deny path /var/run/docker.sock: endpoint is a symlink
+... Refusing to start with its protections missing.
+```
+
+Grok has no flag to skip that socket check. When no profile is configured,
+roborev detects the refusal, logs a warning, and retries the run once under the
+`workspace` profile.
+
+To choose the profile yourself, set it under `[agent.grok]` in
+`~/.roborev/config.toml`. roborev uses an explicit profile as-is: if Grok
+refuses it, the job fails with a hint instead of retrying.
+
+```toml
+[agent.grok]
+sandbox = "workspace"
+```
+
+| Profile | What changes compared with `read-only` |
+|---------|----------------------------------------|
+| `read-only` (default) | Nothing. Grok refuses to start when a masked container runtime socket is a symlink |
+| `workspace` | The repository becomes writable at the OS level, and shell commands may use the network. Writes elsewhere stay blocked. `--deny Edit` still blocks edit tools, and Grok applies it to shell commands that write to a file, such as `echo x > file` |
+| Custom profile | Whatever `~/.grok/sandbox.toml` defines. For example, `extends = "read-only"` with `restrict_network = false` keeps the filesystem read-only and skips the socket check |
+| `off` | No OS sandbox |
+
+The profile applies only to non-agentic reviews and classification. The other
+review restrictions stay in place under every profile: the `--deny Edit`
+permission rule, the read and shell tool allowlist, the denylist,
+`--no-subagents`, and `--disable-web-search`. Agentic runs pass neither
+`--sandbox` nor `--deny Edit`.
+
+`[agent.grok]` is global-only, so a repository's `.roborev.toml` cannot loosen
+the sandbox.
 
 Legacy reasoning mapping: `maximum` → `max`, `thorough` → `high`, `fast` →
 `low`. Standard leaves Grok's default effort. Exact `low`, `medium`, `high`,
@@ -372,7 +714,7 @@ absolute Claude-style deny-all equivalence):
 - `--disallowed-tools` lists the seed plus every known default Grok Build tool
     and MCP meta (`search_tool`/`use_tool`); when both flags are set, the
     denylist wins on overlap
-- `--sandbox read-only`, `--no-subagents`, `--disable-web-search`
+- `--sandbox read-only`, `--deny Edit`, `--no-subagents`, `--disable-web-search`
 - `--max-turns 1`, `--no-memory`, `--no-plan`
 - never `--always-approve`
 - only Grok-validated `structuredOutput` is accepted; free-form `text` and
@@ -384,9 +726,9 @@ against the auditable pins in source (`grokToolsCLIVersion`, `grokToolsRepoRev`,
 
 ### Skills, hooks, and streaming
 
-Install roborev skills into `~/.grok/skills` with `roborev skills install` (full
-review/design/fix/refine/respond surface). Optional mid-session fix hooks:
-`roborev agent-hook install --agent grok`. Headless `streaming-json` events
+Install roborev skills into `~/.grok/skills` with `roborev agent skills install`
+(full review/design/fix/refine/respond surface). Optional mid-session fix hooks:
+`roborev agent hook install --agent grok`. Headless `streaming-json` events
 (`text`, `thought`, `tool_call`, …) render through the shared TTY formatter.
 
 ### Cursor identity note
@@ -404,8 +746,8 @@ short `WaitDelay` so orphan pipes cannot hang availability checks forever).
 ## ACP (Agent Client Protocol)
 
 ACP lets you integrate any agent that speaks the
-[Agent Client Protocol](https://zed.dev/blog/acp), even if roborev doesn't have
-a built-in adapter for it. Configure one or more named ACP agents in
+[Agent Client Protocol](https://zed.dev/acp), even if roborev doesn't have a
+built-in adapter for it. Configure one or more named ACP agents in
 `~/.roborev/config.toml`:
 
 ```toml
@@ -421,10 +763,12 @@ disable_mode_negotiation = true
 The subtable key supplies the suffix of the canonical agent identity, so these
 entries can be selected with `--agent acp.codex-acp` and `--agent acp.goose`.
 
-See the [Agent Client Protocol (ACP) guide](/advanced/acp/) for setup examples,
-the full configuration reference, mode negotiation, and troubleshooting.
+See the [Agent Client Protocol (ACP) guide](/docs/advanced/acp/) for setup
+examples, the full configuration reference, mode negotiation, and
+troubleshooting.
 
 ## See Also
 
-- [Custom Tasks & Agentic Mode](/advanced/custom-tasks/): Review vs agentic mode
-- [Configuration](/configuration/): API keys and auth setup
+- [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/): Review vs agentic
+    mode
+- [Configuration](/docs/configuration/): API keys and auth setup

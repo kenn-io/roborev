@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,26 +21,10 @@ const (
 
 func authTestPermissionOptions() []acp.PermissionOption {
 	return []acp.PermissionOption{
-		{
-			OptionId: authAllowOnceOptionID,
-			Kind:     acp.PermissionOptionKindAllowOnce,
-			Name:     "Allow once",
-		},
-		{
-			OptionId: authAllowAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindAllowAlways,
-			Name:     "Allow always",
-		},
-		{
-			OptionId: authRejectOnceOptionID,
-			Kind:     acp.PermissionOptionKindRejectOnce,
-			Name:     "Reject once",
-		},
-		{
-			OptionId: authRejectAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindRejectAlways,
-			Name:     "Reject always",
-		},
+		{OptionId: authAllowOnceOptionID, Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow once"},
+		{OptionId: authAllowAlwaysOptionID, Kind: acp.PermissionOptionKindAllowAlways, Name: "Allow always"},
+		{OptionId: authRejectOnceOptionID, Kind: acp.PermissionOptionKindRejectOnce, Name: "Reject once"},
+		{OptionId: authRejectAlwaysOptionID, Kind: acp.PermissionOptionKindRejectAlways, Name: "Reject always"},
 	}
 }
 
@@ -71,7 +54,7 @@ func setupTestClient(mode string, repoRoot string) *acpClient {
 // to test the nil-Kind path.
 func assertPermissionOutcome(t *testing.T, client *acpClient, toolKind *acp.ToolKind, expectedOptionID acp.PermissionOptionId) {
 	t.Helper()
-	response, err := client.RequestPermission(context.Background(), acp.RequestPermissionRequest{
+	response, err := client.RequestPermission(t.Context(), acp.RequestPermissionRequest{
 		Options: authTestPermissionOptions(),
 		ToolCall: acp.ToolCallUpdate{
 			Kind: toolKind,
@@ -93,58 +76,37 @@ func toolKindPtr(kind string) *acp.ToolKind {
 func TestACPAuthPermissionModes(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RequestPermission: ReadOnlyMode denies destructive operations", func(t *testing.T) {
-		client := setupTestClient("plan", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: ReadOnlyMode allows non-destructive operations", func(t *testing.T) {
-		client := setupTestClient("plan", "")
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Empty mode defaults to read-only behavior for permissions", func(t *testing.T) {
-		client := setupTestClient("", "")
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: AutoApproveMode allows all known operations", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authAllowAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Unknown tool kinds are always denied", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, toolKindPtr("unknown-operation"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Known destructive operations are denied outside explicit auto-approve mode", func(t *testing.T) {
-		client := setupTestClient("custom-mode", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Nil ToolCall.Kind is denied", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, nil, authRejectAlwaysOptionID)
-	})
+	permissionCases := []struct {
+		name     string
+		mode     string
+		toolKind *acp.ToolKind
+		want     acp.PermissionOptionId
+	}{
+		{"ReadOnlyMode denies destructive operations", "plan", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"ReadOnlyMode allows non-destructive operations", "plan", toolKindPtr("read"), authAllowAlwaysOptionID},
+		{"Empty mode allows read", "", toolKindPtr("read"), authAllowAlwaysOptionID},
+		{"Empty mode denies edit", "", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"AutoApproveMode allows all known operations", "auto-approve", toolKindPtr("edit"), authAllowAlwaysOptionID},
+		{"Read-only denies other tools", "plan", toolKindPtr("other"), authRejectAlwaysOptionID},
+		{"Read-only denies missing kinds", "plan", nil, authRejectAlwaysOptionID},
+		{"Unknown tool kinds are always denied", "auto-approve", toolKindPtr("unknown-operation"), authRejectAlwaysOptionID},
+		{"Known destructive operations are denied outside explicit auto-approve mode", "custom-mode", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"Nil ToolCall.Kind is denied", "auto-approve", nil, authRejectAlwaysOptionID},
+	}
+	for _, tc := range permissionCases {
+		t.Run("RequestPermission: "+tc.name, func(t *testing.T) {
+			client := setupTestClient(tc.mode, "")
+			assertPermissionOutcome(t, client, tc.toolKind, tc.want)
+			if tc.mode == "plan" || tc.mode == "" {
+				require.Equal(t, tc.want == authRejectAlwaysOptionID, client.refusedTool)
+			}
+		})
+	}
 
 	t.Run("Mode switching: WithAgentic sets correct mode", func(t *testing.T) {
-		baseAgent := &ACPAgent{
-			agentName:       "test-acp",
-			Command:         "test-command",
-			ReadOnlyMode:    "plan",
-			AutoApproveMode: "auto-approve",
-			Mode:            "plan",
-			Model:           "test-model",
-			Timeout:         30 * time.Second,
-		}
-
-		nonAgenticAgent := baseAgent.WithAgentic(false).(*ACPAgent)
-		require.Equal(t, "plan", nonAgenticAgent.Mode, "Non-agentic mode should be read-only mode")
-
-		agenticAgent := baseAgent.WithAgentic(true).(*ACPAgent)
-		require.Equal(t, "auto-approve", agenticAgent.Mode, "Agentic mode should be auto-approve mode")
+		baseAgent := setupTestClient("plan", "").agent
+		require.Equal(t, "plan", baseAgent.WithAgentic(false).(*ACPAgent).Mode)
+		require.Equal(t, "auto-approve", baseAgent.WithAgentic(true).(*ACPAgent).Mode)
 	})
 }
 
@@ -158,7 +120,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 	client := setupTestClient("plan", tempDir)
 
 	t.Run("H2: WriteTextFile authorization in read-only mode", func(t *testing.T) {
-		_, err := client.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "test.txt",
 			Content: "test content",
 		})
@@ -168,7 +130,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 
 	t.Run("H2: CreateTerminal authorization in read-only mode", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test")
-		_, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		_, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			Command: cmd,
 			Args:    args,
 		})
@@ -176,57 +138,19 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		require.Contains(t, err.Error(), "terminal creation not permitted in read-only mode")
 	})
 
-	t.Run("H2: Authorization bypass prevention - direct method calls", func(t *testing.T) {
-		testCases := []struct {
-			name string
-			exec func() error
-		}{
-			{
-				name: "WriteTextFile direct call",
-				exec: func() error {
-					_, err := client.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
-						Path:    "malicious.txt",
-						Content: "malicious content",
-					})
-					return err
-				},
-			},
-			{
-				name: "CreateTerminal direct call",
-				exec: func() error {
-					_, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
-						Command: "rm",
-						Args:    []string{"-rf", "/"},
-					})
-					return err
-				},
-			},
-		}
-
-		for _, tc := range testCases {
-			t.Run(tc.name, func(t *testing.T) {
-				err := tc.exec()
-				require.Error(t, err, "Expected authorization error for %s", tc.name)
-				require.Contains(t, err.Error(), "not permitted in read-only mode")
-			})
-		}
-	})
-
 	t.Run("H2: Auto-approve mode allows mutating operations", func(t *testing.T) {
 		autoApproveClient := setupTestClient("auto-approve", tempDir)
 
 		// Test that WriteTextFile is allowed in auto-approve mode
 		tempFile := filepath.Join(tempDir, "auto-approve-test.txt")
-		_, err := autoApproveClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err := autoApproveClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "auto-approve-test.txt",
 			Content: "test content",
 		})
 		require.NoError(t, err, "Expected success in auto-approve mode")
 		// Verify file was actually created
 		defer os.Remove(tempFile)
-		if _, err := os.Stat(tempFile); os.IsNotExist(err) {
-			require.Error(t, err, "File was not created despite successful WriteTextFile call")
-		}
+		require.FileExists(t, tempFile, "File was not created despite successful WriteTextFile call")
 
 		t.Run("WriteTextFile preserves existing executable bit", func(t *testing.T) {
 			if runtime.GOOS == "windows" {
@@ -242,7 +166,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 			require.NoError(t, err, "Failed to stat original file: %v", err)
 			originalMode := originalInfo.Mode().Perm()
 
-			if _, err := autoApproveClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+			if _, err := autoApproveClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 				Path:    "exec-mode.sh",
 				Content: "#!/bin/sh\necho new\n",
 			}); err != nil {
@@ -276,7 +200,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 				t.Skip("environment allows writes to read-only files")
 			}
 
-			if _, err := autoApproveClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+			if _, err := autoApproveClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 				Path:    "read-only.txt",
 				Content: "new",
 			}); err == nil {
@@ -286,7 +210,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 
 		// Test that CreateTerminal is allowed in auto-approve mode
 		cmd, args := acpTestEchoCommand("test")
-		_, err = autoApproveClient.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		_, err = autoApproveClient.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			Command: cmd,
 			Args:    args,
 		})
@@ -297,7 +221,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		switchableClient := setupTestClient("plan", tempDir)
 
 		// Should be blocked in read-only mode
-		_, err := switchableClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err := switchableClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "test.txt",
 			Content: "test",
 		})
@@ -308,7 +232,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 
 		// Should now be allowed
 		tempFile := filepath.Join(tempDir, "switch-test.txt")
-		_, err = switchableClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err = switchableClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "switch-test.txt",
 			Content: "test",
 		})
@@ -319,7 +243,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 	t.Run("H2: Non-read-only custom mode still blocks mutating operations", func(t *testing.T) {
 		customModeClient := setupTestClient("custom-mode", tempDir)
 
-		_, err := customModeClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err := customModeClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "custom-mode.txt",
 			Content: "test",
 		})
@@ -327,7 +251,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		require.Contains(t, err.Error(), "auto-approve mode is explicitly enabled")
 
 		cmd, args := acpTestEchoCommand("test")
-		_, err = customModeClient.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		_, err = customModeClient.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			Command: cmd,
 			Args:    args,
 		})
@@ -416,62 +340,74 @@ func TestACPAuthEdgeCases(t *testing.T) {
 	})
 
 	t.Run("Numeric parameter validation", func(t *testing.T) {
-		_, err := client.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
+		_, err := client.ReadTextFile(t.Context(), acp.ReadTextFileRequest{
 			Path: "test.txt",
 			Line: new(-1),
 		})
 		require.Error(t, err, "Expected error for negative line number, got nil")
 
-		_, err = client.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
+		_, err = client.ReadTextFile(t.Context(), acp.ReadTextFileRequest{
 			Path:  "test.txt",
 			Limit: new(-1),
 		})
 		require.Error(t, err, "Expected error for negative limit, got nil")
 
-		_, err = client.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
+		_, err = client.ReadTextFile(t.Context(), acp.ReadTextFileRequest{
 			Path: "",
 		})
 		require.Error(t, err, "Expected error for empty path, got nil")
-
-		_, err = client.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
-			Path: "test.txt",
-			Line: new(2000000),
-		})
-		require.Error(t, err, "Expected error for excessively large line number, got nil")
-
-		_, err = client.ReadTextFile(context.Background(), acp.ReadTextFileRequest{
-			Path:  "test.txt",
-			Limit: new(2000000),
-		})
-		require.Error(t, err, "Expected error for excessively large limit, got nil")
 	})
 
 	t.Run("WriteTextFile input validation", func(t *testing.T) {
 		validationClient := setupTestClient("auto-approve", "")
 
-		_, err := validationClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
+		_, err := validationClient.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
 			Path:    "",
 			Content: "test content",
 		})
 		require.Error(t, err, "Expected error for empty path, got nil")
-
-		largeContent := string(make([]byte, 11000000)) // 11MB > 10MB limit
-		_, err = validationClient.WriteTextFile(context.Background(), acp.WriteTextFileRequest{
-			Path:    "test.txt",
-			Content: largeContent,
-		})
-		require.Error(t, err, "Expected error for excessively large content, got nil")
 	})
+}
 
-	t.Run("Permission logic defaults to deny", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("unknown"), authRejectAlwaysOptionID)
-	})
+func TestACPFileOperationsPreserveLargeContent(t *testing.T) {
+	root := t.TempDir()
+	client := setupTestClient("auto-approve", root)
+	content := strings.Repeat("x", 11_000_000) + "\n" + strings.Repeat("\n", 1_000_000) + "target\n"
+	_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: "large.txt", Content: content})
+	require.NoError(t, err)
+	response, err := client.ReadTextFile(t.Context(), acp.ReadTextFileRequest{Path: "large.txt"})
+	require.NoError(t, err)
+	require.Equal(t, content, response.Content)
+	response, err = client.ReadTextFile(t.Context(), acp.ReadTextFileRequest{Path: "large.txt", Line: new(1_000_002), Limit: new(2_000_000)})
+	require.NoError(t, err)
+	require.Equal(t, "target\n", response.Content)
+}
 
-	t.Run("Read-only mode denies destructive operations", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
+func TestACPWriteCreatesMissingParents(t *testing.T) {
+	root := t.TempDir()
+	client := setupTestClient("auto-approve", root)
+	_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: "pkg/new/file.go", Content: "package new"})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(root, "pkg", "new", "file.go"))
+	require.NoError(t, err)
+	require.Equal(t, "package new", string(data))
+}
 
-	t.Run("Read-only mode allows non-destructive operations", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
+func TestACPWriteRejectsMissingParentsOutsideRepo(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	client := setupTestClient("auto-approve", root)
+	check := func(t *testing.T, path string) {
+		t.Helper()
+		_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: path, Content: "x"})
+		require.ErrorIs(t, err, ErrPathTraversal)
+		require.NoDirExists(t, filepath.Join(outside, "new"))
+	}
+	check(t, filepath.Join(outside, "new", "file.txt"))
+	t.Run("symlink", func(t *testing.T) {
+		if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		check(t, "escape/new/file.txt")
 	})
 }

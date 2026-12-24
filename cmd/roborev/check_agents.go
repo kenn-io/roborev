@@ -2,16 +2,24 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
 )
+
+// smokeSchema is the strict-mode JSON Schema that check-agents sends to agents
+// whose reviews run through ReviewWithSchema.
+var smokeSchema = jsontext.Value(
+	`{"type":"object","additionalProperties":false,"required":["ok"],` +
+		`"properties":{"ok":{"type":"boolean"}}}`)
+
+const smokePadding = "// padding line\n"
 
 func checkAgentsCmd() *cobra.Command {
 	var (
@@ -26,7 +34,8 @@ func checkAgentsCmd() *cobra.Command {
 		Long: `Check which agents are installed and can produce output.
 
 For each agent found on PATH, runs a short smoke-test prompt with a timeout
-to verify the agent is actually functional.
+to verify the agent is actually functional. Agents with structured output are
+checked through the JSON Schema mode their reviews use.
 
 Examples:
   roborev check-agents                  # Check all agents
@@ -34,7 +43,7 @@ Examples:
   roborev check-agents --timeout 30     # 30 second timeout per agent
   roborev check-agents --large-prompt   # Test with 33KB+ prompt (Windows limit check)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.LoadGlobal()
+			cfg, err := loadClientConfig()
 			if err != nil {
 				return fmt.Errorf("load global config: %w", err)
 			}
@@ -44,13 +53,16 @@ Examples:
 				return fmt.Errorf("load repo config: %w", err)
 			}
 
+			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 
 			timeout := time.Duration(timeoutSecs) * time.Second
 			smokePrompt := "Respond with exactly: OK"
+			schemaPrompt := "Respond with ok set to true."
 			if largePrompt {
-				smokePrompt = "Respond with exactly: OK\n" +
-					strings.Repeat("// padding line\n", 2200)
+				padding := strings.Repeat(smokePadding, 2200)
+				smokePrompt = "Respond with exactly: OK\n" + padding
+				schemaPrompt = "Respond with ok set to true.\n" + padding
 			}
 
 			var passed, failed, skipped int
@@ -70,16 +82,26 @@ Examples:
 					continue
 				}
 
+				a = applyCodexReviewSettings(a, repoPath, cfg)
+
 				cmdName := ""
 				if ca, ok := a.(agent.CommandAgent); ok {
 					cmdName = ca.CommandName()
 				}
 
-				path, _ := exec.LookPath(cmdName)
+				path, _ := pathenv.LookPath(cmdName)
 				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
 
-				ctx, cancel := context.WithTimeout(context.Background(), timeout)
-				result, err := a.Review(ctx, repoPath, "HEAD", smokePrompt, nil)
+				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+				var result string
+				if sa, ok := agent.AsStructuredReviewAgent(a); ok {
+					var doc jsontext.Value
+					doc, err = sa.ReviewWithSchema(
+						ctx, repoPath, "HEAD", schemaPrompt, smokeSchema, nil)
+					result = string(doc)
+				} else {
+					result, err = a.Review(ctx, repoPath, "HEAD", smokePrompt, nil)
+				}
 				cancel()
 
 				if err != nil {

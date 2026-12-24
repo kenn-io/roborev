@@ -8,15 +8,17 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
 	webassets "go.kenn.io/roborev/internal/web"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 var browserCapabilities = []string{"web-ui-v1", "web-session-v1", "analytics-v1"}
 
-func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, error) {
+func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (*BrowserRuntimeInfo, error) {
 	if !web.Enabled {
 		return &BrowserRuntimeInfo{DisabledReason: WebDisabledReasonConfig}, nil
 	}
@@ -28,7 +30,13 @@ func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, 
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := ResolveBrowserEndpoint(web)
+	// An explicit browser token remains an independent login credential.
+	// Proxy sessions authenticate the shared key at the session boundary.
+	sharedKey := ""
+	if authToken == "" && web.AuthMode != config.WebAuthModeProxy {
+		sharedKey = s.authKey
+	}
+	endpoint, err := ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +61,7 @@ func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, 
 	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
 		Origin:     sessionOrigin,
 		AuthToken:  authToken,
+		AuthKey:    sharedKey,
 		AllowLocal: endpoint.authentication == "local",
 		AllowProxy: endpoint.authentication == "proxy",
 		CookiePath: joinBrowserPath(web.BasePath, "/"),
@@ -86,7 +95,7 @@ func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, 
 	if s.browserStopping {
 		s.browserMu.Unlock()
 		cancelRequests()
-		return fail(fmt.Errorf("server stopped during browser startup"))
+		return fail(http.ErrServerClosed)
 	}
 	s.browserServer = server
 	s.browserListener = endpoint.Listener
@@ -95,7 +104,7 @@ func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, 
 	go func() {
 		serveErrCh <- server.Serve(endpoint.Listener)
 	}()
-	if err := waitForBrowserReady(endpoint, web.BasePath, serveErrCh); err != nil {
+	if err := waitForBrowserReady(endpoint, web.BasePath, serveErrCh, s.authKey); err != nil {
 		cancelRequests()
 		_ = server.Close()
 		return nil, err
@@ -117,8 +126,25 @@ func (s *Server) startBrowserServer(web config.WebConfig) (*BrowserRuntimeInfo, 
 	}, nil
 }
 
-func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <-chan error) error {
-	client := &http.Client{Timeout: 200 * time.Millisecond}
+func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
+	host := endpoint.Address
+	if endpoint.nonLoopback {
+		// The bind address isn't implicitly trusted as a browser Host.
+		origin, err := url.Parse(endpoint.Origin)
+		if err != nil {
+			return err
+		}
+		host = origin.Host
+	}
+	client, err := roborevclient.NewWithHTTPClient("http://"+endpoint.DialAddress+basePath, &http.Client{
+		// Never send the startup key through an environment HTTP proxy.
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		Timeout:       200 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
+	if err != nil {
+		return err
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
@@ -129,16 +155,13 @@ func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <
 			return err
 		default:
 		}
-		request, err := http.NewRequest(
-			http.MethodGet,
-			"http://"+endpoint.DialAddress+joinBrowserPath(basePath, "/api/ping"),
-			nil,
-		)
-		if err != nil {
-			return err
-		}
-		request.Host = endpoint.Address
-		response, err := client.Do(request)
+		response, err := client.PingRaw(context.Background(), func(_ context.Context, req *http.Request) error {
+			req.Host = host
+			if startupKey != "" {
+				req.Header.Set("Authorization", "Bearer "+startupKey)
+			}
+			return nil
+		})
 		if err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {

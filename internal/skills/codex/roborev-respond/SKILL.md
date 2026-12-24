@@ -33,7 +33,7 @@ This skill requires you to **execute bash commands** to record the comment and c
 
 These instructions are guidelines, not a rigid script. Use the conversation
 context. Skip steps that are already satisfied. Defer to project-level
-CLAUDE.md instructions when they conflict with these steps.
+AGENTS.md instructions when they conflict with these steps.
 
 ## Instructions
 
@@ -41,25 +41,24 @@ When the user invokes `$roborev-respond <job_id> [message]`:
 
 ### 1. Validate input
 
-If no job_id is provided, inform the user that a job ID is required. Suggest `roborev status` or `roborev fix --list` to find job IDs. Discovery surfaces synthesis parents (and non-panel reviews), never individual panel members, so the job ID you comment on and close is the parent.
+If no job_id is provided, inform the user that a job ID is required. Suggest `roborev daemon status` or `roborev fix --list` to find job IDs. Discovery surfaces synthesis parents (and non-panel reviews), never individual panel members, so the job ID you comment on and close is the parent.
 
 If a job_id is provided, inspect it before closing:
 
 ```bash
-roborev show --job <job_id> --json
+roborev job show --from-skill --job <job_id> --json
 ```
 
 If `job.panel_role` is `"member"`, do **not** comment on or close that job.
-Resolve the synthesis parent for the same `job.panel_run_uuid` if it is already
-known from the conversation or discovery output; otherwise ask the user for the
-synthesis parent ID. Only continue once the resolved job ID is a synthesis
-parent or a non-panel review.
+Use its synthesis parent from `panel.synthesis_job_id` in the same output; if
+that field is missing, ask the user for the synthesis parent ID. Only continue
+once the resolved job ID is a synthesis parent or a non-panel review.
 
 ### 2. Record the comment and close the review
 
 **If a message is provided**, immediately execute:
 ```bash
-roborev comment --job <resolved_job_id> "<message>" && roborev close <resolved_job_id>
+roborev job comment --from-skill --job <resolved_job_id> "<message>" && roborev job close --from-skill <resolved_job_id>
 ```
 
 If the message contains quotes or special characters, escape them properly in the bash command.
@@ -74,7 +73,7 @@ Both commands will output confirmation. If either fails, report the error to the
 - The repo is not initialized (suggest `roborev init`)
 - The review is already closed (not an error, but worth noting to the user)
 
-The comment is recorded in roborev's database and the review is closed. View results with `roborev show`.
+The comment is recorded in roborev's database and the review is closed. View results with `roborev job show`.
 
 ## Examples
 
@@ -84,7 +83,7 @@ User: `$roborev-respond 1019 Fixed all issues`
 
 Agent action:
 ```bash
-roborev comment --job 1019 "Fixed all issues" && roborev close 1019
+roborev job comment --from-skill --job 1019 "Fixed all issues" && roborev job close --from-skill 1019
 ```
 Then confirm: "Comment recorded and review #1019 closed."
 
@@ -100,7 +99,7 @@ User: "The null check was a false positive"
 
 Agent action:
 ```bash
-roborev comment --job 1019 "The null check was a false positive" && roborev close 1019
+roborev job comment --from-skill --job 1019 "The null check was a false positive" && roborev job close --from-skill 1019
 ```
 Then confirm: "Comment recorded and review #1019 closed."
 

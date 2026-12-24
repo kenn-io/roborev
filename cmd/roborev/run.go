@@ -1,9 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,14 +11,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 func runCmd() *cobra.Command {
@@ -127,7 +127,7 @@ type runOptions struct {
 
 type runLaunchReceipt struct {
 	JobID   int64             `json:"job_id"`
-	JobUUID string            `json:"job_uuid"`
+	JobUUID uuid.UUID         `json:"job_uuid"`
 	GitRef  string            `json:"git_ref"`
 	Status  storage.JobStatus `json:"status"`
 }
@@ -136,14 +136,14 @@ type runLaunchReceipt struct {
 // uuid atomically at insert, so a missing uuid means the daemon predates
 // launch receipts (reachable only with ROBOREV_SKIP_VERSION_CHECK=1).
 func newRunLaunchReceipt(job storage.ReviewJob) (runLaunchReceipt, error) {
-	if job.UUID == "" {
+	if job.UUID == nil {
 		return runLaunchReceipt{}, fmt.Errorf(
 			"task %d was enqueued, but the daemon response is missing its uuid; "+
 				"the daemon is likely older than this CLI - restart or update it",
 			job.ID)
 	}
 	return runLaunchReceipt{
-		JobID: job.ID, JobUUID: job.UUID, GitRef: job.GitRef, Status: job.Status,
+		JobID: job.ID, JobUUID: *job.UUID, GitRef: job.GitRef, Status: job.Status,
 	}, nil
 }
 
@@ -196,7 +196,7 @@ func reportRunSkipped(
 	cmd *cobra.Command, opts runOptions, skipped daemon.EnqueueSkippedResponse,
 ) error {
 	if opts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(skipped)
+		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
 	}
 	if !opts.quiet {
 		cmd.Println(skipped.Reason)
@@ -240,9 +240,9 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	gitRef := "run"
 	if opts.label != "" {
-		gitRef = opts.label
+		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
@@ -251,10 +251,12 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		CustomPrompt: fullPrompt,
 		Agentic:      opts.agentic,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
-	resp, err := ep.HTTPClient(10*time.Second).
-		Post(ep.BaseURL()+"/api/enqueue", "application/json", bytes.NewReader(reqBody))
+	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
@@ -285,7 +287,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(receipt)
+		return json.MarshalWrite(cmd.OutOrStdout(), receipt)
 	}
 
 	if !opts.quiet {
@@ -322,57 +324,36 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		cmd.Printf("Waiting for task to complete...")
 	}
 
-	// Poll with exponential backoff
-	maxInterval := 5 * time.Second
-	unknownStatusCount := 0
-	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
-
-	for {
+	job, err := pollJobStatus(ctx, cmd, quiet, pollInterval, 5*time.Second, func() (*storage.ReviewJob, error) {
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
-			return fmt.Errorf("failed to check job status: %w", err)
+			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
+		return job, nil
+	})
+	if err != nil {
+		return err
+	}
 
-		switch job.Status {
-		case storage.JobStatusDone:
-			// Pass done message to showPromptResult - it prints after successful fetch
-			return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
-
-		case storage.JobStatusFailed:
-			if !quiet {
-				cmd.Printf(" failed!\n")
-			}
-			return fmt.Errorf("prompt failed: %s", job.Error)
-
-		case storage.JobStatusCanceled:
-			if !quiet {
-				cmd.Printf(" canceled!\n")
-			}
-			return fmt.Errorf("prompt was canceled")
-
-		case storage.JobStatusQueued, storage.JobStatusRunning:
-			// Still in progress, continue polling
-			unknownStatusCount = 0 // Reset counter on known status
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
-
-		default:
-			// Unknown status - treat as transient for forward-compatibility
-			// (daemon may add new statuses in the future)
-			unknownStatusCount++
-			if unknownStatusCount >= maxUnknownRetries {
-				return fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
-			}
-			if !quiet {
-				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
-			}
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
+	switch job.Status {
+	case storage.JobStatusDone:
+		// Pass done message to showPromptResult - it prints after successful fetch
+		return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
+	case storage.JobStatusFailed:
+		if !quiet {
+			cmd.Printf(" failed!\n")
 		}
+		return fmt.Errorf("prompt failed: %s", job.Error)
+	case storage.JobStatusCanceled:
+		if !quiet {
+			cmd.Printf(" canceled!\n")
+		}
+		return fmt.Errorf("prompt was canceled")
+	default: // storage.JobStatusSkipped
+		if !quiet {
+			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+		}
+		return nil
 	}
 }
 
@@ -384,7 +365,7 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	api := newDaemonReviewAPI(addr, getDaemonHTTPClient(5*time.Second))
+	api := newDaemonReviewAPI(addr, getDaemonHTTPClientForURL(addr, 5*time.Second))
 	review, err := api.getReview(ctx, jobID, "result")
 	if errors.Is(err, errReviewNotFound) {
 		return fmt.Errorf("no result found for job %d", jobID)
@@ -417,7 +398,7 @@ func buildPromptWithContext(repoPath, userPrompt string) string {
 	fmt.Fprintf(&sb, "You are working in the repository \"%s\" at %s.\n", repoName, repoPath)
 
 	// Load project guidelines if available.
-	globalCfg, _ := config.LoadGlobal()
+	globalCfg, _ := loadClientConfig()
 	guidelines := prompt.LoadGuidelinesLocal(repoPath, globalCfg)
 	if guidelines != "" {
 		sb.WriteString("\n## Project Guidelines\n\n")

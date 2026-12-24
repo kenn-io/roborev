@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,9 +18,7 @@ import (
 // query must start with "?" or be empty.
 func listJobsViaHTTP(t *testing.T, server *Server, query string) []storage.ReviewJob {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs"+query, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs"+query, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var body struct {
@@ -31,7 +30,7 @@ func listJobsViaHTTP(t *testing.T, server *Server, query string) []storage.Revie
 
 // enqueueTrioPanel sets up a repo with the trio panel and enqueues one run,
 // returning the run uuid, synthesis (parent) job id, and the frozen git ref.
-func enqueueTrioPanel(t *testing.T, server *Server) (runUUID string, synthID int64, frozenRef string) {
+func enqueueTrioPanel(t *testing.T, server *Server) (runUUID uuid.UUID, synthID int64, frozenRef string) {
 	t.Helper()
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
@@ -75,12 +74,12 @@ func TestListJobsPanelRunReturnsMembers(t *testing.T) {
 
 	runUUID, synthID, _ := enqueueTrioPanel(t, server)
 
-	jobs := listJobsViaHTTP(t, server, "?panel_run="+runUUID)
+	jobs := listJobsViaHTTP(t, server, "?panel_run="+runUUID.String()) //nolint:forbidigo // HTTP query text boundary.
 
 	var members int
 	var sawSynth bool
 	for _, j := range jobs {
-		assert.Equal(runUUID, j.PanelRunUUID)
+		assert.Equal(&runUUID, j.PanelRunUUID)
 		switch j.PanelRole {
 		case storage.PanelRoleMember:
 			members++
@@ -91,6 +90,69 @@ func TestListJobsPanelRunReturnsMembers(t *testing.T) {
 	}
 	assert.Equal(3, members, "panel_run must return all member rows")
 	assert.True(sawSynth, "panel_run must include the synthesis row")
+}
+
+func TestListJobsPanelRunScopesStats(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	runUUID, _, _ := enqueueTrioPanel(t, server)
+	enqueueTrioPanel(t, server)
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		jobs  int
+		stats storage.JobStats
+	}{
+		{"queue", "", 2, storage.JobStats{Queued: 2}},
+		{"panel", "?panel_run=" + runUUID.String(), 4, storage.JobStats{Queued: 1}},                       //nolint:forbidigo // HTTP query text boundary.
+		{"unknown panel", "?panel_run=" + uuid.New().String(), 0, storage.JobStats{}},                     //nolint:forbidigo // HTTP query text boundary.
+		{"filtered panel", "?closed=false&panel_run=" + runUUID.String(), 4, storage.JobStats{Queued: 1}}, //nolint:forbidigo // HTTP query text boundary.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs"+tc.query, nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var body struct {
+				Jobs          []storage.ReviewJob `json:"jobs"`
+				Stats         *storage.JobStats   `json:"stats"`
+				FilteredStats *storage.JobStats   `json:"filtered_stats"`
+			}
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			assert.Len(t, body.Jobs, tc.jobs)
+			assert.Equal(t, &tc.stats, body.Stats)
+			if tc.name == "filtered panel" {
+				assert.Equal(t, &tc.stats, body.FilteredStats)
+			}
+		})
+	}
+}
+
+// TestListJobsIncludePanelMembers verifies include_panel_members=true returns
+// member rows alongside the synthesis parent, so a caller can see a member
+// that failed inside a panel that still finished.
+func TestListJobsIncludePanelMembers(t *testing.T) {
+	assert := assert.New(t)
+	server, _, _ := newTestServer(t)
+
+	runUUID, synthID, _ := enqueueTrioPanel(t, server)
+
+	jobs := listJobsViaHTTP(t, server, "?include_panel_members=true")
+
+	var members int
+	var sawSynth bool
+	for _, j := range jobs {
+		if j.PanelRunUUID == nil || *j.PanelRunUUID != runUUID {
+			continue
+		}
+		switch j.PanelRole {
+		case storage.PanelRoleMember:
+			members++
+		case storage.PanelRoleSynthesis:
+			sawSynth = j.ID == synthID
+		}
+	}
+	assert.Equal(3, members, "include_panel_members must return every member row")
+	assert.True(sawSynth, "the synthesis parent is still listed")
 }
 
 // TestFindJobForCommitResolvesToSynthesis verifies the wait/show SHA path:
@@ -150,9 +212,9 @@ func TestListJobsByIDAttachesPresentationMetadata(t *testing.T) {
 	server, db, _ := newTestServer(t)
 
 	_, synthID, _ := enqueueTrioPanel(t, server)
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'running' WHERE id = ?`, synthID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, synthID)
 	require.NoError(t, err)
-	require.NoError(t, db.CompleteJob(synthID, "test", "prompt", "PASS\n\nPanel review"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, synthID, "test", "prompt", "PASS\n\nPanel review"))
 
 	jobs := listJobsViaHTTP(t, server, "?id="+stringID(synthID))
 
@@ -173,12 +235,10 @@ func TestListJobsStatsExcludeMembers(t *testing.T) {
 	runUUID, _, _ := enqueueTrioPanel(t, server)
 
 	// Mark the whole run done so it counts toward stats (3 members + 1 synth).
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'done' WHERE panel_run_uuid = ?`, runUUID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE panel_run_uuid = ?`, runUUID)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/jobs", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var body struct {

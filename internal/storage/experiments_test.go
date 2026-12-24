@@ -9,6 +9,7 @@ import (
 )
 
 func TestEnqueueJobStoresExperimentAtomically(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "experiment-single")
 	assignment := &ExperimentAssignmentInput{
 		ExperimentID:        "session-v1",
@@ -36,7 +37,7 @@ func TestEnqueueJobStoresExperimentAtomically(t *testing.T) {
 	claimed, err := db.ClaimJob("experiment-worker")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(job.ID, "codex", "prompt", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 	review, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.Experiments, review.Job.Experiments)
@@ -49,19 +50,21 @@ func TestEnqueueJobStoresExperimentAtomically(t *testing.T) {
 		Experiment: &conflict,
 	})
 	require.ErrorContains(t, err, "experiment definition conflict")
+	require.ErrorContains(t, err, "use a new experiment ID")
 
 	var jobs, definitions, assignments int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM experiment_definitions`).Scan(&definitions))
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM experiment_assignments`).Scan(&assignments))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM experiment_definitions`).Scan(&definitions))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM experiment_assignments`).Scan(&assignments))
 	assert.Equal(t, 1, jobs)
 	assert.Equal(t, 1, definitions)
 	assert.Equal(t, 1, assignments)
 }
 
 func TestPanelExperimentProjectsToEveryJob(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "experiment-panel")
-	const runUUID = "panel-run-one"
+	runUUID := testUUID("panel-run-one")
 	assignment := &ExperimentAssignmentInput{
 		ExperimentID:        "panel-v1",
 		DefinitionHash:      "panel-definition",
@@ -74,11 +77,11 @@ func TestPanelExperimentProjectsToEveryJob(t *testing.T) {
 	members, synthesis, err := db.EnqueuePanelRun(
 		[]EnqueueOpts{{
 			RepoID: repo.ID, GitRef: "base..head", Agent: "codex",
-			PanelRunUUID: runUUID, PanelName: "quality", PanelMemberName: "bugs",
+			PanelRunUUID: &runUUID, PanelName: "quality", PanelMemberName: "bugs",
 		}},
 		EnqueueOpts{
 			RepoID: repo.ID, GitRef: "base..head", Agent: "codex",
-			PanelRunUUID: runUUID, PanelName: "quality",
+			PanelRunUUID: &runUUID, PanelName: "quality",
 			Experiment: assignment,
 		},
 	)
@@ -98,16 +101,17 @@ func TestPanelExperimentProjectsToEveryJob(t *testing.T) {
 		projected[synthesis.ID].Job.Experiments,
 	)
 
-	stored, err := db.GetExperimentAssignmentInputForJobUUID(members[0].UUID)
+	stored, err := db.GetExperimentAssignmentInputForJobUUID(*members[0].UUID)
 	require.NoError(t, err)
 	assert.Equal(t, assignment, stored)
 
 	var assignmentCount int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM experiment_assignments`).Scan(&assignmentCount))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM experiment_assignments`).Scan(&assignmentCount))
 	assert.Equal(t, 1, assignmentCount)
 }
 
 func TestExportReviewIncludesExperimentAndResumeLineage(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "experiment-export")
 	assignment := &ExperimentAssignmentInput{
 		ExperimentID:        "session-v1",
@@ -120,14 +124,14 @@ func TestExportReviewIncludesExperimentAndResumeLineage(t *testing.T) {
 	}
 	job, err := db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, GitRef: "review-sha", Agent: "codex",
-		ResumeSourceJobUUID: "source-job-uuid",
+		ResumeSourceJobUUID: testUUIDPtr("source-job-uuid"),
 		Experiment:          assignment,
 	})
 	require.NoError(t, err)
 	claimed, err := db.ClaimJob("export-worker")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, db.CompleteJob(job.ID, "codex", "prompt", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 
 	page, err := db.ExportReviews(ExportReviewsOptions{
 		Profile: ExportProfileMetadata, Limit: 10,
@@ -137,33 +141,34 @@ func TestExportReviewIncludesExperimentAndResumeLineage(t *testing.T) {
 	require.Len(t, page.Reviews[0].Experiments, 1)
 	assert.Equal(t, job.Experiments, page.Reviews[0].Experiments)
 	require.NotNil(t, page.Reviews[0].ResumeSourceJobUUID)
-	assert.Equal(t, "source-job-uuid", *page.Reviews[0].ResumeSourceJobUUID)
+	assert.Equal(t, testUUID("source-job-uuid"), *page.Reviews[0].ResumeSourceJobUUID)
 }
 
 func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T) {
+	t.Parallel()
 	db, _ := setupDBAndRepo(t, "experiment-pull-conflict")
 	assignedAt := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
 	for _, definition := range []SyncableExperimentDefinition{
 		{
 			ExperimentID: "session-v1", DefinitionHash: "definition-a",
 			DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
-			SourceMachineID: "machine-a",
+			SourceMachineID: testUUID("machine-a"),
 		},
 		{
 			ExperimentID: "model-v1", DefinitionHash: "definition-b",
 			DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
-			SourceMachineID: "machine-a",
+			SourceMachineID: testUUID("machine-a"),
 		},
 	} {
 		require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
 	}
 
 	original := SyncableExperimentAssignment{
-		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: "job-unit-1",
+		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("job-unit-1"),
 		ExperimentID: "session-v1", Arm: "experiment",
 		SubjectHash: "subject-a", EffectiveConfigHash: "config-a",
 		EffectiveConfigJSON: `{"agent":"codex"}`,
-		AssignedAt:          assignedAt, SourceMachineID: "machine-a",
+		AssignedAt:          assignedAt, SourceMachineID: testUUID("machine-a"),
 	}
 	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
 	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
@@ -184,6 +189,7 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 }
 
 func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignment(t *testing.T) {
+	t.Parallel()
 	db, repo := setupDBAndRepo(t, "experiment-definition-dependency")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -191,7 +197,7 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 		ExperimentID: "session-v1", DefinitionHash: "definition-a",
 		DefinitionJSON:  `{"ratio":0.5}`,
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
-		SourceMachineID: "machine-a",
+		SourceMachineID: testUUID("machine-a"),
 	}
 	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
 

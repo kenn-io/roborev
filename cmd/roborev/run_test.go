@@ -11,12 +11,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -26,9 +28,7 @@ func createRepoWithConfig(t *testing.T, configContent string) string {
 	t.Helper()
 	repoPath := t.TempDir()
 	if configContent != "" {
-		if err := os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644); err != nil {
-			require.NoError(t, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644))
 	}
 	return repoPath
 }
@@ -86,7 +86,7 @@ func newRunTestServer(t *testing.T, cfg mockServerConfig) *httptest.Server {
 				}
 				job := storage.ReviewJob{
 					ID:     1,
-					UUID:   "00000000-0000-4000-8000-000000000001",
+					UUID:   testUUIDPtr("run-job-1"),
 					Agent:  "test",
 					GitRef: req.GitRef,
 					Status: storage.JobStatusQueued,
@@ -134,13 +134,13 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 		var receipt struct {
 			JobID   int64             `json:"job_id"`
-			JobUUID string            `json:"job_uuid"`
+			JobUUID uuid.UUID         `json:"job_uuid"`
 			GitRef  string            `json:"git_ref"`
 			Status  storage.JobStatus `json:"status"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(out.String()), &receipt), out.String())
 		assert.Equal(t, int64(1), receipt.JobID)
-		assert.Equal(t, "00000000-0000-4000-8000-000000000001", receipt.JobUUID)
+		assert.Equal(t, testUUID("run-job-1"), receipt.JobUUID)
 		assert.Equal(t, fullRef, receipt.GitRef)
 		assert.Equal(t, storage.JobStatusQueued, receipt.Status)
 		assert.Equal(t, 1, strings.Count(strings.TrimSpace(out.String()), "{"),
@@ -208,10 +208,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		assert.Equal(t, "branch excluded by config\n", out.String())
 	})
 
-	// Flag conflicts go through usageErr, so cobra prints the usage block.
-	// In production that lands on stderr; these bare subcommands redirect it
-	// into out via SetOut, so assert stdout carries no receipt instead of
-	// asserting emptiness.
+	// Conflicting output modes reject the invocation without a launch receipt.
 	for _, conflict := range []string{"--quiet", "--wait"} {
 		t.Run("json rejects conflicting mode "+conflict, func(t *testing.T) {
 			cmd := runCmd()
@@ -252,7 +249,7 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		fullRef := "refs/heads/feature/requery"
 		job := storage.ReviewJob{
 			ID:     42,
-			UUID:   "00000000-0000-4000-8000-000000000042",
+			UUID:   testUUIDPtr("run-job-42"),
 			Agent:  "test",
 			GitRef: fullRef,
 			Status: storage.JobStatusQueued,
@@ -271,15 +268,15 @@ func TestRunLaunchReceiptOutput(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 
 		var receipt struct {
-			JobID   int64  `json:"job_id"`
-			JobUUID string `json:"job_uuid"`
+			JobID   int64     `json:"job_id"`
+			JobUUID uuid.UUID `json:"job_uuid"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(out.String()), &receipt))
 		assert.Equal(t, int64(42), receipt.JobID)
 		api := newDaemonReviewAPI(server.URL, server.Client())
 		queried, err := api.getJob(t.Context(), receipt.JobID)
 		require.NoError(t, err)
-		assert.Equal(t, receipt.JobUUID, queried.UUID)
+		assert.Equal(t, &receipt.JobUUID, queried.UUID)
 		assert.Equal(t, fullRef, queried.GitRef)
 		assert.Equal(t, storage.JobStatusQueued, queried.Status)
 	})
@@ -290,10 +287,11 @@ var nextStubReviewID atomic.Int64
 
 func stubReview(jobID int64, agent, output string) storage.Review {
 	return storage.Review{
-		ID:     nextStubReviewID.Add(1),
-		JobID:  jobID,
-		Agent:  agent,
-		Output: output,
+		VerdictBool: testutil.ReviewFixtureVerdict(output),
+		ID:          nextStubReviewID.Add(1),
+		JobID:       jobID,
+		Agent:       agent,
+		Output:      output,
 	}
 }
 
@@ -394,6 +392,7 @@ func TestShowPromptResult(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
 		cmd, out := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
@@ -408,6 +407,7 @@ func TestShowPromptResult(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.NoError(t, err)
@@ -418,6 +418,7 @@ func TestShowPromptResult(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
 		cmd, out := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, true, "") // quiet=true
 
 		require.NoError(t, err)
@@ -432,6 +433,7 @@ func TestShowPromptResult(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 999, false, "")
 
 		require.Error(t, err)
@@ -441,6 +443,7 @@ func TestShowPromptResult(t *testing.T) {
 	t.Run("handles server error", func(t *testing.T) {
 		server := newRunTestServer(t, mockServerConfig{status: http.StatusInternalServerError})
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := showPromptResult(cmd, server.URL, 123, false, "")
 
 		require.Error(t, err)
@@ -454,21 +457,10 @@ func TestRunLabelFlag(t *testing.T) {
 		label       string
 		expectedRef string
 	}{
-		{
-			name:        "no label defaults to run",
-			label:       "",
-			expectedRef: "run",
-		},
-		{
-			name:        "custom label is used",
-			label:       "my-task",
-			expectedRef: "my-task",
-		},
-		{
-			name:        "analyze label",
-			label:       "analyze",
-			expectedRef: "analyze",
-		},
+		{name: "no label defaults to run", label: "", expectedRef: "run"},
+		{name: "custom label is used", label: "my-task", expectedRef: "my-task"},
+		{name: "invalid UTF-8 in label", label: "caf\xe9", expectedRef: "caf�"},
+		{name: "analyze label", label: "analyze", expectedRef: "analyze"},
 	}
 
 	for _, tt := range tests {
@@ -551,6 +543,17 @@ func TestWaitForPromptJob(t *testing.T) {
 			expectError: "not found",
 		},
 		{
+			// No review is served, so fetching one would fail the wait.
+			name:      "skipped job",
+			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			expectOut: []string{"Skipped: no changes"},
+		},
+		{
+			name:  "quiet mode skipped job",
+			jobs:  []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			quiet: true,
+		},
+		{
 			name:      "quiet mode success",
 			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
 			review:    &review,
@@ -565,6 +568,7 @@ func TestWaitForPromptJob(t *testing.T) {
 			cmd, out := newTestCmd(t)
 
 			// Use small poll interval for tests
+			patchServerAddr(t, server.URL)
 			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, 1*time.Millisecond)
 
 			if tt.expectError != "" {
@@ -593,6 +597,7 @@ func TestWaitForPromptJob(t *testing.T) {
 		})
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
@@ -608,6 +613,7 @@ func TestWaitForPromptJob(t *testing.T) {
 		})
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)
@@ -627,6 +633,7 @@ func TestWaitForPromptJob(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.Error(t, err, "Expected error for max unknown retries")
@@ -666,6 +673,7 @@ func TestWaitForPromptJob(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			cmd, _ := newTestCmd(t)
+			patchServerAddr(t, server.URL)
 			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, tt.interval)
 
 			require.NoError(t, err, "Expected no error, got: %v")
@@ -695,6 +703,7 @@ func TestWaitForPromptJob(t *testing.T) {
 		server, pollCount := newPollingTestServer(t, statuses)
 
 		cmd, _ := newTestCmd(t)
+		patchServerAddr(t, server.URL)
 		err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, true, 1*time.Millisecond)
 
 		require.NoError(t, err)

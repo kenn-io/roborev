@@ -12,8 +12,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // orderingServerModel builds a split-layout model wired to a mock daemon
@@ -30,7 +32,8 @@ func orderingServerModel(t *testing.T, responses *[]storage.Response) model {
 			// no legacy SHA/commit lookup and the comment list below is the
 			// whole answer.
 			_ = json.NewEncoder(w).Encode(storage.Review{
-				ID: 10, JobID: 2, Agent: "codex", Output: "## Findings\n\n1. first finding\n",
+				VerdictBool: testutil.ReviewFixtureVerdict("## Findings\n\n1. first finding\n"),
+				ID:          10, JobID: 2, Agent: "codex", Output: "## Findings\n\n1. first finding\n",
 				Job: &storage.ReviewJob{ID: 2, Status: storage.JobStatusDone},
 			})
 		case "/api/comments":
@@ -40,13 +43,14 @@ func orderingServerModel(t *testing.T, responses *[]storage.Response) model {
 		}
 	})
 	m.width, m.height = 150, 40
-	m.layout = layoutSplit
+	m.layout = splitlayout.Split
 	m.tasksEnabled = true // 'F' is one of the ordinary (non-follow) dispatchers
 	m.currentView = viewQueue
 	m.jobs = testQueueJobs()
 	m.selectedIdx, m.selectedJobID = 1, 2 // job 2: done
 	m.currentReview = &storage.Review{
-		ID: 10, JobID: 2, Agent: "codex", Output: "## Findings\n\n1. first finding\n",
+		VerdictBool: testutil.ReviewFixtureVerdict("## Findings\n\n1. first finding\n"),
+		ID:          10, JobID: 2, Agent: "codex", Output: "## Findings\n\n1. first finding\n",
 		Job: &storage.ReviewJob{ID: 2, Status: storage.JobStatusDone},
 	}
 	m.currentResponses = *responses
@@ -69,6 +73,7 @@ func applyReviewMsg(t *testing.T, m model, msg tea.Msg) model {
 // refresh and overwrite currentResponses with pre-comment content -- the
 // user's just-submitted comment vanishing indefinitely.
 func TestOlderOrdinaryFetchMustNotOverwriteNewerCommentRefresh(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -108,6 +113,7 @@ func TestOlderOrdinaryFetchMustNotOverwriteNewerCommentRefresh(t *testing.T) {
 // it still compared equal to the current sequence and was accepted on top
 // of the fresher ordinary content.
 func TestOlderFollowResponseMustNotOverwriteNewerOrdinaryFetch(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -140,6 +146,7 @@ func TestOlderFollowResponseMustNotOverwriteNewerOrdinaryFetch(t *testing.T) {
 // the panel is pending for exactly the job whose review is arriving, must
 // still open the panel.
 func TestQueueFixKeyFlowOpensPanelWhenReviewLands(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -166,8 +173,10 @@ func TestQueueFixKeyFlowOpensPanelWhenReviewLands(t *testing.T) {
 // has nothing to do with -- submitting would start a fix for the job the
 // user is no longer looking at.
 func TestAcceptedReviewForDifferentJobClosesFixPanel(t *testing.T) {
+	t.Parallel()
 	arriving := &storage.Review{
-		ID: 40, JobID: 3, Agent: "codex", Output: "job 3 review",
+		VerdictBool: testutil.ReviewFixtureVerdict("job 3 review"),
+		ID:          40, JobID: 3, Agent: "codex", Output: "job 3 review",
 		Job: &storage.ReviewJob{ID: 3},
 	}
 	cases := []struct {
@@ -230,6 +239,7 @@ func TestAcceptedReviewForDifferentJobClosesFixPanel(t *testing.T) {
 // PREVIOUS job -- closing, commenting on, fixing, prompting, fetching a
 // commit message for, or copying the wrong review.
 func TestSplitDetailReviewActionsBlockedWhileReviewStale(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 
 	// Three done jobs so detail nav has somewhere to go that requires an
@@ -251,7 +261,8 @@ func TestSplitDetailReviewActionsBlockedWhileReviewStale(t *testing.T) {
 	}
 	closed := false
 	loaded := &storage.Review{
-		ID: 10, JobID: 2, Agent: "codex", Output: "job 2 review",
+		VerdictBool: testutil.ReviewFixtureVerdict("job 2 review"),
+		ID:          10, JobID: 2, Agent: "codex", Output: "job 2 review",
 		Prompt: "job 2 prompt", Closed: closed,
 		Job: &storage.ReviewJob{ID: 2, GitRef: "bbbb222", Status: storage.JobStatusDone},
 	}
@@ -319,10 +330,11 @@ func TestSplitDetailReviewActionsBlockedWhileReviewStale(t *testing.T) {
 // still bound to the just-closed job, pointed at a job the list no longer
 // highlights.
 func TestCtrlCloseReviewHideClosedFollowsSelection(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
-	newModelForClose := func(layout layoutMode) model {
+	newModelForClose := func(layout splitlayout.Mode) model {
 		jobs := testQueueJobs()
 		closed := false
 		jobs[1].Closed = &closed // job 2: done, selected
@@ -337,7 +349,7 @@ func TestCtrlCloseReviewHideClosedFollowsSelection(t *testing.T) {
 	params, err := json.Marshal(map[string]any{"job_id": 2, "closed": true})
 	require.NoError(err)
 
-	m := newModelForClose(layoutSplit)
+	m := newModelForClose(splitlayout.Split)
 	beforeGen := m.detailFollowGen
 	got, resp, cmd := m.handleCtrlCloseReview(params)
 	require.True(resp.OK, "expected OK, got %s", resp.Error)
@@ -346,7 +358,7 @@ func TestCtrlCloseReviewHideClosedFollowsSelection(t *testing.T) {
 	assert.NotNil(cmd, "the follow cmd must be batched with the close cmd, not dropped")
 	assert.False(got.reviewFixPanelOpen, "the fix panel bound to the closed job must not survive the selection change")
 
-	stacked := newModelForClose(layoutStacked)
+	stacked := newModelForClose(splitlayout.Stacked)
 	gotStacked, respStacked, _ := stacked.handleCtrlCloseReview(params)
 	require.True(respStacked.OK)
 	// Abandonment is layout-independent: the selection leaving job 2
@@ -367,10 +379,11 @@ func TestCtrlCloseReviewHideClosedFollowsSelection(t *testing.T) {
 // via selectJobByID -- another selection mutation that skipped the shared
 // transition.
 func TestClosedResultRollbackFollowsSelection(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
-	newModelForRollback := func(layout layoutMode) model {
+	newModelForRollback := func(layout splitlayout.Mode) model {
 		m := splitModel(withSelection(0, 3)) // the optimistic close moved the selection to job 3
 		m.layout = layout
 		m.pendingClosed = map[int64]pendingState{2: {newState: true, seq: 7}}
@@ -381,7 +394,7 @@ func TestClosedResultRollbackFollowsSelection(t *testing.T) {
 		err: errors.New("daemon rejected the close"),
 	}
 
-	m := newModelForRollback(layoutSplit)
+	m := newModelForRollback(splitlayout.Split)
 	beforeGen := m.detailFollowGen
 	res, cmd := m.handleClosedResultMsg(msg)
 	got := res.(model)
@@ -389,7 +402,7 @@ func TestClosedResultRollbackFollowsSelection(t *testing.T) {
 	assert.Greater(got.detailFollowGen, beforeGen, "the restored selection must schedule a detail follow")
 	assert.NotNil(cmd, "the follow cmd must be returned, not dropped")
 
-	stacked := newModelForRollback(layoutStacked)
+	stacked := newModelForRollback(splitlayout.Stacked)
 	resStacked, cmdStacked := stacked.handleClosedResultMsg(msg)
 	gotStacked := resStacked.(model)
 	require.Equal(int64(2), gotStacked.selectedJobID)
@@ -404,6 +417,7 @@ func TestClosedResultRollbackFollowsSelection(t *testing.T) {
 // TestCancelResultRollbackFollowsSelection is the cancel-side twin of the
 // close rollback above.
 func TestCancelResultRollbackFollowsSelection(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -428,6 +442,7 @@ func TestCancelResultRollbackFollowsSelection(t *testing.T) {
 // stamp could never match). It doubles as the "every dispatcher can still
 // dispatch" regression net for the suppression guard.
 func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
+	t.Parallel()
 	t1 := time.Now().Truncate(time.Second)
 	doneJob := func(id int64) storage.ReviewJob {
 		return storage.ReviewJob{
@@ -443,7 +458,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 		{"queue Enter (stacked)", func() (model, tea.Model, tea.Cmd) {
 			m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 				withTestJobs(doneJob(2), doneJob(1)), withSelection(0, 2))
-			m.layout = layoutStacked
+			m.layout = splitlayout.Stacked
 			res, cmd := m.handleEnterKey()
 			return m, res, cmd
 		}},
@@ -485,7 +500,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 		{"comment refresh (stacked)", func() (model, tea.Model, tea.Cmd) {
 			m := initTestModel(withCurrentView(viewReview), withDimensions(150, 40),
 				withTestJobs(doneJob(2)), withSelection(0, 2))
-			m.layout = layoutStacked
+			m.layout = splitlayout.Stacked
 			m.currentReview = &storage.Review{ID: 10, JobID: 2, Job: &storage.ReviewJob{ID: 2}}
 			res, cmd := m.handleCommentResultMsg(commentResultMsg{jobID: 2})
 			return m, res, cmd
@@ -509,7 +524,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 		}},
 		{"pane-log completion handoff", func() (model, tea.Model, tea.Cmd) {
 			m := splitModel(withSelection(1, 2))
-			m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 2, 5, true
+			m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 2, 5, true
 			res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 2, seq: 5, hasMore: false})
 			return m, res, cmd
 		}},
@@ -532,6 +547,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 // response rejected for display still frees it, and never released by a
 // foreign response, which is what would break convergence.
 func TestReconcileSuppressionReleasedByItsOwnResponse(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	t1 := time.Now().Truncate(time.Second)
@@ -551,7 +567,9 @@ func TestReconcileSuppressionReleasedByItsOwnResponse(t *testing.T) {
 	// supersede it.
 	dispatchSeq := m.reviewFetchSeq
 	m.reviewFetchSeq++ // something newer went out in the meantime
-	foreign := &storage.Review{ID: 12, JobID: 2, Agent: "codex", Output: "foreign", Job: &storage.ReviewJob{ID: 2, FinishedAt: &t1}}
+	foreign := &storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("foreign"), ID: 12, JobID: 2, Agent: "codex", Output: "foreign", Job: &storage.ReviewJob{ID: 2, FinishedAt: &t1},
+	}
 	resForeign, _ := m.handleReviewMsg(reviewMsg{
 		review: foreign, jobID: 2, follow: true, gen: m.detailFollowGen,
 		fetchSeq: m.reviewFetchSeq,
@@ -561,7 +579,9 @@ func TestReconcileSuppressionReleasedByItsOwnResponse(t *testing.T) {
 
 	// Its OWN response releases the slot even when REJECTED for display
 	// (here: superseded by the newer dispatch above).
-	stale := &storage.Review{ID: 11, JobID: 2, Agent: "codex", Output: "stale", Job: &storage.ReviewJob{ID: 2, FinishedAt: &t1}}
+	stale := &storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("stale"), ID: 11, JobID: 2, Agent: "codex", Output: "stale", Job: &storage.ReviewJob{ID: 2, FinishedAt: &t1},
+	}
 	res, _ := m.handleReviewMsg(reviewMsg{
 		review: stale, jobID: 2, follow: true, gen: m.detailFollowGen,
 		fetchSeq: dispatchSeq,
@@ -587,6 +607,7 @@ func TestReconcileSuppressionReleasedByItsOwnResponse(t *testing.T) {
 // pane's CONTENT there, but the fix panel is keyed to a job, so it needs
 // the same close the shared selection transition applies.
 func TestJobsRefreshSelectionReassignmentClosesStaleFixPanel(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -617,6 +638,7 @@ func TestJobsRefreshSelectionReassignmentClosesStaleFixPanel(t *testing.T) {
 // selected. Stacked mode has no splitReconcileDetail to heal it, so that
 // review is silently skipped entirely.
 func TestStackedCommentRefreshForUnselectedJobDoesNotDestroyConcurrentFetch(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -625,7 +647,8 @@ func TestStackedCommentRefreshForUnselectedJobDoesNotDestroyConcurrentFetch(t *t
 		case "/api/review":
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
 			_ = json.NewEncoder(w).Encode(storage.Review{
-				ID: id * 10, JobID: id, Agent: "codex",
+				VerdictBool: testutil.ReviewFixtureVerdict(fmt.Sprintf("job %d review", id)),
+				ID:          id * 10, JobID: id, Agent: "codex",
 				Output: fmt.Sprintf("job %d review", id),
 				Job:    &storage.ReviewJob{ID: id, Status: storage.JobStatusDone},
 			})
@@ -636,7 +659,7 @@ func TestStackedCommentRefreshForUnselectedJobDoesNotDestroyConcurrentFetch(t *t
 		}
 	})
 	m.width, m.height = 150, 40
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 	m.currentView = viewReview
 	m.reviewFromView = viewQueue
 	m.jobs = []storage.ReviewJob{
@@ -645,7 +668,8 @@ func TestStackedCommentRefreshForUnselectedJobDoesNotDestroyConcurrentFetch(t *t
 	}
 	m.selectedIdx, m.selectedJobID = 0, 2
 	m.currentReview = &storage.Review{
-		ID: 20, JobID: 2, Agent: "codex", Output: "job 2 review",
+		VerdictBool: testutil.ReviewFixtureVerdict("job 2 review"),
+		ID:          20, JobID: 2, Agent: "codex", Output: "job 2 review",
 		Job: &storage.ReviewJob{ID: 2, Status: storage.JobStatusDone},
 	}
 
@@ -678,6 +702,7 @@ func TestStackedCommentRefreshForUnselectedJobDoesNotDestroyConcurrentFetch(t *t
 // panel and the user's fix prompt was interpreted as queue keys ('f'
 // opening the filter modal, and so on) over a panel that looked focused.
 func TestFollowResponseOpeningPendingFixPanelMakesItReachable(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -714,37 +739,6 @@ func TestFollowResponseOpeningPendingFixPanelMakesItReachable(t *testing.T) {
 	assert.Equal(viewReview, typed.currentView, "'f' must not open the filter modal")
 }
 
-// TestPendingFixPanelStillWaitsWhenUserMovedToATransientView is the
-// guard rail for the switch added above: the pending flag is user intent
-// to open the panel, but not a licence to yank a user out of a view they
-// deliberately opened while the fetch was in flight (the comment editor,
-// mid-typing). openReviewView's guard is what keeps those two apart.
-func TestPendingFixPanelStillWaitsWhenUserMovedToATransientView(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	m := splitModel(withSelection(1, 2))
-	m.tasksEnabled = true
-	res, fixCmd := m.handleFixKey()
-	m = res.(model)
-	require.NotNil(fixCmd)
-
-	// The user opens the comment editor before the fetch resolves.
-	res, _ = m.handleCommentOpenKey()
-	m = res.(model)
-	require.Equal(viewKindComment, m.currentView)
-	m.commentText = "in progress comment"
-
-	res2, _ := m.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2, gen: m.detailFollowGen,
-		dispatchedFrom: viewQueue, fetchSeq: m.reviewFetchSeq,
-	})
-	got := res2.(model)
-	assert.Equal(viewKindComment, got.currentView, "must not be yanked out of the comment editor")
-	assert.Equal("in progress comment", got.commentText)
-	assert.True(got.reviewFixPanelOpen, "the panel is still consumed, ready for the return to the review")
-}
-
 // TestReconcileConvergesWhenAnOlderResponseForTheSameJobLands: releasing
 // the reconcile suppression slot on jobID alone would let an OLDER
 // response for that job unlock the gate for a dispatch still in flight.
@@ -755,6 +749,7 @@ func TestPendingFixPanelStillWaitsWhenUserMovedToATransientView(t *testing.T) {
 // exactly this liveness property, so it must be released by the matching
 // response and nothing else.
 func TestReconcileConvergesWhenAnOlderResponseForTheSameJobLands(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -811,6 +806,7 @@ func TestReconcileConvergesWhenAnOlderResponseForTheSameJobLands(t *testing.T) {
 // interrupting the comment they are typing. The decision belongs to the
 // origin of the request that ARMED the flag.
 func TestPendingFixPanelUsesArmedOriginNotTheAcceptingResponsesOrigin(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -864,7 +860,7 @@ func TestPendingFixPanelUsesArmedOriginNotTheAcceptingResponsesOrigin(t *testing
 // parent review, with layout split, dispatches an ORDINARY fetch
 // (dispatchReviewFetch) whose eventual response is what's supposed to switch
 // into the review view. splitReconcileDetail gates only on
-// m.layout == layoutSplit -- not on whether the split pane is actually the
+// m.layout == splitlayout.Split -- not on whether the split pane is actually the
 // thing being rendered -- so it keeps running while the user sits on
 // viewTasks. On the very next jobs refresh it observes the SAME job
 // (selectedJobID already points at the parent, set by 'P' itself) with no
@@ -876,13 +872,14 @@ func TestPendingFixPanelUsesArmedOriginNotTheAcceptingResponsesOrigin(t *testing
 // request must still result in the review opening once that follow response
 // does land, or the user's action silently does nothing.
 func TestTasksParentReviewOpensDespiteReconcileFollowRace(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	parentID := int64(2) // Done job in testQueueJobs()
 	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutSplit
+	m.layout = splitlayout.Split
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
 	}
@@ -940,18 +937,19 @@ func TestTasksParentReviewOpensDespiteReconcileFollowRace(t *testing.T) {
 
 // TestTasksParentReviewOpensInStackedDespiteJobsRefresh confirms the race
 // TestTasksParentReviewOpensDespiteReconcileFollowRace exercises cannot arise
-// in stacked layout: splitReconcileDetail's own gate (m.layout != layoutSplit)
+// in stacked layout: splitReconcileDetail's own gate (m.layout != splitlayout.Split)
 // makes it a no-op there, so a jobs refresh landing between 'P' and its
 // response never dispatches a competing follow, and the ordinary response
 // opens the review exactly as before.
 func TestTasksParentReviewOpensInStackedDespiteJobsRefresh(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	parentID := int64(2)
 	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
 	}
@@ -979,59 +977,6 @@ func TestTasksParentReviewOpensInStackedDespiteJobsRefresh(t *testing.T) {
 	assert.Equal(viewReview, got3.currentView, "the ordinary response opens the review directly, unaffected by reconcile")
 }
 
-// TestFollowFailureResolvesSupersededPendingReviewOpen: the reconcile
-// follow that supersedes tasks 'P”s ordinary fetch
-// (TestTasksParentReviewOpensDespiteReconcileFollowRace's setup) can also
-// simply FAIL. Nothing else would ever resolve pendingReviewOpenJobID on
-// that outcome -- "reconcile will save us" does not hold, since reconcile
-// dispatches follows, which never re-arm the intent. This pins the
-// terminal-outcome treatment: one bounded retry first (the intent's own
-// originating ordinary dispatch may still be in flight and even its
-// SUCCESS arrives fetchSeq-superseded, unable to serve the open -- see
-// pendingReviewOpenRetried's doc comment), then the second failure
-// resolves (clears) the intent, the same shape reviewFixPanelPending gets.
-func TestFollowFailureResolvesSupersededPendingReviewOpen(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	parentID := int64(2)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutSplit
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressKey(m, 'P')
-	require.NotNil(cmd)
-	require.Equal(parentID, got.pendingReviewOpenJobID, "sanity: 'P' arms the pending-open intent")
-
-	res, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
-	got2 := res.(model)
-	require.NotNil(reconcileCmd, "reconcile must dispatch a competing follow")
-	followSeq := got2.reviewFetchSeq
-
-	// The reconcile follow FAILS: retried once, intent survives.
-	res2, retryCmd := got2.handleReviewFollowErrMsg(reviewFollowErrMsg{
-		jobID: parentID, err: errors.New("boom"),
-		gen: got2.detailFollowGen, fetchSeq: followSeq,
-	})
-	got3 := res2.(model)
-	require.NotNil(retryCmd, "first failure with an armed open intent must retry")
-	require.Equal(parentID, got3.pendingReviewOpenJobID)
-
-	// The retry FAILS too: terminal, the intent is resolved.
-	res3, _ := got3.handleReviewFollowErrMsg(reviewFollowErrMsg{
-		jobID: parentID, err: errors.New("boom"),
-		gen: got3.detailFollowGen, fetchSeq: got3.reviewFetchSeq,
-	})
-	got4 := res3.(model)
-
-	assert.Equal(int64(0), got4.pendingReviewOpenJobID,
-		"the retry's failure must resolve (clear) the pending-open intent, not leave it stranded with nothing in flight")
-}
-
 // TestOrdinaryFetchStillOpensReviewAfterLayoutToggleBeforeResponseLands:
 // stacked queue, Enter on a done job, immediately L before the response
 // lands. The response then lands gen-stale (L's bootstrap bumped
@@ -1045,12 +990,13 @@ func TestFollowFailureResolvesSupersededPendingReviewOpen(t *testing.T) {
 // would eventually produce, had it not been rescued already) is asserted
 // not to do anything further -- the intent was already consumed.
 func TestOrdinaryFetchStillOpensReviewAfterLayoutToggleBeforeResponseLands(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 
 	// Enter on job 2 (done): dispatches the ordinary fetch (A), arms the
 	// pending-open intent.
@@ -1067,7 +1013,7 @@ func TestOrdinaryFetchStillOpensReviewAfterLayoutToggleBeforeResponseLands(t *te
 	// review fetch yet, so A's fetchSeq is still current.
 	res2, _ := got.handleToggleLayoutKey()
 	toggled := res2.(model)
-	require.Equal(layoutSplit, toggled.layout)
+	require.Equal(splitlayout.Split, toggled.layout)
 	require.Greater(toggled.detailFollowGen, genA, "sanity: the bootstrap must have bumped gen")
 	require.Equal(int64(2), toggled.pendingReviewOpenJobID,
 		"the layout toggle alone must not clear a still-valid intent for the unchanged selection")
@@ -1101,6 +1047,7 @@ func TestOrdinaryFetchStillOpensReviewAfterLayoutToggleBeforeResponseLands(t *te
 // GENUINELY changed, still fires for a real move -- distinguishing it from maybeBootstrapDetail's same-job
 // bootstrap call, which deliberately does not.
 func TestGenuineSelectionChangeDisarmsPendingReviewOpen(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1131,12 +1078,13 @@ func TestGenuineSelectionChangeDisarmsPendingReviewOpen(t *testing.T) {
 // intent, and B's own eventual response must still be able to open the
 // review.
 func TestStaleOrdinaryResponseDoesNotClobberFreshlyArmedPendingOpen(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutSplit
+	m.layout = splitlayout.Split
 	m.selectedJobID = 2 // job 2: done
 
 	// Dispatch A: arms the pending-open intent for job 2.
@@ -1197,6 +1145,7 @@ func TestStaleOrdinaryResponseDoesNotClobberFreshlyArmedPendingOpen(t *testing.T
 // request, and that fresh request must still open the panel once its own
 // review lands.
 func TestOldFollowFailureDoesNotClobberFreshlyArmedFixPanel(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1255,12 +1204,13 @@ func TestOldFollowFailureDoesNotClobberFreshlyArmedFixPanel(t *testing.T) {
 // finally lands, gen-stale. It must not cancel C's still-in-flight retry,
 // and C's own success must still open the panel.
 func TestOriginalDispatchGenStaleResponseDoesNotCancelInFlightFixPanelRetry(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2)) // job 2: done
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 	m.tasksEnabled = true
 
 	// 'F': dispatch A, arms the pending fix-panel request.
@@ -1277,7 +1227,7 @@ func TestOriginalDispatchGenStaleResponseDoesNotCancelInFlightFixPanelRetry(t *t
 	// closeFixPanelIfJobChanged no-ops and the panel stays pending.
 	res2, _ := m.handleToggleLayoutKey()
 	m = res2.(model)
-	require.Equal(layoutSplit, m.layout)
+	require.Equal(splitlayout.Split, m.layout)
 	require.Greater(m.detailFollowGen, genA)
 	require.True(m.reviewFixPanelPending, "sanity: L must not itself close the pending panel")
 
@@ -1326,13 +1276,14 @@ func TestOriginalDispatchGenStaleResponseDoesNotCancelInFlightFixPanelRetry(t *t
 // user with VISIBLE feedback in the view they made the request from
 // (viewTasks), never silence.
 func TestFollowFailureAfterTasksParentReviewShowsVisibleFlashNotSilence(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	parentID := int64(2)
 	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutSplit
+	m.layout = splitlayout.Split
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
 	}
@@ -1352,6 +1303,7 @@ func TestFollowFailureAfterTasksParentReviewShowsVisibleFlashNotSilence(t *testi
 		jobID: parentID, err: errors.New("boom"), gen: got2.detailFollowGen, fetchSeq: followSeq,
 	})
 	require.NotNil(retryCmd)
+	require.Equal(parentID, res2.(model).pendingReviewOpenJobID)
 	res2, _ = res2.(model).handleReviewFollowErrMsg(reviewFollowErrMsg{
 		jobID: parentID, err: errors.New("boom"),
 		gen: res2.(model).detailFollowGen, fetchSeq: res2.(model).reviewFetchSeq,
@@ -1377,12 +1329,13 @@ func TestFollowFailureAfterTasksParentReviewShowsVisibleFlashNotSilence(t *testi
 // still-selected job does not switch views (there is nothing left for it
 // to serve).
 func TestReviewErrMsgResolvesPendingOpenWithVisibleFlashNotSilence(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 
 	// Queue Enter on job 2 (done): dispatches the ordinary fetch, arms the
 	// pending-open intent.
@@ -1408,7 +1361,7 @@ func TestReviewErrMsgResolvesPendingOpenWithVisibleFlashNotSilence(t *testing.T)
 	// Much later, unrelated to job 2, the user toggles into split layout.
 	res3, _ := failed.handleToggleLayoutKey()
 	toggled := res3.(model)
-	require.Equal(layoutSplit, toggled.layout)
+	require.Equal(splitlayout.Split, toggled.layout)
 
 	// The bootstrap follow this triggers lands, carrying job 2's content.
 	res4, _ := toggled.handleReviewMsg(reviewMsg{
@@ -1437,6 +1390,7 @@ func TestReviewErrMsgResolvesPendingOpenWithVisibleFlashNotSilence(t *testing.T)
 // TestFixPanelPendingRescuedOnGenMismatchWhenStillFreshest, which reach
 // it through a bootstrap bump rather than a rerun.
 func TestFixPanelDoesNotSpringOpenAfterRerunConfirmsWhilePaneLoading(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1482,13 +1436,14 @@ func TestFixPanelDoesNotSpringOpenAfterRerunConfirmsWhilePaneLoading(t *testing.
 // per-job attempt stamp rather than as gen-stale, so this does not
 // traverse reviewIntentRescuable; the property is unchanged.
 func TestTasksNotYankedOutAfterRerunConfirmsParentWhilePending(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	parentID := int64(2)
 	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutSplit
+	m.layout = splitlayout.Split
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
 	}
@@ -1534,12 +1489,13 @@ func TestTasksNotYankedOutAfterRerunConfirmsParentWhilePending(t *testing.T) {
 // via an unrelated action -- verified by toggling layout again afterward
 // and confirming nothing unexpected happens.
 func TestThreeKeystrokeRescueRepro(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 
 	// Enter on job 2 (done): dispatches the ordinary fetch (A), arms the
 	// pending-open intent.
@@ -1554,15 +1510,15 @@ func TestThreeKeystrokeRescueRepro(t *testing.T) {
 	// tick.
 	res2, _ := got.handleToggleLayoutKey()
 	toggled1 := res2.(model)
-	require.Equal(layoutSplit, toggled1.layout)
+	require.Equal(splitlayout.Split, toggled1.layout)
 	require.Greater(toggled1.detailFollowGen, genA)
 
 	// L again, before the tick fires: toggles back to stacked.
-	// maybeBootstrapDetail early-returns (layout != layoutSplit), so no
+	// maybeBootstrapDetail early-returns (layout != splitlayout.Split), so no
 	// NEW tick is scheduled -- but the FIRST tick is still outstanding.
 	res3, _ := toggled1.handleToggleLayoutKey()
 	toggled2 := res3.(model)
-	require.Equal(layoutStacked, toggled2.layout)
+	require.Equal(splitlayout.Stacked, toggled2.layout)
 	require.Equal(toggled1.detailFollowGen, toggled2.detailFollowGen,
 		"sanity: the second L must not schedule another bump")
 
@@ -1630,6 +1586,7 @@ func TestThreeKeystrokeRescueRepro(t *testing.T) {
 // as defense-in-depth; the second half keeps the original end-to-end
 // keystroke sequence to prove the final outcome.
 func TestRerunConfirmedWhileNotSelectedDoesNotWronglyServePendingOpen(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1641,7 +1598,7 @@ func TestRerunConfirmedWhileNotSelectedDoesNotWronglyServePendingOpen(t *testing
 	// for any future path that slips past the chokepoint.
 	direct := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(0, 3))
-	direct.layout = layoutStacked
+	direct.layout = splitlayout.Stacked
 	direct.pendingReviewOpenJobID = 2
 	direct.pendingReviewOpenOrigin = viewQueue
 	direct.pendingReviewOpenSeq = 1
@@ -1657,7 +1614,7 @@ func TestRerunConfirmedWhileNotSelectedDoesNotWronglyServePendingOpen(t *testing
 	// from the rerun) with no intent to rescue, and is dropped.
 	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
 		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = layoutStacked
+	m.layout = splitlayout.Stacked
 
 	res2, cmd := m.handleEnterKey()
 	got := res2.(model)

@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 var docsScreenshotRepos = []string{"roborev"}
@@ -53,7 +56,7 @@ func TestPrepareDemoDBRedactsWindowsUserPaths(t *testing.T) {
 		insertScreenshotReview(t, db, repoID, repoID, "PUBLIC "+name, 1)
 	}
 	insertScreenshotReview(t, db, 1, 200, `Windows paths C:\Users\Alice\roborev\secret.go and C:/Users/Bob/roborev/secret.go`, 0)
-	_, err := db.Exec(`UPDATE review_jobs SET review_type = ? WHERE id = 200`, `C:\Users\Alice\roborev`)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET review_type = ? WHERE id = 200`, `C:\Users\Alice\roborev`)
 	require.NoError(t, err)
 
 	demoDB := runPrepareDemoDB(t, tempDir, sourceDB)
@@ -79,7 +82,7 @@ func TestPrepareDemoDBPreservesSanitizedRealReviewContent(t *testing.T) {
 	}
 
 	insertScreenshotReview(t, db, 1, 300, "committed review", 0)
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs
 		 SET prompt = 'REAL_PUBLIC_PROMPT from C:\Users\Alice\roborev',
 		     diff_content = 'REAL_PUBLIC_DIFF',
@@ -89,35 +92,28 @@ func TestPrepareDemoDBPreservesSanitizedRealReviewContent(t *testing.T) {
 		 WHERE id = 300`,
 	)
 	require.NoError(t, err)
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`UPDATE reviews
 		 SET prompt = 'REAL_PUBLIC_REVIEW_PROMPT from /Users/Alice/roborev',
-		     output = 'P/F: F
-
-High: REAL_PUBLIC_REVIEW_FINDING from /Users/Alice/roborev with api_key=abc123'
+		     structured_output = ?
 		 WHERE job_id = 300`,
+		screenshotReviewDocument(t, "REAL_PUBLIC_REVIEW_FINDING from /Users/Alice/roborev with api_key=abc123 and github_pat_1234567890ABCDEFGHIJKLMNOP"),
 	)
 	require.NoError(t, err)
-	_, err = db.Exec(
-		`UPDATE reviews
-		 SET output = output || ' and github_pat_1234567890ABCDEFGHIJKLMNOP'
-		 WHERE job_id = 300`,
-	)
+	_, err = db.ExecContext(t.Context(), `UPDATE commits SET subject = 'REAL_PUBLIC_COMMIT_SUBJECT' WHERE id = 300`)
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE commits SET subject = 'REAL_PUBLIC_COMMIT_SUBJECT' WHERE id = 300`)
-	require.NoError(t, err)
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO responses (commit_id, job_id, responder, response)
 		 VALUES (300, 300, 'maintainer', 'REAL_PUBLIC_RESPONSE')`,
 	)
 	require.NoError(t, err)
 
 	insertScreenshotReview(t, db, 1, 301, "TASK_LOCAL_SECRET", 0)
-	_, err = db.Exec(`UPDATE review_jobs SET job_type = 'task', commit_id = NULL WHERE id = 301`)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'task', commit_id = NULL WHERE id = 301`)
 	require.NoError(t, err)
 
 	insertScreenshotReview(t, db, 1, 302, "DIRTY_LOCAL_SECRET", 0)
-	_, err = db.Exec(`UPDATE review_jobs SET dirty_files = '["private.txt"]' WHERE id = 302`)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET dirty_files = '["private.txt"]' WHERE id = 302`)
 	require.NoError(t, err)
 
 	demoDB := runPrepareDemoDB(t, tempDir, sourceDB)
@@ -198,7 +194,7 @@ func TestPrepareDemoDBPreservesRealCommitAndRefMetadata(t *testing.T) {
 	}
 
 	insertScreenshotReview(t, db, 1, 500, "REAL_PUBLIC_METADATA", 0)
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`UPDATE commits
 		 SET sha = 'abc1234',
 		     author = 'REAL_PUBLIC_METADATA_AUTHOR',
@@ -206,7 +202,7 @@ func TestPrepareDemoDBPreservesRealCommitAndRefMetadata(t *testing.T) {
 		 WHERE id = 500`,
 	)
 	require.NoError(t, err)
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs
 		 SET git_ref = 'abc1234',
 		     branch = 'feature/real-public-branch',
@@ -224,13 +220,98 @@ func TestPrepareDemoDBPreservesRealCommitAndRefMetadata(t *testing.T) {
 	assert.Contains(t, text, "feature/real-public-branch")
 }
 
+func TestPrepareDemoDBSkipsReviewsWithoutStructuredDocument(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceDB := filepath.Join(tempDir, "source.db")
+	db := createScreenshotSourceDB(t, sourceDB)
+	defer db.Close()
+
+	insertScreenshotRepo(t, db, 1, "/public/roborev", "roborev", "git@github.com:kenn-io/roborev.git")
+	insertScreenshotReview(t, db, 1, 1, "STRUCTURED_REVIEW", 0)
+	insertScreenshotReview(t, db, 1, 2, "LEGACY_MARKDOWN_REVIEW", 0)
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output = 'LEGACY_MARKDOWN_REVIEW', structured_output = NULL WHERE job_id = 2`)
+	require.NoError(t, err)
+
+	demoDB := runPrepareDemoDB(t, tempDir, sourceDB)
+	text := readScreenshotDemoText(t, demoDB)
+
+	assert.Contains(t, text, "STRUCTURED_REVIEW")
+	assert.NotContains(t, text, "LEGACY_MARKDOWN_REVIEW")
+}
+
+func TestPrepareDemoDBKeepsStructuredReviewsValidJSON(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceDB := filepath.Join(tempDir, "source.db")
+	db := createScreenshotSourceDB(t, sourceDB)
+	defer db.Close()
+
+	insertScreenshotRepo(t, db, 1, "/public/roborev", "roborev", "git@github.com:kenn-io/roborev.git")
+	insertScreenshotReview(t, db, 1, 1, "QUOTED_PATH", 0)
+	_, err := db.ExecContext(t.Context(),
+		`UPDATE reviews SET structured_output = ? WHERE job_id = 1`,
+		screenshotReviewDocument(t, `Run "/Users/Alice/roborev/main.go" first`),
+	)
+	require.NoError(t, err)
+
+	demoDB := runPrepareDemoDB(t, tempDir, sourceDB)
+	demo, err := sql.Open("sqlite", demoDB)
+	require.NoError(t, err)
+	defer demo.Close()
+
+	var raw string
+	require.NoError(t, demo.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews`).Scan(&raw))
+	var document map[string]string
+	require.NoError(t, json.Unmarshal([]byte(raw), &document))
+	assert.Equal(t, `Run "/home/maintainer" first`, document["summary"])
+}
+
+func TestPrepareDemoDBMergesCheckoutsOfOneRepository(t *testing.T) {
+	tempDir := t.TempDir()
+	sourceDB := filepath.Join(tempDir, "source.db")
+	db := createScreenshotSourceDB(t, sourceDB)
+	defer db.Close()
+
+	insertScreenshotRepo(t, db, 1, "/public/roborev", "roborev", "git@github.com:kenn-io/roborev.git")
+	insertScreenshotRepo(t, db, 2, "/public/roborev-worktree", "roborev", "https://github.com/kenn-io/roborev.git")
+	insertScreenshotReview(t, db, 1, 1, "MAIN_CHECKOUT_REVIEW", 0)
+	insertScreenshotReview(t, db, 2, 2, "WORKTREE_REVIEW", 1)
+	// Both checkouts reviewed the same commit.
+	_, err := db.ExecContext(t.Context(), `UPDATE commits SET sha = 'abc1234' WHERE id IN (1, 2)`)
+	require.NoError(t, err)
+
+	demoDB := runPrepareDemoDB(t, tempDir, sourceDB)
+	demo, err := sql.Open("sqlite", demoDB)
+	require.NoError(t, err)
+	defer demo.Close()
+
+	var repos, commits, jobs, jobRepos int
+	require.NoError(t, demo.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM repos`).Scan(&repos))
+	require.NoError(t, demo.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commits`).Scan(&commits))
+	require.NoError(t, demo.QueryRowContext(t.Context(),
+		`SELECT COUNT(*), COUNT(DISTINCT j.repo_id) FROM review_jobs j JOIN commits c ON c.id = j.commit_id`,
+	).Scan(&jobs, &jobRepos))
+	assert := assert.New(t)
+	assert.Equal(1, repos)
+	assert.Equal(1, commits)
+	assert.Equal(2, jobs)
+	assert.Equal(1, jobRepos)
+}
+
+func screenshotReviewDocument(t *testing.T, summary string) string {
+	t.Helper()
+
+	raw, err := json.Marshal(map[string]string{"summary": summary})
+	require.NoError(t, err)
+	return string(raw)
+}
+
 func createScreenshotSourceDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 
 	db, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 
-	_, err = db.Exec(`
+	_, err = db.ExecContext(t.Context(), `
 CREATE TABLE repos (
   id INTEGER PRIMARY KEY,
   root_path TEXT UNIQUE NOT NULL,
@@ -289,6 +370,7 @@ CREATE TABLE reviews (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   closed INTEGER NOT NULL DEFAULT 0,
   verdict_bool INTEGER,
+  structured_output TEXT,
   updated_by_machine_id TEXT,
   synced_at TEXT
 );
@@ -311,7 +393,7 @@ CREATE TABLE responses (
 func insertScreenshotRepo(t *testing.T, db *sql.DB, id int64, rootPath, name, identity string) {
 	t.Helper()
 
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`INSERT INTO repos (id, root_path, name, identity) VALUES (?, ?, ?, ?)`,
 		id,
 		rootPath,
@@ -332,7 +414,7 @@ func insertScreenshotReviewWithStatus(t *testing.T, db *sql.DB, repoID, jobID in
 
 	commitID := jobID
 	sha := fmt.Sprintf("%07x", jobID)
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`INSERT INTO commits (id, repo_id, sha, author, subject, timestamp)
 		 VALUES (?, ?, ?, 'Fixture Maintainer', ?, '2026-06-20 12:00:00')`,
 		commitID,
@@ -342,7 +424,7 @@ func insertScreenshotReviewWithStatus(t *testing.T, db *sql.DB, repoID, jobID in
 	)
 	require.NoError(t, err)
 
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs
 		 (id, repo_id, commit_id, git_ref, branch, status, enqueued_at, started_at, finished_at, worker_id, prompt, diff_content, command_line, min_severity, uuid)
 		 VALUES (?, ?, ?, ?, 'main', ?, '2026-06-20 12:00:00', '2026-06-20 12:00:01', '2026-06-20 12:00:02', 'worker-1', ?, ?, ?, 'medium', ?)`,
@@ -358,13 +440,13 @@ func insertScreenshotReviewWithStatus(t *testing.T, db *sql.DB, repoID, jobID in
 	)
 	require.NoError(t, err)
 
-	_, err = db.Exec(
-		`INSERT INTO reviews (job_id, agent, prompt, output, verdict_bool)
-		 VALUES (?, 'codex', ?, ?, ?)`,
+	_, err = db.ExecContext(t.Context(),
+		`INSERT INTO reviews (job_id, agent, prompt, output, verdict_bool, structured_output)
+		 VALUES (?, 'codex', ?, '', ?, ?)`,
 		jobID,
 		"Prompt "+marker,
-		"Output "+marker,
 		verdict,
+		screenshotReviewDocument(t, "Output "+marker),
 	)
 	require.NoError(t, err)
 }
@@ -374,7 +456,7 @@ func insertScreenshotJobWithoutReview(t *testing.T, db *sql.DB, repoID, jobID in
 
 	commitID := jobID
 	sha := fmt.Sprintf("%07x", jobID)
-	_, err := db.Exec(
+	_, err := db.ExecContext(t.Context(),
 		`INSERT INTO commits (id, repo_id, sha, author, subject, timestamp)
 		 VALUES (?, ?, ?, 'Fixture Maintainer', ?, '2026-06-20 12:00:00')`,
 		commitID,
@@ -384,7 +466,7 @@ func insertScreenshotJobWithoutReview(t *testing.T, db *sql.DB, repoID, jobID in
 	)
 	require.NoError(t, err)
 
-	_, err = db.Exec(
+	_, err = db.ExecContext(t.Context(),
 		`INSERT INTO review_jobs
 		 (id, repo_id, commit_id, git_ref, branch, status, enqueued_at, started_at, finished_at, worker_id, prompt, diff_content, command_line, uuid)
 		 VALUES (?, ?, ?, ?, 'main', ?, '2026-06-20 12:00:00', '2026-06-20 12:00:01', '2026-06-20 12:00:02', 'worker-1', ?, ?, ?, ?)`,
@@ -408,28 +490,44 @@ func runPrepareDemoDB(t *testing.T, tempDir, sourceDB string) string {
 
 func runPrepareDemoDBWithTerms(t *testing.T, tempDir, sourceDB, termsFile string) string {
 	t.Helper()
+	requireMise(t)
 
-	script := readShellScript(t, filepath.Join("..", "docs", "screenshots", "prepare-demo-db.sh"))
-	scriptPath := filepath.Join(tempDir, "prepare-demo-db.sh")
-	require.NoError(t, os.WriteFile(scriptPath, script, 0o755))
-
+	scriptPath := filepath.Join("..", "docs", "screenshots", "prepare-demo-db.sh")
 	homeDir := filepath.Join(tempDir, "maintainer-home")
 	require.NoError(t, os.MkdirAll(homeDir, 0o755))
 
+	// Keep the real HOME so mise and uv find their own configuration and
+	// caches. ROBOREV_DOCS_HOME isolates the redacted home directory and the
+	// default private terms file instead.
 	environment := "export TMPDIR=" + shellQuote(bashPath(t, tempDir)) +
 		" ROBOREV_DOCS_SOURCE_DB=" + shellQuote(bashPath(t, sourceDB)) +
-		" HOME=" + shellQuote(bashPath(t, homeDir))
+		" ROBOREV_DOCS_HOME=" + shellQuote(bashPath(t, homeDir))
 	if termsFile != "" {
 		environment += " KENN_PRIVATE_TERMS_FILE=" + shellQuote(bashPath(t, termsFile))
 	}
-	cmd := exec.Command(
+	cmd := exec.CommandContext(t.Context(),
 		"bash",
-		"-lc",
-		environment+"; exec "+shellQuote(bashPath(t, scriptPath)),
+		"-c",
+		environment+"; exec bash "+shellQuote(bashPath(t, scriptPath)),
 	)
+	cmd.Env = testenv.UserEnv()
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 	return filepath.Join(tempDir, "roborev-demo-data", "reviews.db")
+}
+
+// requireMise skips when mise is missing locally, because prepare-demo-db.sh
+// gets uv from the repo's mise.lock. CI installs mise, so a missing binary
+// there is a failure.
+func requireMise(t *testing.T) {
+	t.Helper()
+
+	_, err := exec.LookPath("mise")
+	if err == nil {
+		return
+	}
+	require.Empty(t, os.Getenv("CI"), "CI must install mise for the demo database tests: %v", err)
+	t.Skip("mise is not on PATH; prepare-demo-db.sh needs it to run the pinned uv")
 }
 
 func readScreenshotDemoText(t *testing.T, dbPath string) string {
@@ -439,11 +537,11 @@ func readScreenshotDemoText(t *testing.T, dbPath string) string {
 	require.NoError(t, err)
 	defer db.Close()
 
-	rows, err := db.Query(`
+	rows, err := db.QueryContext(t.Context(), `
 SELECT root_path || ' ' || name || ' ' || COALESCE(identity, '') FROM repos
 UNION ALL SELECT sha || ' ' || subject || ' ' || author FROM commits
 UNION ALL SELECT git_ref || ' ' || COALESCE(branch, '') || ' ' || COALESCE(command_line, '') || ' ' || COALESCE(prompt, '') || ' ' || COALESCE(diff_content, '') FROM review_jobs
-UNION ALL SELECT prompt || ' ' || output FROM reviews
+UNION ALL SELECT prompt || ' ' || output || ' ' || COALESCE(structured_output, '') FROM reviews
 UNION ALL SELECT responder || ' ' || response FROM responses
 `)
 	require.NoError(t, err)

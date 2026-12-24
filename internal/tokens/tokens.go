@@ -1,10 +1,10 @@
 package tokens
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +12,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -22,6 +27,17 @@ import (
 // invoked. Callers can distinguish it from a missing session without treating
 // the optional provider as a user-visible failure.
 var ErrUsageProviderUnavailable = errors.New("usage provider unavailable")
+
+// ErrUsageProviderOutage marks a provider-wide HTTP failure.
+var ErrUsageProviderOutage = errors.New("usage provider outage")
+
+// ErrBatchUnsupported asks callers to use their ordered single-session path.
+var ErrBatchUnsupported = errors.New("batch usage unsupported")
+
+// ErrSessionWithoutUsage reports that the usage provider has the session but
+// it carries no token or cost data. A session the provider has not indexed
+// yet is not this error: lookups report it as nil usage with no error.
+var ErrSessionWithoutUsage = errors.New("session has no usage data")
 
 // Usage holds token consumption data for a single review job.
 // Stored as JSON in the review_jobs.token_usage column.
@@ -46,18 +62,46 @@ type Usage struct {
 	UsageSource string  `json:"usage_source,omitempty"`
 	ThreadID    string  `json:"thread_id,omitempty"`
 	EventOffset int64   `json:"event_offset,omitempty"`
+	// ProviderSessionIDs lists fresh sessions whose usage is included in this
+	// aggregate, so delayed cost reconciliation can price every phase.
+	ProviderSessionIDs []string `json:"provider_session_ids,omitempty"`
+	// ExpectedProviderSessions prevents partial aggregates from being marked
+	// priced when a phase did not emit a session ID.
+	ExpectedProviderSessions int `json:"expected_provider_sessions,omitempty"`
 }
 
 // FetchConfig configures session usage lookup. When Endpoint is set,
 // roborev fetches usage over HTTP using a URL template containing
-// "{session_id}". An empty Endpoint preserves the agentsview CLI path.
+// "{session_id}". AgentsViewURL selects the authenticated AgentsView API.
+// With neither URL configured, lookup uses the agentsview CLI.
 type FetchConfig struct {
-	Endpoint string
-	Timeout  time.Duration
-	Client   *http.Client
+	AgentsViewURL   string
+	AgentsViewToken string
+	Endpoint        string
+	Timeout         time.Duration
+	Client          *http.Client
 	// RequireCLI reports a missing agentsview binary as an error when
-	// Endpoint is empty. By default CLI lookup is best-effort.
+	// neither HTTP provider is configured. By default CLI lookup is best-effort.
 	RequireCLI bool
+}
+
+type usageSource uint8
+
+const (
+	sourceCLI usageSource = iota
+	sourceAgentsView
+	sourceEndpoint
+)
+
+func (cfg FetchConfig) source() usageSource {
+	switch {
+	case cfg.AgentsViewURL != "":
+		return sourceAgentsView
+	case cfg.Endpoint != "":
+		return sourceEndpoint
+	default:
+		return sourceCLI
+	}
 }
 
 // agentsviewResponse is the JSON shape returned by
@@ -159,6 +203,14 @@ func (u Usage) FormatCost() string {
 	return fmt.Sprintf("~$%.2f", u.CostUSD)
 }
 
+// CostComplete reports whether the recorded dollars cover every expected
+// provider session. A row can carry known dollars for some phases while
+// another phase's session, and so its cost, is missing; such a row counts
+// toward spend but leaves coverage partial.
+func (u Usage) CostComplete() bool {
+	return u.HasCost && u.ExpectedProviderSessions <= len(u.ProviderSessionIDs)
+}
+
 func formatCount(n int64) string {
 	switch {
 	case n >= 1_000_000:
@@ -171,27 +223,117 @@ func formatCount(n int64) string {
 }
 
 func resolveAgentsview() (string, error) {
-	return exec.LookPath("agentsview")
-}
-
-// FetchForSession queries agentsview for a session's token usage and
-// cost estimate. Returns nil (no error) when agentsview is not installed
-// or the session has no usage data.
-func FetchForSession(
-	ctx context.Context, sessionID string,
-) (*Usage, error) {
-	return FetchForSessionWithConfig(ctx, sessionID, FetchConfig{})
+	return pathenv.LookPath("agentsview")
 }
 
 // FetchForSessionWithConfig queries a configured HTTP endpoint when
-// provided; otherwise it uses the agentsview CLI path.
+// provided; otherwise it uses the agentsview CLI path. It returns nil usage
+// both for a session the provider has not indexed and for one it has with no
+// usage; LookupSessionUsage tells the two apart.
 func FetchForSessionWithConfig(
 	ctx context.Context, sessionID string, cfg FetchConfig,
 ) (*Usage, error) {
-	if cfg.Endpoint != "" {
-		return fetchForSessionHTTP(ctx, sessionID, cfg)
+	usage, err := LookupSessionUsage(ctx, sessionID, cfg)
+	if errors.Is(err, ErrSessionWithoutUsage) {
+		return nil, nil
 	}
-	return fetchForSessionCLI(ctx, sessionID, cfg)
+	return usage, err
+}
+
+// LookupSessionUsage is FetchForSessionWithConfig, except that a session the
+// provider has with no token or cost data returns ErrSessionWithoutUsage.
+// Nil usage with no error means the provider does not have the session.
+func LookupSessionUsage(
+	ctx context.Context, sessionID string, cfg FetchConfig,
+) (*Usage, error) {
+	switch cfg.source() {
+	case sourceAgentsView:
+		return fetchForSessionAgentsView(ctx, sessionID, cfg)
+	case sourceEndpoint:
+		return fetchForSessionHTTP(ctx, sessionID, cfg)
+	default:
+		return fetchForSessionCLI(ctx, sessionID, cfg)
+	}
+}
+
+// SessionUsageResult holds one requested session's usage or lookup error.
+type SessionUsageResult struct {
+	Usage *Usage
+	Err   error
+}
+
+// FetchForSessionsWithConfig uses one CLI invocation for a page.
+// Unsupported providers return ErrBatchUnsupported for ordered single-session lookup.
+func FetchForSessionsWithConfig(
+	ctx context.Context, sessionIDs []string, cfg FetchConfig,
+) (map[string]SessionUsageResult, error) {
+	results := make(map[string]SessionUsageResult, len(sessionIDs))
+	var ids []string
+	for _, id := range sessionIDs {
+		if _, seen := results[id]; !seen {
+			ids = append(ids, id)
+			results[id] = SessionUsageResult{}
+		}
+	}
+	if cfg.source() != sourceCLI {
+		return nil, ErrBatchUnsupported
+	}
+	binPath, err := resolveAgentsview()
+	if err != nil {
+		return nil, ErrBatchUnsupported
+	}
+	args := append([]string{"session", "usage-batch"}, ids...)
+	args = append(args, "--format", "json", "--no-sync")
+	out, err := runAgentsviewCommand(ctx, cfg.Timeout, binPath, args...)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		if shouldFallbackFromBatch(err) {
+			return nil, ErrBatchUnsupported
+		}
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			return nil, fmt.Errorf("agentsview batch usage: %w: %s", err, exitErr.Stderr)
+		}
+		return nil, fmt.Errorf("agentsview batch usage: %w", err)
+	}
+	var response struct {
+		Results []struct {
+			RequestedID string              `json:"requested_id"`
+			ExitCode    int                 `json:"exit_code"`
+			Usage       *agentsviewResponse `json:"usage"`
+			Error       string              `json:"error"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return nil, fmt.Errorf("parse agentsview batch output: %w", err)
+	}
+	seen := make(map[string]struct{}, len(response.Results))
+	for _, result := range response.Results {
+		if _, requested := results[result.RequestedID]; !requested {
+			return nil, fmt.Errorf("agentsview batch usage returned unexpected session %q", result.RequestedID)
+		}
+		if _, duplicate := seen[result.RequestedID]; duplicate {
+			return nil, fmt.Errorf("agentsview batch usage returned duplicate session %q", result.RequestedID)
+		}
+		seen[result.RequestedID] = struct{}{}
+		if result.ExitCode == 0 && result.Usage != nil {
+			usage, err := result.Usage.tokenUsage()
+			results[result.RequestedID] = SessionUsageResult{Usage: usage, Err: err}
+		} else if result.ExitCode == 0 {
+			return nil, fmt.Errorf("agentsview batch usage omitted usage for session %q", result.RequestedID)
+		} else {
+			results[result.RequestedID] = SessionUsageResult{
+				Err: agentsviewExitResult("usage", result.ExitCode, result.Error),
+			}
+		}
+	}
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			return nil, fmt.Errorf("agentsview batch usage omitted session %q", id)
+		}
+	}
+	return results, nil
 }
 
 func fetchForSessionCLI(
@@ -218,18 +360,23 @@ func fetchForSessionCLI(
 	}
 	out, err := runAgentsviewCommand(
 		ctx, timeout, binPath,
-		"session", "usage", sessionID, "--format", "json",
+		"session", "usage", sessionID, "--format", "json", "--no-sync",
 	)
+	// Older CLIs can still report costs, but their usage queries may sync sources.
+	if exitStderrContains(err, "unknown flag: --no-sync") {
+		out, err = runAgentsviewCommand(
+			ctx, timeout, binPath,
+			"session", "usage", sessionID, "--format", "json",
+		)
+	}
 	if err != nil {
-		if shouldFallbackToTokenUse(err) {
-			out, err = runAgentsviewCommand(
-				ctx, timeout, binPath, "token-use", sessionID,
-			)
+		if exitStderrContains(err, "unknown command", "unknown subcommand") {
+			out, err = runAgentsviewCommand(ctx, timeout, binPath, "token-use", sessionID)
 			if err != nil {
-				return nil, handleTokenUseError(out, err)
+				return nil, handleAgentsviewCLIError("token-use", out, err, true)
 			}
 		} else {
-			return nil, handleSessionUsageError(err)
+			return nil, handleAgentsviewCLIError("usage", nil, err, false)
 		}
 	}
 
@@ -238,6 +385,10 @@ func fetchForSessionCLI(
 		return nil, fmt.Errorf("parse agentsview output: %w", err)
 	}
 
+	return resp.tokenUsage()
+}
+
+func (resp agentsviewResponse) tokenUsage() (*Usage, error) {
 	// A has_cost flag with no accompanying amount carries no dollars, so it is
 	// not treated as cost data: recording it would price the review at $0 and
 	// silently deflate every aggregate it lands in.
@@ -247,7 +398,7 @@ func fetchForSessionCLI(
 	}
 
 	if resp.OutputTokens == 0 && resp.PeakContextTokens == 0 && !hasCost {
-		return nil, nil
+		return nil, ErrSessionWithoutUsage
 	}
 	return &Usage{
 		OutputTokens:      resp.OutputTokens,
@@ -257,9 +408,16 @@ func fetchForSessionCLI(
 	}, nil
 }
 
+// agentsviewWaitDelay bounds how long a lookup waits for its output pipes to
+// close after agentsview exits or is killed. Killing agentsview does not kill
+// processes it started, and a descendant that inherited the pipes would
+// otherwise keep Output blocked until that descendant exits.
+const agentsviewWaitDelay = 250 * time.Millisecond
+
 func buildAgentsviewCmd(ctx context.Context, binPath string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	procutil.HideConsole(cmd)
+	cmd.WaitDelay = agentsviewWaitDelay
 	return cmd
 }
 
@@ -268,55 +426,56 @@ func runAgentsviewCommand(
 ) ([]byte, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return buildAgentsviewCmd(cmdCtx, binPath, args...).Output()
+	out, err := agentsviewOutput(buildAgentsviewCmd(cmdCtx, binPath, args...))
+	// ErrWaitDelay means agentsview exited successfully but a descendant kept
+	// the pipes open; the output agentsview wrote is complete.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return out, err
 }
 
-func shouldFallbackToTokenUse(err error) bool {
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return false
-	}
-	if exitErr.ExitCode() != 1 {
+func shouldFallbackFromBatch(err error) bool {
+	return exitStderrContains(err, "unknown command", "unknown subcommand", "unknown flag: --no-sync")
+}
+
+func exitStderrContains(err error, substrs ...string) bool {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || (exitErr.ExitCode() != 1 && exitErr.ExitCode() != 64) {
 		return false
 	}
 	stderr := strings.ToLower(string(exitErr.Stderr))
-	return strings.Contains(stderr, "unknown command") ||
-		strings.Contains(stderr, "unknown subcommand")
-}
-
-func handleSessionUsageError(err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// agentsview usage exit codes: 2 = session not found,
-		// 3 = found but no token/cost data. Both mean "no usage",
-		// not an error.
-		switch code := exitErr.ExitCode(); code {
-		case 2, 3:
-			return nil
-		default:
-			return fmt.Errorf(
-				"agentsview usage: exit %d: %s",
-				code, exitErr.Stderr,
-			)
+	for _, s := range substrs {
+		if strings.Contains(stderr, s) {
+			return true
 		}
 	}
-	return fmt.Errorf("agentsview usage: %w", err)
+	return false
 }
 
-func handleTokenUseError(out []byte, err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// Legacy token-use signalled not-found with exit 1 and empty
-		// stdout+stderr.
-		if exitErr.ExitCode() == 1 &&
-			len(out) == 0 &&
-			len(exitErr.Stderr) == 0 {
-			return nil
-		}
-		return fmt.Errorf(
-			"agentsview token-use: exit %d: %s",
-			exitErr.ExitCode(), exitErr.Stderr,
-		)
+func handleAgentsviewCLIError(subcmd string, out []byte, err error, allowExit1NotFound bool) error {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return fmt.Errorf("agentsview %s: %w", subcmd, err)
 	}
-	return fmt.Errorf("agentsview token-use: %w", err)
+	// Earlier token-use versions signalled not-found with exit 1 and
+	// empty output; later versions use the same 2/3 codes as session usage.
+	if allowExit1NotFound && exitErr.ExitCode() == 1 && len(out) == 0 && len(exitErr.Stderr) == 0 {
+		return nil
+	}
+	return agentsviewExitResult(subcmd, exitErr.ExitCode(), string(exitErr.Stderr))
+}
+
+func agentsviewExitResult(subcmd string, code int, message string) error {
+	// Codes 2 and 3 mean a missing session or missing usage data.
+	switch code {
+	case 2:
+		return nil
+	case 3:
+		return ErrSessionWithoutUsage
+	default:
+		return fmt.Errorf("agentsview %s: exit %d: %s", subcmd, code, message)
+	}
 }
 
 func fetchForSessionHTTP(
@@ -330,25 +489,12 @@ func fetchForSessionHTTP(
 		return nil, err
 	}
 
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	reqCtx, cancel := cfg.requestContext(ctx)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	resp, err := cfg.request(reqCtx, endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("usage endpoint request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	client := cfg.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("usage endpoint request: %w", err)
+		return nil, fmt.Errorf("usage endpoint request: %w", providerRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -358,6 +504,9 @@ func fetchForSessionHTTP(
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		detail := strings.TrimSpace(string(body))
+		if providerOutageStatus(resp.StatusCode) {
+			return nil, fmt.Errorf("%w: usage endpoint HTTP %s: %s", ErrUsageProviderOutage, resp.Status, detail)
+		}
 		if detail == "" {
 			return nil, fmt.Errorf("usage endpoint HTTP %s", resp.Status)
 		}
@@ -365,10 +514,26 @@ func fetchForSessionHTTP(
 	}
 
 	var respBody SessionUsagePayload
-	if err := json.NewDecoder(resp.Body).Decode(&respBody); err != nil {
+	if err := json.UnmarshalRead(resp.Body, &respBody); err != nil {
 		return nil, fmt.Errorf("parse usage endpoint output: %w", err)
 	}
-	return UsageFromSessionPayload(respBody)
+	return foundSessionUsage(respBody)
+}
+
+// foundSessionUsage converts the payload of a session the provider returned,
+// so a valid payload without usage reports ErrSessionWithoutUsage.
+func foundSessionUsage(payload SessionUsagePayload) (*Usage, error) {
+	usage, err := UsageFromSessionPayload(payload)
+	if err == nil && usage == nil {
+		return nil, ErrSessionWithoutUsage
+	}
+	return usage, err
+}
+
+// ValidateEndpoint checks the usage URL without making a request.
+func ValidateEndpoint(endpoint string) error {
+	_, err := expandEndpoint(endpoint, "example")
+	return err
 }
 
 func expandEndpoint(template, sessionID string) (string, error) {
@@ -379,14 +544,38 @@ func expandEndpoint(template, sessionID string) (string, error) {
 	endpoint := strings.ReplaceAll(
 		template, placeholder, url.PathEscape(sessionID),
 	)
-	if _, err := url.ParseRequestURI(endpoint); err != nil {
+	if err := checkRequestURL(endpoint); err != nil {
 		return "", fmt.Errorf("usage endpoint URL: %w", err)
 	}
 	return endpoint, nil
 }
 
+// checkRequestURL reports whether an HTTP client can send a request to rawURL.
+func checkRequestURL(rawURL string) error {
+	u, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("must be an http or https URL with a host, got %q", rawURL)
+	}
+	return checkRequestPort(u.Port())
+}
+
+func checkRequestPort(port string) error {
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return fmt.Errorf("invalid port %q: %w", port, err)
+		}
+	}
+	return nil
+}
+
 // UsageFromSessionPayload validates an AgentsView session-usage payload
-// and converts it to roborev's stored usage shape.
+// and converts it to roborev's stored usage shape. A zero count is valid
+// data: some sources record has_token_data with zero totals, and AgentsView's
+// HTTP response has no top-level input_tokens, so peak_context_tokens alone
+// stands in for the input side.
 func UsageFromSessionPayload(resp SessionUsagePayload) (*Usage, error) {
 	if resp.HasTokenData == nil {
 		return nil, fmt.Errorf("usage endpoint schema: missing has_token_data")
@@ -397,7 +586,8 @@ func UsageFromSessionPayload(resp SessionUsagePayload) (*Usage, error) {
 
 	usage := &Usage{}
 	if *resp.HasTokenData {
-		if resp.OutputTokens == nil {
+		if resp.OutputTokens == nil ||
+			(resp.PeakContextTokens == nil && resp.InputTokens == nil) {
 			return nil, fmt.Errorf("usage endpoint schema: missing token counts")
 		}
 		usage.OutputTokens = *resp.OutputTokens
@@ -409,9 +599,6 @@ func UsageFromSessionPayload(resp SessionUsagePayload) (*Usage, error) {
 		}
 		if resp.CachedInputTokens != nil {
 			usage.CachedInputTokens = *resp.CachedInputTokens
-		}
-		if usage.PeakContextTokens == 0 && usage.InputTokens == 0 {
-			return nil, fmt.Errorf("usage endpoint schema: missing token counts")
 		}
 	}
 	if *resp.HasCost {
@@ -447,14 +634,14 @@ func ParseJSON(data string) *Usage {
 	// treating both an absent key and JSON null as unpriced.
 	if u.HasCost {
 		var raw struct {
-			CostUSD *json.RawMessage `json:"cost_usd"`
+			CostUSD *jsontext.Value `json:"cost_usd"`
 		}
 		if err := json.Unmarshal([]byte(data), &raw); err != nil ||
 			raw.CostUSD == nil {
 			u.HasCost = false
 		}
 	}
-	if !u.HasUsageData() {
+	if !u.HasUsageData() && len(u.ProviderSessionIDs) == 0 && u.ExpectedProviderSessions == 0 {
 		return nil
 	}
 	return &u
@@ -484,66 +671,153 @@ func ParseCodexUsageFile(path string) (*Usage, error) {
 	return ParseCodexUsageJSONL(f)
 }
 
-// ParseCodexUsageJSONL extracts the final Codex turn.completed usage event
-// from an event stream. Non-JSON lines and unrelated JSON events are ignored.
-func ParseCodexUsageJSONL(r io.Reader) (*Usage, error) {
-	type codexUsageEvent struct {
-		Type     string `json:"type"`
-		ThreadID string `json:"thread_id,omitempty"`
-		Usage    struct {
-			InputTokens int64 `json:"input_tokens"`
-			// OpenAI's input_tokens is inclusive of cached_input_tokens; the
-			// two are not disjoint. Stored as-is to stay faithful to the
-			// source event.
-			CachedInputTokens     int64 `json:"cached_input_tokens"`
-			CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
-			OutputTokens          int64 `json:"output_tokens"`
-		} `json:"usage,omitempty"`
-	}
+type codexUsageEvent struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Usage    struct {
+		InputTokens int64 `json:"input_tokens"`
+		// OpenAI's input_tokens is inclusive of cached_input_tokens; the
+		// two are not disjoint. Stored as-is to stay faithful to the
+		// source event.
+		CachedInputTokens     int64 `json:"cached_input_tokens"`
+		CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
+		OutputTokens          int64 `json:"output_tokens"`
+	} `json:"usage,omitempty"`
+}
 
-	reader := bufio.NewReader(r)
-	var offset int64
-	var threadID string
-	var usage *Usage
-	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 {
-				var ev codexUsageEvent
-				if json.Unmarshal(trimmed, &ev) == nil {
-					if ev.ThreadID != "" {
-						threadID = ev.ThreadID
+// CodexUsageCaptureWriter keeps the last turn.completed usage event written
+// to it without retaining the full event stream. Flush processes a trailing
+// line that does not end in a newline.
+type CodexUsageCaptureWriter struct {
+	mu            sync.Mutex
+	pending       []byte
+	offset        int64
+	threadID      string
+	usage         *Usage
+	usageByThread map[string]*Usage
+}
+
+// NewCodexUsageCaptureWriter starts a streaming capture of Codex usage events.
+func NewCodexUsageCaptureWriter() *CodexUsageCaptureWriter {
+	return &CodexUsageCaptureWriter{}
+}
+
+func (w *CodexUsageCaptureWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	written := len(p)
+	for len(p) > 0 {
+		lineEnd := bytes.IndexByte(p, '\n')
+		if lineEnd < 0 {
+			w.pending = append(w.pending, p...)
+			break
+		}
+		lineEnd++
+		line := p[:lineEnd]
+		if len(w.pending) > 0 {
+			w.pending = append(w.pending, line...)
+			line = w.pending
+		}
+		w.captureLine(line)
+		w.pending = w.pending[:0]
+		p = p[lineEnd:]
+	}
+	return written, nil
+}
+
+// Flush captures a final event when the stream ended without a newline.
+func (w *CodexUsageCaptureWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.pending) == 0 {
+		return
+	}
+	w.captureLine(w.pending)
+	w.pending = w.pending[:0]
+}
+
+// Usage returns the aggregated usage captured for each thread in the stream.
+func (w *CodexUsageCaptureWriter) Usage() *Usage {
+	return w.aggregateUsage()
+}
+
+func (w *CodexUsageCaptureWriter) aggregateUsage() *Usage {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.usageByThread) == 0 {
+		return nil
+	}
+	aggregate := &Usage{}
+	for _, usage := range w.usageByThread {
+		aggregate.InputTokens += usage.InputTokens
+		aggregate.CachedInputTokens += usage.CachedInputTokens
+		aggregate.CacheCreationTokens += usage.CacheCreationTokens
+		aggregate.OutputTokens += usage.OutputTokens
+		if usage.PeakContextTokens > aggregate.PeakContextTokens {
+			aggregate.PeakContextTokens = usage.PeakContextTokens
+		}
+	}
+	if w.usage != nil {
+		aggregate.ThreadID = w.usage.ThreadID
+		aggregate.EventOffset = w.usage.EventOffset
+		aggregate.UsageSource = w.usage.UsageSource
+	}
+	aggregate.ProviderSessionIDs = make([]string, 0, len(w.usageByThread))
+	for sessionID := range w.usageByThread {
+		if sessionID != "" {
+			aggregate.ProviderSessionIDs = append(aggregate.ProviderSessionIDs, sessionID)
+		}
+	}
+	sort.Strings(aggregate.ProviderSessionIDs)
+	aggregate.ExpectedProviderSessions = len(w.usageByThread)
+	return aggregate
+}
+
+func (w *CodexUsageCaptureWriter) captureLine(line []byte) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) > 0 {
+		var ev codexUsageEvent
+		if json.Unmarshal(trimmed, &ev) == nil {
+			if ev.ThreadID != "" {
+				w.threadID = ev.ThreadID
+			}
+			if ev.Type == "turn.completed" {
+				u := Usage{
+					InputTokens:         ev.Usage.InputTokens,
+					CachedInputTokens:   ev.Usage.CachedInputTokens,
+					CacheCreationTokens: ev.Usage.CacheWriteInputTokens,
+					OutputTokens:        ev.Usage.OutputTokens,
+					UsageSource:         "job_log_turn_completed",
+					ThreadID:            w.threadID,
+					EventOffset:         w.offset,
+				}
+				if ev.ThreadID != "" {
+					u.ThreadID = ev.ThreadID
+				}
+				if u.HasUsageData() {
+					w.usage = &u
+					if w.usageByThread == nil {
+						w.usageByThread = make(map[string]*Usage)
 					}
-					if ev.Type == "turn.completed" {
-						u := Usage{
-							InputTokens:         ev.Usage.InputTokens,
-							CachedInputTokens:   ev.Usage.CachedInputTokens,
-							CacheCreationTokens: ev.Usage.CacheWriteInputTokens,
-							OutputTokens:        ev.Usage.OutputTokens,
-							UsageSource:         "job_log_turn_completed",
-							ThreadID:            threadID,
-							EventOffset:         offset,
-						}
-						if ev.ThreadID != "" {
-							u.ThreadID = ev.ThreadID
-						}
-						if u.HasUsageData() {
-							usage = &u
-						}
-					}
+					w.usageByThread[u.ThreadID] = &u
 				}
 			}
-			offset += int64(len(line))
 		}
-		if err == nil {
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			return usage, nil
-		}
+	}
+	w.offset += int64(len(line))
+}
+
+// ParseCodexUsageJSONL extracts the final Codex turn.completed usage event
+// for each thread in an event stream and aggregates their usage. Non-JSON lines
+// and unrelated JSON events are ignored.
+func ParseCodexUsageJSONL(r io.Reader) (*Usage, error) {
+	capture := NewCodexUsageCaptureWriter()
+	if _, err := io.Copy(capture, r); err != nil {
 		return nil, err
 	}
+	capture.Flush()
+	return capture.aggregateUsage(), nil
 }
 
 // ToJSON serializes token usage to JSON for database storage.

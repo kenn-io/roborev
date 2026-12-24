@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +18,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -163,11 +165,7 @@ func updateModel(t *testing.T, m model, msg tea.Msg) (model, tea.Cmd) {
 	t.Helper()
 	updated, cmd := m.Update(msg)
 	newModel, ok := updated.(model)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
-		}, "Model type assertion failed: got %T", updated)
-	}
+	require.True(t, ok, "Model type assertion failed: got %T", updated)
 	return newModel, cmd
 }
 
@@ -225,7 +223,7 @@ func withSynthesis(runUUID string, summary storage.PanelSummary) func(*storage.R
 	return func(j *storage.ReviewJob) {
 		j.JobType = storage.JobTypeSynthesis
 		j.PanelRole = storage.PanelRoleSynthesis
-		j.PanelRunUUID = runUUID
+		j.PanelRunUUID = testUUIDPtr(runUUID)
 		s := summary
 		j.PanelSummary = &s
 	}
@@ -234,7 +232,7 @@ func withSynthesis(runUUID string, summary storage.PanelSummary) func(*storage.R
 func withPanelMember(runUUID, memberName string, index int) func(*storage.ReviewJob) {
 	return func(j *storage.ReviewJob) {
 		j.PanelRole = storage.PanelRoleMember
-		j.PanelRunUUID = runUUID
+		j.PanelRunUUID = testUUIDPtr(runUUID)
 		j.PanelMemberName = memberName
 		j.PanelMemberIndex = index
 	}
@@ -266,64 +264,57 @@ func withReviewAgent(agent string) func(*storage.Review) {
 }
 
 func TestTUIFetchJobsSuccess(t *testing.T) {
+	t.Parallel()
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/jobs" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected /api/jobs, got %s", r.URL.Path)
-		}
+		assert.Equal(t, "/api/jobs", r.URL.Path)
 		jobs := []storage.ReviewJob{{ID: 1, GitRef: "abc123", Agent: "test"}}
 		json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 	})
 	msg := fetchJobsMessage(t, m)
 
 	jobs, ok := msg.(jobsMsg)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected jobsMsg, got %T: %v", msg, msg)
-	}
-	if len(jobs.jobs) != 1 || jobs.jobs[0].ID != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Unexpected jobs: %+v", jobs.jobs)
-	}
+	require.True(t, ok, "Expected jobsMsg, got %T: %v", msg, msg)
+	assert.False(t, len(jobs.jobs) != 1 || jobs.jobs[0].ID != 1, "Unexpected jobs: %+v", jobs.jobs)
+}
+
+func TestTUIFirstReviewRecoversAfterJobsError(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.cwdRepoRoot = "/test/repo"
+	m, _ = updateModel(t, m, jobsErrMsg{err: errors.New("list failed")})
+	assert.False(t, m.showFirstReview())
+	m.err = errors.New("copy failed")
+	m, _ = updateModel(t, m, jobsMsg{})
+	assert.True(t, m.showFirstReview())
 }
 
 func TestTUIFetchJobsError(t *testing.T) {
+	t.Parallel()
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	msg := fetchJobsMessage(t, m)
 
 	_, ok := msg.(jobsErrMsg)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected jobsErrMsg for 500, got %T: %v", msg, msg)
-	}
+	require.True(t, ok, "Expected jobsErrMsg for 500, got %T: %v", msg, msg)
 }
 
 func TestTUIHTTPTimeout(t *testing.T) {
+	t.Parallel()
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		// Delay much longer than client timeout to avoid flaky timing on fast machines
-		time.Sleep(500 * time.Millisecond)
-		json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+		// Hold the response until the client timeout cancels the request.
+		<-r.Context().Done()
 	})
-	// Override with short timeout for test (10x shorter than server delay)
-	m.client.Timeout = 50 * time.Millisecond
+	m.client.Timeout = 50 * time.Millisecond //nolint:kennlint // deadlinetest: the handler blocks until cancellation; fetching jobs must return a timeout error
 
 	msg := fetchJobsMessage(t, m)
 
 	_, ok := msg.(jobsErrMsg)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected jobsErrMsg for timeout, got %T: %v", msg, msg)
-	}
+	require.True(t, ok, "Expected jobsErrMsg for timeout, got %T: %v", msg, msg)
 }
 
 func TestTUIGetVisibleJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 
 	m.jobs = []storage.ReviewJob{
@@ -334,76 +325,23 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 
 	// No filter - all jobs visible
 	visible := m.getVisibleJobs()
-	if len(visible) != 3 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "No filter: expected 3 visible, got %d", len(visible))
-	}
+	assert.Len(t, visible, 3, "No filter: expected 3 visible, got %d", len(visible))
 
 	// Filter to repo-a
 	m.activeRepoFilter = []string{"/path/to/repo-a"}
 	visible = m.getVisibleJobs()
-	if len(visible) != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Filter repo-a: expected 2 visible, got %d", len(visible))
-	}
-	if visible[0].ID != 1 || visible[1].ID != 3 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected IDs 1 and 3, got %d and %d", visible[0].ID, visible[1].ID)
-	}
+	require.Len(t, visible, 2, "Filter repo-a")
+	assert.Equal(t, int64(1), visible[0].ID)
+	assert.Equal(t, int64(3), visible[1].ID)
 
 	// Filter to non-existent repo
 	m.activeRepoFilter = []string{"/path/to/repo-xyz"}
 	visible = m.getVisibleJobs()
-	if len(visible) != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
-	}
-}
-
-func TestTUIGetVisibleSelectedIdx(t *testing.T) {
-	// Shared setup
-	jobs := []storage.ReviewJob{
-		makeJob(1, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-		makeJob(2, withRepoName("repo-b"), withRepoPath("/path/to/repo-b")),
-		makeJob(3, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-	}
-
-	tests := []struct {
-		name        string
-		selectedIdx int
-		filter      []string
-		want        int
-	}{
-		{"No filter, valid selection", 1, nil, 1},
-		{"No filter, no selection", -1, nil, -1},
-		{"Filter active, valid visible selection", 2, []string{"/path/to/repo-a"}, 1}, // index 2 is job ID 3, which is 2nd in filtered list (index 1)
-		{"Filter active, selection hidden", 1, []string{"/path/to/repo-a"}, -1},       // index 1 is job ID 2, not in repo-a
-		{"Filter active, selectedIdx -1", -1, []string{"/path/to/repo-a"}, -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(testEndpoint, withExternalIODisabled())
-			m.jobs = jobs
-			m.selectedIdx = tt.selectedIdx
-			if tt.filter != nil {
-				m.activeRepoFilter = tt.filter
-			}
-
-			if got := m.getVisibleSelectedIdx(); got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "getVisibleSelectedIdx() = %d, want %d", got, tt.want)
-			}
-		})
-	}
+	assert.Empty(t, visible, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
 }
 
 func TestTUITickNoRefreshWhileLoadingJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 
 	// Set up with loadingJobs true
@@ -414,15 +352,12 @@ func TestTUITickNoRefreshWhileLoadingJobs(t *testing.T) {
 	m2, _ := updateModel(t, m, tickMsg(time.Now()))
 
 	// loadingJobs should still be true (not reset by tick)
-	if !m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "loadingJobs should remain true when tick skips refresh")
-	}
+	assert.True(t, m2.loadingJobs, "loadingJobs should remain true when tick skips refresh")
 }
 
 func TestTUIDisplayTickDoesNotTriggerRefresh(t *testing.T) {
-	m := newModel(testEndpointFromURL("http://localhost"))
+	t.Parallel()
+	m := newModel(testEndpointFromURL("http://localhost"), withExternalIODisabled())
 	m.loadingJobs = false
 	m.loadingMore = false
 
@@ -440,28 +375,8 @@ func TestTUIDisplayTickDoesNotTriggerRefresh(t *testing.T) {
 	}
 }
 
-func TestTUITickInterval(t *testing.T) {
-	// tickInterval returns a constant fallback interval now that SSE
-	// handles real-time updates. Verify it doesn't vary with queue state.
-	tests := []struct {
-		name        string
-		runningJobs int
-	}{
-		{"idle queue", 0},
-		{"active queue", 3},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(testEndpoint, withExternalIODisabled())
-			m.status.RunningJobs = tt.runningJobs
-
-			assert.Equal(t, tickIntervalFallback, m.tickInterval())
-		})
-	}
-}
-
 func TestTUIJobsMsgClearsLoadingJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 
 	// Set up with loadingJobs true
@@ -475,14 +390,11 @@ func TestTUIJobsMsgClearsLoadingJobs(t *testing.T) {
 	})
 
 	// loadingJobs should be cleared
-	if m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "loadingJobs should be false after non-append JobsMsg")
-	}
+	assert.False(t, m2.loadingJobs, "loadingJobs should be false after non-append JobsMsg")
 }
 
 func TestTUIJobsMsgAppendKeepsLoadingJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 
 	// Set up with loadingJobs true (shouldn't normally happen with append, but test the logic)
@@ -497,43 +409,30 @@ func TestTUIJobsMsgAppendKeepsLoadingJobs(t *testing.T) {
 	})
 
 	// loadingJobs should NOT be cleared by append (it's for pagination, not full refresh)
-	if !m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "loadingJobs should remain true after append JobsMsg")
-	}
+	assert.True(t, m2.loadingJobs, "loadingJobs should remain true after append JobsMsg")
 }
 
 func TestTUINewModelLoadingJobsTrue(t *testing.T) {
+	t.Parallel()
 	// newModel should initialize loadingJobs to true since Init() calls fetchJobs
 	m := newModel(testEndpoint, withExternalIODisabled())
-	if !m.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "loadingJobs should be true in new model")
-	}
+	assert.True(t, m.loadingJobs, "loadingJobs should be true in new model")
 }
 
 func TestTUIJobsErrMsgClearsLoadingJobs(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.loadingJobs = true
 
 	// Simulate job fetch error
 	m2, _ := updateModel(t, m, jobsErrMsg{err: fmt.Errorf("connection refused")})
 
-	if m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "loadingJobs should be cleared on job fetch error")
-	}
-	if m2.err == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "err should be set on job fetch error")
-	}
+	assert.False(t, m2.loadingJobs, "loadingJobs should be cleared on job fetch error")
+	assert.Error(t, m2.err, "err should be set on job fetch error")
 }
 
 func TestTUITickInFlightGuards(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		loadingStatus  bool
@@ -597,6 +496,7 @@ func TestTUITickInFlightGuards(t *testing.T) {
 }
 
 func TestTUIStatusResponseClearsLoadingFlag(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.loadingStatus = true
@@ -610,21 +510,8 @@ func TestTUIStatusResponseClearsLoadingFlag(t *testing.T) {
 	assert.False(m3.loadingStatus, "statusErrMsg should clear loadingStatus")
 }
 
-func TestTUIFixJobsResponseClearsLoadingFlag(t *testing.T) {
-	assert := assert.New(t)
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.loadingFixJobs = true
-
-	m2, _ := updateModel(t, m, fixJobsMsg{jobs: []storage.ReviewJob{makeJob(1)}})
-	assert.False(m2.loadingFixJobs, "fixJobsMsg should clear loadingFixJobs")
-
-	// Error path should also clear the flag.
-	m.loadingFixJobs = true
-	m3, _ := updateModel(t, m, fixJobsMsg{err: fmt.Errorf("connection refused")})
-	assert.False(m3.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
-}
-
 func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	m := newModel(testEndpoint, withExternalIODisabled())
 
@@ -650,9 +537,14 @@ func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
 	assert.True(m4.loadingFixJobs, "should re-dispatch on error when stale")
 	assert.False(m4.fixJobsStale, "stale flag should be cleared on error path")
 	assert.NotNil(cmd, "should return follow-up command on error path")
+
+	// Without the stale flag, the error path just clears the loading flag.
+	m5, _ := updateModel(t, m4, fixJobsMsg{err: fmt.Errorf("connection refused")})
+	assert.False(m5.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
 }
 
 func TestTUIStatusStaleFlagTriggersFollowUp(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	m := newModel(testEndpoint, withExternalIODisabled())
 
@@ -680,54 +572,36 @@ func TestTUIStatusStaleFlagTriggersFollowUp(t *testing.T) {
 	assert.NotNil(cmd, "should return follow-up command on error path")
 }
 
-func TestTUIHideClosedMalformedConfigNotOverwritten(t *testing.T) {
+func TestTUIHideClosedMalformedConfigNotOverwritten(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	tmpDir := setupTuiTestEnv(t)
 
 	// Write malformed TOML that LoadGlobal will fail to parse
 	malformed := []byte(`this is not valid toml {{{`)
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, malformed, 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write malformed config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, malformed, 0o644), "write malformed config")
 
 	m := newModel(testEndpoint)
+	t.Cleanup(func() { close(m.sseStop) })
 	m.currentView = viewQueue
 
 	// Toggle hide closed ON
 	m2, _ := pressKey(m, 'h')
 
 	// In-session toggle should still work
-	if !m2.hideClosed {
-		assert.Condition(t, func() bool {
-			return false
-		}, "hideClosed should be true after pressing 'h'")
-	}
+	assert.True(t, m2.hideClosed, "hideClosed should be true after pressing 'h'")
 
 	// Malformed config file must not have been overwritten
 	got, err := os.ReadFile(configPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "read config: %v", err)
-	}
-	if string(got) != string(malformed) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "malformed config was overwritten:\n  before: %q\n  after:  %q", malformed, got)
-	}
+	require.NoError(t, err, "read config")
+	assert.Equal(t, string(malformed), string(got), "malformed config was overwritten:\n  before: %q\n  after:  %q", malformed, got)
 
 	// Toggle back OFF — still works in-session
 	m3, _ := pressKey(m2, 'h')
-	if m3.hideClosed {
-		assert.Condition(t, func() bool {
-			return false
-		}, "hideClosed should be false after pressing 'h' again")
-	}
+	assert.False(t, m3.hideClosed, "hideClosed should be false after pressing 'h' again")
 }
 
 func TestTUIIsJobVisibleRespectsPendingClosed(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.hideClosed = true
 
@@ -737,11 +611,7 @@ func TestTUIIsJobVisibleRespectsPendingClosed(t *testing.T) {
 	}
 	m.pendingClosed[1] = pendingState{newState: true, seq: 1}
 
-	if m.isJobVisible(m.jobs[0]) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job with pendingClosed=true should be hidden when hideClosed is active")
-	}
+	assert.False(t, m.isJobVisible(m.jobs[0]), "Job with pendingClosed=true should be hidden when hideClosed is active")
 
 	// Job with Closed=true but pendingClosed=false should be visible
 	m.jobs = []storage.ReviewJob{
@@ -749,11 +619,7 @@ func TestTUIIsJobVisibleRespectsPendingClosed(t *testing.T) {
 	}
 	m.pendingClosed[2] = pendingState{newState: false, seq: 1}
 
-	if !m.isJobVisible(m.jobs[0]) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job with pendingClosed=false should be visible even if job.Closed is true")
-	}
+	assert.True(t, m.isJobVisible(m.jobs[0]), "Job with pendingClosed=false should be visible even if job.Closed is true")
 
 	// Job with no pendingClosed entry falls back to job.Closed
 	m.jobs = []storage.ReviewJob{
@@ -761,14 +627,11 @@ func TestTUIIsJobVisibleRespectsPendingClosed(t *testing.T) {
 	}
 	delete(m.pendingClosed, 3)
 
-	if m.isJobVisible(m.jobs[0]) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job with Closed=true and no pending entry should be hidden")
-	}
+	assert.False(t, m.isJobVisible(m.jobs[0]), "Job with Closed=true and no pending entry should be hidden")
 }
 
 func TestTUIUpdateNotificationInQueueView(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.width = 80
@@ -776,34 +639,19 @@ func TestTUIUpdateNotificationInQueueView(t *testing.T) {
 	m.updateAvailable = "1.2.3"
 
 	output := m.renderQueueView()
-	if !strings.Contains(output, "Update available: 1.2.3") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected update notification in queue view")
-	}
-	if !strings.Contains(output, "run 'roborev update'") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected update instructions in queue view")
-	}
+	assert.Contains(t, output, "Update available: 1.2.3")
+	assert.Contains(t, output, "run 'roborev update'")
 
 	// Verify update notification appears on line 3 (index 2) - above the table
 	// Layout: line 0 = title, line 1 = status, line 2 = update notification
 	lines := strings.Split(output, "\n")
-	if len(lines) < 3 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected at least 3 lines, got %d", len(lines))
-	}
+	require.GreaterOrEqual(t, len(lines), 3)
 	// Line 2 (third line) should contain the update notification
-	if !strings.Contains(lines[2], "Update available") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected update notification on line 3 (index 2), got: %q", lines[2])
-	}
+	assert.Contains(t, lines[2], "Update available")
 }
 
 func TestTUIUpdateNotificationDevBuild(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.width = 80
@@ -812,19 +660,12 @@ func TestTUIUpdateNotificationDevBuild(t *testing.T) {
 	m.updateIsDevBuild = true
 
 	output := m.renderQueueView()
-	if !strings.Contains(output, "Dev build") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 'Dev build' in notification for dev builds")
-	}
-	if !strings.Contains(output, "roborev update --force") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected --force flag in update instructions for dev builds")
-	}
+	assert.Contains(t, output, "Dev build")
+	assert.Contains(t, output, "roborev update --force")
 }
 
 func TestTUIUpdateNotificationNotInReviewView(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewReview
 	m.width = 80
@@ -833,14 +674,10 @@ func TestTUIUpdateNotificationNotInReviewView(t *testing.T) {
 	m.currentReview = makeReview(1, &storage.ReviewJob{}, withReviewOutput("Test review content"))
 
 	output := m.renderReviewView()
-	if strings.Contains(output, "Update available") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Update notification should not appear in review view")
-	}
+	assert.NotContains(t, output, "Update available", "Update notification should not appear in review view")
 }
 
-func TestTUIVersionMismatchDetection(t *testing.T) {
+func TestTUIVersionMismatchDetection(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	_ = setupTuiTestEnv(t)
 
 	t.Run("detects version mismatch", func(t *testing.T) {
@@ -853,16 +690,8 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status)
 
-		if !m2.versionMismatch {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected versionMismatch=true when daemon version differs")
-		}
-		if m2.daemonVersion != "different-version" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected daemonVersion='different-version', got %q", m2.daemonVersion)
-		}
+		assert.True(t, m2.versionMismatch, "Expected versionMismatch=true when daemon version differs")
+		assert.Equal(t, "different-version", m2.daemonVersion)
 	})
 
 	t.Run("no mismatch when versions match", func(t *testing.T) {
@@ -875,11 +704,7 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status)
 
-		if m2.versionMismatch {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected versionMismatch=false when versions match")
-		}
+		assert.False(t, m2.versionMismatch, "Expected versionMismatch=false when versions match")
 	})
 
 	t.Run("shows daemon version in title when mismatched", func(t *testing.T) {
@@ -904,8 +729,9 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 		m.versionMismatch = true
 		m.daemonVersion = "old-version"
 		m.currentReview = &storage.Review{
-			ID:     1,
-			Output: "Test review",
+			VerdictBool: testutil.ReviewFixtureVerdict("Test review"),
+			ID:          1,
+			Output:      "Test review",
 			Job: &storage.ReviewJob{
 				ID:       1,
 				GitRef:   "abc123",
@@ -916,16 +742,8 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 
 		output := m.View().Content
 
-		if strings.Contains(output, "Daemon: old-version") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected review view to omit daemon status")
-		}
-		if strings.Contains(output, "[MISMATCH]") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected review view to omit mismatch badge")
-		}
+		assert.NotContains(t, output, "Daemon: old-version")
+		assert.NotContains(t, output, "[MISMATCH]")
 	})
 
 	t.Run("review flash still renders when mismatch is present", func(t *testing.T) {
@@ -936,8 +754,9 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 		m.versionMismatch = true
 		m.daemonVersion = "old-version"
 		m.currentReview = &storage.Review{
-			ID:     1,
-			Output: "Test review",
+			VerdictBool: testutil.ReviewFixtureVerdict("Test review"),
+			ID:          1,
+			Output:      "Test review",
 			Job: &storage.ReviewJob{
 				ID:       1,
 				GitRef:   "abc123",
@@ -949,25 +768,13 @@ func TestTUIVersionMismatchDetection(t *testing.T) {
 
 		output := m.View().Content
 
-		if !strings.Contains(output, "Saved") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected review flash message to remain visible")
-		}
-		if strings.Contains(output, "Daemon: old-version") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected review view to omit daemon status even when flash is present")
-		}
-		if strings.Contains(output, "[MISMATCH]") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected review view to omit mismatch badge even when flash is present")
-		}
+		assert.Contains(t, output, "Saved")
+		assert.NotContains(t, output, "Daemon: old-version")
+		assert.NotContains(t, output, "[MISMATCH]")
 	})
 }
 
-func TestTUIConfigReloadFlash(t *testing.T) {
+func TestTUIConfigReloadFlash(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	_ = setupTuiTestEnv(t)
 	m := newModel(testEndpoint, withExternalIODisabled())
 
@@ -980,21 +787,9 @@ func TestTUIConfigReloadFlash(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status1)
 
-		if m2.flashMessage != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no flash on first fetch, got %q", m2.flashMessage)
-		}
-		if !m2.statusFetchedOnce {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected statusFetchedOnce to be true after first fetch")
-		}
-		if m2.lastConfigReloadCounter != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected lastConfigReloadCounter to be 1, got %d", m2.lastConfigReloadCounter)
-		}
+		assert.Empty(t, m2.flashMessage)
+		assert.True(t, m2.statusFetchedOnce, "Expected statusFetchedOnce to be true after first fetch")
+		assert.Equal(t, uint64(1), m2.lastConfigReloadCounter)
 	})
 
 	t.Run("flash on config reload after first fetch", func(t *testing.T) {
@@ -1011,16 +806,8 @@ func TestTUIConfigReloadFlash(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status2)
 
-		if m2.flashMessage != "Config reloaded" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected flash 'Config reloaded', got %q", m2.flashMessage)
-		}
-		if m2.lastConfigReloadCounter != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected lastConfigReloadCounter updated to 2, got %d", m2.lastConfigReloadCounter)
-		}
+		assert.Equal(t, "Config reloaded", m2.flashMessage)
+		assert.Equal(t, uint64(2), m2.lastConfigReloadCounter)
 	})
 
 	t.Run("flash when ConfigReloadCounter changes from zero to non-zero", func(t *testing.T) {
@@ -1037,11 +824,7 @@ func TestTUIConfigReloadFlash(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status)
 
-		if m2.flashMessage != "Config reloaded" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected flash when ConfigReloadCounter goes from 0 to 1, got %q", m2.flashMessage)
-		}
+		assert.Equal(t, "Config reloaded", m2.flashMessage)
 	})
 
 	t.Run("no flash when ConfigReloadCounter unchanged", func(t *testing.T) {
@@ -1057,15 +840,11 @@ func TestTUIConfigReloadFlash(t *testing.T) {
 
 		m2, _ := updateModel(t, m, status)
 
-		if m2.flashMessage != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no flash when counter unchanged, got %q", m2.flashMessage)
-		}
+		assert.Empty(t, m2.flashMessage)
 	})
 }
 
-func TestTUIReconnectOnConsecutiveErrors(t *testing.T) {
+func TestTUIReconnectOnConsecutiveErrors(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	_ = setupTuiTestEnv(t)
 
 	type testCase struct {
@@ -1199,41 +978,18 @@ func TestTUIReconnectOnConsecutiveErrors(t *testing.T) {
 
 			m2, cmd := updateModel(t, m, tt.msg)
 
-			if m2.consecutiveErrors != tt.wantErrors {
-				assert.Condition(t, func() bool {
-					return false
-				}, "consecutiveErrors = %d, want %d", m2.consecutiveErrors, tt.wantErrors)
-			}
-			if m2.reconnecting != tt.wantReconnecting {
-				assert.Condition(t, func() bool {
-					return false
-				}, "reconnecting = %v, want %v", m2.reconnecting, tt.wantReconnecting)
-			}
-			if (cmd != nil) != tt.wantCmd {
-				assert.Condition(t, func() bool {
-					return false
-				}, "cmd returned = %v, want %v", cmd != nil, tt.wantCmd)
-			}
-			if tt.wantBaseURL != "" && m2.endpoint.BaseURL() != tt.wantBaseURL {
-				assert.Condition(t, func() bool {
-					return false
-				}, "endpoint.BaseURL() = %q, want %q", m2.endpoint.BaseURL(), tt.wantBaseURL)
-			}
-			if tt.wantDaemonVersion != "" && m2.daemonVersion != tt.wantDaemonVersion {
-				assert.Condition(t, func() bool {
-					return false
-				}, "daemonVersion = %q, want %q", m2.daemonVersion, tt.wantDaemonVersion)
-			}
-			if tt.wantErrNil && m2.err != nil {
-				assert.Condition(t, func() bool {
-					return false
-				}, "expected err to be nil, got %v", m2.err)
-			}
+			assert.Equal(t, tt.wantErrors, m2.consecutiveErrors, "consecutiveErrors = %d, want %d", m2.consecutiveErrors, tt.wantErrors)
+			assert.Equal(t, tt.wantReconnecting, m2.reconnecting, "reconnecting = %v, want %v", m2.reconnecting, tt.wantReconnecting)
+			assert.Equal(t, tt.wantCmd, cmd != nil, "cmd returned = %v, want %v", cmd != nil, tt.wantCmd)
+			assert.False(t, tt.wantBaseURL != "" && m2.endpoint.BaseURL() != tt.wantBaseURL, "endpoint.BaseURL() = %q, want %q", m2.endpoint.BaseURL(), tt.wantBaseURL)
+			assert.False(t, tt.wantDaemonVersion != "" && m2.daemonVersion != tt.wantDaemonVersion, "daemonVersion = %q, want %q", m2.daemonVersion, tt.wantDaemonVersion)
+			assert.False(t, tt.wantErrNil && m2.err != nil, "expected err to be nil, got %v", m2.err)
 		})
 	}
 }
 
 func TestTUIStatusDisplaysCorrectly(t *testing.T) {
+	t.Parallel()
 	// Test that the queue view renders status correctly
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.width = 200
@@ -1250,23 +1006,16 @@ func TestTUIStatusDisplaysCorrectly(t *testing.T) {
 	m.selectedIdx = 0
 
 	output := m.View().Content
-	if len(output) == 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-empty view output")
-	}
+	assert.NotEmpty(t, output)
 
 	// Verify all status strings appear in output
 	for _, status := range []string{"Running", "Queued", "Done", "Error", "Canceled"} {
-		if !strings.Contains(output, status) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected output to contain status '%s'", status)
-		}
+		assert.Contains(t, output, status)
 	}
 }
 
 func TestHandleFixKeyRejectsFixJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.tasksEnabled = true
@@ -1282,26 +1031,13 @@ func TestHandleFixKeyRejectsFixJob(t *testing.T) {
 	result, cmd := m.Update(keyPressMsg('F'))
 	updated := result.(model)
 
-	if cmd != nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected nil cmd for rejected fix-of-fix")
-	}
-	if updated.flashMessage != "Cannot fix a fix job" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected flash 'Cannot fix a fix job', got %q",
-			updated.flashMessage)
-	}
-	if updated.currentView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected view to stay on queue, got %d",
-			updated.currentView)
-	}
+	assert.Nil(t, cmd)
+	assert.Equal(t, "Cannot fix a fix job", updated.flashMessage)
+	assert.Equal(t, viewQueue, updated.currentView)
 }
 
 func TestTUIFixTriggerResultMsg(t *testing.T) {
+	t.Parallel()
 	t.Run("warning shows flash and triggers refresh", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
 		m.currentView = viewTasks
@@ -1316,21 +1052,9 @@ func TestTUIFixTriggerResultMsg(t *testing.T) {
 		result, cmd := m.Update(msg)
 		updated := result.(model)
 
-		if !strings.Contains(updated.flashMessage, "failed to mark") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected warning in flash, got %q", updated.flashMessage)
-		}
-		if updated.flashView != viewTasks {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected flash view tasks, got %v", updated.flashView)
-		}
-		if cmd == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected refresh cmd, got nil")
-		}
+		assert.Contains(t, updated.flashMessage, "failed to mark")
+		assert.Equal(t, viewTasks, updated.flashView)
+		assert.NotNil(t, cmd)
 	})
 
 	t.Run("success shows enqueued flash and triggers refresh", func(t *testing.T) {
@@ -1346,16 +1070,8 @@ func TestTUIFixTriggerResultMsg(t *testing.T) {
 		result, cmd := m.Update(msg)
 		updated := result.(model)
 
-		if !strings.Contains(updated.flashMessage, "#99 enqueued") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected enqueued flash, got %q", updated.flashMessage)
-		}
-		if cmd == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected refresh cmd, got nil")
-		}
+		assert.Contains(t, updated.flashMessage, "#99 enqueued")
+		assert.NotNil(t, cmd)
 	})
 
 	t.Run("error shows failure flash with no refresh", func(t *testing.T) {
@@ -1371,171 +1087,76 @@ func TestTUIFixTriggerResultMsg(t *testing.T) {
 		result, cmd := m.Update(msg)
 		updated := result.(model)
 
-		if !strings.Contains(updated.flashMessage, "Fix failed") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected failure flash, got %q", updated.flashMessage)
-		}
-		if cmd != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected no cmd on error, got non-nil")
-		}
+		assert.Contains(t, updated.flashMessage, "Fix failed")
+		assert.Nil(t, cmd)
 	})
 }
 
-func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) {
+// openColumnOption opens the column options view and moves the cursor to
+// the option with the given id.
+func openColumnOption(t *testing.T, m model, id int) model {
+	t.Helper()
+	m, _ = updateModel(t, m, keyPressMsg('o'))
+	require.Equal(t, viewColumnOptions, m.currentView)
+	idx := slices.IndexFunc(m.colOptionsList, func(opt columnOption) bool { return opt.id == id })
+	require.GreaterOrEqual(t, idx, 0)
+	m.colOptionsIdx = idx
+	return m
+}
+
+func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	setupTuiTestEnv(t)
 
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	if updated.currentView != viewColumnOptions {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected column options view, got %v", updated.currentView)
-	}
+	updated := openColumnOption(t, m, colOptionTasksWorkflow)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionTasksWorkflow {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected tasks workflow option in column options")
-	}
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
-	if !toggled.tasksEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected tasks workflow to be enabled after toggle")
-	}
+	require.True(t, toggled.tasksEnabled, "expected tasks workflow to be enabled after toggle")
 
 	result, cmd := toggled.Update(keySpecialMsg(tea.KeyEsc))
 	closed := result.(model)
-	if closed.currentView != viewQueue {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected to return to queue view, got %v", closed.currentView)
-	}
-	if cmd == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected save command after closing column options")
-	}
-	if msg := cmd(); msg != nil {
-		if errMsg, ok := msg.(configSaveErrMsg); ok {
-			require.Condition(t, func() bool {
-				return false
-			}, "save config failed: %v", errMsg.err)
-		}
-	}
+	require.Equal(t, viewQueue, closed.currentView)
+	require.NotNil(t, cmd)
+	errMsg, failed := cmd().(configSaveErrMsg)
+	require.False(t, failed, "save config failed: %v", errMsg.err)
 
 	cfg, err := config.LoadGlobal()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "LoadGlobal failed: %v", err)
-	}
-	if !cfg.Advanced.TasksEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected advanced.tasks_enabled to persist as true")
-	}
+	require.NoError(t, err, "LoadGlobal failed")
+	require.True(t, cfg.Advanced.TasksEnabled, "expected advanced.tasks_enabled to persist as true")
 }
 
-func TestTUIColumnOptionsCanDisableMouse(t *testing.T) {
+func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	setupTuiTestEnv(t)
 
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	if updated.currentView != viewColumnOptions {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected column options view, got %v", updated.currentView)
-	}
-
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse option in column options")
-	}
-	updated.colOptionsIdx = idx
+	updated := openColumnOption(t, m, colOptionMouse)
 
 	result, cmd := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
-	if toggled.mouseEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse to be disabled after toggle")
-	}
-	if cmd != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected no mouse toggle command after disabling mouse")
-	}
-	if toggled.View().MouseMode != tea.MouseModeNone {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse mode none after disabling mouse")
-	}
+	require.False(t, toggled.mouseEnabled, "expected mouse to be disabled after toggle")
+	require.Nil(t, cmd)
+	require.Equal(t, tea.MouseModeNone, toggled.View().MouseMode)
 
 	result, cmd = toggled.Update(keySpecialMsg(tea.KeyEsc))
 	closed := result.(model)
-	if closed.currentView != viewQueue {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected to return to queue view, got %v", closed.currentView)
-	}
-	if cmd == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected save command after closing column options")
-	}
-	msgs := collectMsgs(cmd)
-	if len(msgs) > 0 {
-		if last := msgs[len(msgs)-1]; last != nil {
-			if errMsg, ok := last.(configSaveErrMsg); ok {
-				require.Condition(t, func() bool {
-					return false
-				}, "save config failed: %v", errMsg.err)
-			}
-		}
+	require.Equal(t, viewQueue, closed.currentView)
+	require.NotNil(t, cmd)
+	for _, msg := range collectMsgs(cmd) {
+		errMsg, failed := msg.(configSaveErrMsg)
+		require.False(t, failed, "save config failed: %v", errMsg.err)
 	}
 
 	cfg, err := config.LoadGlobal()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "LoadGlobal failed: %v", err)
-	}
-	if cfg.MouseEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse_enabled to persist as false")
-	}
+	require.NoError(t, err, "LoadGlobal failed")
+	require.False(t, cfg.MouseEnabled, "expected mouse_enabled to persist as false")
 }
 
-func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) {
+func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	setupTuiTestEnv(t)
 
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -1550,89 +1171,76 @@ func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) {
 	m.selectedIdx = 0
 	m.selectedJobID = 1
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
+	updated := openColumnOption(t, m, colOptionMouse)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse option in column options")
-	}
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	disabled := result.(model)
-	if disabled.mouseEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse to be disabled after first toggle")
-	}
+	require.False(t, disabled.mouseEnabled, "expected mouse to be disabled after first toggle")
 
 	result, cmd := disabled.Update(keySpecialMsg(tea.KeyEnter))
 	reenabled := result.(model)
-	if !reenabled.mouseEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected mouse to be enabled after second toggle")
-	}
-	if cmd != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected no mouse toggle command after enabling mouse")
-	}
-	if reenabled.View().MouseMode != tea.MouseModeCellMotion {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected cell-motion mouse mode after enabling mouse")
-	}
+	require.True(t, reenabled.mouseEnabled, "expected mouse to be enabled after second toggle")
+	require.Nil(t, cmd)
+	require.Equal(t, tea.MouseModeCellMotion, reenabled.View().MouseMode)
 
 	result, _ = reenabled.Update(keySpecialMsg(tea.KeyEsc))
 	closed := result.(model)
-	if closed.currentView != viewQueue {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected to return to queue view, got %v", closed.currentView)
-	}
+	require.Equal(t, viewQueue, closed.currentView)
 
 	m2, _ := updateModel(t, closed, mouseWheelDown())
-	if m2.selectedIdx != 1 || m2.selectedJobID != 2 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected wheel to work after re-enabling mouse, got idx=%d id=%d", m2.selectedIdx, m2.selectedJobID)
-	}
+	require.False(t, m2.selectedIdx != 1 || m2.selectedJobID != 2, "expected wheel to work after re-enabling mouse, got idx=%d id=%d", m2.selectedIdx, m2.selectedJobID)
 }
 
-func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) {
+func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	tmpDir := setupTuiTestEnv(t)
 
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644), "write config")
 
 	m := newModel(testEndpoint)
-	if m.mouseEnabled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected newModel to load mouse_enabled = false from config")
+	t.Cleanup(func() { close(m.sseStop) })
+	require.False(t, m.mouseEnabled, "expected newModel to load mouse_enabled = false from config")
+	require.Equal(t, tea.MouseModeNone, m.View().MouseMode)
+}
+
+func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
+	tests := []struct {
+		value      string
+		wantLocked bool
+		wantLayout splitlayout.Mode
+	}{
+		{value: "stacked", wantLocked: true, wantLayout: splitlayout.Stacked},
+		{value: "split", wantLocked: true, wantLayout: splitlayout.Split},
+		{value: "", wantLocked: false},
+		{value: "sideways", wantLocked: false},
 	}
-	if m.View().MouseMode != tea.MouseModeNone {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected rendered view without mouse capture when disabled")
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			tmpDir := setupTuiTestEnv(t)
+			body := fmt.Sprintf("[tui]\nlayout = %q\nsplit_list_width = 72\n", tt.value)
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte(body), 0o644))
+
+			m := newModel(testEndpoint)
+			t.Cleanup(func() { close(m.sseStop) })
+			assert.Equal(t, 72, m.splitListWidth, "newModel loads tui.split_list_width from config")
+			assert.Equal(t, tt.wantLocked, m.layoutLocked)
+			if tt.wantLocked {
+				assert.Equal(t, tt.wantLayout, m.preferredLayout)
+			}
+
+			// A stacked preference wins over a terminal wide enough to split.
+			m.width, m.height = 200, 50
+			if tt.value == "stacked" {
+				assert.Equal(t, splitlayout.Stacked, m.resolveLayout())
+			} else {
+				assert.Equal(t, splitlayout.Split, m.resolveLayout())
+			}
+		})
 	}
 }
 
 func TestTUISelection(t *testing.T) {
+	t.Parallel()
 	t.Run("MaintainedOnInsert", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
 
@@ -1728,52 +1336,33 @@ func TestTUISelection(t *testing.T) {
 	})
 }
 
-func TestTUIHideClosed(t *testing.T) {
+func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	t.Run("DefaultFromConfig", func(t *testing.T) {
 		tmpDir := setupTuiTestEnv(t)
 
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644), "write config")
 
 		m := newModel(testEndpoint)
-		if !m.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be true when config sets hide_addressed_by_default = true")
-		}
+		t.Cleanup(func() { close(m.sseStop) })
+		assert.True(t, m.hideClosed, "hideClosed should be true when config sets hide_addressed_by_default = true")
 	})
 	t.Run("Toggle", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
 		m.currentView = viewQueue
 
 		// Initial state: hideClosed is false (TestMain isolates from real config)
-		if m.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be false initially")
-		}
+		assert.False(t, m.hideClosed, "hideClosed should be false initially")
 
 		// Press 'h' to toggle
 		m2, _ := pressKey(m, 'h')
 
-		if !m2.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be true after pressing 'h'")
-		}
+		assert.True(t, m2.hideClosed, "hideClosed should be true after pressing 'h'")
 
 		// Press 'h' again to toggle back
 		m3, _ := pressKey(m2, 'h')
 
-		if m3.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be false after pressing 'h' again")
-		}
+		assert.False(t, m3.hideClosed, "hideClosed should be false after pressing 'h' again")
 	})
 	t.Run("FiltersJobs", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -1789,44 +1378,17 @@ func TestTUIHideClosed(t *testing.T) {
 		}
 
 		// Check visibility
-		if m.isJobVisible(m.jobs[0]) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Closed job should be hidden")
-		}
-		if !m.isJobVisible(m.jobs[1]) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Open job should be visible")
-		}
-		if m.isJobVisible(m.jobs[2]) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Failed job should be hidden")
-		}
-		if m.isJobVisible(m.jobs[3]) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Canceled job should be hidden")
-		}
-		if !m.isJobVisible(m.jobs[4]) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Open job should be visible")
-		}
+		assert.False(t, m.isJobVisible(m.jobs[0]), "Closed job should be hidden")
+		assert.True(t, m.isJobVisible(m.jobs[1]), "Open job should be visible")
+		assert.False(t, m.isJobVisible(m.jobs[2]), "Failed job should be hidden")
+		assert.False(t, m.isJobVisible(m.jobs[3]), "Canceled job should be hidden")
+		assert.True(t, m.isJobVisible(m.jobs[4]), "Open job should be visible")
 
 		// getVisibleJobs should only return 2 jobs
 		visible := m.getVisibleJobs()
-		if len(visible) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 visible jobs, got %d", len(visible))
-		}
-		if visible[0].ID != 2 || visible[1].ID != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected visible jobs 2 and 5, got %d and %d", visible[0].ID, visible[1].ID)
-		}
+		require.Len(t, visible, 2)
+		assert.Equal(t, int64(2), visible[0].ID)
+		assert.Equal(t, int64(5), visible[1].ID)
 	})
 	t.Run("SelectionMovesToVisible", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -1952,16 +1514,8 @@ func TestTUIHideClosed(t *testing.T) {
 
 		// Only job 1 should be visible
 		visible := m.getVisibleJobs()
-		if len(visible) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 visible job, got %d", len(visible))
-		}
-		if visible[0].ID != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected visible job ID=1, got %d", visible[0].ID)
-		}
+		assert.Len(t, visible, 1, "Expected 1 visible job, got %d", len(visible))
+		assert.Equal(t, int64(1), visible[0].ID)
 	})
 	t.Run("ClearRepoFilterRefetches", func(t *testing.T) {
 		// Scenario: hide closed enabled, then filter by repo, then press escape
@@ -1983,41 +1537,21 @@ func TestTUIHideClosed(t *testing.T) {
 		m2, cmd := pressSpecial(m, tea.KeyEscape)
 
 		// Repo filter should be cleared
-		if m2.activeRepoFilter != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected activeRepoFilter to be nil, got %v", m2.activeRepoFilter)
-		}
+		assert.Nil(t, m2.activeRepoFilter)
 
 		// hideClosed should still be true
-		if !m2.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should still be true after clearing repo filter")
-		}
+		assert.True(t, m2.hideClosed, "hideClosed should still be true after clearing repo filter")
 
 		// Filter stack should be empty
-		if len(m2.filterStack) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty filter stack, got %v", m2.filterStack)
-		}
+		assert.Empty(t, m2.filterStack)
 
 		assert.Empty(t, m2.jobs)
 
 		// A refetch command should be returned
-		if cmd == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected a refetch command when clearing repo filter with hide-closed active")
-		}
+		assert.NotNil(t, cmd)
 
 		// loadingJobs should be set
-		if !m2.loadingJobs {
-			assert.Condition(t, func() bool {
-				return false
-			}, "loadingJobs should be set when refetching after clearing repo filter")
-		}
+		assert.True(t, m2.loadingJobs, "loadingJobs should be set when refetching after clearing repo filter")
 	})
 	t.Run("EnableTriggersRefetch", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -2034,18 +1568,10 @@ func TestTUIHideClosed(t *testing.T) {
 		m2, cmd := pressKey(m, 'h')
 
 		// hideClosed should be enabled
-		if !m2.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be true after pressing 'h'")
-		}
+		assert.True(t, m2.hideClosed, "hideClosed should be true after pressing 'h'")
 
 		// A command should be returned to fetch all jobs
-		if cmd == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Command should be returned to fetch all jobs when enabling hideClosed")
-		}
+		assert.NotNil(t, cmd, "Command should be returned to fetch all jobs when enabling hideClosed")
 	})
 	t.Run("DisableRefetches", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -2062,18 +1588,10 @@ func TestTUIHideClosed(t *testing.T) {
 		m2, cmd := pressKey(m, 'h')
 
 		// hideClosed should be disabled
-		if m2.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be false after pressing 'h' to disable")
-		}
+		assert.False(t, m2.hideClosed, "hideClosed should be false after pressing 'h' to disable")
 
 		// Disabling triggers a refetch to get previously-filtered closed jobs
-		if cmd == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected a refetch command when disabling hideClosed")
-		}
+		assert.NotNil(t, cmd)
 	})
 	t.Run("ValidConfigNotMutated", func(t *testing.T) {
 		tmpDir := setupTuiTestEnv(t)
@@ -2081,69 +1599,43 @@ func TestTUIHideClosed(t *testing.T) {
 		// Write a valid config with the hide-closed default enabled
 		validConfig := []byte("hide_addressed_by_default = true\n")
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, validConfig, 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, validConfig, 0o644), "write config")
 
 		m := newModel(testEndpoint)
+		t.Cleanup(func() { close(m.sseStop) })
 		m.currentView = viewQueue
 
 		// Verify the default was loaded
-		if !m.hideClosed {
-			require.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be true from config")
-		}
+		require.True(t, m.hideClosed, "hideClosed should be true from config")
 
 		// Toggle hide closed OFF
 		m2, _ := pressKey(m, 'h')
-		if m2.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be false after pressing 'h'")
-		}
+		assert.False(t, m2.hideClosed, "hideClosed should be false after pressing 'h'")
 
 		// Toggle hide closed back ON
 		m3, _ := pressKey(m2, 'h')
-		if !m3.hideClosed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "hideClosed should be true after pressing 'h' again")
-		}
+		assert.True(t, m3.hideClosed, "hideClosed should be true after pressing 'h' again")
 
 		// Valid config file must not have been mutated by either toggle
 		got, err := os.ReadFile(configPath)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "read config: %v", err)
-		}
-		if string(got) != string(validConfig) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "valid config was mutated:\n  before: %q\n  after:  %q", validConfig, got)
-		}
+		require.NoError(t, err, "read config")
+		assert.Equal(t, string(validConfig), string(got), "valid config was mutated:\n  before: %q\n  after:  %q", validConfig, got)
 	})
 }
 
 func TestTUIFlashMessage(t *testing.T) {
+	t.Parallel()
 	t.Run("AppearsInQueueView", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
 		m.currentView = viewQueue
 		m.width = 80
 		m.height = 24
 		m.flashMessage = "Copied to clipboard"
-		m.flashExpiresAt = time.Now().Add(2 * time.Second)
+		m.flashExpiresAt = time.Now().Add(time.Hour)
 		m.flashView = viewQueue // Flash was triggered in queue view
 
 		output := m.renderQueueView()
-		if !strings.Contains(output, "Copied to clipboard") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected flash message to appear in queue view")
-		}
+		assert.Contains(t, output, "Copied to clipboard")
 	})
 	t.Run("NotShownInDifferentView", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -2151,20 +1643,17 @@ func TestTUIFlashMessage(t *testing.T) {
 		m.width = 80
 		m.height = 24
 		m.flashMessage = "Copied to clipboard"
-		m.flashExpiresAt = time.Now().Add(2 * time.Second)
+		m.flashExpiresAt = time.Now().Add(time.Hour)
 		m.flashView = viewQueue // Flash was triggered in queue view, not review view
 		m.currentReview = makeReview(1, &storage.ReviewJob{}, withReviewOutput("Test review content"))
 
 		output := m.renderReviewView()
-		if strings.Contains(output, "Copied to clipboard") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Flash message should not appear when viewing different view than where it was triggered")
-		}
+		assert.NotContains(t, output, "Copied to clipboard", "Flash message should not appear when viewing different view than where it was triggered")
 	})
 }
 
 func TestNewTuiModelOptions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                 string
 		opts                 []option
@@ -2236,6 +1725,26 @@ func TestNewTuiModelOptions(t *testing.T) {
 			expectedDaemonVer:    "?",
 		},
 		{
+			name:                 "Linked worktree filters repo and branch by default",
+			opts:                 []option{withExternalIODisabled(), withCwdCheckout("/path/to/repo", "/path/to/wt", "feat/wt")},
+			expectedRepoFilter:   []string{"/path/to/repo"},
+			expectedBranchFilter: "feat/wt",
+			expectedFilterStack:  []string{filterTypeRepo, filterTypeBranch},
+			expectedLockedRepo:   false,
+			expectedLockedBranch: false,
+			expectedDaemonVer:    "?",
+		},
+		{
+			name:                 "Main checkout filters repo and branch by default",
+			opts:                 []option{withExternalIODisabled(), withCwdCheckout("/path/to/repo", "/path/to/repo", "main")},
+			expectedRepoFilter:   []string{"/path/to/repo"},
+			expectedBranchFilter: "main",
+			expectedFilterStack:  []string{filterTypeRepo, filterTypeBranch},
+			expectedLockedRepo:   false,
+			expectedLockedBranch: false,
+			expectedDaemonVer:    "?",
+		},
+		{
 			name:                 "BranchFilter flag overrides AutoFilterBranch",
 			opts:                 []option{withExternalIODisabled(), withAutoFilterBranch("feat/auto"), withBranchFilter("feat/manual")},
 			expectedRepoFilter:   nil,
@@ -2251,68 +1760,18 @@ func TestNewTuiModelOptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newModel(testEndpoint, tc.opts...)
 
-			if !reflect.DeepEqual(m.activeRepoFilter, tc.expectedRepoFilter) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "activeRepoFilter mismatch: got %v, want %v", m.activeRepoFilter, tc.expectedRepoFilter)
-			}
-			if m.activeBranchFilter != tc.expectedBranchFilter {
-				assert.Condition(t, func() bool {
-					return false
-				}, "activeBranchFilter mismatch: got %q, want %q", m.activeBranchFilter, tc.expectedBranchFilter)
-			}
-			if !reflect.DeepEqual(m.filterStack, tc.expectedFilterStack) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "filterStack mismatch: got %v, want %v", m.filterStack, tc.expectedFilterStack)
-			}
-			if m.lockedRepoFilter != tc.expectedLockedRepo {
-				assert.Condition(t, func() bool {
-					return false
-				}, "lockedRepoFilter mismatch: got %v, want %v", m.lockedRepoFilter, tc.expectedLockedRepo)
-			}
-			if m.lockedBranchFilter != tc.expectedLockedBranch {
-				assert.Condition(t, func() bool {
-					return false
-				}, "lockedBranchFilter mismatch: got %v, want %v", m.lockedBranchFilter, tc.expectedLockedBranch)
-			}
-			if m.daemonVersion != tc.expectedDaemonVer {
-				assert.Condition(t, func() bool {
-					return false
-				}, "daemonVersion mismatch: got %q, want %q", m.daemonVersion, tc.expectedDaemonVer)
-			}
+			assert.Equal(t, tc.expectedRepoFilter, m.activeRepoFilter, "activeRepoFilter mismatch: got %v, want %v", m.activeRepoFilter, tc.expectedRepoFilter)
+			assert.Equal(t, tc.expectedBranchFilter, m.activeBranchFilter, "activeBranchFilter mismatch: got %q, want %q", m.activeBranchFilter, tc.expectedBranchFilter)
+			assert.Equal(t, tc.expectedFilterStack, m.filterStack, "filterStack mismatch: got %v, want %v", m.filterStack, tc.expectedFilterStack)
+			assert.Equal(t, tc.expectedLockedRepo, m.lockedRepoFilter, "lockedRepoFilter mismatch: got %v, want %v", m.lockedRepoFilter, tc.expectedLockedRepo)
+			assert.Equal(t, tc.expectedLockedBranch, m.lockedBranchFilter, "lockedBranchFilter mismatch: got %v, want %v", m.lockedBranchFilter, tc.expectedLockedBranch)
+			assert.Equal(t, tc.expectedDaemonVer, m.daemonVersion, "daemonVersion mismatch: got %q, want %q", m.daemonVersion, tc.expectedDaemonVer)
 		})
 	}
 }
 
-func TestSSEEventTriggersRefresh(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.sseCh = make(chan struct{}, 1)
-	m.loadingJobs = false
-
-	m, cmd := updateModel(t, m, sseEventMsg{})
-
-	assert.NotNil(t, cmd, "expected commands from SSE event")
-}
-
-func TestSSEEventSkipsRefreshWhileLoading(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.sseCh = make(chan struct{}, 1)
-	m.loadingJobs = true
-
-	m, cmd := updateModel(t, m, sseEventMsg{})
-
-	assert.NotNil(t, cmd, "expected re-subscribe command even while loading")
-}
-
-func TestSSEDisabledInTestMode(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	assert.Nil(t, m.sseCh, "sseCh should be nil when external IO is disabled")
-	assert.Nil(t, m.sseStop, "sseStop should be nil when external IO is disabled")
-}
-
 func TestSSEPendingRefreshStateMachine(t *testing.T) {
+	t.Parallel()
 	t.Run("set during loadingJobs and drained on jobs completion", func(t *testing.T) {
 		assert := assert.New(t)
 		m := newModel(localhostEndpoint, withExternalIODisabled())
@@ -2353,4 +1812,24 @@ func TestSSEPendingRefreshStateMachine(t *testing.T) {
 		m, _ = updateModel(t, m, sseEventMsg{})
 		assert.False(m.ssePendingRefresh, "should not set flag when not loading")
 	})
+}
+
+func TestIncompletePanelFixKey(t *testing.T) {
+	t.Parallel()
+	m := newModel(testEndpoint, withExternalIODisabled())
+	m.tasksEnabled = true
+	job := storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}
+	m.jobs = []storage.ReviewJob{job}
+	m.selectedIdx, m.selectedJobID = 0, 42
+	m.currentView = viewQueue
+	job.FindingCounts = nil
+	m.currentReview = &storage.Review{Job: &job, VerdictBool: new(0), StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "fail", "findings": []any{}}}
+	for range 2 {
+		result, cmd := m.Update(keyPressMsg('F'))
+		updated := result.(model)
+		assert.Nil(t, cmd)
+		assert.Contains(t, updated.flashMessage, "Rerun this panel")
+		assert.False(t, updated.reviewFixPanelOpen)
+		m.currentView = viewReview
+	}
 }

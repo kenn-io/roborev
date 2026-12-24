@@ -2,6 +2,7 @@ package tui
 
 import (
 	tea "charm.land/bubbletea/v2"
+	"go.kenn.io/kit/tui/helplayout"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -165,12 +166,12 @@ func (m *model) findNextLoggableFixJob() int {
 // the tasks view.
 func (m *model) logViewLookupJob() *storage.ReviewJob {
 	for i := range m.jobs {
-		if m.jobs[i].ID == m.logJobID {
+		if m.jobs[i].ID == m.fullLog.jobID {
 			return &m.jobs[i]
 		}
 	}
 	for i := range m.fixJobs {
-		if m.fixJobs[i].ID == m.logJobID {
+		if m.fixJobs[i].ID == m.fullLog.jobID {
 			return &m.fixJobs[i]
 		}
 	}
@@ -183,7 +184,7 @@ func (m *model) logViewLookupJob() *storage.ReviewJob {
 func (m *model) logVisibleLines() int {
 	// title + separator + status + help(N)
 	helpRows := m.logHelpRows()
-	reserved := 3 + len(reflowHelpRows(helpRows, m.width))
+	reserved := 3 + len(convertAndReflowHelpRows(helpRows, m.width))
 	job := m.logViewLookupJob()
 	// Command header may span multiple lines when expanded; classify rows
 	// add their own reasoning header lines.
@@ -193,18 +194,18 @@ func (m *model) logVisibleLines() int {
 }
 
 // logHelpRows returns the help row items for the log view.
-func (m *model) logHelpRows() [][]helpItem {
-	helpRow := []helpItem{
-		{"↑/↓", "scroll"},
-		{"←/→", "prev/next"},
-		{"g", "toggle top/bottom"},
-		{"i", "expand cmd"},
+func (m *model) logHelpRows() [][]helplayout.HelpItem {
+	helpRow := []helplayout.HelpItem{
+		{Key: "↑/↓", Description: "scroll"},
+		{Key: "←/→", Description: "prev/next"},
+		{Key: "g/G", Description: "top/bottom"},
+		{Key: "i", Description: "expand cmd"},
 	}
-	if m.logStreaming {
-		helpRow = append(helpRow, helpItem{"x", "cancel"})
+	if m.fullLog.streaming {
+		helpRow = append(helpRow, helplayout.HelpItem{Key: "x", Description: "cancel"})
 	}
-	helpRow = append(helpRow, helpItem{"esc/q", "back"})
-	return [][]helpItem{helpRow}
+	helpRow = append(helpRow, helplayout.HelpItem{Key: "esc/q", Description: "back"})
+	return [][]helplayout.HelpItem{helpRow}
 }
 
 // normalizeSelectionIfHidden adjusts selectedIdx/selectedJobID if the current
@@ -218,36 +219,30 @@ func (m *model) normalizeSelectionIfHidden() {
 		return
 	}
 	if m.selectedIdx < 0 || m.selectedIdx >= len(m.jobs) {
-		clamped := max(0, min(len(m.jobs)-1, m.selectedIdx))
-		idx := m.findNearestVisibleJob(clamped)
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(max(0, min(len(m.jobs)-1, m.selectedIdx)))
 		return
 	}
 	if !m.isJobVisible(m.jobs[m.selectedIdx]) {
-		idx := m.findNearestVisibleJob(m.selectedIdx)
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			// No visible job anywhere (e.g. the last one was just closed
-			// with hide-closed on): clear rather than leave the selection
-			// on a hidden job -- the list shows "No jobs" while the detail
-			// pane would stay actionable for the invisible review. Matches
-			// the out-of-bounds branch above.
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
 	} else if m.selectedJobID != m.jobs[m.selectedIdx].ID {
 		// Resync stale selectedJobID (e.g., a job was removed from
 		// the middle while in a review-anchored view).
 		m.updateSelectedJobID()
 	}
+}
+
+// selectNearestVisibleOrClear selects the visible job nearest to fromIdx (see
+// findNearestVisibleJob). With no visible job left it clears the selection
+// rather than leave it on a hidden job: the list would show "No jobs" while
+// the detail pane stayed actionable for the invisible review.
+func (m *model) selectNearestVisibleOrClear(fromIdx int) {
+	if idx := m.findNearestVisibleJob(fromIdx); idx >= 0 {
+		m.selectedIdx = idx
+		m.updateSelectedJobID()
+		return
+	}
+	m.selectedIdx = -1
+	m.selectedJobID = 0
 }
 
 // findPrevVisibleJob returns the first visible job at a higher index

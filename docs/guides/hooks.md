@@ -4,8 +4,8 @@ description: Run shell commands automatically when reviews complete or fail
 ---
 
 roborev runs reviews in the background. Without hooks, you find out about
-results by checking the TUI or running `roborev status`. Hooks close that gap --
-they run shell commands automatically when reviews finish, so you can get
+results by checking the TUI or running `roborev daemon status`. Hooks close that
+gap -- they run shell commands automatically when reviews finish, so you can get
 notified, create issues, update dashboards, or trigger downstream workflows
 without polling.
 
@@ -44,6 +44,10 @@ Hooks are configured as `[[hooks]]` entries in your global
 `~/.roborev/config.toml` or per-repo `.roborev.toml`. Each hook has an `event`
 to match and either a `command` to run or a built-in `type`.
 
+When the daemon begins stopping hooks, shell hooks have 5 seconds to finish. The
+daemon kills any shell still running and names it in its log. Child processes
+may continue running.
+
 ```toml
 [[hooks]]
 event = "review.failed"
@@ -63,12 +67,14 @@ type = "kata"
 |-------|------|-------------|
 | `event` | string | Event pattern to match (see [Events](#events)) |
 | `branches` | array | Optional branch allowlist using `path.Match` globs. Empty or omitted means all branches |
+| `sources` | array | Optional allowlist of the reviews' sources, such as `ci` or `ci_branch` (see [Source Filtering](#source-filtering)). Empty or omitted means every review |
 | `command` | string | Shell command to run, with `{var}` template interpolation |
 | `type` | string | Built-in hook type: `"beads"`, `"kata"`, or `"webhook"`. Empty or `"command"` runs `command` |
 | `url` | string | Webhook destination URL (required when `type = "webhook"`) |
 | `project` | string | Kata hook project override. Defaults to the repo's `.kata.toml` binding |
 | `labels` | array | Extra labels for Kata-created issues. `roborev` is always added |
 | `priority` | integer | Kata issue priority (`0`-`4`). Omit to use roborev's defaults |
+| `findings` | string | Kata hook disclosure mode: omit for legacy issue-body filing, `"comments"` for one root comment per structured finding, or `"summary"` for generic notices without finding details |
 
 ### Global vs Per-Repo Hooks
 
@@ -105,10 +111,10 @@ type = "beads"
 | Event | When it fires |
 |-------|--------------|
 | `review.started` | A review job starts processing |
-| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail) |
+| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for task jobs such as `roborev run`, `analyze`, and `insights`) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
-| `review.closed` | A review is marked closed |
+| `review.closed` | A review is marked closed, by you or by [`auto_close_passing_reviews`](/docs/configuration/#auto-close-passing-reviews) |
 | `review.reopened` | A closed review is reopened |
 | `review.commented` | A comment is added to a job or commit |
 | `review.*` | Wildcard: matches any `review.` event |
@@ -118,7 +124,19 @@ successfully and found issues) and `review.failed` (the review job itself
 errored out). For terminal notifications only, configure separate
 `review.completed` and `review.failed` hooks. `review.*` also matches started,
 canceled, closed, reopened, and commented events, which is useful for webhooks
-and built-ins that ignore irrelevant event types internally.
+and built-ins that ignore irrelevant event types internally. The stream-only
+`review.updated` event does not invoke hooks.
+
+When `auto_close_passing_reviews` closes a passing review, `review.closed` fires
+right after `review.completed`. The two hooks run concurrently, so the
+`review.closed` hook can finish first. If your hook mirrors review state
+elsewhere, don't rely on the order hooks finish in: run
+`roborev show --job {job_id} --json` and read the review's current `closed`
+value.
+
+When panel members produce no usable output, the synthesis parent fails without
+running an agent. Its terminal event still updates CI and stream subscribers,
+but does not repeat member failure hooks or Discord alerts.
 
 ## Branch Filtering
 
@@ -139,6 +157,30 @@ For local reviews, the matched branch is the job's local branch. For daemon CI
 pull-request reviews, the matched branch is the PR base/target branch, not the
 contributor's head branch. This means `branches = ["main"]` fires for PRs
 targeting `main`, which is usually what protected-branch integrations want.
+
+## Source Filtering
+
+Add `sources` to run a hook only for reviews that roborev started for a given
+reason:
+
+```toml
+[[hooks]]
+event = "review.completed"
+sources = ["ci_branch"]
+type = "kata"
+```
+
+| Source | Reviews |
+|--------|---------|
+| `ci` | Daemon CI reviews of pull requests |
+| `ci_branch` | Daemon CI reviews of [commits that landed on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch) |
+| `post_commit` | Reviews queued by the post-commit git hook |
+| `auto_design` | Design reviews that roborev added automatically |
+| `review_prompt` | Reviews that automation queued with a [supplied review prompt](/docs/automation/supplied-review-prompts/) |
+| `scheduled` | Scheduled analysis jobs |
+
+Reviews you start yourself, such as `roborev review`, have no source. A hook
+with a non-empty `sources` list never runs for them.
 
 ## Template Variables
 
@@ -161,7 +203,8 @@ command = 'echo "{error}"'
 | `{repo_name}` | Display name for the repo | Always |
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
-| `{verdict}` | `P` (pass) or `F` (fail) | `review.completed` only |
+| `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
+| `{verdict}` | `P` (pass) or `F` (fail); empty for task jobs | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
 
@@ -194,16 +237,20 @@ What the `type = "beads"` hook does for each event:
 | `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / one-shot fix with roborev fix \{job_id\}" |
 | `review.completed` | `P` (pass) | No action |
 
+A panel review creates at most one issue, for the combined result, even when
+every reviewer fails. When you review a range of commits, the issue title names
+the last commit in the range.
+
 The hook runs in the repo's working directory so `bd` finds the correct
-`.beads/` database. Issue titles include the `roborev show` command so you can
-jump straight to the full review.
+`.beads/` database. Issue titles include the compatible `roborev show` spelling
+of `roborev job show` so you can jump straight to the full review.
 
 ## Built-in: Kata Integration
 
 If you use [Kata](https://github.com/kenn-io/kata) for task tracking, roborev
 can file review failures and findings as Kata issues. For an overview of both
-directions of the integration, see [Kata](/integrations/kata/). To enable the
-hook:
+directions of the integration, see [Kata](/docs/integrations/kata/). To enable
+the hook:
 
 ```toml
 [[hooks]]
@@ -219,20 +266,48 @@ What the `type = "kata"` hook does for each event:
 | Event | Verdict | Action |
 |-------|---------|--------|
 | `review.failed` | n/a | Creates a priority-1 Kata issue for the failed review job |
-| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including `roborev show` and `roborev fix` commands |
+| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
 | `review.completed` | `P` (pass) | No action |
 
-The Kata hook runs in the repo's working directory and uses the repo's committed
-`.kata.toml` binding by default. Set `project = "myproj"` to override the target
-project. Every issue receives the `roborev` label plus a marker label
-(`review-failed` or `review-finding`) and any extra `labels` you configure.
-roborev uses an idempotency key per job/event so reruns do not create duplicate
-Kata issues.
+For a [review panel](/docs/advanced/subagent-review-panels/), only the synthesis
+review files an issue, so each panel run opens at most one. Its findings already
+combine the members' findings. When every reviewer fails, the panel's failure
+opens one `review-failed` issue instead.
 
-The `kata` CLI must be on `PATH`. If it is missing, or the repo is not bound to
-a Kata project, the hook is skipped. If you explicitly configured the hook but
-Kata fails because the binding is broken or the CLI command fails, the daemon
-logs the error so the integration does not fail silently.
+Set `findings = "comments"` (or `"summary"`) with
+`[integrations.kata] enabled = true` to publish one Kata comment per structured
+finding instead of putting findings in the issue body (ineligible reviews such
+as CI or unstructured reviews are not filed by a `findings` hook); see
+[Individual finding comments and typed replies](/docs/integrations/kata/#individual-finding-comments-and-typed-replies).
+
+The issue title names the reviewed commit and its subject. For a range, that is
+the newest commit. When the repo's `origin` remote is on GitHub, the body links
+to the commit. It also links to the pull request when the commit subject has the
+form GitHub uses for squash merges (`Title (#123)`) or merge commits
+(`Merge pull request #123 from ...`). The links never include credentials from
+the remote URL.
+
+The Kata hook runs in the repo's working directory. It selects the hook's
+`project`, then the repo's binding, then the configured API `default_project`.
+Every issue receives the `roborev` label plus a marker label (`review-failed` or
+`review-finding`) and any extra `labels` you configure. roborev uses an
+idempotency key per job/event so rerunning a job does not create a duplicate
+Kata issue. A review of a commit that landed on the default branch is keyed by
+its repository and commit, so rerunning it or renaming the repository with
+`roborev repo rename` reuses the commit's issue. Rerunning any other review
+panel starts new jobs and can open another issue.
+
+By default the hook runs the `kata` CLI, which must be on `PATH`. If it is
+missing, or the repo is not bound to a Kata project, the hook is skipped. If you
+explicitly configured the hook but Kata fails because the binding is broken or
+the CLI command fails, the daemon logs the error so the integration does not
+fail silently.
+
+To file through Kata's API instead, with a credential that belongs to roborev
+and no CLI on the daemon's `PATH`, enable `[integrations.kata]` in the global
+config. The hook then writes through the configured connection. A misconfigured
+connection fails every hook run with the reason; it never falls back to the CLI.
+See [Explicit API connection](/docs/integrations/kata/#explicit-api-connection).
 
 ## Built-in: Webhook Integration
 
@@ -254,8 +329,9 @@ url = "https://example.com/roborev-webhook"
 
 The webhook sends a JSON POST with a 5-second timeout. The payload is the full
 review event as JSON (`type`, `ts`, `job_id`, `job_uuid`, `repo`, `repo_name`,
-`sha`, `branch`, `agent`, `verdict`, `findings`, `error`, `worktree_path`), with
-unset fields omitted. See [Event Fields](/advanced/streaming/#event-fields) for
+`sha`, `branch`, `source`, `panel_role`, `agent`, `review_type`,
+`rubric_sha256`, `verdict`, `findings`, `error`, `worktree_path`), with unset
+fields omitted. See [Event Fields](/docs/advanced/streaming/#event-fields) for
 field semantics. The `url` field is treated as sensitive and is masked in
 `roborev config list` output. Webhook URLs are redacted in daemon logs (only the
 scheme and host are shown).
@@ -271,11 +347,11 @@ write your own beads command using template variables:
 ```toml
 [[hooks]]
 event = "review.failed"
-command = "bd create 'Agent error on {sha}: run roborev show {job_id}' -p 1"
+command = "bd create 'Agent error on {sha}: run roborev job show {job_id}' -p 1"
 
 [[hooks]]
 event = "review.completed"
-command = "test {verdict} = F && bd create 'Review findings on {sha}: roborev show {job_id}' -p 3"
+command = "test {verdict} = F && bd create 'Review findings on {sha}: roborev job show {job_id}' -p 3"
 ```
 
 ## Examples
@@ -306,7 +382,7 @@ environment:
 event = "review.failed"
 command = """curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev show {job_id}` for details."}' \
+  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id}` for details."}' \
   $SLACK_WEBHOOK_URL"""
 ```
 
@@ -317,14 +393,14 @@ For both failures and findings, use two hooks:
 event = "review.completed"
 command = """test {verdict} = F && curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review findings in {repo_name} ({sha}). Run `roborev show {job_id}`."}' \
+  -d '{"text":"roborev: review findings in {repo_name} ({sha}). Run `roborev job show {job_id}`."}' \
   $SLACK_WEBHOOK_URL"""
 
 [[hooks]]
 event = "review.failed"
 command = """curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev show {job_id}`."}' \
+  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id}`."}' \
   $SLACK_WEBHOOK_URL"""
 ```
 
@@ -335,7 +411,7 @@ Create a GitHub issue when a review finds problems. Requires the `gh` CLI:
 ```toml
 [[hooks]]
 event = "review.failed"
-command = "gh issue create --title 'roborev: review failed for {sha}' --body 'Review job {job_id} failed. Run `roborev show {job_id}` for details.' --label bug"
+command = "gh issue create --title 'roborev: review failed for {sha}' --body 'Review job {job_id} failed. Run `roborev job show {job_id}` for details.' --label bug"
 ```
 
 ### Event Logging
@@ -370,7 +446,7 @@ command = "~/.roborev/hooks/on-review.sh {job_id} {verdict} {sha}"
 job_id=$1 verdict=$2 sha=$3
 
 if [ "$verdict" = "F" ]; then
-    roborev show --job "$job_id" >> ~/reviews/findings.log
+    roborev job show --job "$job_id" --all >> ~/reviews/findings.log
 fi
 ```
 
@@ -388,12 +464,14 @@ command = "test {verdict} = F && notify-send roborev 'Findings in {repo_name}'"
 # Run different scripts based on verdict
 [[hooks]]
 event = "review.completed"
-command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.sh {job_id}"
+command = "case {verdict} in P) ~/hooks/on-pass.sh {job_id};; F) ~/hooks/on-fail.sh {job_id};; esac"
 ```
 
 ## Behavior
 
-- Hooks run **asynchronously** in goroutines and never block the review pipeline
+- Hooks run **asynchronously** without dropping review bursts and never block
+    the review pipeline
+- Hooks run concurrently, so they may start and finish in any order
 - Hook errors are **logged** to the daemon log but never cause a review to fail
 - Each hook's working directory is set to the **repo path**, so repo-relative
     commands work
@@ -403,6 +481,9 @@ command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.
 - Multiple hooks can match the same event; they all fire independently
 - Branch filters fail closed: if a hook has a non-empty `branches` list and the
     event has no branch, the hook does not run
+- Source filters fail closed the same way: a hook with a non-empty `sources`
+    list does not run for a review that has no source. `roborev doctor` warns
+    about a source name that matches no review
 
 ## Git Hooks
 
@@ -447,5 +528,5 @@ If a hook isn't firing, check:
 1. The config file is valid TOML (`cat ~/.roborev/config.toml | toml-lint` or
     similar)
 1. The command works when run manually from the repo directory
-1. The daemon has reloaded the config (check `roborev status` for the config
-    reload counter)
+1. The daemon has reloaded the config (check `roborev daemon status` for the
+    config reload counter)

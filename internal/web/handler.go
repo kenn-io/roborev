@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"go.kenn.io/kit/httpencoding"
 )
 
 const ContentSecurityPolicy = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; style-src-elem 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'"
@@ -71,7 +73,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", contentType)
 			if len(data) >= 1024 && compressibleContentType(contentType) {
 				w.Header().Add("Vary", "Accept-Encoding")
-				if acceptsGzip(r) {
+				if httpencoding.Select(r.Header, "gzip") != "" {
 					compressed, compressErr := h.gzipAsset(assetPath, data)
 					if compressErr == nil {
 						data = compressed
@@ -167,29 +169,6 @@ func (h *handler) gzipAsset(assetPath string, data []byte) ([]byte, error) {
 	return encoded, nil
 }
 
-func acceptsGzip(r *http.Request) bool {
-	for value := range strings.SplitSeq(strings.ToLower(r.Header.Get("Accept-Encoding")), ",") {
-		parts := strings.Split(strings.TrimSpace(value), ";")
-		if parts[0] != "gzip" {
-			continue
-		}
-		quality := 1.0
-		for _, parameter := range parts[1:] {
-			name, rawQuality, found := strings.Cut(strings.TrimSpace(parameter), "=")
-			if name != "q" || !found {
-				continue
-			}
-			parsed, err := strconv.ParseFloat(rawQuality, 64)
-			if err != nil {
-				return false
-			}
-			quality = parsed
-		}
-		return quality > 0
-	}
-	return false
-}
-
 func compressibleContentType(contentType string) bool {
 	return strings.HasPrefix(contentType, "text/") ||
 		contentType == "application/json" ||
@@ -224,7 +203,7 @@ func acceptsHTML(r *http.Request) bool {
 }
 
 func isNavigationPath(requestPath string) bool {
-	if requestPath != "/reviews" && !strings.HasPrefix(requestPath, "/reviews/") && requestPath != "/analytics" {
+	if requestPath != "/reviews" && !strings.HasPrefix(requestPath, "/reviews/") && requestPath != "/analytics" && requestPath != "/settings" {
 		return false
 	}
 	for segment := range strings.SplitSeq(strings.TrimPrefix(requestPath, "/"), "/") {

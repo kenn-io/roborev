@@ -1,20 +1,24 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // ClaudeAgent runs code reviews using Claude Code CLI
@@ -24,17 +28,17 @@ type ClaudeAgent struct {
 	Reasoning ReasoningLevel // Reasoning level mapped to --effort flag
 	Agentic   bool           // Whether agentic mode is enabled (allow file edits)
 	SessionID string         // Existing session ID to resume
+
+	// Set by WithStrictReview. A strict agent never resumes a session.
+	strictPolicy *config.ReviewToolPolicy
+	strictMCP    ReviewMCP
+	// Set by PrepareReviewToolPolicy when user settings hold credential keys.
+	strictSettingsPath string
 }
 
 const (
 	claudeDangerousFlag = "--dangerously-skip-permissions"
 	claudeEffortFlag    = "--effort"
-)
-
-var (
-	claudeDangerousSupport sync.Map
-	claudeEffortSupport    sync.Map
-	claudeToolsSupport     sync.Map
 )
 
 // NewClaudeAgent creates a new Claude Code agent
@@ -45,63 +49,40 @@ func NewClaudeAgent(command string) *ClaudeAgent {
 	return &ClaudeAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *ClaudeAgent) clone(opts ...agentCloneOption) *ClaudeAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &ClaudeAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-		SessionID: cfg.SessionID,
+func (a *ClaudeAgent) clone(mut func(*ClaudeAgent)) *ClaudeAgent {
+	c := *a
+	c.strictPolicy = a.strictPolicy.Clone()
+	if mut != nil {
+		mut(&c)
 	}
+	if c.strictPolicy != nil {
+		c.Agentic = false
+		c.SessionID = ""
+	}
+	return &c
 }
 
-// WithReasoning returns a copy of the agent with the specified reasoning level.
 func (a *ClaudeAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return a.clone(func(c *ClaudeAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *ClaudeAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return a.clone(func(c *ClaudeAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *ClaudeAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return a.clone(func(c *ClaudeAgent) { c.Model = model })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *ClaudeAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return a.clone(func(c *ClaudeAgent) { c.SessionID = sessionID })
 }
 
-// claudeEffort maps ReasoningLevel to Claude Code's --effort flag values
-func (a *ClaudeAgent) claudeEffort() string {
-	switch a.Reasoning {
-	case ReasoningMaximum, ReasoningMax:
-		return "max"
-	case ReasoningXHigh:
-		return "xhigh"
-	case ReasoningThorough, ReasoningHigh:
-		return "high"
-	case ReasoningMedium:
-		return "medium"
-	case ReasoningFast, ReasoningLow:
-		return "low"
-	default:
-		return "" // use claude default (standard = no override)
-	}
+func (a *ClaudeAgent) WithCommand(command string) Agent {
+	return a.clone(func(c *ClaudeAgent) { c.Command = command })
 }
 
 func (a *ClaudeAgent) Name() string {
@@ -112,10 +93,45 @@ func (a *ClaudeAgent) CommandName() string {
 	return a.Command
 }
 
+func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
+	model, baseURL, err := parseModel(a.Model)
+	if err != nil || baseURL != "" {
+		return nil, nil, false
+	}
+	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
+	return []string{"auth", "status", "--text"}, env, err == nil
+}
+
 func (a *ClaudeAgent) CommandLine() string {
+	if a.strictPolicy != nil {
+		return shellCommandLine(a.Command, a.buildStrictArgs(true))
+	}
 	agenticMode := a.Agentic || AllowUnsafeAgents()
-	args := a.buildArgs(agenticMode, true)
-	return a.Command + " " + strings.Join(args, " ")
+	return a.commandLine(agenticMode)
+}
+
+// PlanningCommandLine returns Claude's representative read-only planning command.
+func (a *ClaudeAgent) PlanningCommandLine() string {
+	return shellCommandLine(a.Command, a.clone(func(c *ClaudeAgent) { c.SessionID = "" }).buildPlanningArgs(true))
+}
+
+func (a *ClaudeAgent) commandLine(agenticMode bool) string {
+	return shellCommandLine(a.Command, a.buildArgs(agenticMode, true))
+}
+
+// shellCommandLine joins command and args for display, single-quoting each
+// word a POSIX shell would split or expand. The browser UI copies the result
+// to paste into a shell, and the system prompt note has spaces and a ';'.
+func shellCommandLine(command string, args []string) string {
+	words := make([]string, 0, len(args)+1)
+	for _, w := range append([]string{command}, args...) {
+		if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./,:=@%+") == "" {
+			words = append(words, w)
+			continue
+		}
+		words = append(words, "'"+strings.ReplaceAll(w, "'", `'\''`)+"'")
+	}
+	return strings.Join(words, " ")
 }
 
 // parseModel splits a model spec of the form "<model>@<base_url>" into its
@@ -227,7 +243,7 @@ func (a *ClaudeAgent) buildArgs(agenticMode, includeEffort bool) []string {
 	}
 
 	if includeEffort {
-		if effort := a.claudeEffort(); effort != "" {
+		if effort := reasoningEffort(a.Reasoning); effort != "" {
 			args = append(args, claudeEffortFlag, effort)
 		}
 	}
@@ -236,38 +252,68 @@ func (a *ClaudeAgent) buildArgs(agenticMode, includeEffort bool) []string {
 		// Agentic mode: Claude can use tools and make file changes
 		args = append(args, claudeDangerousFlag)
 		args = append(args, "--allowedTools", "Edit,MultiEdit,Write,Read,Glob,Grep,Bash")
+		args = append(args, "--append-system-prompt", claudeLargeFileNote)
 	} else {
-		// Review mode: read-only tools only (no Bash to prevent arbitrary command execution)
-		args = append(args, "--allowedTools", "Read,Glob,Grep")
+		// Preapproval alone leaves other tools loaded. Limit built-ins and MCP tools.
+		tools := strings.Join(claudeReadOnlyTools, ",")
+		args = append(args, "--allowedTools", tools, "--tools", tools, "--disallowedTools", "mcp__*")
+		args = append(args, "--append-system-prompt", claudeToolNote(claudeReadOnlyTools))
 	}
 	return args
 }
 
+// claudeReadOnlyTools are the only tools a non-agentic Claude session loads.
+var claudeReadOnlyTools = []string{"Read", "Glob", "Grep"}
+
+// claudeLargeFileNote tells Claude how to read all of a file, such as the
+// prompt file prompt.Builder.Prepare hands off. Read refuses a large file
+// without allow_large, and with it still stops at what fits the model's
+// context. Keep it on one line: cmd.exe cuts multi-line arguments (see
+// npmClaudeExe).
+const claudeLargeFileNote = "When you must read a whole file, such as a task prompt file, " +
+	"call Read with allow_large: true. If the result is cut short, " +
+	"read the remaining lines with offset."
+
+// claudeToolNote is the system prompt note for a session limited to tools.
+// Review prompts invite checking the repository, and without it the model
+// reaches for git through a shell that --tools removed.
+func claudeToolNote(tools []string) string {
+	return "Your only tools for inspecting the repository are " + strings.Join(tools, ", ") + ". " +
+		"There is no shell, so do not try to run git or other commands; " +
+		"use these tools instead. " + claudeLargeFileNote
+}
+
+// claudeUntrustedCheckoutArgs load only user settings and no MCP servers.
+// Project and local settings can define hooks, which Claude Code runs under
+// -p without a trust prompt, and .mcp.json can start stdio servers; both come
+// from the reviewed checkout. CLAUDE.md and rules still load as review context.
+var claudeUntrustedCheckoutArgs = []string{"--setting-sources", "user", "--strict-mcp-config"}
+
+// withUntrustedCheckoutArgs appends claudeUntrustedCheckoutArgs when ctx runs
+// in an untrusted checkout. Strict and bare sessions already skip project
+// configuration with --restricted or --bare.
+func withUntrustedCheckoutArgs(ctx context.Context, args []string) []string {
+	if !untrustedCheckout(ctx) {
+		return args
+	}
+	return append(args, claudeUntrustedCheckoutArgs...)
+}
+
+func (a *ClaudeAgent) buildPlanningArgs(includeEffort bool) []string {
+	args := a.buildArgs(false, includeEffort)
+	// Override any configured default permission mode.
+	return append(args, "--permission-mode", "plan")
+}
+
 func claudeSupportsDangerousFlag(ctx context.Context, command string) (bool, error) {
-	if cached, ok := claudeDangerousSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), claudeDangerousFlag)
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	claudeDangerousSupport.Store(command, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, claudeDangerousFlag)
 }
 
 func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
-	if cached, ok := claudeEffortSupport.Load(command); ok {
-		return cached.(bool)
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, _ := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), claudeEffortFlag)
-	claudeEffortSupport.Store(command, supported)
-	return supported
+	out, _, _ := probeHelpOutput(ctx, command, []string{"--help"}, func(out string) bool {
+		return strings.Contains(out, claudeEffortFlag)
+	})
+	return strings.Contains(out, claudeEffortFlag)
 }
 
 // claudeSupportsToolsFlag reports whether the installed claude binary
@@ -277,29 +323,26 @@ func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
 // against untrusted commit text. Errors are treated as "unsupported"
 // so the caller fails closed.
 func claudeSupportsToolsFlag(ctx context.Context, command string) bool {
-	if cached, ok := claudeToolsSupport.Load(command); ok {
-		return cached.(bool)
-	}
-	cmd := exec.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		// Don't cache transient failures.
-		return false
-	}
-	supported := strings.Contains(string(output), "--tools")
-	claudeToolsSupport.Store(command, supported)
-	return supported
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
+	return err == nil && exitedZero && strings.Contains(out, "--tools")
+}
+
+func claudeSupportsBareFlag(ctx context.Context, command string) bool {
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
+	return err == nil && exitedZero && strings.Contains(out, "--bare")
 }
 
 func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	if a.strictPolicy != nil {
+		return a.strictReview(ctx, repoPath, prompt, nil, output)
+	}
 	model, baseURL, err := parseModel(a.Model)
 	if err != nil {
 		return "", err
 	}
 
 	// Use agentic mode if either per-job setting or global setting enables it
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
 	if agenticMode {
 		supported, err := claudeSupportsDangerousFlag(ctx, a.Command)
@@ -312,12 +355,16 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 	}
 
 	// Only pass --effort if the installed Claude Code supports it
-	includeEffort := a.claudeEffort() != "" && claudeSupportsEffortFlag(ctx, a.Command)
+	includeEffort := reasoningEffort(a.Reasoning) != "" && claudeSupportsEffortFlag(ctx, a.Command)
 
 	// Build args - always uses stdin piping + stream-json for non-interactive execution
 	args := a.buildArgs(agenticMode, includeEffort)
+	if planningReadOnly(ctx) {
+		args = a.buildPlanningArgs(includeEffort)
+	}
+	args = withUntrustedCheckoutArgs(ctx, args)
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {
@@ -368,7 +415,7 @@ type claudeStreamMessage struct {
 	Subtype string `json:"subtype,omitempty"`
 	IsError bool   `json:"is_error,omitempty"`
 	Message struct {
-		Content json.RawMessage `json:"content,omitempty"`
+		Content jsontext.Value `json:"content,omitempty"`
 	} `json:"message,omitempty"`
 	Result string `json:"result,omitempty"`
 	Error  struct {
@@ -379,7 +426,7 @@ type claudeStreamMessage struct {
 // extractContentText extracts only the text that appears after the last tool-use
 // block in a Claude message content field. Content can be a plain string or an
 // array of content blocks (e.g. [{"type":"text","text":"..."}]).
-func extractContentText(raw json.RawMessage) string {
+func extractContentText(raw jsontext.Value) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -522,12 +569,25 @@ func envKeyIn(keys []string, key string) bool {
 var claudeStripKeys = []string{
 	"ANTHROPIC_API_KEY",
 	"CLAUDECODE",
+	"CLAUDE_CODE_ENTRYPOINT",
 	"ANTHROPIC_BASE_URL",
 	"ANTHROPIC_AUTH_TOKEN",
 	"ANTHROPIC_DEFAULT_OPUS_MODEL",
 	"ANTHROPIC_DEFAULT_SONNET_MODEL",
 	"ANTHROPIC_DEFAULT_HAIKU_MODEL",
 	"CLAUDE_CODE_SUBAGENT_MODEL",
+}
+
+// expandEnvStrict is os.ExpandEnv that reports false if any referenced
+// variable is unset or empty.
+func expandEnvStrict(s string) (string, bool) {
+	ok := true
+	expanded := os.Expand(s, func(name string) string {
+		value := os.Getenv(name)
+		ok = ok && value != ""
+		return value
+	})
+	return expanded, ok
 }
 
 // buildClaudeEnv returns the env Claude should run with, given the
@@ -560,9 +620,17 @@ func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
 			"CLAUDE_CODE_SUBAGENT_MODEL="+model,
 		)
 	} else if apiKey := AnthropicAPIKey(); apiKey != "" {
+		apiKey, ok := expandEnvStrict(apiKey)
+		apiKey = strings.TrimSpace(apiKey)
+		if !ok || apiKey == "" {
+			return nil, errors.New("anthropic_api_key names an environment variable that is unset or empty; set it in the environment that starts roborev")
+		}
 		env = append(env, "ANTHROPIC_API_KEY="+apiKey)
 	}
-	env = append(env, "CLAUDE_NO_SOUND=1")
+	// Tag sessions with CLAUDE_CODE_ENTRYPOINT=roborev so transcript readers
+	// can distinguish roborev runs from interactive or other SDK launches,
+	// matching Codex's --thread-source roborev.
+	env = append(env, "CLAUDE_NO_SOUND=1", "CLAUDE_CODE_ENTRYPOINT=roborev")
 	return env, nil
 }
 
@@ -571,7 +639,7 @@ func init() {
 }
 
 // classifyArgs builds the argv for a schema-constrained one-shot classify call.
-func (a *ClaudeAgent) classifyArgs(schema json.RawMessage) []string {
+func (a *ClaudeAgent) classifyArgs(schema jsontext.Value) []string {
 	// Classify is a routing decision over commit messages and diffs from
 	// shared repos — never trust that input. Disable ALL tools (including
 	// Read/Glob/Grep) so a prompt-injected commit cannot exfiltrate
@@ -593,22 +661,22 @@ func (a *ClaudeAgent) classifyArgs(schema json.RawMessage) []string {
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	if eff := a.claudeEffort(); eff != "" {
+	if eff := reasoningEffort(a.Reasoning); eff != "" {
 		args = append(args, claudeEffortFlag, eff)
 	}
 	return args
 }
 
 type claudeStructuredOutputBlock struct {
-	Type   string          `json:"type"`
-	Name   string          `json:"name,omitempty"`
-	Input  json.RawMessage `json:"input,omitempty"`
+	Type   string         `json:"type"`
+	Name   string         `json:"name,omitempty"`
+	Input  jsontext.Value `json:"input,omitempty"`
 	Caller struct {
 		Type string `json:"type,omitempty"`
 	} `json:"caller,omitempty"`
 }
 
-func extractClaudeStructuredOutput(raw json.RawMessage) (json.RawMessage, bool, error) {
+func extractClaudeStructuredOutput(raw jsontext.Value) (jsontext.Value, bool, error) {
 	if len(raw) == 0 {
 		return nil, false, nil
 	}
@@ -620,7 +688,9 @@ func extractClaudeStructuredOutput(raw json.RawMessage) (json.RawMessage, bool, 
 		if block.Type != "tool_use" || block.Name != "StructuredOutput" {
 			continue
 		}
-		if block.Caller.Type != "direct" {
+		// caller is optional: Anthropic-compatible proxies omit it, so only
+		// an explicit non-direct caller is rejected.
+		if block.Caller.Type != "" && block.Caller.Type != "direct" {
 			return nil, true, fmt.Errorf("claude structured output tool use has non-direct caller %q", block.Caller.Type)
 		}
 		if len(bytes.TrimSpace(block.Input)) == 0 || bytes.Equal(bytes.TrimSpace(block.Input), []byte("null")) {
@@ -631,18 +701,18 @@ func extractClaudeStructuredOutput(raw json.RawMessage) (json.RawMessage, bool, 
 	return nil, false, nil
 }
 
-func validateClaudeClassifyJSON(label string, raw json.RawMessage) (json.RawMessage, error) {
+func validateClaudeClassifyJSON(label string, raw jsontext.Value) (jsontext.Value, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("claude %s is empty", label)
 	}
-	if !json.Valid(trimmed) {
+	if !jsontext.Value(trimmed).IsValid() {
 		return nil, fmt.Errorf("claude %s is not valid JSON: %q", label, string(raw))
 	}
 	if trimmed[0] != '{' {
 		return nil, fmt.Errorf("claude %s is not a JSON object: %q", label, string(trimmed))
 	}
-	return json.RawMessage(append([]byte(nil), trimmed...)), nil
+	return jsontext.Value(append([]byte(nil), trimmed...)), nil
 }
 
 // parseClaudeClassifyStream reads Claude's stream-json output and returns the
@@ -650,25 +720,23 @@ func validateClaudeClassifyJSON(label string, raw json.RawMessage) (json.RawMess
 // can emit JSON Schema output as a direct StructuredOutput tool-use block
 // instead of the older final result field, so accept both shapes and ignore
 // assistant prose.
-func parseClaudeClassifyStream(r io.Reader) (json.RawMessage, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 1<<20), 1<<22)
-	var final json.RawMessage
+func parseClaudeClassifyStream(r io.Reader) (jsontext.Value, error) {
+	var final jsontext.Value
 	var finalLabel string
 	var found bool
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	err := scanStreamJSONLines(r, nil, func(text string) error {
+		line := []byte(text)
 		if len(line) == 0 || line[0] != '{' {
-			continue
+			return nil
 		}
 		var msg claudeStreamMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
+			return nil
 		}
 		if msg.Type == "assistant" {
 			structured, ok, err := extractClaudeStructuredOutput(msg.Message.Content)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if ok {
 				final = structured
@@ -677,12 +745,13 @@ func parseClaudeClassifyStream(r io.Reader) (json.RawMessage, error) {
 			}
 		}
 		if msg.Type == "result" && msg.Result != "" {
-			final = json.RawMessage(msg.Result)
+			final = jsontext.Value(msg.Result)
 			finalLabel = "result"
 			found = true
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, fmt.Errorf("read stream: %w", err)
 	}
 	if !found {
@@ -691,14 +760,43 @@ func parseClaudeClassifyStream(r io.Reader) (json.RawMessage, error) {
 	return validateClaudeClassifyJSON(finalLabel, final)
 }
 
+// schemaWaitError keeps parsed stream diagnostics on failed schema calls.
+func (a *ClaudeAgent) schemaWaitError(waitErr error, stdout []byte, stderr string) error {
+	_, parseErr := parseStreamJSON(bytes.NewReader(stdout), nil)
+	return formatDetailedCLIWaitError(streamingCLIResult{
+		ParseErr: parseErr,
+		WaitErr:  waitErr,
+	}, detailedCLIWaitErrorOptions{
+		AgentName: a.Name(),
+		Stderr:    strings.TrimSpace(stderr),
+	})
+}
+
 // ClassifyWithSchema runs a single constrained Claude Code invocation and
 // returns the final JSON conforming to schema. Implements SchemaAgent.
 func (a *ClaudeAgent) ClassifyWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
+) (jsontext.Value, error) {
+	return a.classifyWithSchema(ctx, repoPath, gitRef, prompt, schema, out, false)
+}
+
+// ClassifyGoalWithSchema suppresses lifecycle hooks and ambient configuration.
+// Bare mode requires configured API-key or proxy credentials; OAuth is not read.
+func (a *ClaudeAgent) ClassifyGoalWithSchema(ctx context.Context, repoPath, gitRef, prompt string, schema jsontext.Value, out io.Writer) (jsontext.Value, error) {
+	return a.classifyWithSchema(ctx, repoPath, gitRef, prompt, schema, out, true)
+}
+
+// ValidateGoalReview checks the configured model, credentials, and CLI
+// capabilities used by ClassifyGoalWithSchema without starting a review.
+func (a *ClaudeAgent) ValidateGoalReview(ctx context.Context) error {
+	_, err := a.schemaEnv(ctx, nil, true)
+	return err
+}
+
+func (a *ClaudeAgent) schemaEnv(ctx context.Context, baseEnv []string, isolated bool) ([]string, error) {
 	// Refuse to run if the installed claude binary doesn't recognize
 	// `--tools` — without that flag, classifyArgs's deny-all is silently
 	// dropped and the model would have file/shell access against
@@ -710,53 +808,91 @@ func (a *ClaudeAgent) ClassifyWithSchema(
 	if err != nil {
 		return nil, err
 	}
-	args := a.classifyArgs(schema)
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	configureSubprocess(cmd)
-	cmd.Dir = repoPath
-	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
+	if isolated {
+		if !claudeSupportsBareFlag(ctx, a.Command) {
+			return nil, fmt.Errorf("claude goal review requires --bare support; upgrade Claude or use Pi")
+		}
+		if baseURL == "" && AnthropicAPIKey() == "" {
+			return nil, fmt.Errorf("claude goal review requires a configured Anthropic API key or proxy model; OAuth is unavailable in isolated bare mode")
+		}
+	}
+	env, err := buildClaudeEnv(baseEnv, model, baseURL)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = env
-	cmd.Stdin = strings.NewReader(prompt)
+	if isolated && baseURL != "" {
+		// Use only the explicitly configured proxy token, never a native key.
+		for _, entry := range env {
+			if token, ok := strings.CutPrefix(entry, "ANTHROPIC_AUTH_TOKEN="); ok {
+				env = append(env, "ANTHROPIC_API_KEY="+token)
+				break
+			}
+		}
+	}
+	return env, nil
+}
 
-	stdout, err := cmd.StdoutPipe()
+// repoEnviron returns the process environment as exec.Cmd.Environ reports it
+// once Dir is repoPath, so PWD names the reviewed repo, not the daemon's cwd.
+func repoEnviron(repoPath string) []string {
+	return (&exec.Cmd{Dir: repoPath}).Environ()
+}
+
+func (a *ClaudeAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	args, env []string,
+	out io.Writer,
+) (jsontext.Value, error) {
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.runCommand(),
+		Args:         args,
+		Dir:          repoPath,
+		Env:          env,
+		Stdin:        strings.NewReader(prompt),
+		Output:       out,
+		StreamStdout: true,
+	})
+	// ErrWaitDelay means the command succeeded but a descendant kept a
+	// pipe open. Still require a complete schema result below.
+	if res.RunErr != nil && (res.CtxErr != nil || !errors.Is(res.RunErr, exec.ErrWaitDelay)) {
+		return nil, a.schemaWaitError(res.RunErr, []byte(res.Stdout), res.Stderr)
+	}
+	return parseClaudeClassifyStream(strings.NewReader(res.Stdout))
+}
+
+func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, prompt string, schema jsontext.Value, out io.Writer, isolated bool) (jsontext.Value, error) {
+	args := a.classifyArgs(schema)
+	if isolated {
+		args = append(args, "--bare", "--strict-mcp-config", "--mcp-config", `{ "mcpServers": {} }`, "--no-session-persistence")
+	} else {
+		args = withUntrustedCheckoutArgs(ctx, args)
+	}
+	env, err := a.schemaEnv(ctx, repoEnviron(repoPath), isolated)
 	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
+		return nil, err
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start claude: %w", err)
-	}
-
-	buf, readErr := io.ReadAll(stdout)
-	if readErr != nil {
-		_ = cmd.Wait()
-		return nil, fmt.Errorf("read stdout: %w", readErr)
-	}
-	if out != nil {
-		_, _ = out.Write(buf)
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("claude exited: %w (stderr: %s)", err, strings.TrimSpace(stderr.String()))
-	}
-	return parseClaudeClassifyStream(strings.NewReader(string(buf)))
+	return a.runSchema(ctx, repoPath, prompt, args, env, out)
 }
 
 func (a *ClaudeAgent) ReviewWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
+) (jsontext.Value, error) {
+	if a.strictPolicy != nil {
+		result, err := a.strictReview(ctx, repoPath, prompt, schema, out)
+		if err != nil {
+			return nil, err
+		}
+		return jsontext.Value(result), nil
+	}
 	model, baseURL, err := parseModel(a.Model)
 	if err != nil {
 		return nil, err
 	}
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 	if agenticMode {
 		supported, supportErr := claudeSupportsDangerousFlag(ctx, a.Command)
 		if supportErr != nil {
@@ -769,44 +905,20 @@ func (a *ClaudeAgent) ReviewWithSchema(
 			)
 		}
 	}
-	includeEffort := a.claudeEffort() != "" &&
+	includeEffort := reasoningEffort(a.Reasoning) != "" &&
 		claudeSupportsEffortFlag(ctx, a.Command)
 	args := a.buildArgs(agenticMode, includeEffort)
+	if planningReadOnly(ctx) {
+		args = a.buildPlanningArgs(includeEffort)
+	}
+	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	configureSubprocess(cmd)
-	cmd.Dir = repoPath
-	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = env
-	cmd.Stdin = strings.NewReader(prompt)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start claude: %w", err)
-	}
-	buf, readErr := io.ReadAll(stdout)
-	if readErr != nil {
-		_ = cmd.Wait()
-		return nil, fmt.Errorf("read stdout: %w", readErr)
-	}
-	if out != nil {
-		_, _ = out.Write(buf)
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf(
-			"claude exited: %w (stderr: %s)",
-			err, strings.TrimSpace(stderr.String()),
-		)
-	}
-	return parseClaudeClassifyStream(bytes.NewReader(buf))
+	return a.runSchema(ctx, repoPath, prompt, args, env, out)
 }
 
 // Compile-time assertion that ClaudeAgent implements SchemaAgent.
@@ -814,3 +926,67 @@ var (
 	_ SchemaAgent           = (*ClaudeAgent)(nil)
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
+
+// npmShims are the non-blank lines before and after the invocation in the
+// claude.cmd that cmd-shim 4.1 and later, then cmd-shim 3.0 and 4.0, generate.
+var npmShims = [][2][]string{
+	{{
+		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
+		":start", "SETLOCAL", "CALL :find_dp0",
+	}, nil},
+	{
+		{"@ECHO off", "SETLOCAL", "CALL :find_dp0"},
+		{"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b"},
+	},
+}
+
+const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
+
+// npmClaudeExe returns the claude.exe beside npm's generated claude.cmd, or
+// resolved unchanged, since cmd.exe cuts multi-line arguments like --json-schema.
+func npmClaudeExe(resolved string) string {
+	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+		return resolved
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return resolved
+	}
+	var lines []string
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	var call []string
+	for _, sh := range npmShims {
+		n := len(sh[0])
+		if len(lines) == n+1+len(sh[1]) &&
+			slices.EqualFunc(lines[:n], sh[0], strings.EqualFold) &&
+			slices.EqualFunc(lines[n+1:], sh[1], strings.EqualFold) {
+			call = strings.Fields(lines[n])
+			break
+		}
+	}
+	if len(call) != 2 || call[1] != "%*" || !strings.EqualFold(call[0], npmShimTarget) {
+		return resolved
+	}
+	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	if _, err := os.Stat(exe); err != nil {
+		return resolved
+	}
+	return exe
+}
+
+// runCommand is the command used for runs that pass a JSON argument. Only the
+// default "claude" on Windows is rewritten; an explicit claude_code_cmd is kept.
+func (a *ClaudeAgent) runCommand() string {
+	if a.Command != "claude" || runtime.GOOS != "windows" {
+		return a.Command
+	}
+	resolved, err := resolveExecutable(a.Command)
+	if err != nil {
+		return a.Command
+	}
+	return npmClaudeExe(resolved)
+}

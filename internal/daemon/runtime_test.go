@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -26,17 +28,23 @@ import (
 )
 
 func TestWaitForGracefulDaemonExitHasNoTimeout(t *testing.T) {
-	var dead atomic.Bool
-	var returned atomic.Bool
-	go func() {
-		waitForGracefulDaemonExit(time.Millisecond, dead.Load)
-		returned.Store(true)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		var dead atomic.Bool
+		var returned atomic.Bool
+		go func() {
+			waitForGracefulDaemonExit(time.Second, dead.Load)
+			returned.Store(true)
+		}()
 
-	assert.Never(t, returned.Load, 20*time.Millisecond, time.Millisecond)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		assert.False(t, returned.Load())
 
-	dead.Store(true)
-	assert.Eventually(t, returned.Load, time.Second, time.Millisecond)
+		dead.Store(true)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.True(t, returned.Load())
+	})
 }
 
 const (
@@ -62,17 +70,9 @@ func createRuntimeFile(t *testing.T, dir string, pid int, data *runtimeData) str
 		}
 	}
 	bytes, err := json.Marshal(data)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to marshal runtime data: %v", err)
-	}
+	require.NoError(t, err, "Failed to marshal runtime data")
 	path := filepath.Join(dir, fmt.Sprintf("daemon.%d.json", pid))
-	if err := os.WriteFile(path, bytes, 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write runtime file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, bytes, 0o644))
 	return path
 }
 
@@ -97,82 +97,38 @@ func mockIdentifyProcess(t *testing.T, mock func(int) processIdentity) {
 
 func TestFindAvailablePort(t *testing.T) {
 	// Test finding an available port
-	addr, port, err := FindAvailablePort(defaultTestAddr)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed: %v", err)
-	}
+	addr, port, err := FindAvailablePort(t.Context(), defaultTestAddr)
+	require.NoError(t, err, "FindAvailablePort failed")
 
-	if addr == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-empty address")
-	}
-	if port < defaultTestPort {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected port >= %d, got %d", defaultTestPort, port)
-	}
+	assert.NotEmpty(t, addr)
+	assert.GreaterOrEqual(t, port, defaultTestPort)
 }
 
 func TestFindAvailablePort_Ephemeral(t *testing.T) {
 	// Test finding an available port with ephemeral :0
-	addr, port, err := FindAvailablePort("127.0.0.1:0")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed for ephemeral port: %v", err)
-	}
+	addr, port, err := FindAvailablePort(t.Context(), "127.0.0.1:0")
+	require.NoError(t, err, "FindAvailablePort failed for ephemeral port")
 
-	if addr == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-empty address")
-	}
-	if port == 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-zero port assigned by OS")
-	}
+	assert.NotEmpty(t, addr)
+	assert.NotEqual(t, 0, port)
 	expectedAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	if addr != expectedAddr {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected address %q, got %q", expectedAddr, addr)
-	}
+	assert.Equal(t, expectedAddr, addr)
 }
 
 func TestFindAvailablePort_IPv6Loopback(t *testing.T) {
-	ln, err := net.Listen("tcp", "[::1]:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "[::1]:0")
 	if err != nil {
 		t.Skipf("IPv6 loopback not available: %v", err)
 	}
 	ln.Close()
 
-	addr, port, err := FindAvailablePort("[::1]:0")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed for IPv6 loopback: %v", err)
-	}
+	addr, port, err := FindAvailablePort(t.Context(), "[::1]:0")
+	require.NoError(t, err, "FindAvailablePort failed for IPv6 loopback")
 
 	host, portText, err := net.SplitHostPort(addr)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "returned address %q is invalid: %v", addr, err)
-	}
-	if host != "::1" {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected host ::1, got %q", host)
-	}
-	if portText == "0" || port == 0 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected an assigned port, got addr=%q port=%d", addr, port)
-	}
+	require.NoError(t, err, "returned address %q is invalid: %v", addr, err)
+	require.Equal(t, "::1", host)
+	require.False(t, portText == "0" || port == 0, "expected an assigned port, got addr=%q port=%d", addr, port)
 }
 
 func TestRuntimeInfoReadWrite(t *testing.T) {
@@ -187,35 +143,15 @@ func TestRuntimeInfoReadWrite(t *testing.T) {
 			"test-version",
 			nil,
 		)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteRuntime failed: %v", err)
-		}
+		require.NoError(t, err, "WriteRuntime failed")
 
 		// Read it back
 		info, err := ReadRuntime()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadRuntime failed: %v", err)
-		}
+		require.NoError(t, err, "ReadRuntime failed")
 
-		if info.Address != defaultTestAddr {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected addr '%s', got '%s'", defaultTestAddr, info.Address)
-		}
-		if info.PID == 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected non-zero PID")
-		}
-		if info.Version != "test-version" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected version 'test-version', got '%s'", info.Version)
-		}
+		assert.Equal(t, defaultTestAddr, info.Address)
+		assert.NotEqual(t, 0, info.PID)
+		assert.Equal(t, "test-version", info.Version)
 		assert.Equal(t, "tcp", info.AlternateNetwork)
 		assert.Equal(t, alternate.Address, info.AlternateAddress)
 	})
@@ -226,11 +162,7 @@ func TestRuntimeInfoReadWrite(t *testing.T) {
 
 		// Should fail to read now
 		_, err := ReadRuntime()
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error after RemoveRuntime")
-		}
+		assert.Error(t, err)
 	})
 }
 
@@ -330,11 +262,7 @@ func TestKillDaemonCleansRuntimeForNonRoborevPIDWithoutShutdown(t *testing.T) {
 	testenv.SetDataDir(t)
 	// Verify that isLoopbackAddr correctly rejects non-loopback addresses,
 	// which prevents KillDaemon from making HTTP requests to them.
-	if isLoopbackAddr("192.168.1.100:7373") {
-		require.Condition(t, func() bool {
-			return false
-		}, "192.168.1.100:7373 should not be identified as loopback")
-	}
+	require.False(t, isLoopbackAddr("192.168.1.100:7373"), "192.168.1.100:7373 should not be identified as loopback")
 
 	// Mock identifyProcess so we don't have to rely on actual OS PID behavior
 	mockIdentifyProcess(t, func(pid int) processIdentity {
@@ -351,7 +279,7 @@ func TestKillDaemonCleansRuntimeForNonRoborevPIDWithoutShutdown(t *testing.T) {
 
 	result := KillDaemon(info)
 
-	assert.True(t, result)
+	require.NoError(t, result)
 	assert.NoFileExists(t, runtimePath)
 }
 
@@ -384,23 +312,11 @@ func TestListAllRuntimesSkipsUnreadableFiles(t *testing.T) {
 
 	// ListAllRuntimes should return the readable entry without error
 	runtimes, err := ListAllRuntimes()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ListAllRuntimes should not error on unreadable files: %v", err)
-	}
+	require.NoError(t, err, "ListAllRuntimes should not error on unreadable files")
 
 	// Should have found the valid runtime
-	if len(runtimes) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected exactly 1 runtime, got %d", len(runtimes))
-	}
-	if runtimes[0].PID != math.MaxInt32 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected PID %d, got %d", math.MaxInt32, runtimes[0].PID)
-	}
+	require.Len(t, runtimes, 1, "Expected exactly 1 runtime, got %d", len(runtimes))
+	assert.Equal(t, math.MaxInt32, runtimes[0].PID)
 }
 
 func TestIdentifyProcessTriState(t *testing.T) {
@@ -410,21 +326,13 @@ func TestIdentifyProcessTriState(t *testing.T) {
 	// or processNotRoborev if the system can confirm no such process
 	result := identifyProcess(math.MaxInt32)
 	// Either unknown or not-roborev is acceptable for non-existent PID
-	if result == processIsRoborev {
-		assert.Condition(t, func() bool {
-			return false
-		}, "identifyProcess(math.MaxInt32) should not return processIsRoborev for non-existent PID")
-	}
+	assert.NotEqual(t, processIsRoborev, result, "identifyProcess(math.MaxInt32) should not return processIsRoborev for non-existent PID")
 
 	// Current process is a test binary, not roborev daemon
 	// Should return processNotRoborev (confirmed not a daemon)
 	currentPID := os.Getpid()
 	result = identifyProcess(currentPID)
-	if result == processIsRoborev {
-		assert.Condition(t, func() bool {
-			return false
-		}, "identifyProcess(%d) should not return processIsRoborev for test process", currentPID)
-	}
+	assert.NotEqual(t, processIsRoborev, result, "identifyProcess(%d) should not return processIsRoborev for test process", currentPID)
 	// On most systems we should be able to identify our own process
 	if result == processUnknown {
 		t.Logf("identifyProcess(%d) returned processUnknown (may be expected on some systems)", currentPID)
@@ -460,11 +368,7 @@ func TestIsLoopbackAddr(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.addr, func(t *testing.T) {
 			got := isLoopbackAddr(tt.addr)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "isLoopbackAddr(%q) = %v, want %v", tt.addr, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "isLoopbackAddr(%q) = %v, want %v", tt.addr, got, tt.want)
 		})
 	}
 }
@@ -481,21 +385,9 @@ func TestProbeDaemonPrefersPing(t *testing.T) {
 	})
 
 	info, err := ProbeDaemon(DaemonEndpoint{Network: "tcp", Address: addr}, time.Second)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon failed: %v", err)
-	}
-	if info.Service != daemonServiceName {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon service = %q, want %q", info.Service, daemonServiceName)
-	}
-	if info.Version != "v-test" {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon version = %q, want %q", info.Version, "v-test")
-	}
+	require.NoError(t, err, "ProbeDaemon failed")
+	require.Equal(t, daemonServiceName, info.Service, "ProbeDaemon service = %q, want %q", info.Service, daemonServiceName)
+	require.Equal(t, "v-test", info.Version, "ProbeDaemon version = %q, want %q", info.Version, "v-test")
 }
 
 func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
@@ -517,9 +409,19 @@ func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(socketDir) })
 	socketPath := filepath.Join(socketDir, "d.sock")
-	ln, err := net.Listen("unix", socketPath)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
 	require.NoError(t, err)
 	defer ln.Close()
+	// Hang up at once: nothing behind this socket answers a ping.
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
 
 	target := DaemonEndpoint{Network: "unix", Address: socketPath}
 
@@ -653,7 +555,7 @@ func TestRuntimeInfoEndpoints(t *testing.T) {
 func TestDiscoverRuntimeRecords(t *testing.T) {
 	const alternateAddr = "127.0.0.1:7374"
 	record := kitdaemon.RuntimeRecord{
-		PID:     42,
+		PID:     os.Getpid(),
 		Network: "tcp",
 		Address: defaultTestAddr,
 		Metadata: map[string]string{
@@ -681,7 +583,8 @@ func TestDiscoverRuntimeRecords(t *testing.T) {
 			return nil, denied
 		})
 
-		require.ErrorIs(t, err, ErrDaemonAccessDenied)
+		require.ErrorIs(t, err, syscall.EPERM)
+		assert.True(t, IsDaemonAccessError(err))
 	})
 
 	t.Run("ordinary failures mean not found", func(t *testing.T) {
@@ -735,11 +638,7 @@ func TestListAllRuntimesWithGlobMetacharacters(t *testing.T) {
 	tmpDir := t.TempDir()
 	// Create a subdirectory with brackets (glob metacharacter)
 	dataDir := filepath.Join(tmpDir, "data[test]")
-	if err := os.Mkdir(dataDir, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create test directory: %v", err)
-	}
+	require.NoError(t, os.Mkdir(dataDir, 0o755))
 
 	// Set ROBOREV_DATA_DIR to the directory with metacharacters
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -751,22 +650,10 @@ func TestListAllRuntimesWithGlobMetacharacters(t *testing.T) {
 
 	// ListAllRuntimes should work despite glob metacharacters in path
 	runtimes, err := ListAllRuntimes()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ListAllRuntimes failed with glob metacharacters in path: %v", err)
-	}
+	require.NoError(t, err, "ListAllRuntimes failed with glob metacharacters in path")
 
-	if len(runtimes) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected exactly 1 runtime, got %d", len(runtimes))
-	}
-	if runtimes[0].PID != math.MaxInt32 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected PID %d, got %d", math.MaxInt32, runtimes[0].PID)
-	}
+	require.Len(t, runtimes, 1, "Expected exactly 1 runtime, got %d", len(runtimes))
+	assert.Equal(t, math.MaxInt32, runtimes[0].PID)
 }
 
 // writeLegacyRuntimeFile writes a pre-v0.57 runtime file (addr/port layout,
@@ -871,7 +758,7 @@ func TestKillDaemonCleansDeadLegacyRuntimeWithoutContactingEndpoint(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 
-	assert.True(KillDaemon(runtimes[0]))
+	require.NoError(t, KillDaemon(runtimes[0]))
 	assert.False(shutdownCalled, "a stale runtime must not stop a replacement endpoint")
 	assert.NoFileExists(legacyPath, "legacy runtime file must be cleaned up")
 }
@@ -892,7 +779,7 @@ func TestKillDaemonReturnsWhenKnownProcessExitsAndEndpointIsReused(t *testing.T)
 	})
 	server := httptest.NewServer(mux)
 
-	done := make(chan bool, 1)
+	done := make(chan error, 1)
 	go func() {
 		done <- KillDaemon(&RuntimeInfo{
 			PID:     math.MaxInt32,
@@ -901,7 +788,8 @@ func TestKillDaemonReturnsWhenKnownProcessExitsAndEndpointIsReused(t *testing.T)
 		})
 	}()
 
-	var result bool
+	var result error
+	// Wall-clock wait: daemon process exit and loopback endpoint reuse.
 	completedWhileEndpointAlive := assert.Eventually(t, func() bool {
 		select {
 		case result = <-done:
@@ -912,6 +800,7 @@ func TestKillDaemonReturnsWhenKnownProcessExitsAndEndpointIsReused(t *testing.T)
 	}, time.Second, 10*time.Millisecond)
 	server.Close()
 	if !completedWhileEndpointAlive {
+		// Wall-clock wait: daemon process exit and loopback endpoint reuse.
 		require.Eventually(t, func() bool {
 			select {
 			case result = <-done:
@@ -921,26 +810,46 @@ func TestKillDaemonReturnsWhenKnownProcessExitsAndEndpointIsReused(t *testing.T)
 			}
 		}, 2*time.Second, 10*time.Millisecond)
 	}
-	assert.True(t, result)
+	require.NoError(t, result)
 }
 
-func TestRequestGracefulDaemonShutdownUsesSharedContextForDelayedAcceptance(t *testing.T) {
+func TestRequestDaemonShutdownUsesSharedContextForDelayedAcceptance(t *testing.T) {
 	var dead atomic.Bool
+	received := make(chan struct{}, 1)
+	accept := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case received <- struct{}{}:
+		default:
+		}
+		<-accept
 		dead.Store(true)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	acceptShutdown := sync.OnceFunc(func() { close(accept) })
+	defer acceptShutdown()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	ep := DaemonEndpoint{Network: "tcp", Address: strings.TrimPrefix(server.URL, "http://")}
 
-	assert.True(t, requestGracefulDaemonShutdown(ctx, ep, dead.Load))
+	done := make(chan error, 1)
+	go func() { done <- requestDaemonShutdown(ctx, ep, dead.Load, false) }()
+	returnedEarly := false
+	var earlyResult error
+	select {
+	case <-received:
+	case earlyResult = <-done:
+		returnedEarly = true
+	}
+	require.False(t, returnedEarly, "shutdown request returned %v before reaching the daemon", earlyResult)
+	// The daemon accepts only after the request is already waiting on it.
+	acceptShutdown()
+	assert.NoError(t, <-done)
 }
 
-func TestRequestGracefulDaemonShutdownRetriesServerErrors(t *testing.T) {
+func TestRequestDaemonShutdownRetriesServerErrors(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if attempts.Add(1) == 1 {
@@ -951,17 +860,17 @@ func TestRequestGracefulDaemonShutdownRetriesServerErrors(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	ep := DaemonEndpoint{Network: "tcp", Address: strings.TrimPrefix(server.URL, "http://")}
 
-	assert.True(t, requestGracefulDaemonShutdown(ctx, ep, func() bool { return false }))
+	require.NoError(t, requestDaemonShutdown(ctx, ep, func() bool { return false }, false))
 	assert.Equal(t, int32(2), attempts.Load())
 }
 
 func TestKillDaemonCleansDeadRuntimeWhenEndpointIsUnavailable(t *testing.T) {
 	testenv.SetDataDir(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close())
@@ -976,7 +885,7 @@ func TestKillDaemonCleansDeadRuntimeWhenEndpointIsUnavailable(t *testing.T) {
 		SourcePath: runtimePath,
 	})
 
-	assert.True(t, stopped)
+	require.NoError(t, stopped)
 	assert.NoFileExists(t, runtimePath)
 }
 
@@ -989,7 +898,7 @@ func TestKillDaemonDoesNotRemoveReusedUnixSocket(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	socketPath := filepath.Join(socketDir, "daemon.sock")
-	listener, err := net.Listen("unix", socketPath)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
 	require.NoError(t, err)
 	defer listener.Close()
 
@@ -1003,7 +912,68 @@ func TestKillDaemonDoesNotRemoveReusedUnixSocket(t *testing.T) {
 		SourcePath: runtimePath,
 	})
 
-	assert.True(t, stopped)
+	require.NoError(t, stopped)
 	assert.NoFileExists(t, runtimePath)
 	assert.FileExists(t, socketPath)
+}
+
+func TestKillDaemonSendsNoRequestToNonRoborevPID(t *testing.T) {
+	testenv.SetDataDir(t)
+	writeAuthClientConfig(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"ok":true,"service":"roborev"}`)
+	}))
+	defer server.Close()
+	// A legacy record has no process identity, so only identifyProcess can
+	// tell that the PID now belongs to another program.
+	mockIdentifyProcess(t, func(int) processIdentity { return processNotRoborev })
+	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
+	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+
+	require.NoError(t, KillDaemon(&RuntimeInfo{
+		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
+	}))
+	assert.Zero(t, requests.Load(), "the endpoint must not receive the key")
+	assert.NoFileExists(t, runtimePath)
+}
+
+func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
+	testenv.SetDataDir(t)
+	var shutdowns atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/shutdown" {
+			shutdowns.Add(1)
+		}
+		fmt.Fprint(w, `{"ok":true,"service":"roborev","pid":1}`)
+	}))
+	defer server.Close()
+	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
+	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
+	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+
+	// The recorded process lives, but a different daemon answers its port.
+	require.NoError(t, KillDaemon(&RuntimeInfo{
+		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
+	}))
+	assert.Zero(t, shutdowns.Load())
+	assert.NoFileExists(t, runtimePath)
+}
+
+func TestKillDaemonKeepsRecordWhenUnknownProcessDoesNotAnswer(t *testing.T) {
+	testenv.SetDataDir(t)
+	// Reserve a loopback port and close it so nothing answers there.
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
+	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
+	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+
+	// The recorded process is alive, so a failed probe proves nothing.
+	err = KillDaemon(&RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: address, SourcePath: runtimePath})
+	require.Error(t, err)
+	assert.FileExists(t, runtimePath)
 }

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { components } from "../../api/generated";
+import type { ReviewJob } from "../../api/generated/models";
 
 vi.mock("./ReviewContent.svelte", async () => ({
   default: (await import("./ReviewDrawerTestContent.svelte")).default,
@@ -11,9 +11,6 @@ vi.mock("./ResponseList.svelte", async () => ({
 vi.mock("./LogViewer.svelte", async () => ({
   default: (await import("./ReviewDrawerTestContent.svelte")).default,
 }));
-vi.mock("./PromptViewer.svelte", async () => ({
-  default: (await import("./ReviewDrawerTestContent.svelte")).default,
-}));
 
 const state = vi.hoisted(() => ({
   selectedJobId: 42 as number | undefined,
@@ -22,20 +19,28 @@ const state = vi.hoisted(() => ({
   cancelJob: vi.fn(),
   closeReview: vi.fn(),
   copyOutput: vi.fn(),
+  loadReview: vi.fn(),
+  loadError: null as string | null,
+  reviewNotFound: false,
+  storeJob: null as { id: number; status: string } | null,
+  visibleJobId: 42,
   jobStatus: "done",
   jobType: "review",
+  reviewType: undefined as string | undefined,
   agentic: false,
   promptPrebuilt: false,
   panelRole: undefined as string | undefined,
+  reasoning: undefined as string | undefined,
+  commandLine: undefined as string | undefined,
   rerunning: false,
   capabilities: {
     cancelAnyJob: true,
     cancelReviewJob: true,
     rerunJob: true,
+    editSettings: true,
   },
 }));
 
-type ReviewJob = components["schemas"]["ReviewJob"];
 const job: ReviewJob = {
   id: 42,
   agent: "claude",
@@ -66,11 +71,15 @@ vi.mock("../../stores/context", () => ({
       getVisibleJobs: () => [
         {
           ...job,
+          id: state.visibleJobId,
           status: state.jobStatus,
           job_type: state.jobType,
+          review_type: state.reviewType,
           agentic: state.agentic,
           prompt_prebuilt: state.promptPrebuilt,
           panel_role: state.panelRole,
+          reasoning: state.reasoning,
+          command_line: state.commandLine,
         },
       ],
       getSelectedJobId: () => state.selectedJobId,
@@ -85,7 +94,8 @@ vi.mock("../../stores/context", () => ({
       refreshPanelMembers: vi.fn(),
     },
     roborevReview: {
-      getSelectedJob: () => null,
+      getSelectedJob: () => state.storeJob,
+      isReviewNotFound: () => state.reviewNotFound,
       getOutput: () => "review output",
       getReview: () => ({
         id: 1,
@@ -96,6 +106,10 @@ vi.mock("../../stores/context", () => ({
       isClosed: () => false,
       closeReview: state.closeReview,
       copyOutput: state.copyOutput,
+      getError: () => state.loadError,
+      getPrompt: () => "",
+      getSelectedJobId: () => 42,
+      loadReview: state.loadReview,
     },
     getCapabilities: () => state.capabilities,
   }),
@@ -111,16 +125,25 @@ describe("ReviewDrawer", () => {
     state.cancelJob.mockReset();
     state.closeReview.mockReset();
     state.copyOutput.mockReset();
+    state.loadReview.mockReset();
+    state.loadError = null;
+    state.reviewNotFound = false;
+    state.storeJob = null;
+    state.visibleJobId = 42;
     state.jobStatus = "done";
     state.jobType = "review";
+    state.reviewType = undefined;
     state.agentic = false;
     state.promptPrebuilt = false;
     state.panelRole = undefined;
+    state.reasoning = undefined;
+    state.commandLine = undefined;
     state.rerunning = false;
     state.capabilities = {
       cancelAnyJob: true,
       cancelReviewJob: true,
       rerunJob: true,
+      editSettings: true,
     };
     vi.stubGlobal(
       "ResizeObserver",
@@ -172,6 +195,43 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the recorded command only in the Prompt tab, and invents none when missing", async () => {
+    state.reasoning = "thorough";
+    state.commandLine =
+      "codex exec --model fixture-large -c model_reasoning_effort=high";
+    render(ReviewDrawer);
+
+    expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
+    const copyCommand = { name: `Copy command: ${state.commandLine}` };
+    expect(screen.queryByRole("button", copyCommand)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(screen.getByRole("button", copyCommand)).toBeInTheDocument();
+    cleanup();
+
+    state.reasoning = undefined;
+    state.commandLine = undefined;
+    render(ReviewDrawer);
+    expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.queryByRole("button", { name: /Copy command/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the recorded command and Retry in the Prompt tab when the review load fails", async () => {
+    state.loadError = "Failed to load review";
+    state.commandLine = "codex exec --model fixture-large";
+    render(ReviewDrawer);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.getByRole("button", {
+        name: `Copy command: ${state.commandLine}`,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No prompt available.")).not.toBeInTheDocument();
+  });
+
   it("summarizes token usage instead of rendering the raw JSON blob", () => {
     render(ReviewDrawer);
 
@@ -188,23 +248,36 @@ describe("ReviewDrawer", () => {
     );
   });
 
+  it("always labels the selected job's review type", () => {
+    const standard = render(ReviewDrawer);
+    expect(screen.getByText("Review type: default")).toBeInTheDocument();
+    standard.unmount();
+
+    state.reviewType = "project-conventions";
+    const custom = render(ReviewDrawer);
+    expect(
+      screen.getByText("Review type: project-conventions"),
+    ).toBeInTheDocument();
+    custom.unmount();
+
+    state.reviewType = undefined;
+    state.panelRole = "synthesis";
+    render(ReviewDrawer);
+    expect(screen.getByText("Review type: panel")).toBeInTheDocument();
+  });
+
   it("groups the footer actions as sibling shared buttons", () => {
     render(ReviewDrawer);
 
     const group = screen.getByRole("group", { name: "Review actions" });
     const buttons = [...group.children] as HTMLElement[];
-    expect(buttons.map((el) => el.tagName)).toEqual([
-      "BUTTON",
-      "BUTTON",
-      "BUTTON",
-    ]);
+    expect(buttons.map((el) => el.tagName)).toEqual(["BUTTON", "BUTTON"]);
     expect(buttons.every((el) => el.classList.contains("kit-button"))).toBe(
       true,
     );
     expect(buttons.map((el) => el.textContent?.trim())).toEqual([
       "Close Review",
       "Rerun",
-      "Copy Output",
     ]);
   });
 
@@ -219,9 +292,56 @@ describe("ReviewDrawer", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Close Review" }));
     expect(state.closeReview).toHaveBeenCalledWith(42);
+  });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Copy Output" }));
-    expect(state.copyOutput).toHaveBeenCalledTimes(1);
+  it.each(["Log", "Prompt"])(
+    "offers a retry on the %s tab when an off-page job fails to load",
+    async (tab) => {
+      state.visibleJobId = 7;
+      state.loadError = "Failed to load review";
+      state.reviewNotFound = true;
+      render(ReviewDrawer);
+
+      await fireEvent.click(screen.getByRole("button", { name: tab }));
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Failed to load review",
+      );
+      if (tab === "Prompt") {
+        expect(document.querySelector(".prompt-frame")).toBeNull();
+      }
+      await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(state.loadReview).toHaveBeenCalledExactlyOnceWith(42);
+    },
+  );
+
+  it("says a missing job was not found, on every tab", async () => {
+    state.visibleJobId = 7;
+    const unknown = render(ReviewDrawer);
+    // Not yet known to exist: no comments.
+    expect(document.querySelector(".responses-section")).toBeNull();
+    unknown.unmount();
+
+    state.reviewNotFound = true;
+    render(ReviewDrawer);
+
+    for (const tab of ["Review", "Log", "Prompt"]) {
+      await fireEvent.click(screen.getByRole("button", { name: tab }));
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Job 42 was not found on this daemon.",
+      );
+      expect(screen.queryByTestId("review-drawer-content")).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the review tab for a running job with no review yet", () => {
+    state.jobStatus = "running";
+    state.reviewNotFound = true;
+    state.storeJob = { id: 42, status: "running" };
+    render(ReviewDrawer);
+
+    expect(screen.queryByText(/was not found/)).toBeNull();
+    expect(screen.getAllByTestId("review-drawer-content")).not.toHaveLength(0);
   });
 
   it("shows rerun only for rerunnable jobs", () => {
@@ -248,6 +368,7 @@ describe("ReviewDrawer", () => {
       cancelAnyJob: false,
       cancelReviewJob: true,
       rerunJob: false,
+      editSettings: false,
     };
     const completedReview = render(ReviewDrawer);
     expect(screen.queryByRole("button", { name: "Rerun" })).toBeNull();

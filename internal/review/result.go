@@ -3,22 +3,28 @@
 package review
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 // ReviewResult holds the outcome of a single review in a batch.
 // Decoupled from storage.BatchReviewResult for daemon-free use.
 type ReviewResult struct {
+	// RawOutput preserves the adapter response, including malformed or partial output.
+	RawOutput  string
 	Agent      string
 	ReviewType string
 	Output     string
 	Status     string // ResultDone, ResultFailed, or ResultSkipped
 	Error      string
+	// UnreadFiles names the files in a part that was too large to read.
+	UnreadFiles []string
 	// Verdict is the canonical pass/fail result. The runner derives prose
 	// verdicts once and takes custom-review verdicts from structured output.
 	// The empty value is reserved for historical or manually assembled results.
@@ -29,11 +35,11 @@ type ReviewResult struct {
 	Structured *StructuredReview
 	// StructuredOutput is the unfiltered JSON returned by the agent. Queued
 	// reviews persist it so a later panel threshold can use the same findings.
-	StructuredOutput json.RawMessage
-	// StructuredMinSeverity is the threshold already applied to Output and
-	// Verdict. Later consumers combine it with their own threshold instead of
-	// accidentally restoring findings that were already excluded.
-	StructuredMinSeverity string
+	StructuredOutput jsontext.Value
+	// MinSeverity is the threshold already applied to Verdict (and, for
+	// structured reviews, to the rendered Output). Findings are never dropped,
+	// so a later consumer can re-derive the verdict under its own threshold.
+	MinSeverity string
 
 	// Skipped/SkipReason are populated for skipped (auto-design) rows so
 	// synthesis can render them as a distinct short section instead of
@@ -56,21 +62,57 @@ func (r ReviewResult) Passed() bool {
 	return storage.ParseVerdict(r.Output) == storage.VerdictPass
 }
 
-// FilterStructured applies minSeverity to schema-backed output and updates the
-// rendered text and verdict together. Prose review results are unchanged.
-func (r ReviewResult) FilterStructured(minSeverity string) ReviewResult {
-	if r.Structured == nil {
+// ApplyMinSeverity re-derives the verdict under minSeverity, replacing the
+// threshold the result was decided under. A panel or CI threshold therefore
+// applies to the combined review exactly as configured, whether it is looser
+// or stricter than the member's own. Findings are never dropped: structured
+// reviews re-render every finding and pass when none reaches the threshold,
+// and prose reviews re-parse their severity labels the same way. An empty
+// minSeverity keeps the result's threshold. Failed and skipped results are
+// returned unchanged.
+func (r ReviewResult) ApplyMinSeverity(minSeverity string) ReviewResult {
+	effective := strings.ToLower(strings.TrimSpace(minSeverity))
+	if effective == "" {
+		effective = r.MinSeverity
+	}
+	if r.Structured != nil {
+		r.MinSeverity = effective
+		r.Verdict = storage.VerdictUnknown
+		if !r.Structured.UnableToReview() {
+			r.Verdict = storage.VerdictFromPassed(r.Structured.Passed(effective))
+		}
+		r.Output = r.Structured.Markdown(effective)
 		return r
 	}
-	effectiveMinSeverity := stricterMinSeverity(
-		r.StructuredMinSeverity, minSeverity,
-	)
-	filtered := r.Structured.Filter(effectiveMinSeverity)
-	r.Structured = &filtered
-	r.StructuredMinSeverity = effectiveMinSeverity
-	r.Verdict = storage.VerdictFromPassed(filtered.Passed())
-	r.Output = filtered.Markdown()
+	if effective == r.MinSeverity || !IsSubstantiveOutput(r) {
+		return r
+	}
+	r.MinSeverity = effective
+	r.Verdict = storage.ParseVerdictAtSeverity(r.Output, effective)
 	return r
+}
+
+// ResolveSynthesisMinSeverity selects the policy for a combined result. An
+// explicit CI threshold wins. Otherwise use the least restrictive successful
+// member threshold, so synthesis cannot hide findings actionable to a member.
+// Failed and skipped members do not contribute a review policy.
+func ResolveSynthesisMinSeverity(results []ReviewResult, explicit string) string {
+	if explicit = strings.ToLower(strings.TrimSpace(explicit)); explicit != "" {
+		return explicit
+	}
+	effective := ""
+	found := false
+	for _, result := range results {
+		if !IsSubstantiveOutput(result) {
+			continue
+		}
+		candidate := strings.ToLower(strings.TrimSpace(result.MinSeverity))
+		if !found || max(config.SeverityRank(candidate), 1) < max(config.SeverityRank(effective), 1) {
+			effective = candidate
+			found = true
+		}
+	}
+	return effective
 }
 
 // Result status values for ReviewResult.Status.
@@ -79,8 +121,6 @@ const (
 	ResultFailed  = "failed"
 	ResultSkipped = "skipped"
 )
-
-const noReviewOutputPlaceholder = "No review output generated"
 
 // HasSubstantiveOutput reports whether any completed review produced
 // agent-authored output. Failed and skipped results never qualify, even when
@@ -93,10 +133,17 @@ func HasSubstantiveOutput(results []ReviewResult) bool {
 // IsSubstantiveOutput reports whether one completed review produced
 // agent-authored output.
 func IsSubstantiveOutput(result ReviewResult) bool {
-	output := strings.TrimSpace(result.Output)
-	return result.Status == ResultDone &&
-		output != "" && output != noReviewOutputPlaceholder
+	if result.Status != ResultDone {
+		return false
+	}
+	if result.Structured != nil {
+		return !result.Structured.UnableToReview()
+	}
+	return storage.ClassifyOutput(result.Output) == storage.OutputReviewed
 }
+
+// CommentMarker identifies roborev comments on GitHub.
+const CommentMarker = "<!-- roborev-pr-comment -->"
 
 // MaxCommentLen is the maximum length for a GitHub PR comment.
 // GitHub's hard limit is ~65536; we leave headroom.
@@ -109,26 +156,32 @@ const CommentTruncSuffix = "\n\n...(truncated — comment exceeded size limit)"
 // TruncateComment caps a forge comment body at MaxCommentLen, replacing
 // the overflow with CommentTruncSuffix and keeping the cut UTF-8 safe.
 func TruncateComment(body string) string {
-	if len(body) <= MaxCommentLen {
-		return body
-	}
-	return TrimPartialRune(body[:MaxCommentLen-len(CommentTruncSuffix)]) + CommentTruncSuffix
+	return TruncateCommentTo(body, nil, MaxCommentLen, CommentTruncSuffix)
 }
 
-// OutputTruncSuffix marks a single review's output as cut short. It is
-// deliberately not CommentTruncSuffix: this is one section being capped inside a
-// larger body, not the comment as a whole hitting the forge's size limit.
-const OutputTruncSuffix = "\n\n...(truncated)"
-
-// TruncateOutput caps one review's output at limit, appending OutputTruncSuffix
-// and keeping the cut UTF-8 safe. limit is the budget for the output itself, so
-// the suffix sits outside it — unlike TruncateComment, where the suffix has to
-// fit inside a hard cap.
-func TruncateOutput(s string, limit int) string {
-	if len(s) <= limit {
-		return s
+// TruncateCommentTo fits a comment within limit bytes, dropping a folded
+// section if the cut falls inside it. The suffix is included in the limit.
+func TruncateCommentTo(body string, fold *CommentFold, limit int, suffix string) string {
+	if len(body) <= limit {
+		return body
 	}
-	return TrimPartialRune(s[:limit]) + OutputTruncSuffix
+	budget := max(limit-len(suffix), 0)
+	if fold != nil && budget > fold.Start {
+		return truncateFold(body, fold, limit, suffix)
+	}
+	return TrimPartialRune(body[:budget]) + suffix
+}
+
+func truncateFold(body string, fold *CommentFold, limit int, suffix string) string {
+	notice := "\n\nFold omitted."
+	if fold.FullReviewReference != "" {
+		notice += " Full review: `" + fold.FullReviewReference + "`"
+	}
+	if limit < len(notice)+len(suffix) {
+		return TrimPartialRune(body[:min(fold.Start, max(limit-len(suffix), 0))]) + suffix
+	}
+	budget := max(limit-len(suffix)-len(notice), 0)
+	return TrimPartialRune(body[:min(fold.Start, budget)]) + notice + suffix
 }
 
 // TrimPartialRune removes a trailing incomplete UTF-8 sequence that
@@ -192,7 +245,114 @@ func UnavailableError(msg string) string {
 	return UnavailableErrorPrefix + msg
 }
 
+// TooLargeErrorPrefix is the stored job error code for a review whose agent
+// could not read its whole prompt. Retrying the same prompt with the same
+// agent fails the same way, so such a review is never retried as-is.
+const TooLargeErrorPrefix = "too-large: "
+
+// PromptTooLargeMessage renders the stored job error for an agent that
+// returned unable_to_review for a prompt delivered as a file because it was
+// larger than the inline threshold. size is the prompt length in bytes.
+func PromptTooLargeMessage(size int, err *UnableToReviewError) string {
+	return fmt.Sprintf("%sthe %s review prompt was too large for agent %s to read in full: %s",
+		TooLargeErrorPrefix, formatPromptSize(size), err.Agent, err.Summary)
+}
+
+func formatPromptSize(n int) string {
+	const mb = 1 << 20
+	if n >= mb {
+		return fmt.Sprintf("%.1f MB", float64(n)/mb)
+	}
+	return fmt.Sprintf("%d KB", (n+1023)/1024)
+}
+
+// IsTooLargeFailure reports whether a review failed because its agent could
+// not read the whole prompt.
+func IsTooLargeFailure(r ReviewResult) bool {
+	return r.Status == ResultFailed && strings.HasPrefix(r.Error, TooLargeErrorPrefix)
+}
+
+// NoVerdictErrorPrefix is the stored job error code for an agent that ran to
+// completion without producing a review (empty output, or an unreadable
+// diff). It sits beside QuotaErrorPrefix, OutageErrorPrefix, and the others
+// so consumers can separate "never reviewed" from genuine agent failures.
+const NoVerdictErrorPrefix = "no-verdict: "
+
+// noVerdictOutputLimit caps the agent output preserved in the job error so a
+// runaway response cannot bloat the row.
+const noVerdictOutputLimit = 4000
+
+// NoVerdictError reports that an agent ran to completion but its output is
+// not a review. Kind says why and Output holds the agent's response so the
+// reason can be inspected after the job fails.
+type NoVerdictError struct {
+	Kind   storage.OutputKind
+	Output string
+}
+
+func (e *NoVerdictError) Error() string {
+	return "review produced no recognizable verdict (" + e.Kind.String() + ")"
+}
+
+// NoVerdict is the one boundary check for fresh agent output. It returns a
+// NoVerdictError when the output is not a review, and nil otherwise. Every
+// path that runs an agent for a verdict (review, compact, synthesis) calls
+// it so the job fails with the same code and the same preserved output.
+func NoVerdict(output string) *NoVerdictError {
+	kind := storage.ClassifyOutput(output)
+	if kind == storage.OutputReviewed {
+		return nil
+	}
+	return &NoVerdictError{Kind: kind, Output: output}
+}
+
+// NoVerdictMessage renders the stored job error for a NoVerdictError: the
+// prefix, the reason, and the agent output that lacked a verdict.
+func NoVerdictMessage(err *NoVerdictError) string {
+	output := strings.TrimSpace(err.Output)
+	if len(output) > noVerdictOutputLimit {
+		output = output[:noVerdictOutputLimit] + "\n[truncated]"
+	}
+	if output == "" {
+		return NoVerdictErrorPrefix + err.Error()
+	}
+	return NoVerdictErrorPrefix + err.Error() + "\n\n" + output
+}
+
+// IsNoVerdictFailure reports whether a review failed because its output had
+// no recognizable verdict.
+func IsNoVerdictFailure(r ReviewResult) bool {
+	return r.Status == ResultFailed &&
+		strings.HasPrefix(r.Error, NoVerdictErrorPrefix)
+}
+
 // TimeoutErrorPrefix is prepended to error messages when a batch job
 // is canceled because the batch exceeded its timeout and results were
 // posted with the available reviews.
 const TimeoutErrorPrefix = "timeout: "
+
+type UnreadCoverage struct {
+	Warning, Files string
+}
+
+// UnreadNotice identifies parts that exceeded a reviewer's context.
+func UnreadNotice(results []ReviewResult) UnreadCoverage {
+	var files []string
+	var notice UnreadCoverage
+	for _, r := range results {
+		if IsTooLargeFailure(r) {
+			notice.Warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
+			files = append(files, r.UnreadFiles...)
+		}
+	}
+	if len(files) == 0 {
+		return notice
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	for i, name := range files {
+		files[i] = "`" + name + "`"
+	}
+	notice.Files = "\n**Files too large for a reviewer to read:** " + strings.Join(files, ", ") + "\n"
+	return notice
+}

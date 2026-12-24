@@ -1,7 +1,8 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
@@ -16,12 +17,10 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-var (
-	statusEnsureDaemon = ensureDaemon
-	statusDiscover     = uiRuntimeInfo
-)
+var statusDiscover = uiRuntimeInfo
 
 type statusJSONResult struct {
 	Running           bool                  `json:"running"`
@@ -33,6 +32,27 @@ type statusJSONResult struct {
 	Error             string                `json:"error,omitempty"`
 }
 
+// managedRecoveryStatus checks process liveness when HTTP discovery fails.
+func managedRecoveryStatus(err error) statusJSONResult {
+	info, discoverErr := statusDiscover()
+	web := discoverWebUI(func() (*daemon.RuntimeInfo, error) { return info, discoverErr })
+	running := discoverErr == nil
+	if !running {
+		runtimes, _ := liveDaemonRuntimes()
+		running = len(runtimes) > 0
+	}
+	return unavailableStatus(err, running, web)
+}
+
+func unavailableStatus(err error, running bool, web webUIStatus) statusJSONResult {
+	return statusJSONResult{
+		Running:           running,
+		WebURL:            web.url,
+		WebDisabledReason: web.disabledReason,
+		Error:             err.Error(),
+	}
+}
+
 func statusCmd() *cobra.Command {
 	var jsonOutput bool
 
@@ -42,28 +62,38 @@ func statusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			webStatus := webUIStatus{}
 			writeJSONResult := func(result statusJSONResult) error {
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(result)
+				enc := jsontext.NewEncoder(os.Stdout, jsontext.WithIndent("  "))
+				return json.MarshalEncode(enc, result)
 			}
-			writeStatusUnavailable := func(err error) error {
+			writeStatusUnavailable := func(result statusJSONResult) error {
 				if jsonOutput {
-					return writeJSONResult(statusJSONResult{
-						Running:           true,
-						WebURL:            webStatus.url,
-						WebDisabledReason: webStatus.disabledReason,
-						Error:             err.Error(),
-					})
+					return writeJSONResult(result)
 				}
-				fmt.Println("Daemon: running")
-				fmt.Printf("Web UI: %s\n", displayWebUI(webStatus))
-				fmt.Printf("Status: unavailable: %v\n", err)
+				state := "not running"
+				if result.Running {
+					state = "running"
+				}
+				fmt.Printf("Daemon: %s\n", state)
+				fmt.Printf("Web UI: %s\n", displayWebUI(webUIStatus{url: result.WebURL, disabledReason: result.WebDisabledReason}))
+				fmt.Printf("Status: unavailable: %s\n", result.Error)
 				return nil
 			}
 
-			// Ensure daemon is running (and restart if version mismatch)
-			if err := statusEnsureDaemon(); err != nil {
-				if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+			ep, err := resolveDaemonEndpoint()
+			if err == nil && serverAddr != "" {
+				_, err = daemon.ProbeDaemon(ep, 2*time.Second)
+			}
+			if err != nil {
+				if errors.Is(err, daemon.ErrClientConfig) {
+					return withHint(err, clientConfigHint())
+				}
+				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
+					if result := managedRecoveryStatus(err); result.Running {
+						result.Error += "; run 'roborev doctor' to diagnose the daemon"
+						return writeStatusUnavailable(result)
+					}
+				}
+				if daemon.IsDaemonAccessError(err) {
 					message := fmt.Sprintf(
 						"%v; if roborev is running in a sandbox, allow loopback or Unix socket access and retry",
 						err,
@@ -81,42 +111,42 @@ func statusCmd() *cobra.Command {
 					fmt.Println(message)
 					return nil
 				}
+				if serverAddr == "" && !errors.Is(err, ErrDaemonNotRunning) {
+					return err
+				}
 				if jsonOutput {
 					return writeJSONResult(statusJSONResult{Running: false})
 				}
 				fmt.Println("Daemon: not running")
 				fmt.Println()
-				fmt.Println("Start with: roborev daemon start")
+				_, advice := daemonStartAdvice()
+				fmt.Printf("hint: %s\n", advice)
 				return nil
 			}
 			webStatus = discoverWebUI(statusDiscover)
 
-			ep := getDaemonEndpoint()
-			addr := ep.BaseURL()
-			client := ep.HTTPClient(2 * time.Second)
-			resp, err := client.Get(addr + "/api/status")
+			client := ep.APIClient(statusRequestTimeout)
+			resp, err := client.GetStatusRaw(cmd.Context())
 			if err != nil {
-				return writeStatusUnavailable(err)
+				return writeStatusUnavailable(unavailableStatus(err, true, webStatus))
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				return writeStatusUnavailable(
-					fmt.Errorf("daemon returned %s", resp.Status),
-				)
+				return writeStatusUnavailable(unavailableStatus(fmt.Errorf("daemon returned %s", resp.Status), true, webStatus))
 			}
 
 			var status storage.DaemonStatus
-			if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+			if err := json.UnmarshalRead(resp.Body, &status); err != nil {
 				return fmt.Errorf("failed to parse response: %w", err)
 			}
 
 			// Get health status
-			healthResp, err := client.Get(addr + "/api/health")
+			healthResp, err := client.GetHealthRaw(cmd.Context())
 			var health *storage.HealthStatus
 			if err == nil {
 				defer healthResp.Body.Close()
 				var decoded storage.HealthStatus
-				if err := json.NewDecoder(healthResp.Body).Decode(&decoded); err != nil {
+				if err := json.UnmarshalRead(healthResp.Body, &decoded); err != nil {
 					log.Printf("failed to parse health response: %v", err)
 				} else {
 					health = &decoded
@@ -125,14 +155,14 @@ func statusCmd() *cobra.Command {
 
 			// Get recent jobs
 			var jobs []storage.ReviewJob
-			resp, err = client.Get(addr + "/api/jobs?limit=10")
+			resp, err = client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{Limit: new(int64(10)), OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
 			if err == nil {
 				defer resp.Body.Close()
 
 				var jobsResp struct {
 					Jobs []storage.ReviewJob `json:"jobs"`
 				}
-				if err := json.NewDecoder(resp.Body).Decode(&jobsResp); err == nil {
+				if err := json.UnmarshalRead(resp.Body, &jobsResp); err == nil {
 					jobs = jobsResp.Jobs
 				}
 			}
@@ -188,6 +218,51 @@ func statusCmd() *cobra.Command {
 						fmt.Printf("  %s %s: healthy\n", checkmark, comp.Name)
 					}
 				}
+				if health.Search != nil {
+					fmt.Println("Search:")
+					mirrorState := "scanning"
+					if health.Search.MirrorComplete {
+						mirrorState = "complete"
+					}
+					mirrorBacklog := "unknown pending"
+					if health.Search.MirrorBacklog != nil {
+						mirrorBacklog = fmt.Sprintf("%d pending", *health.Search.MirrorBacklog)
+					}
+					fmt.Printf("  Full-text search: %d indexed, review index %s, %s\n",
+						health.Search.Indexed, mirrorState, mirrorBacklog)
+					if health.Search.EmbeddingsConfigured {
+						vectorLine := fmt.Sprintf("  Semantic search: %s, %d indexed, %d pending, %d skipped",
+							health.Search.VectorState, health.Search.Embedded,
+							health.Search.EmbeddingBacklog, health.Search.Skipped)
+						if health.Search.RatePerSecond != nil {
+							vectorLine += fmt.Sprintf(", %.2f/s", *health.Search.RatePerSecond)
+						}
+						if health.Search.ETASeconds != nil {
+							vectorLine += fmt.Sprintf(", ETA %s",
+								(time.Duration(*health.Search.ETASeconds) * time.Second).String())
+						}
+						fmt.Println(vectorLine)
+					} else {
+						fmt.Println("  Semantic search: disabled")
+					}
+					if health.Search.Credential != "" {
+						line := "  Credential: " + health.Search.Credential
+						if health.Search.CredentialSource != "" {
+							line += " (" + health.Search.CredentialSource + ")"
+						}
+						fmt.Println(line)
+						if health.Search.CredentialReason != "" {
+							fmt.Println("  " + health.Search.CredentialReason)
+						}
+					}
+					if health.Search.LastError != "" {
+						errorLine := "  Error: " + health.Search.LastError
+						if health.Search.LastErrorStatus != 0 {
+							errorLine += fmt.Sprintf(" (HTTP %d)", health.Search.LastErrorStatus)
+						}
+						fmt.Println(errorLine)
+					}
+				}
 				fmt.Println()
 
 				// Display recent errors if any
@@ -238,7 +313,7 @@ func statusCmd() *cobra.Command {
 					}
 					// Show [remote] indicator for jobs from other machines
 					repoDisplay := j.RepoName
-					if status.MachineID != "" && j.SourceMachineID != "" && j.SourceMachineID != status.MachineID {
+					if status.MachineID != nil && j.SourceMachineID != nil && *j.SourceMachineID != *status.MachineID {
 						repoDisplay += " [remote]"
 					}
 					fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n",
@@ -249,19 +324,18 @@ func statusCmd() *cobra.Command {
 
 			// Check for outdated hooks in current repo
 			if root, err := gitrepo.Root(cmd.Context(), "."); err == nil {
+				if warning := githook.IgnoredHooksWarning(cmd.Context(), root); warning != "" {
+					fmt.Println()
+					fmt.Println(warning)
+				}
 				if githook.NeedsUpgrade(cmd.Context(), root, "post-commit", githook.PostCommitVersionMarker) {
 					fmt.Println()
 					fmt.Println("Warning: post-commit hook is outdated -- run 'roborev init' to upgrade")
 				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "post-rewrite", githook.PostRewriteVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "post-rewrite") {
-					fmt.Println()
-					fmt.Println("Warning: post-rewrite hook is missing or outdated -- run 'roborev init' to install")
-				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "pre-push", githook.PrePushVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "pre-push") {
-					fmt.Println()
-					fmt.Println("Warning: pre-push hook is missing or outdated -- run 'roborev init' to install")
+				for _, name := range githook.HookNames[1:] {
+					if githook.NeedsUpgrade(cmd.Context(), root, name, githook.VersionMarker(name)) || (!githook.NotInstalled(cmd.Context(), root, "post-commit") && !githook.HookActive(cmd.Context(), root, name)) {
+						fmt.Printf("\nWarning: %s hook is missing, inactive, or outdated -- run 'roborev init' to install\n", name)
+					}
 				}
 			}
 

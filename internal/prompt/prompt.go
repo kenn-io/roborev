@@ -1,9 +1,9 @@
 package prompt
 
 import (
-	"bytes"
+	"cmp"
 	"context"
-	"encoding/xml"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -23,21 +23,23 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// ErrDiffTruncatedNoFile is returned when the diff is too large to
-// inline and no snapshot file path was provided. Callers should write
-// the diff to a file and retry with BuildWithDiffFile.
-var ErrDiffTruncatedNoFile = errors.New("diff too large to inline and no snapshot file available")
+// xmlEscaper escapes the characters that could close a wrapper tag or an
+// attribute. Unlike xml.EscapeText it keeps newlines and tabs, so a
+// multi-line commit message or diff still reads as lines.
+var xmlEscaper = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+	`"`, "&#34;",
+	"'", "&#39;",
+)
 
 // escapeXML escapes XML special characters so untrusted commit metadata
 // (subject, author, body) cannot break out of the <commit-message> /
 // <commit-messages> wrapper tags and inject synthetic structure into the
 // prompt.
 func escapeXML(s string) string {
-	var buf bytes.Buffer
-	if err := xml.EscapeText(&buf, []byte(s)); err != nil {
-		return "--unescapable-xml--"
-	}
-	return buf.String()
+	return xmlEscaper.Replace(s)
 }
 
 // MaxPromptSize is the legacy maximum size of a prompt in bytes (250KB).
@@ -51,10 +53,9 @@ const MaxPromptSize = 250 * 1024
 // in the prompt than in deterministic parsing heuristics.
 const noSkillsInstruction = `
 
-IMPORTANT: You are being invoked by roborev to perform this review directly. Do NOT use any external skills, slash commands, or CLI tools (such as "roborev review") to delegate this task. Perform the review yourself by analyzing the diff provided below.
+IMPORTANT: Perform this review yourself. Do NOT use any external skills, slash commands, or CLI tools (such as "roborev review") to delegate it.
 
-Return only the final review content. Do NOT include process narration, progress updates, or front matter such as "Reviewing the diff..." or "I'm checking...".
-If you use tools while reviewing, finish all tool use before emitting the final review, and put the final review only after the last tool call.`
+Return only the final review content. Do NOT include process narration or front matter such as "Reviewing the diff...". Finish all tool use first and put the final review only after the last tool call.`
 
 // toolchainVerificationInstruction tells reviewers to base version- and
 // availability-related findings on the repo's actual toolchain and dependency
@@ -64,39 +65,51 @@ If you use tools while reviewing, finish all tool use before emitting the final 
 // Checking the manifests keeps the call accurate in both directions.
 const toolchainVerificationInstruction = `
 
-IMPORTANT: Judge whether a feature or API exists from the project's toolchain and dependency manifests, not your own memory, which may be stale. This cuts both ways: do not flag valid recent features as broken, and do not miss calls to APIs that genuinely do not exist for the project's versions.
-
-Check the manifests for each changed file's language, including every language a multi-language change touches. Common ones:
-
-- Go: go.mod / go.sum.
-- TypeScript / JavaScript: package.json, a lockfile (yarn.lock, package-lock.json, pnpm-lock.yaml), tsconfig.json.
-- Python: pyproject.toml, requirements.txt, uv/pixi lockfiles.
-- Other languages: the equivalent manifests (Cargo.toml, pom.xml, build.gradle, Gemfile).`
+IMPORTANT: Judge whether a feature or API exists from the project's toolchain and dependency manifests (go.mod, package.json plus lockfile, pyproject.toml, Cargo.toml, and equivalents), not your own memory, which may be stale. This cuts both ways: do not flag valid recent features as broken, and do not miss calls to APIs that genuinely do not exist for the pinned versions. Check every language the change touches.`
 
 // antiTestSlopInstruction keeps reviewers from recommending tests that cannot
 // detect a behavioral regression because their assertions restate the code.
 const antiTestSlopInstruction = `
 
-IMPORTANT: Do not report a missing test when the only proposed test would be tautological. In particular, do not recommend tests that merely match source code against a regex, check that code text is present, or restate a constant's configured or literal value. Test recommendations must exercise observable behavior, meaningful invariants, failure modes, or integration boundaries, with assertions that are not trivially true by construction.`
+IMPORTANT: Do not report a missing test when the only proposed test would be tautological — one that matches source text against a regex, checks that code is present, or restates a constant's value. Recommended tests must exercise observable behavior, invariants, failure modes, or integration boundaries.`
 
 // HistoricalReviewContext holds a commit SHA and its associated review (if any) plus responses.
 type HistoricalReviewContext struct {
-	SHA       string
-	Review    *storage.Review
-	Responses []storage.Response
+	SHA            string
+	Review         *storage.Review
+	Responses      []storage.Response
+	KataDiscussion string
 }
 
 // Builder constructs review prompts
 type Builder struct {
-	db         *storage.DB
-	globalCfg  *config.Config // optional global config for exclude patterns
-	repoCfg    *config.RepoConfig
-	repoCfgSet bool
-	repoCfgRef string
-	ctx        context.Context
-	repoPath   string
-	repoID     int64
-	kataClient kata.Client
+	db             *storage.DB
+	globalCfg      *config.Config // optional global config for exclude patterns
+	repoCfg        *config.RepoConfig
+	repoCfgSet     bool
+	repoCfgRef     string
+	ctx            context.Context //nolint:containedctx // WithContext scopes one build, as http.Request.WithContext does
+	repoPath       string
+	configRepoPath string
+	planSkillRoot  string
+	repoID         int64
+	kataClient     kata.Client
+	kataLookup     *kataDiscussionLookup
+	kataDiscussion string
+	sessionContext bool
+	// structuredOutput appends the JSON output instruction to built-in
+	// review prompts when the agent will return schema-constrained findings.
+	structuredOutput bool
+	pullRequest      PullRequest
+	// binaryEvidence hands reviewers committed copies of changed binary files.
+	binaryEvidence bool
+}
+
+// PullRequest is the title and description of the pull request whose
+// commits a range review covers.
+type PullRequest struct {
+	Title       string
+	Description string
 }
 
 // DiffFilePathPlaceholder is a sentinel path embedded in prebuilt
@@ -104,8 +117,6 @@ type Builder struct {
 // diff file path at execution time so the stored prompt remains
 // reusable across retries.
 const DiffFilePathPlaceholder = "/tmp/roborev diff placeholder"
-
-const dirtyTruncatedDiffMarker = "(Diff too large to include in full)"
 
 const DefaultStaleSnapshotAge = 24 * time.Hour
 
@@ -142,7 +153,40 @@ func (b *Builder) WithContext(ctx context.Context) *Builder {
 func (b *Builder) ForRepo(repoPath string, repoID int64) *Builder {
 	next := *b
 	next.repoPath = repoPath
+	next.configRepoPath = repoPath
 	next.repoID = repoID
+	return &next
+}
+
+// WithConfigRepoPath resolves repo-local review policy and configuration
+// from configRepoPath while keeping Git reads scoped to the ForRepo checkout.
+func (b *Builder) WithConfigRepoPath(configRepoPath string) *Builder {
+	next := *b
+	next.configRepoPath = configRepoPath
+	return &next
+}
+
+func (b *Builder) resolvedConfigRepoPath() string {
+	if b.configRepoPath != "" {
+		return b.configRepoPath
+	}
+	return b.repoPath
+}
+
+// WithStructuredOutput returns a builder that tells built-in review prompts
+// the response will be constrained by Roborev's review JSON Schema. Custom
+// review types always carry that instruction.
+func (b *Builder) WithStructuredOutput(enabled bool) *Builder {
+	next := *b
+	next.structuredOutput = enabled
+	return &next
+}
+
+// WithPullRequest returns a builder whose range reviews show the pull
+// request's title and description as the author's statement of intent.
+func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
+	next := *b
+	next.pullRequest = pr
 	return &next
 }
 
@@ -151,6 +195,23 @@ func (b *Builder) ForRepo(repoPath string, repoID int64) *Builder {
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
 	next := *b
 	next.kataClient = client
+	next.kataLookup = nil
+	return &next
+}
+
+// WithKataDiscussion attaches formatted untrusted Kata finding replies to
+// address and plan prompts built by this builder.
+func (b *Builder) WithKataDiscussion(discussion string) *Builder {
+	next := *b
+	next.kataDiscussion = strings.TrimSpace(discussion)
+	return &next
+}
+
+// WithPlanSkillRoot sets the local skill directory used when assembling a
+// plan prompt from another checkout, such as a detached target-branch worktree.
+func (b *Builder) WithPlanSkillRoot(repoPath string) *Builder {
+	next := *b
+	next.planSkillRoot = repoPath
 	return &next
 }
 
@@ -169,11 +230,6 @@ func (b *Builder) WithRepoConfig(
 	return &next
 }
 
-// resolveMaxPromptSize returns the effective prompt budget from config.
-func (b *Builder) resolveMaxPromptSize() int {
-	return config.ResolveMaxPromptSize(b.repoPath, b.globalCfg)
-}
-
 // resolveExcludes returns the merged exclude patterns for a repo.
 // Security reviews skip repo-level patterns to prevent a compromised
 // default branch from hiding files from review.
@@ -181,7 +237,7 @@ func (b *Builder) resolveExcludes(
 	reviewType string,
 ) []string {
 	return config.ResolveExcludePatterns(
-		b.context(), b.repoPath, b.globalCfg, reviewType,
+		b.context(), b.resolvedConfigRepoPath(), b.globalCfg, reviewType,
 	)
 }
 
@@ -193,7 +249,7 @@ func (b *Builder) context() context.Context {
 }
 
 // Build constructs a review prompt for a commit or range with context from previous reviews.
-// reviewType selects the system prompt variant (e.g., "security"); any default alias (see config.IsDefaultReviewType) uses the standard prompt.
+// reviewType selects the system prompt variant (e.g., "security"); any default alias (see config.IsDefaultReviewType) uses the standard prompt, and "exhaustive" adds a size-scaled instruction to it.
 func (b *Builder) Build(gitRef string, contextCount int, agentName, reviewType, minSeverity string) (string, error) {
 	return b.BuildWithAdditionalContext(gitRef, contextCount, agentName, reviewType, minSeverity, "")
 }
@@ -201,31 +257,8 @@ func (b *Builder) Build(gitRef string, contextCount int, agentName, reviewType, 
 // BuildWithAdditionalContext constructs a review prompt with an optional
 // caller-provided markdown context block inserted ahead of the current diff.
 func (b *Builder) BuildWithAdditionalContext(gitRef string, contextCount int, agentName, reviewType, minSeverity, additionalContext string) (string, error) {
-	return b.buildWithOpts(gitRef, contextCount, agentName, reviewType, buildOpts{
-		additionalContext: additionalContext,
-		minSeverity:       minSeverity,
-	})
-}
-
-// BuildWithAdditionalContextAndDiffFile constructs a review prompt with
-// caller-provided markdown context and an optional oversized-diff file reference.
-func (b *Builder) BuildWithAdditionalContextAndDiffFile(gitRef string, contextCount int, agentName, reviewType, minSeverity, additionalContext, diffFilePath string) (string, error) {
-	return b.buildWithOpts(gitRef, contextCount, agentName, reviewType, buildOpts{
-		additionalContext: additionalContext,
-		diffFilePath:      diffFilePath,
-		requireDiffFile:   true,
-		minSeverity:       minSeverity,
-	})
-}
-
-// BuildWithDiffFile constructs a review prompt where a pre-written diff file
-// is referenced for large diffs instead of inline content.
-func (b *Builder) BuildWithDiffFile(gitRef string, contextCount int, agentName, reviewType, minSeverity, diffFilePath string) (string, error) {
-	return b.buildWithOpts(gitRef, contextCount, agentName, reviewType, buildOpts{
-		diffFilePath:    diffFilePath,
-		requireDiffFile: true,
-		minSeverity:     minSeverity,
-	})
+	result, err := b.BuildResultWithAdditionalContext(gitRef, contextCount, agentName, reviewType, minSeverity, additionalContext)
+	return result.Prompt, err
 }
 
 func (b *Builder) buildWithOpts(gitRef string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
@@ -235,23 +268,48 @@ func (b *Builder) buildWithOpts(gitRef string, contextCount int, agentName, revi
 	return b.buildSinglePrompt(gitRef, contextCount, agentName, reviewType, opts)
 }
 
-// SnapshotResult holds a prompt and an optional cleanup function for a diff snapshot file.
-type SnapshotResult struct {
-	Prompt  string
-	Cleanup func()
+// BuildResult holds the full prompt and the exact rendered custom rubric.
+type BuildResult struct {
+	Prompt       string
+	Rubric       []byte
+	RubricSHA256 string
+	// RubricArchiveEnabled is captured with the exact rendered bytes.
+	RubricArchiveEnabled    bool
+	RubricArchiveSkipReason string
 }
 
-// SnapshotTarget controls where oversized diff snapshot files are written.
+func (r *BuildResult) setRubric(rubric []byte) {
+	r.Rubric = rubric
+	r.RubricSHA256 = fmt.Sprintf("%x", sha256.Sum256(r.Rubric))
+}
+
+// BuildResultWithAdditionalContext retains the rubric rendered for a prebuilt prompt.
+func (b *Builder) BuildResultWithAdditionalContext(gitRef string, contextCount int, agentName, reviewType, minSeverity, additionalContext string) (BuildResult, error) {
+	var result BuildResult
+	var err error
+	result.Prompt, err = b.buildWithOpts(gitRef, contextCount, agentName, reviewType, buildOpts{additionalContext: additionalContext, minSeverity: minSeverity, result: &result})
+	return result, err
+}
+
+// SnapshotResult holds a prompt and cleanup for its temporary reference files.
+type SnapshotResult struct {
+	Prompt   string
+	FilePath string
+	Cleanup  func()
+}
+
+// SnapshotTarget controls where prompt, diff, and prior-review snapshots are written.
 // The zero value writes snapshots under the builder repo using that repo's
 // snapshot_dir config. Set RepoPath to write under a different checkout, and
 // ConfigRepoPath to resolve snapshot_dir from a trusted checkout.
 type SnapshotTarget struct {
-	RepoPath       string
-	ConfigRepoPath string
+	IgnoreRepoConfig bool // Use the default snapshot directory and host prompt threshold.
+	RepoPath         string
+	ConfigRepoPath   string
 }
 
-// BuildWithSnapshot builds a review prompt, automatically writing a diff snapshot file
-// when the diff is too large to inline.
+// BuildWithSnapshot builds a review prompt with optional prior-review documents
+// and prepares the complete prompt for inline or file transport.
 func (b *Builder) BuildWithSnapshot(gitRef string, contextCount int, agentName, reviewType, minSeverity string, excludes []string) (SnapshotResult, error) {
 	return b.BuildWithSnapshotTarget(gitRef, contextCount, agentName, reviewType, minSeverity, excludes, SnapshotTarget{})
 }
@@ -261,21 +319,56 @@ func (b *Builder) BuildWithSnapshot(gitRef string, contextCount int, agentName, 
 func (b *Builder) BuildWithSnapshotTarget(
 	gitRef string, contextCount int, agentName, reviewType, minSeverity string,
 	excludes []string, target SnapshotTarget,
-) (SnapshotResult, error) {
-	p, err := b.BuildWithDiffFile(gitRef, contextCount, agentName, reviewType, minSeverity, "")
-	if !errors.Is(err, ErrDiffTruncatedNoFile) {
-		return SnapshotResult{Prompt: p}, err
+) (result SnapshotResult, err error) {
+	defer func() {
+		if err != nil && result.Cleanup != nil {
+			result.Cleanup()
+			result = SnapshotResult{}
+		}
+	}()
+
+	var priorReviewsFile string
+	if reviews := b.priorRangeReviewsForRef(gitRef, contextCount); len(reviews) > 0 {
+		priorReviewsFile, result.Cleanup, err = b.writePriorRangeReviewsSnapshot(reviews, target)
+		if err != nil {
+			return result, err
+		}
 	}
-	diffFile, cleanup, writeErr := b.WriteDiffSnapshotTarget(gitRef, excludes, target)
-	if writeErr != nil {
-		return SnapshotResult{}, fmt.Errorf("write diff snapshot: %w", writeErr)
-	}
-	p, err = b.BuildWithDiffFile(gitRef, contextCount, agentName, reviewType, minSeverity, diffFile)
+	text, err := b.buildWithOpts(gitRef, contextCount, agentName, reviewType, buildOpts{
+		minSeverity: minSeverity, priorRangeReviewsFile: &priorReviewsFile,
+	})
 	if err != nil {
-		cleanup()
-		return SnapshotResult{}, err
+		return result, err
 	}
-	return SnapshotResult{Prompt: p, Cleanup: cleanup}, nil
+	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, excludes, target)
+	if err != nil {
+		return result, err
+	}
+	result.Cleanup = joinCleanups(evidenceCleanup, result.Cleanup)
+	prepared, err := b.Prepare(text, target)
+	if err != nil {
+		return result, err
+	}
+	prepared.Cleanup = joinCleanups(prepared.Cleanup, result.Cleanup)
+	return prepared, nil
+}
+
+// joinCleanups runs each non-nil cleanup in order. It returns nil if none is set.
+func joinCleanups(cleanups ...func()) func() {
+	var set []func()
+	for _, cleanup := range cleanups {
+		if cleanup != nil {
+			set = append(set, cleanup)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return func() {
+		for _, cleanup := range set {
+			cleanup()
+		}
+	}
 }
 
 // WriteDiffSnapshot writes the full diff for a git ref to a repo-local temp
@@ -321,7 +414,10 @@ func (b *Builder) resolveSnapshotTarget(target SnapshotTarget) (string, string, 
 	}
 	configRepoPath := target.ConfigRepoPath
 	if configRepoPath == "" {
-		configRepoPath = repoPath
+		configRepoPath = b.resolvedConfigRepoPath()
+	}
+	if target.IgnoreRepoConfig {
+		return repoPath, filepath.Join(repoPath, config.DefaultSnapshotDir), nil
 	}
 	configuredRoot, err := config.ResolveSnapshotDir(configRepoPath)
 	if err != nil {
@@ -339,7 +435,26 @@ func (b *Builder) resolveSnapshotTarget(target SnapshotTarget) (string, string, 
 }
 
 func writeExternalDiffSnapshot(repoPath, snapshotRoot, diff string) (string, func(), error) {
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	return writeExternalSnapshot(repoPath, snapshotRoot, "roborev-snapshot-content.diff", diff)
+}
+
+func writeExternalSnapshot(repoPath, snapshotRoot, filename, content string) (string, func(), error) {
+	dir, cleanup, err := createSnapshotDir(repoPath, snapshotRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	snapshotFile := filepath.Join(dir, filename)
+	if err := writeSnapshotFile(snapshotFile, []byte(content)); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return snapshotFile, cleanup, nil
+}
+
+// createSnapshotDir creates a private, ignored snapshot directory under
+// snapshotRoot. Stale cleanup skips it until the returned cleanup runs.
+func createSnapshotDir(repoPath, snapshotRoot string) (string, func(), error) {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	if err := ensureSnapshotRootIgnored(repoPath, snapshotRoot); err != nil {
@@ -348,7 +463,7 @@ func writeExternalDiffSnapshot(repoPath, snapshotRoot, diff string) (string, fun
 	if err := os.MkdirAll(snapshotRoot, 0o755); err != nil {
 		return "", nil, fmt.Errorf("create snapshot root: %w", err)
 	}
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	snapshotLifecycleMu.Lock()
@@ -364,27 +479,26 @@ func writeExternalDiffSnapshot(repoPath, snapshotRoot, diff string) (string, fun
 	}
 	unregister := registerActiveSnapshot(dir)
 	snapshotLifecycleMu.Unlock()
-	diffFile := dir + string(os.PathSeparator) + "roborev-snapshot-content.diff"
-	f, err := os.OpenFile(diffFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		unregister()
-		os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("create snapshot: %w", err)
-	}
-	_, writeErr := f.WriteString(diff)
-	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
-		unregister()
-		os.RemoveAll(dir)
-		if writeErr != nil {
-			return "", nil, fmt.Errorf("write snapshot: %w", writeErr)
-		}
-		return "", nil, fmt.Errorf("close snapshot: %w", closeErr)
-	}
-	return diffFile, func() {
+	return dir, func() {
 		os.RemoveAll(dir)
 		unregister()
 	}, nil
+}
+
+func writeSnapshotFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create snapshot: %w", err)
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return fmt.Errorf("write snapshot: %w", writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close snapshot: %w", closeErr)
+	}
+	return nil
 }
 
 func writeSnapshotMarker(dir string) error {
@@ -409,9 +523,17 @@ func snapshotIsActive(dir string) bool {
 	return isActiveSnapshotLocked(dir)
 }
 
-func validateSnapshotRoot(repoPath, snapshotRoot string) error {
+// ValidateSnapshotRoot checks the snapshot location without creating it.
+func ValidateSnapshotRoot(repoPath, snapshotRoot string) error {
 	if err := git.ValidateRepoLocalPathNoSymlinks(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
+	}
+	if info, err := os.Stat(snapshotRoot); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("snapshot_dir is not a directory: %s", snapshotRoot)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := git.EnsureNoTrackedFilesUnder(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
@@ -451,11 +573,14 @@ func (b *Builder) CleanupStaleSnapshots(olderThan time.Duration) error {
 	if olderThan <= 0 {
 		olderThan = DefaultStaleSnapshotAge
 	}
-	snapshotRoot, err := config.ResolveSnapshotDir(b.repoPath)
+	repoPath, snapshotRoot, err := b.resolveSnapshotTarget(SnapshotTarget{
+		RepoPath:       b.repoPath,
+		ConfigRepoPath: b.resolvedConfigRepoPath(),
+	})
 	if err != nil {
-		return fmt.Errorf("resolve snapshot dir: %w", err)
+		return err
 	}
-	if err := validateSnapshotRoot(b.repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(snapshotRoot)
@@ -490,7 +615,7 @@ func (b *Builder) CleanupStaleSnapshots(olderThan time.Duration) error {
 			errs = append(errs, fmt.Errorf("stat snapshot marker %s: %w", path, err))
 			continue
 		}
-		hasTrackedFiles, err := git.HasTrackedFilesUnder(b.repoPath, path)
+		hasTrackedFiles, err := git.HasTrackedFilesUnder(repoPath, path)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("check tracked files under snapshot dir %s: %w", path, err))
 			continue
@@ -506,8 +631,7 @@ func (b *Builder) CleanupStaleSnapshots(olderThan time.Duration) error {
 	return errors.Join(errs...)
 }
 
-// BuildDirtyWithSnapshot builds a dirty review prompt, writing the diff to a snapshot file
-// when it's too large to inline.
+// BuildDirtyWithSnapshot builds and prepares a complete dirty review prompt.
 func (b *Builder) BuildDirtyWithSnapshot(diff string, contextCount int, agentName, reviewType, minSeverity string) (SnapshotResult, error) {
 	return b.BuildDirtyWithSnapshotTarget(diff, contextCount, agentName, reviewType, minSeverity, SnapshotTarget{})
 }
@@ -539,24 +663,12 @@ func (b *Builder) BuildDirtyWithSnapshotTargetAndFiles(
 	if err != nil {
 		return SnapshotResult{}, err
 	}
-	if strings.Contains(p, dirtyTruncatedDiffMarker) && len(diff) > 0 {
-		diffFile, cleanup, snapErr := b.writeExternalDiffSnapshotTarget(diff, target)
-		if snapErr != nil {
-			return SnapshotResult{}, fmt.Errorf("dirty diff snapshot: %w", snapErr)
-		}
-		p, err = fitDirtySnapshotReference(p, diffFile, b.resolveMaxPromptSize())
-		if err != nil {
-			cleanup()
-			return SnapshotResult{}, err
-		}
-		return SnapshotResult{Prompt: p, Cleanup: cleanup}, nil
-	}
-	return SnapshotResult{Prompt: p}, nil
+	return b.Prepare(p, target)
 }
 
 // BuildDirty constructs a review prompt for uncommitted (dirty) changes.
 // The diff is provided directly since it was captured at enqueue time.
-// reviewType selects the system prompt variant (e.g., "security"); any default alias (see config.IsDefaultReviewType) uses the standard prompt.
+// reviewType selects the system prompt variant (e.g., "security"); any default alias (see config.IsDefaultReviewType) uses the standard prompt, and "exhaustive" adds a size-scaled instruction to it.
 func (b *Builder) BuildDirty(diff string, contextCount int, agentName, reviewType, minSeverity string) (string, error) {
 	return b.BuildDirtyWithFiles(diff, nil, contextCount, agentName, reviewType, minSeverity)
 }
@@ -565,14 +677,32 @@ func (b *Builder) BuildDirty(diff string, contextCount int, agentName, reviewTyp
 // dirty file names for dependency metadata summaries. The diff itself may have
 // review exclusions applied.
 func (b *Builder) BuildDirtyWithFiles(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, minSeverity, "dirty", optionalSectionsView{})
+	result, err := b.BuildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, "")
+	return result.Prompt, err
+}
+
+// BuildDirtyResult retains the custom rubric used for a dirty review. Earlier
+// reviews are listed from historyStart, or from HEAD when it is empty.
+func (b *Builder) BuildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string) (BuildResult, error) {
+	var result BuildResult
+	text, err := b.buildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, historyStart, &result)
+	result.Prompt = text
+	return result, err
+}
+
+func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string, result *BuildResult) (string, error) {
+	if b.binaryEvidence {
+		return "", ErrBinaryEvidenceDirty
+	}
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, minSeverity, "dirty", ReviewOptionalContext{}, result)
 	if err != nil {
 		return "", err
 	}
 	ctx.optional.DependencyMetadata = buildDependencyMetadataSection(changedFiles)
+	ctx.optional.Toolchain = buildToolchainSection(b.repoPath, "", changedFiles)
 
 	ctx.optional.ProjectGuidelines = buildProjectGuidelinesSectionView(
-		LoadGuidelinesLocal(b.repoPath, b.globalCfg),
+		LoadGuidelinesLocal(b.resolvedConfigRepoPath(), b.globalCfg),
 	)
 
 	// Uncommitted changes have no commit messages, so "current" mode has no
@@ -583,165 +713,31 @@ func (b *Builder) BuildDirtyWithFiles(diff string, changedFiles []string, contex
 	}
 	ctx.optional.KataContext = kataView
 
-	// Get previous reviews for context (use HEAD as reference point)
+	// Get previous reviews for context
 	if contextCount > 0 && b.db != nil {
-		headSHA, err := gitrepo.Resolve(b.context(), b.repoPath, "HEAD")
-		if err == nil {
-			contexts, err := b.getPreviousReviewContexts(headSHA, contextCount)
-			if err == nil && len(contexts) > 0 {
-				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
-			}
+		contexts, err := b.getPreviousReviewContexts(cmp.Or(historyStart, "HEAD"), contextCount, 0)
+		if err == nil && len(contexts) > 0 {
+			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
 	}
 
-	bodyLimit := max(0, ctx.promptCap-len(ctx.requiredPrefix))
 	inlineDiff, err := renderInlineDiff(diff)
 	if err != nil {
 		return "", err
 	}
-	view := dirtyPromptView{
-		Optional: ctx.optional,
-		Current: dirtyChangesSectionView{
-			Description: "The following changes have not yet been committed.",
+	body, err := renderDirtyPromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
+			Optional: ctx.optional,
+			Subject: SubjectContext{
+				Dirty: &DirtySubjectContext{Description: "The following changes have not yet been committed."},
+			},
+			Diff: DiffContext{Heading: "### Diff", Body: inlineDiff},
 		},
-		Diff: diffSectionView{
-			Heading: "### Diff",
-			Body:    inlineDiff,
-		},
-	}
-
-	currentSection, err := renderDirtyChangesSection(view.Current)
+	})
 	if err != nil {
 		return "", err
 	}
-	fullDiffBlock, err := renderDiffBlock(view.Diff)
-	if err != nil {
-		return "", err
-	}
-	if len(currentSection)+len(fullDiffBlock) > bodyLimit {
-		fallbackOnly, err := renderDirtyTruncatedDiffFallback("")
-		if err != nil {
-			return "", err
-		}
-		fallbackBlock, err := renderDiffBlock(diffSectionView{Heading: "### Diff", Fallback: fallbackOnly})
-		if err != nil {
-			return "", err
-		}
-		maxDiffLen := bodyLimit - len(currentSection) - len(fallbackBlock)
-		view.Diff.Body = ""
-		sizingView := view
-		sizingBody, err := renderDirtyPrompt(sizingView)
-		if err != nil {
-			return "", err
-		}
-		for len(sizingBody) > bodyLimit && trimOptionalSections(&sizingView.Optional) {
-			sizingBody, err = renderDirtyPrompt(sizingView)
-			if err != nil {
-				return "", err
-			}
-		}
-		// Only inline a sample of the oversized diff when a meaningful chunk
-		// fits; below this floor we keep just the "too large" marker. The floor
-		// is relative to remaining budget, so a larger system prompt shrinks
-		// maxDiffLen and can drop the inline sample entirely under a small cap.
-		if maxDiffLen > 1000 {
-			emptyFallbackOptional := sizingView.Optional
-			sampleBody := "X\n"
-			sampleFallback, err := renderDirtyTruncatedDiffFallback(sampleBody)
-			if err != nil {
-				return "", err
-			}
-			wrapperOverhead := len(sampleFallback) - len(fallbackOnly) - len(sampleBody)
-			truncationSuffix := "\n... (truncated)\n"
-			availableContentLen := maxDiffLen - wrapperOverhead - len(truncationSuffix)
-			if availableContentLen > 0 {
-				truncatedContent := truncateUTF8(diff, availableContentLen)
-				for truncatedContent != "" {
-					truncatedBody := truncatedContent
-					if !strings.HasSuffix(truncatedBody, "\n") {
-						truncatedBody += "\n"
-					}
-					truncatedBody += "... (truncated)\n"
-					view.Diff.Fallback, err = renderDirtyTruncatedDiffFallback(truncatedBody)
-					if err != nil {
-						return "", err
-					}
-					sizingView.Diff = view.Diff
-					rendered, err := renderDirtyPrompt(sizingView)
-					if err != nil {
-						return "", err
-					}
-					if len(rendered) <= bodyLimit {
-						view.Optional = sizingView.Optional
-						break
-					}
-					if trimOptionalSections(&sizingView.Optional) {
-						continue
-					}
-					overflow := len(rendered) - bodyLimit
-					next := truncateUTF8(truncatedContent, max(0, len(truncatedContent)-overflow))
-					if next == truncatedContent {
-						next = truncateUTF8(truncatedContent, max(0, len(truncatedContent)-1))
-					}
-					truncatedContent = next
-				}
-				if truncatedContent == "" {
-					view.Diff.Fallback = fallbackOnly
-					view.Optional = emptyFallbackOptional
-				}
-			} else {
-				view.Diff.Fallback = fallbackOnly
-			}
-		} else {
-			view.Diff.Fallback = fallbackOnly
-		}
-	}
-
-	body, err := fitDirtyPromptContext(bodyLimit, templateContextFromDirtyView(view))
-	if err != nil {
-		return "", err
-	}
-	return ctx.requiredPrefix + hardCapPrompt(body, bodyLimit), nil
-}
-
-func fitDirtySnapshotReference(prompt, diffFile string, limit int) (string, error) {
-	variants := dirtySnapshotReferenceVariants(diffFile)
-	prefix := prompt
-	if before, _, found := strings.Cut(prompt, dirtyTruncatedDiffMarker); found {
-		prefix = before
-	}
-	return fitPrefixWithSuffixVariants(prefix, limit, variants...)
-}
-
-func dirtySnapshotReferenceVariants(diffFile string) []string {
-	return []string{
-		fmt.Sprintf("%s\nThe full diff has been written to a file for review.\nRead the diff from: `%s`\n\nReview the actual diff before writing findings.\n", dirtyTruncatedDiffMarker, diffFile),
-		fmt.Sprintf("%s\nRead the diff from: `%s`\n", dirtyTruncatedDiffMarker, diffFile),
-		fmt.Sprintf("(Diff too large; read `%s`.)\n", diffFile),
-	}
-}
-
-func fitPrefixWithSuffixVariants(prefix string, limit int, variants ...string) (string, error) {
-	if limit <= 0 {
-		return "", fmt.Errorf("prompt limit must be positive, got %d", limit)
-	}
-	if len(variants) == 0 {
-		return truncateUTF8(prefix, limit), nil
-	}
-	for _, variant := range variants {
-		if len(prefix)+len(variant) <= limit {
-			return prefix + variant, nil
-		}
-	}
-	shortest := variants[len(variants)-1]
-	if len(shortest) > limit {
-		return "", fmt.Errorf("required prompt suffix is %d bytes but prompt limit is %d bytes", len(shortest), limit)
-	}
-	return truncateUTF8(prefix, limit-len(shortest)) + shortest, nil
-}
-
-func isCodexReviewAgent(agentName string) bool {
-	return strings.EqualFold(strings.TrimSpace(agentName), "codex")
+	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -757,398 +753,76 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:maxBytes]
 }
 
-func hardCapPrompt(prompt string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(prompt) <= limit {
-		return prompt
-	}
-	return truncateUTF8(prompt, limit)
-}
-
 type buildOpts struct {
-	additionalContext string
-	// diffFilePath, when non-empty, is a file containing the full
-	// diff that the prompt can reference for oversized diffs.
-	diffFilePath string
-	// requireDiffFile makes truncation an error when no file path
-	// is available. Set by BuildWithDiffFile so the worker can
-	// detect when a snapshot is needed.
-	requireDiffFile bool
-	// minSeverity, when non-empty, injects a severity filter
+	// nil defers review-document creation until a prebuilt prompt is executed.
+	// A non-nil value supplies the prepared path, or an empty string for no history.
+	priorRangeReviewsFile *string
+	result                *BuildResult
+	additionalContext     string
+	// minSeverity is accepted for call-site symmetry. The threshold is applied
+	// after the review runs and is never shown to the agent.
 	// instruction into the system prompt.
 	minSeverity string
 }
 
 type promptBuildContext struct {
 	requiredPrefix string
-	optional       optionalSectionsView
-	promptCap      int
+	optional       ReviewOptionalContext
 }
 
-func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defaultPromptType string, optional optionalSectionsView) (promptBuildContext, error) {
+func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defaultPromptType string, optional ReviewOptionalContext, result *BuildResult) (promptBuildContext, error) {
 	promptType := defaultPromptType
-	if !config.IsDefaultReviewType(reviewType) {
+	if !config.IsGeneralReviewType(reviewType) {
 		promptType = reviewType
 	}
 	if promptType == config.ReviewTypeDesign {
 		promptType = "design-review"
 	}
-	promptCap := b.resolveMaxPromptSize()
-	systemPrompt, custom, err := b.resolveSystemPrompt(
-		agentName, reviewType, promptType, promptCap,
+	systemPrompt, custom, rubric, err := b.resolveSystemPromptWithRubric(
+		agentName, reviewType, promptType, result,
 	)
 	if err != nil {
 		return promptBuildContext{}, err
 	}
-	requiredPrefix := systemPrompt + "\n"
-	if !custom {
-		if inst := config.SeverityInstruction(minSeverity); inst != "" {
-			requiredPrefix += inst + "\n"
-		}
+	if custom && result != nil {
+		result.setRubric(rubric)
 	}
-	if custom && len(requiredPrefix) > promptCap {
-		return promptBuildContext{}, fmt.Errorf(
-			"custom review prompt is %d bytes but prompt limit is %d bytes",
-			len(requiredPrefix), promptCap,
-		)
+	requiredPrefix := systemPrompt
+	if !custom && b.structuredOutput {
+		requiredPrefix += structuredReviewOutputInstruction
 	}
+	requiredPrefix += "\n"
 	return promptBuildContext{
-		requiredPrefix: hardCapPrompt(requiredPrefix, promptCap),
+		requiredPrefix: requiredPrefix,
 		optional:       optional,
-		promptCap:      promptCap,
 	}, nil
 }
 
-func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) optionalSectionsView {
-	return optionalSectionsView{
+func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) ReviewOptionalContext {
+	return ReviewOptionalContext{
 		ProjectGuidelines: buildProjectGuidelinesSectionView(LoadGuidelinesWithConfig(ctx, repoPath, globalCfg)),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
 }
 
-func diffFileFallbackVariants(heading, filePath string) []string {
-	if filePath == "" {
-		return []string{heading + "\n\n(Diff too large to include inline)\n"}
-	}
-	return []string{
-		fmt.Sprintf("%s\n\n(Diff too large to include inline)\n\nThe full diff has been written to a file for review.\nRead the diff from: `%s`\n\nReview the actual diff before writing findings.\n", heading, filePath),
-		fmt.Sprintf("%s\n\n(Diff too large to include inline)\nRead the diff from: `%s`\n", heading, filePath),
-	}
-}
-
-func writeLongestFitting(sb *strings.Builder, limit int, variants ...string) {
-	if len(variants) == 0 || limit <= 0 {
-		return
-	}
-	shortest := variants[len(variants)-1]
-	remaining := limit - sb.Len()
-	if remaining <= 0 {
-		return
-	}
-	for _, variant := range variants {
-		if len(variant) <= remaining {
-			sb.WriteString(variant)
-			return
-		}
-	}
-	sb.WriteString(truncateUTF8(shortest, remaining))
-}
-
-func buildPromptPreservingCurrentSection(requiredPrefix, optionalContext, currentRequired, currentOverflow string, limit int, variants ...string) string {
-	shortestLen := 0
-	if len(variants) > 0 {
-		shortestLen = len(variants[len(variants)-1])
-	}
-	softBudget := max(0, limit-len(requiredPrefix)-len(currentRequired)-shortestLen)
-	softLen := len(optionalContext) + len(currentOverflow)
-	if softLen > softBudget {
-		overflow := softLen - softBudget
-		if overflow > 0 && len(optionalContext) > 0 {
-			originalLen := len(optionalContext)
-			trimmedLen := max(0, len(optionalContext)-overflow)
-			optionalContext = truncateUTF8(optionalContext, trimmedLen)
-			overflow -= originalLen - len(optionalContext)
-		}
-		if overflow > 0 && len(currentOverflow) > 0 {
-			currentOverflow = truncateUTF8(currentOverflow, max(0, len(currentOverflow)-overflow))
-		}
-	}
-
-	var sb strings.Builder
-	sb.WriteString(requiredPrefix)
-	sb.WriteString(optionalContext)
-	sb.WriteString(currentRequired)
-	sb.WriteString(currentOverflow)
-	writeLongestFitting(&sb, limit, variants...)
-	return hardCapPrompt(sb.String(), limit)
-}
-
-// safeForMarkdown filters pathspec args to only those that can be
-// safely embedded in markdown inline code spans. Args containing
-// backticks or control characters are dropped.
-func safeForMarkdown(args []string) []string {
-	var safe []string
-	for _, a := range args {
-		ok := true
-		for _, r := range a {
-			if r < ' ' || r == '`' || r == 0x7f {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			safe = append(safe, a)
-		}
-	}
-	return safe
-}
-
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func renderShellCommand(args ...string) string {
-	var quoted []string
-	for _, arg := range args {
-		if needsShellQuoting(arg) {
-			quoted = append(quoted, shellQuote(arg))
-			continue
-		}
-		quoted = append(quoted, arg)
-	}
-	return stripInlineCodeBreakers(strings.Join(quoted, " "))
-}
-
-// stripInlineCodeBreakers removes characters that would break an enclosing
-// Markdown inline code span. Command strings produced here are only used
-// for display inside prompts (never executed), so dropping a backtick or
-// control character from a rare git ref is preferable to letting
-// user-controlled input escape the code span and inject text into the
-// surrounding prompt.
-func stripInlineCodeBreakers(s string) string {
-	if !strings.ContainsAny(s, "`\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '`' || r < 0x20 || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func needsShellQuoting(s string) bool {
-	if s == "" {
-		return true
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= 'A' && r <= 'Z':
-		case r >= '0' && r <= '9':
-		case strings.ContainsRune("@%_+=:,./-~", r):
-		default:
-			return true
-		}
-	}
-	return false
-}
-
-func codexCommitInspectionFallbackVariants(sha string, pathspecArgs []string) []diffSectionView {
-	view := commitInspectionFallbackView{
-		SHA:         sha,
-		StatCmd:     renderShellCommand(append([]string{"git", "show", "--stat", "--summary", sha, "--"}, pathspecArgs...)...),
-		DiffCmd:     renderShellCommand(append([]string{"git", "show", "--format=medium", "--unified=80", sha, "--"}, pathspecArgs...)...),
-		FilesCmd:    renderShellCommand(append([]string{"git", "diff-tree", "--no-commit-id", "--name-only", "-r", sha, "--"}, pathspecArgs...)...),
-		ShowPathCmd: renderShellCommand(append([]string{"git", "show", sha, "--"}, pathspecArgs...)...),
-	}
-	names := []string{"codex_commit_fallback_full", "codex_commit_fallback_medium", "codex_commit_fallback_short", "codex_commit_fallback_shortest"}
-	variants := make([]diffSectionView, 0, len(names))
-	for _, name := range names {
-		fallback, err := renderCommitInspectionFallback(name, view)
-		if err != nil {
-			continue
-		}
-		variants = append(variants, diffSectionView{Heading: "### Diff", Fallback: fallback})
-	}
-	return variants
-}
-
-func codexRangeInspectionFallbackVariants(rangeRef string, pathspecArgs []string) []diffSectionView {
-	view := rangeInspectionFallbackView{
-		RangeRef: rangeRef,
-		LogCmd:   renderShellCommand("git", "log", "--oneline", rangeRef),
-		StatCmd:  renderShellCommand(append([]string{"git", "diff", "--stat", rangeRef, "--"}, pathspecArgs...)...),
-		DiffCmd:  renderShellCommand(append([]string{"git", "diff", "--unified=80", rangeRef, "--"}, pathspecArgs...)...),
-		FilesCmd: renderShellCommand(append([]string{"git", "diff", "--name-only", rangeRef, "--"}, pathspecArgs...)...),
-		ViewCmd:  renderShellCommand(append([]string{"git", "diff", rangeRef, "--"}, pathspecArgs...)...),
-	}
-	names := []string{"codex_range_fallback_full", "codex_range_fallback_medium", "codex_range_fallback_short", "codex_range_fallback_shortest"}
-	variants := make([]diffSectionView, 0, len(names))
-	for _, name := range names {
-		fallback, err := renderRangeInspectionFallback(name, view)
-		if err != nil {
-			continue
-		}
-		variants = append(variants, diffSectionView{Heading: "### Combined Diff", Fallback: fallback})
-	}
-	return variants
-}
-
-func selectDiffSectionVariant(variants []diffSectionView, remaining int) (diffSectionView, error) {
-	if len(variants) == 0 {
-		return diffSectionView{}, nil
-	}
-	selected := variants[len(variants)-1]
-	for _, variant := range variants {
-		block, err := renderDiffBlock(variant)
-		if err != nil {
-			return diffSectionView{}, err
-		}
-		if len(block) <= remaining {
-			return variant, nil
-		}
-	}
-	return truncateDiffSectionFallbackToFit(selected, remaining)
-}
-
-func truncateDiffSectionFallbackToFit(view diffSectionView, limit int) (diffSectionView, error) {
-	block, err := renderDiffBlock(view)
-	if err != nil || len(block) <= limit {
-		return view, err
-	}
-	baseBlock, err := renderDiffBlock(diffSectionView{Heading: view.Heading, Body: ""})
-	if err != nil {
-		return diffSectionView{}, err
-	}
-	view.Fallback = truncateUTF8(view.Fallback, max(0, limit-len(baseBlock)))
-	return view, nil
-}
-
-type rangeMetadataLoss struct {
-	RemovedEntries  int
-	BlankedSubject  int
-	TrimmedOptional int
-}
-
-func compareRangeMetadataLoss(a, b rangeMetadataLoss) int {
-	switch {
-	case a.RemovedEntries != b.RemovedEntries:
-		return a.RemovedEntries - b.RemovedEntries
-	case a.BlankedSubject != b.BlankedSubject:
-		return a.BlankedSubject - b.BlankedSubject
-	default:
-		return a.TrimmedOptional - b.TrimmedOptional
-	}
-}
-
-func measureOptionalSectionsLoss(original, trimmed ReviewOptionalContext) int {
-	loss := 0
-	if len(original.PreviousAttempts) > 0 && len(trimmed.PreviousAttempts) == 0 {
-		loss++
-	}
-	if len(original.InRangeReviews) > 0 && len(trimmed.InRangeReviews) == 0 {
-		loss++
-	}
-	if len(original.PreviousReviews) > 0 && len(trimmed.PreviousReviews) == 0 {
-		loss++
-	}
-	if original.AdditionalContext != "" && trimmed.AdditionalContext == "" {
-		loss++
-	}
-	if original.ProjectGuidelines != nil && trimmed.ProjectGuidelines == nil {
-		loss++
-	}
-	if original.KataContext != nil && trimmed.KataContext == nil {
-		loss++
-	}
-	return loss
-}
-
-func measureRangeMetadataLoss(original, trimmed TemplateContext) rangeMetadataLoss {
-	if original.Review == nil || trimmed.Review == nil || original.Review.Subject.Range == nil || trimmed.Review.Subject.Range == nil {
-		return rangeMetadataLoss{}
-	}
-	loss := rangeMetadataLoss{
-		RemovedEntries:  len(original.Review.Subject.Range.Entries) - len(trimmed.Review.Subject.Range.Entries),
-		TrimmedOptional: measureOptionalSectionsLoss(original.Review.Optional, trimmed.Review.Optional),
-	}
-	for i := range trimmed.Review.Subject.Range.Entries {
-		if i >= len(original.Review.Subject.Range.Entries) {
-			break
-		}
-		if original.Review.Subject.Range.Entries[i].Subject != "" && trimmed.Review.Subject.Range.Entries[i].Subject == "" {
-			loss.BlankedSubject++
-		}
-	}
-	return loss
-}
-
-func selectRichestRangePromptView(limit int, view TemplateContext, variants []diffSectionView) (TemplateContext, error) {
-	fallback := view.Clone()
-	if len(variants) > 0 && fallback.Review != nil {
-		fallback.Review.Diff = DiffContext{Heading: variants[len(variants)-1].Heading, Body: variants[len(variants)-1].Body}
-		fallback.Review.Fallback = fallbackContextFromDiffSection(variants[len(variants)-1])
-	}
-	var (
-		best     TemplateContext
-		bestLoss rangeMetadataLoss
-		haveBest bool
-	)
-	for _, variant := range variants {
-		candidate := view.Clone()
-		if candidate.Review != nil {
-			candidate.Review.Diff = DiffContext{Heading: variant.Heading, Body: variant.Body}
-			candidate.Review.Fallback = fallbackContextFromDiffSection(variant)
-		}
-		trimmed, body, err := trimRangePromptContext(limit, candidate)
-		if err != nil {
-			return TemplateContext{}, err
-		}
-		fallback = trimmed
-		if len(body) > limit {
-			continue
-		}
-		loss := measureRangeMetadataLoss(view, trimmed)
-		if !haveBest || compareRangeMetadataLoss(loss, bestLoss) < 0 {
-			best = trimmed
-			bestLoss = loss
-			haveBest = true
-		}
-	}
-	if haveBest {
-		return best, nil
-	}
-	return fallback, nil
-}
-
 // buildSinglePrompt constructs a prompt for a single commit
 func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", defaultOptionalSections(b.context(), b.repoPath, b.globalCfg, opts.additionalContext))
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
 
 	// Get previous reviews if requested
 	if contextCount > 0 && b.db != nil {
-		contexts, err := b.getPreviousReviewContexts(sha, contextCount)
+		contexts, err := b.getPreviousReviewContexts(sha, contextCount, 1)
 		if err == nil && len(contexts) > 0 {
 			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
+		b.addPreviousAttempts(&ctx.optional, sha)
 	}
-
-	// Include previous review attempts for this same commit (for re-reviews)
-	ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(sha))
-	if files, err := git.GetFilesChangedCtx(b.context(), b.repoPath, sha); err == nil {
+	if files, err := git.DiffPathsCtx(b.context(), b.repoPath, sha, nil); err == nil {
 		ctx.optional.DependencyMetadata = buildDependencyMetadataSection(files)
+		ctx.optional.Toolchain = buildToolchainSection(b.repoPath, sha, files)
 	}
 
 	// Current commit section
@@ -1165,243 +839,151 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		return "", err
 	}
 	ctx.optional.KataContext = kataView
+	ctx.optional.SessionContext = b.resolveSessionContext([]sessionInput{{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body}})
 
-	currentView := currentCommitSectionView{
+	currentView := SingleSubjectContext{
 		Commit:  shortSHA,
 		Subject: escapeXML(info.Subject),
 		Author:  escapeXML(info.Author),
 		Message: escapeXML(info.Body),
 	}
-	currentRequired, err := renderCurrentCommitRequired(currentView)
-	if err != nil {
-		return "", err
-	}
-	currentOverflow, err := renderCurrentCommitOverflow(currentView)
-	if err != nil {
-		return "", err
-	}
-	emptyInlineDiff, err := renderInlineDiff("")
-	if err != nil {
-		return "", err
-	}
-	emptyDiffBlock, err := renderDiffBlock(diffSectionView{Heading: "### Diff", Body: emptyInlineDiff})
-	if err != nil {
-		return "", err
-	}
-
-	excludes := b.resolveExcludes(reviewType)
-	bodyLimit := max(0, ctx.promptCap-len(ctx.requiredPrefix))
-	diffLimit := max(0, bodyLimit-len(currentRequired)-len(currentOverflow)-len(emptyDiffBlock))
-	diff, truncated, err := git.GetDiffLimitedCtx(b.context(), b.repoPath, sha, diffLimit, excludes...)
+	diff, err := git.GetDiffCtx(b.context(), b.repoPath, sha, b.resolveExcludes(reviewType)...)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
 	}
-
-	diffView := diffSectionView{Heading: "### Diff"}
-	if truncated {
-		if opts.diffFilePath != "" || opts.requireDiffFile {
-			if opts.diffFilePath == "" && opts.requireDiffFile {
-				return "", ErrDiffTruncatedNoFile
-			}
-			optionalPrefix, err := renderOptionalSectionsPrefix(ctx.optional)
-			if err != nil {
-				return "", err
-			}
-			return buildPromptPreservingCurrentSection(ctx.requiredPrefix, optionalPrefix, currentRequired, currentOverflow, ctx.promptCap, diffFileFallbackVariants("### Diff", opts.diffFilePath)...), nil
-		}
-		pathspecArgs := safeForMarkdown(git.FormatExcludeArgs(excludes))
-		if isCodexReviewAgent(agentName) {
-			variants := codexCommitInspectionFallbackVariants(sha, pathspecArgs)
-			shortestBlock, err := renderDiffBlock(variants[len(variants)-1])
-			if err != nil {
-				return "", err
-			}
-			optionalPrefix, err := renderOptionalSectionsPrefix(ctx.optional)
-			if err != nil {
-				return "", err
-			}
-			softBudget := max(0, bodyLimit-len(currentRequired)-len(shortestBlock))
-			softLen := len(optionalPrefix) + len(currentOverflow)
-			effectiveSoftLen := min(softLen, softBudget)
-			remaining := max(0, bodyLimit-len(currentRequired)-effectiveSoftLen)
-			diffView, err = selectDiffSectionVariant(variants, remaining)
-			if err != nil {
-				return "", err
-			}
-		} else {
-			fallback, err := renderGenericCommitFallback(renderShellCommand("git", "show", sha))
-			if err != nil {
-				return "", err
-			}
-			diffView.Fallback = fallback
-		}
-	} else {
-		inlineDiff, err := renderInlineDiff(diff)
-		if err != nil {
-			return "", err
-		}
-		diffView.Body = inlineDiff
-	}
-
-	body, err := fitSinglePromptContext(
-		bodyLimit,
-		templateContextFromSingleView(singlePromptView{
-			Optional: ctx.optional,
-			Current:  currentView,
-			Diff:     diffView,
-		}),
-	)
+	inlineDiff, err := renderInlineDiff(diff)
 	if err != nil {
 		return "", err
 	}
-	return ctx.requiredPrefix + body, nil
+	body, err := renderSinglePromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
+			Optional: ctx.optional,
+			Subject:  SubjectContext{Single: &currentView},
+			Diff:     DiffContext{Heading: "### Diff", Body: inlineDiff},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
 }
 
 // buildRangePrompt constructs a prompt for a commit range
 func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", defaultOptionalSections(b.context(), b.repoPath, b.globalCfg, opts.additionalContext))
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
 
-	// Get previous reviews from before the range start
+	var rangeStart string
+	// Include the range base in previous reviews.
 	if contextCount > 0 && b.db != nil {
 		startSHA, err := git.GetRangeStartCtx(b.context(), b.repoPath, rangeRef)
 		if err == nil {
-			contexts, err := b.getPreviousReviewContexts(startSHA, contextCount)
+			rangeStart = startSHA
+			contexts, err := b.getPreviousReviewContexts(startSHA, contextCount, 0)
 			if err == nil && len(contexts) > 0 {
 				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 			}
 		}
+		b.addPreviousAttempts(&ctx.optional, rangeRef)
 	}
-
-	// Include previous review attempts for this same range (for re-reviews)
-	ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(rangeRef))
 
 	// Get commits in range
 	commits, err := git.GetRangeCommitsCtx(b.context(), b.repoPath, rangeRef)
 	if err != nil {
 		return "", fmt.Errorf("get range commits: %w", err)
 	}
-	if files, err := git.GetRangeFilesChangedCtx(b.context(), b.repoPath, rangeRef); err == nil {
+	if files, err := git.DiffPathsCtx(b.context(), b.repoPath, rangeRef, nil); err == nil {
 		ctx.optional.DependencyMetadata = buildDependencyMetadataSection(files)
+		ctx.optional.Toolchain = buildToolchainSection(b.repoPath, rangeRef, files)
+	}
+	if opts.priorRangeReviewsFile != nil {
+		ctx.optional.PriorRangeReviewsFile = *opts.priorRangeReviewsFile
+	} else if rangeStart != "" && b.repoID > 0 && len(commits) > 0 {
+		// Stored prompts defer historical lookup to the worker. Searching here
+		// blocks CI scheduling and repeats the same lookup at execution time.
+		ctx.optional.PriorRangeReviewsFile = PriorRangeReviewsFilePathPlaceholder
 	}
 
 	// Include per-commit reviews for commits inside the range so the agent
 	// can avoid re-raising issues that were already surfaced.
 	ctx.optional.InRangeReviews = inRangeReviewViews(b.lookupReviewContexts(commits, true))
 
-	entries := make([]commitRangeEntryView, 0, len(commits))
+	entries := make([]RangeEntryContext, 0, len(commits))
 	var kataMessages []string
+	var sessionInputs []sessionInput
 	for _, commitSHA := range commits {
 		short := gitrepo.ShortSHA(commitSHA)
 		info, err := git.GetCommitInfoCtx(b.context(), b.repoPath, commitSHA)
 		if err == nil {
-			entries = append(entries, commitRangeEntryView{Commit: short, Subject: escapeXML(info.Subject)})
+			entries = append(entries, RangeEntryContext{
+				Commit:  short,
+				Subject: escapeXML(info.Subject),
+				Message: escapeXML(strings.TrimSpace(info.Body)),
+			})
 			kataMessages = append(kataMessages, info.Subject+"\n\n"+info.Body)
+			sessionInputs = append(sessionInputs, sessionInput{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body})
 			continue
 		}
-		entries = append(entries, commitRangeEntryView{Commit: short})
+		entries = append(entries, RangeEntryContext{Commit: short})
 	}
 	kataView, err := b.resolveKataContext(kataMessages)
 	if err != nil {
 		return "", err
 	}
 	ctx.optional.KataContext = kataView
-	currentView := commitRangeSectionView{Count: len(commits), Entries: entries}
-	currentRequiredText, err := renderCommitRangeRequired(currentView)
+	ctx.optional.SessionContext = b.resolveSessionContext(sessionInputs)
+	currentView := RangeSubjectContext{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
+	diff, err := git.GetRangeDiffCtx(b.context(), b.repoPath, rangeRef, b.resolveExcludes(reviewType)...)
+	if err != nil {
+		return "", fmt.Errorf("get diff: %w", err)
+	}
+	inlineDiff, err := renderInlineDiff(diff)
 	if err != nil {
 		return "", err
 	}
-	currentOverflowText, err := renderCommitRangeOverflow(currentView)
-	if err != nil {
-		return "", err
-	}
-	emptyInlineDiff, err := renderInlineDiff("")
-	if err != nil {
-		return "", err
-	}
-	emptyDiffBlock, err := renderDiffBlock(diffSectionView{Heading: "### Combined Diff", Body: emptyInlineDiff})
-	if err != nil {
-		return "", err
-	}
-
-	excludes := b.resolveExcludes(reviewType)
-	bodyLimit := max(0, ctx.promptCap-len(ctx.requiredPrefix))
-	diffLimit := max(0, bodyLimit-len(currentRequiredText)-len(currentOverflowText)-len(emptyDiffBlock))
-	diff, truncated, err := git.GetRangeDiffLimitedCtx(b.context(), b.repoPath, rangeRef, diffLimit, excludes...)
-	if err != nil {
-		return "", fmt.Errorf("get range diff: %w", err)
-	}
-
-	diffView := diffSectionView{Heading: "### Combined Diff"}
-	if truncated {
-		if opts.diffFilePath != "" || opts.requireDiffFile {
-			if opts.diffFilePath == "" && opts.requireDiffFile {
-				return "", ErrDiffTruncatedNoFile
-			}
-			optionalPrefix, err := renderOptionalSectionsPrefix(ctx.optional)
-			if err != nil {
-				return "", err
-			}
-			return buildPromptPreservingCurrentSection(ctx.requiredPrefix, optionalPrefix, currentRequiredText, currentOverflowText, ctx.promptCap, diffFileFallbackVariants("### Combined Diff", opts.diffFilePath)...), nil
-		}
-		pathspecArgs := safeForMarkdown(git.FormatExcludeArgs(excludes))
-		if isCodexReviewAgent(agentName) {
-			variants := codexRangeInspectionFallbackVariants(rangeRef, pathspecArgs)
-			selectedCtx, err := selectRichestRangePromptView(bodyLimit, templateContextFromRangeView(rangePromptView{
-				Optional: ctx.optional,
-				Current:  currentView,
-			}), variants)
-			if err != nil {
-				return "", err
-			}
-			if selectedCtx.Review != nil {
-				ctx.optional = selectedCtx.Review.Optional.Clone()
-				if selectedCtx.Review.Subject.Range != nil {
-					entries := make([]commitRangeEntryView, 0, len(selectedCtx.Review.Subject.Range.Entries))
-					for _, entry := range selectedCtx.Review.Subject.Range.Entries {
-						entries = append(entries, commitRangeEntryView(entry))
-					}
-					currentView = commitRangeSectionView{Count: selectedCtx.Review.Subject.Range.Count, Entries: entries}
-				}
-				diffView = diffSectionView{Heading: selectedCtx.Review.Diff.Heading, Body: selectedCtx.Review.Diff.Body, Fallback: selectedCtx.Review.Fallback.Rendered()}
-			}
-		} else {
-			fallback, err := renderGenericRangeFallback(renderShellCommand("git", "diff", rangeRef))
-			if err != nil {
-				return "", err
-			}
-			diffView.Fallback = fallback
-		}
-	} else {
-		inlineDiff, err := renderInlineDiff(diff)
-		if err != nil {
-			return "", err
-		}
-		diffView.Body = inlineDiff
-	}
-
-	body, err := fitRangePromptContext(
-		bodyLimit,
-		templateContextFromRangeView(rangePromptView{
+	body, err := renderRangePromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
 			Optional: ctx.optional,
-			Current:  currentView,
-			Diff:     diffView,
-		}),
-	)
+			Subject:  SubjectContext{Range: &currentView},
+			Diff:     DiffContext{Heading: "### Combined Diff", Body: inlineDiff},
+		},
+	})
 	if err != nil {
 		return "", err
 	}
-	return ctx.requiredPrefix + body, nil
+	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
 }
 
-func buildProjectGuidelinesSectionView(guidelines string) *markdownSectionView {
+// PullRequestBlock renders escaped PR metadata as context-only data.
+func PullRequestBlock(pr PullRequest) string {
+	ctx := (&Builder{pullRequest: pr}).pullRequestContext()
+	if ctx == nil {
+		return ""
+	}
+	var block strings.Builder
+	if err := promptTemplates.ExecuteTemplate(&block, "pull_request_context", ctx); err != nil {
+		panic(err) // The embedded template and its context have fixed types.
+	}
+	return block.String()
+}
+
+func (b *Builder) pullRequestContext() *PullRequestContext {
+	title := strings.TrimSpace(b.pullRequest.Title)
+	description := strings.TrimSpace(strings.ReplaceAll(b.pullRequest.Description, "\r\n", "\n"))
+	if title == "" && description == "" {
+		return nil
+	}
+	return &PullRequestContext{Title: escapeXML(title), Description: escapeXML(description)}
+}
+
+func buildProjectGuidelinesSectionView(guidelines string) *MarkdownSection {
 	trimmed := strings.TrimSpace(guidelines)
 	if trimmed == "" {
 		return nil
 	}
-	return &markdownSectionView{
+	return &MarkdownSection{
 		Heading: "## Project Guidelines",
 		Body:    trimmed,
 	}
@@ -1416,7 +998,7 @@ const (
 	kataIntroOpen    = "The kata issue(s) below are the open tasks in this project's tracker, included as background context. They may be unrelated to this change. Use them to understand intent where relevant; do not raise findings merely because this change does not address an open kata."
 )
 
-func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars int, mode string) *markdownSectionView {
+func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars int, mode string) *MarkdownSection {
 	if len(issues) == 0 && len(notes) == 0 {
 		return nil
 	}
@@ -1458,17 +1040,17 @@ func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars i
 	if mode == config.KataModeOpen {
 		intro = kataIntroOpen
 	}
-	return &markdownSectionView{Heading: "## Task Context (kata)", Body: intro + "\n\n" + body}
+	return &MarkdownSection{Heading: "## Task Context (kata)", Body: intro + "\n\n" + body}
 }
 
 // resolveKataContext populates the optional KataContext section when
 // configured. It returns an error only for context cancellation, so a
 // canceled review aborts prompt construction instead of proceeding.
-func (b *Builder) resolveKataContext(messages []string) (*markdownSectionView, error) {
+func (b *Builder) resolveKataContext(messages []string) (*MarkdownSection, error) {
 	if b.kataClient == nil {
 		return nil, nil
 	}
-	kc := config.ResolveKataContext(b.repoPath, b.globalCfg)
+	kc := config.ResolveKataContext(b.resolvedConfigRepoPath(), b.globalCfg)
 	if kc.Mode == config.KataModeOff {
 		return nil, nil
 	}
@@ -1477,7 +1059,7 @@ func (b *Builder) resolveKataContext(messages []string) (*markdownSectionView, e
 		return nil, fmt.Errorf("resolve kata context: %w", err)
 	}
 	for _, err := range res.Errs {
-		log.Printf("kata context (repo %s, mode %s): %v", b.repoPath, kc.Mode, err)
+		log.Printf("kata context (repo %s, mode %s): %v", b.resolvedConfigRepoPath(), kc.Mode, err)
 	}
 	return buildKataContextSectionView(res.Issues, res.Notes, kc.MaxChars, kc.Mode), nil
 }
@@ -1490,7 +1072,7 @@ func buildAdditionalContextSection(additionalContext string) string {
 	return trimmed + "\n\n"
 }
 
-func orderedPreviousReviewViews(contexts []HistoricalReviewContext) []previousReviewView {
+func orderedPreviousReviewViews(contexts []HistoricalReviewContext) []PreviousReviewTemplateContext {
 	ordered := make([]HistoricalReviewContext, 0, len(contexts))
 	for _, v := range slices.Backward(contexts) {
 		ordered = append(ordered, v)
@@ -1523,10 +1105,10 @@ func withReviewMD(g loadedGuidelines, read func() string) loadedGuidelines {
 // reviewMDFromRef reads REVIEW.md at a git ref. The file is optional, so
 // absence is not an error; anything else means a committed policy file was
 // dropped, which is worth a log line rather than a silent empty prompt.
-func reviewMDFromRef(repoPath, ref string) string {
-	data, err := git.ReadFile(repoPath, ref, reviewMDFile)
+func reviewMDFromRef(ctx context.Context, repoPath, ref string) string {
+	data, err := git.ReadPolicyFile(ctx, repoPath, ref, reviewMDFile)
 	if err != nil {
-		if !git.IsMissingPathError(err) {
+		if !errors.Is(err, git.ErrNotFile) {
 			log.Printf("prompt: failed to read %s from %s: %v", reviewMDFile, ref, err)
 		}
 		return ""
@@ -1564,8 +1146,15 @@ func LoadGuidelinesWithConfig(ctx context.Context, repoPath string, globalCfg *c
 // guidelines from the working tree. Use it for dirty/local agent prompts
 // where the user's current local config is expected to apply.
 func LoadGuidelinesLocal(repoPath string, globalCfg *config.Config) string {
+	fsCfg, _ := config.LoadRepoConfig(repoPath)
+	text, _ := LocalGuidelinesFromConfig(repoPath, fsCfg, globalCfg)
+	return text
+}
+
+// LocalGuidelinesFromConfig returns the merged guidelines and the local contribution.
+func LocalGuidelinesFromConfig(repoPath string, fsCfg *config.RepoConfig, globalCfg *config.Config) (string, string) {
 	var repo loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	if fsCfg != nil {
 		repo = loadedGuidelines{
 			text:            fsCfg.ReviewGuidelines,
 			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),
@@ -1573,7 +1162,7 @@ func LoadGuidelinesLocal(repoPath string, globalCfg *config.Config) string {
 		}
 	}
 	repo = withReviewMD(repo, func() string { return reviewMDFromDisk(repoPath) })
-	return mergeGuidelines(globalGuidelines(globalCfg), repo.text, repo.supersedeGlobal)
+	return mergeGuidelines(globalGuidelines(globalCfg), repo.text, repo.supersedeGlobal), strings.TrimSpace(repo.text)
 }
 
 func globalGuidelines(globalCfg *config.Config) string {
@@ -1609,9 +1198,9 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// Load review guidelines from the default branch (origin/main,
 	// origin/master, etc.). Branch-specific guidelines are intentionally
 	// ignored to prevent prompt injection from untrusted PR authors.
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
-		readReviewMD = func() string { return reviewMDFromRef(repoPath, defaultBranch) }
-		cfg, err := config.LoadRepoConfigFromRef(repoPath, defaultBranch)
+	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Ref != "" {
+		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
+		readReviewMD = func() string { return reviewMDFromRef(ctx, repoPath, onDefault.FilesRef()) }
 		if err != nil {
 			if config.IsConfigParseError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
@@ -1647,34 +1236,56 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	return withReviewMD(fs, readReviewMD)
 }
 
-func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext {
-	if b.db == nil {
-		return nil
+func (b *Builder) addPreviousAttempts(optional *ReviewOptionalContext, gitRef string) {
+	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
+	if err != nil {
+		return
 	}
-
-	reviews, err := b.db.GetAllReviewsForGitRef(gitRef)
+	var comments []storage.Response
+	if !git.IsRange(gitRef) {
+		comments = b.commitComments(ids, gitRef)
+	}
+	reviews, err := b.db.GetAllReviewsForGitRef(b.context(), gitRef, ids)
 	if err != nil || len(reviews) == 0 {
-		return nil
+		optional.CommitComments = reviewCommentViews(storage.PromptTrustedResponses(comments))
+		return
 	}
 
 	attempts := make([]reviewAttemptContext, 0, len(reviews))
-	for _, review := range reviews {
-		attempt := reviewAttemptContext{Review: review}
-		if review.JobID > 0 {
-			responses, err := b.db.GetCommentsForJob(review.JobID)
-			if err == nil {
-				attempt.Responses = storage.PromptTrustedResponses(responses)
-			}
+	for i, review := range reviews {
+		attempt := reviewAttemptContext{
+			Review:         review,
+			KataDiscussion: b.lookupKataDiscussion(&review),
 		}
+		responses, _ := b.db.GetCommentsForJob(review.JobID)
+		// Show commit comments once, alongside the newest attempt.
+		if i == len(reviews)-1 && len(comments) > 0 {
+			responses = storage.MergeResponses(responses, comments)
+		}
+		attempt.Responses = storage.PromptTrustedResponses(responses)
 		attempts = append(attempts, attempt)
 	}
-	return attempts
+	optional.PreviousAttempts = previousAttemptViewsFromContexts(attempts)
 }
 
-// getPreviousReviewContexts gets the N commits before the target and looks up their reviews and responses
-func (b *Builder) getPreviousReviewContexts(sha string, count int) ([]HistoricalReviewContext, error) {
+func (b *Builder) commitComments(ids []int64, sha string) []storage.Response {
+	var comments []storage.Response
+	for _, id := range ids {
+		commit, err := b.db.GetCommitByRepoAndSHA(id, sha)
+		if err != nil {
+			continue
+		}
+		responses, err := b.db.GetCommentsForCommit(commit.ID)
+		if err == nil {
+			comments = append(comments, responses...)
+		}
+	}
+	return comments
+}
+
+func (b *Builder) getPreviousReviewContexts(sha string, count, skip int) ([]HistoricalReviewContext, error) {
 	// Get parent commits from git
-	parentSHAs, err := git.GetParentCommitsCtx(b.context(), b.repoPath, sha, count)
+	parentSHAs, err := git.GetParentCommitsCtx(b.context(), b.repoPath, sha, count, skip)
 	if err != nil {
 		return nil, fmt.Errorf("get parent commits: %w", err)
 	}
@@ -1682,37 +1293,37 @@ func (b *Builder) getPreviousReviewContexts(sha string, count int) ([]Historical
 }
 
 // lookupReviewContexts looks up reviews and responses for each SHA.
-// When skipMissing is true, SHAs with no stored review are omitted from the
+// When skipMissing is true, SHAs with neither reviews nor trusted comments are omitted from the
 // result; otherwise a placeholder context (Review nil) is returned for them.
 func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []HistoricalReviewContext {
 	if b.db == nil {
 		return nil
 	}
+	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
+	if err != nil {
+		return nil
+	}
 	var contexts []HistoricalReviewContext
 	for _, sha := range shas {
-		review, err := b.db.GetReviewByCommitSHA(sha)
-		if err != nil {
-			if skipMissing {
-				continue
-			}
-			contexts = append(contexts, HistoricalReviewContext{SHA: sha})
+		comments := b.commitComments(ids, sha)
+		reviews, _ := b.db.GetAllReviewsForGitRef(b.context(), sha, ids)
+		for _, attempt := range reviews {
+			responses, _ := b.db.GetCommentsForJob(attempt.JobID)
+			comments = storage.MergeResponses(comments, responses)
+		}
+		comments = storage.PromptTrustedResponses(comments)
+		review, _ := b.db.ReviewByRef(b.context(), sha, ids)
+		if skipMissing && review == nil && len(comments) == 0 {
 			continue
 		}
-		ctx := HistoricalReviewContext{SHA: sha, Review: review}
-		if review.JobID > 0 {
-			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
-				ctx.Responses = storage.PromptTrustedResponses(responses)
-			}
-		}
-		contexts = append(contexts, ctx)
+		contexts = append(contexts, HistoricalReviewContext{
+			SHA:            sha,
+			Review:         review,
+			Responses:      comments,
+			KataDiscussion: b.lookupKataDiscussion(review),
+		})
 	}
 	return contexts
-}
-
-// BuildSimple constructs a simpler prompt without database context
-func BuildSimple(repoPath, sha, agentName string) (string, error) {
-	b := NewBuilder(nil).ForRepo(repoPath, 0)
-	return b.Build(sha, 0, agentName, "", "")
 }
 
 const PreviousAttemptsHeader = `
@@ -1726,7 +1337,7 @@ If they were rejected for being over-engineered, keep it simpler.
 
 const UserCommentsHeader = `## User Comments
 
-The following comments were left by the developer on this review.
+The following comments were left by the developer on this or a related review.
 Take them into account when applying fixes — they may flag false
 positives, provide additional context, or request specific approaches.
 
@@ -1736,15 +1347,17 @@ func IsToolResponse(r storage.Response) bool {
 	return strings.HasPrefix(r.Responder, "roborev-")
 }
 
-func SplitResponses(responses []storage.Response) (toolAttempts, userComments []storage.Response) {
+func SplitResponses(responses []storage.Response) (toolAttempts, userComments, plans []storage.Response) {
 	for _, r := range storage.PromptTrustedResponses(responses) {
-		if IsToolResponse(r) {
+		if r.Responder == "roborev-plan" {
+			plans = append(plans, r)
+		} else if IsToolResponse(r) {
 			toolAttempts = append(toolAttempts, r)
 		} else {
 			userComments = append(userComments, r)
 		}
 	}
-	return toolAttempts, userComments
+	return toolAttempts, userComments, plans
 }
 
 func FormatToolAttempts(attempts []storage.Response) string {
@@ -1778,26 +1391,28 @@ func FormatUserComments(comments []storage.Response) string {
 // When minSeverity is non-empty, a severity filtering instruction is
 // injected before the findings section.
 func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []storage.Response, minSeverity string) (string, error) {
-	view := addressPromptView{
+	view := AddressTemplateContext{
 		SeverityFilter: config.SeverityInstruction(minSeverity),
 		ReviewFindings: review.Output,
+		KataDiscussion: b.kataDiscussion,
 		JobID:          review.JobID,
 	}
 
 	view.ProjectGuidelines = buildProjectGuidelinesSectionView(
-		LoadGuidelinesLocal(b.repoPath, b.globalCfg),
+		LoadGuidelinesLocal(b.resolvedConfigRepoPath(), b.globalCfg),
 	)
 
 	if len(previousAttempts) > 0 {
-		toolAttempts, userComments := SplitResponses(previousAttempts)
+		toolAttempts, userComments, plans := SplitResponses(previousAttempts)
+		view.PreviousPlans = FormatPlans(plans)
 		if len(toolAttempts) > 0 {
-			view.ToolAttempts = make([]addressAttemptView, 0, len(toolAttempts))
+			view.ToolAttempts = make([]AddressAttemptTemplateContext, 0, len(toolAttempts))
 			for _, attempt := range toolAttempts {
 				when := ""
 				if !attempt.CreatedAt.IsZero() {
 					when = attempt.CreatedAt.Format("2006-01-02 15:04")
 				}
-				view.ToolAttempts = append(view.ToolAttempts, addressAttemptView{
+				view.ToolAttempts = append(view.ToolAttempts, AddressAttemptTemplateContext{
 					Responder: attempt.Responder,
 					Response:  attempt.Response,
 					When:      when,
@@ -1805,13 +1420,13 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 			}
 		}
 		if len(userComments) > 0 {
-			view.UserComments = make([]addressAttemptView, 0, len(userComments))
+			view.UserComments = make([]AddressAttemptTemplateContext, 0, len(userComments))
 			for _, comment := range userComments {
 				when := ""
 				if !comment.CreatedAt.IsZero() {
 					when = comment.CreatedAt.Format("2006-01-02 15:04")
 				}
-				view.UserComments = append(view.UserComments, addressAttemptView{
+				view.UserComments = append(view.UserComments, AddressAttemptTemplateContext{
 					Responder: comment.Responder,
 					Response:  comment.Response,
 					When:      when,
@@ -1830,7 +1445,7 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 		}
 	}
 
-	body, err := renderAddressPromptFromSections(view)
+	body, err := renderAddressPromptContext(TemplateContext{Address: &view})
 	if err != nil {
 		return "", err
 	}

@@ -42,7 +42,7 @@ This skill requires you to **execute bash commands** to validate the commit and 
 
 These instructions are guidelines, not a rigid script. Use the conversation
 context. Skip steps that are already satisfied. Defer to project-level
-CLAUDE.md instructions when they conflict with these steps.
+AGENTS.md instructions when they conflict with these steps.
 
 ## Instructions
 
@@ -61,7 +61,7 @@ Construct and execute the review command:
 If no commit is specified, run:
 
 ```bash
-roborev review --wait --type lookahead [--panel <name>|none]
+roborev review --from-skill --wait --type lookahead [--panel <name>|none]
 ```
 
 If a commit is specified, run:
@@ -70,8 +70,8 @@ If a commit is specified, run:
 read -r commit <<'ROBOREV_REF'
 <commit>
 ROBOREV_REF
-git rev-parse --verify -- "$commit^{commit}" || exit 1
-roborev review "$commit" --wait --type lookahead [--panel <name>|none]
+git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
+roborev review --from-skill "$commit" --wait --type lookahead [--panel <name>|none]
 ```
 
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
@@ -80,7 +80,7 @@ The `--wait` flag blocks until the review completes.
 
 ### 3. Present the results
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
@@ -94,7 +94,7 @@ reviews, the review fans out to a panel of reviewers. In that case the
 `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
-never an individual reviewer. `roborev show` prints a one-line reviewers summary
+never an individual reviewer. `roborev job show` prints a one-line reviewers summary
 (e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
 forces a single-agent review, and automatic post-commit hook reviews stay
 single-agent regardless of `default_panel`.
@@ -116,7 +116,7 @@ If the review passed, confirm the result and do not offer `$roborev-fix`.
 User: `$roborev-lookahead-review`
 
 Agent:
-1. Executes `roborev review --wait --type lookahead`
+1. Executes `roborev review --from-skill --wait --type lookahead`
 2. Presents the verdict and findings grouped by severity
 3. If findings exist: "Would you like me to address these findings? Run `$roborev-fix 1042`"
 4. If passed: "Look-ahead review passed with no findings."
@@ -126,8 +126,8 @@ Agent:
 User: `$roborev-lookahead-review abc123`
 
 Agent:
-1. Validates: `git rev-parse --verify -- "abc123^{commit}"`
-2. Executes `roborev review abc123 --wait --type lookahead`
+1. Validates: `git rev-parse --verify --end-of-options "abc123^{commit}"`
+2. Executes `roborev review --from-skill abc123 --wait --type lookahead`
 3. Presents the verdict and findings
 4. If findings exist: "Would you like me to address these findings? Run `$roborev-fix 1043`"
 

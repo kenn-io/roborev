@@ -46,7 +46,7 @@ func TestGeneratePostCommit(t *testing.T) {
 
 	t.Run("post-commit line without background", func(t *testing.T) {
 		t.Parallel()
-		require.True(t, strings.Contains(content, "post-commit") && strings.Contains(content, "2>/dev/null"), "hook should call post-commit with 2>/dev/null")
+		require.Contains(t, content, "\"$ROBOREV\" post-commit\n", "hook should show post-commit warnings to the committer")
 
 		idx := strings.Index(content, "\" post-commit")
 		if idx != -1 {
@@ -92,57 +92,160 @@ func TestGeneratePostCommit(t *testing.T) {
 	})
 }
 
-func TestGeneratePostRewrite(t *testing.T) {
+func TestGenerateHooks(t *testing.T) {
 	t.Parallel()
-	content := GeneratePostRewrite()
-	assert.True(t, strings.HasPrefix(content, shebang), "hook should start with #!/bin/sh")
-	assert.Contains(t, content, PostRewriteVersionMarker, "hook should contain version marker")
-	assert.Contains(t, content, "remap --quiet", "hook should call remap --quiet")
+	cases := []struct {
+		name    string
+		content string
+		marker  string
+		command string
+	}{
+		{hookPostRewrite, GeneratePostRewrite(), PostRewriteVersionMarker, "remap --quiet"},
+		{hookPrePush, GeneratePrePushWithBinary("/usr/local/bin/roborev"), PrePushVersionMarker, "post-commit --flush-push"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, strings.HasPrefix(tc.content, shebang), "hook should start with #!/bin/sh")
+			assert.Contains(t, tc.content, tc.marker, "hook should contain version marker")
+			assert.Contains(t, tc.content, tc.command)
+		})
+	}
 }
 
-func TestGeneratePrePush(t *testing.T) {
-	t.Parallel()
-	content := GeneratePrePush()
-	assert.True(t, strings.HasPrefix(content, shebang))
-	assert.Contains(t, content, PrePushVersionMarker)
-	assert.Contains(t, content, "post-commit --flush-push")
+func TestPostCommitSkipsRebase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, state := range []string{"normal", "rebase-merge", "rebase-apply"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			repo := testutil.NewTestRepo(t)
+			fake := filepath.Join(repo.Root, "roborev")
+			require.NoError(t, os.WriteFile(fake, []byte("#!/bin/sh\necho \"$1\"\n"), 0o755))
+			want := "post-commit\n"
+			if state != "normal" {
+				require.NoError(t, os.Mkdir(filepath.Join(repo.Root, ".git", state), 0o755))
+				want = ""
+			}
+			run := func(script string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "sh", "-ec", script)
+				cmd.Dir = repo.Root
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				return string(out)
+			}
+			assert.Equal(t, want+"appended\n", run(GeneratePostCommitWithBinary(fake)+"echo appended\n"))
+			embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary(hookPostCommit, fake))
+			assert.Equal(t, want+"existing\n", run(embedded))
+			if state == "rebase-apply" {
+				standalone := generateContentWithBinary("post-applypatch", fake)
+				embedded := embedSnippet("#!/bin/sh\necho existing\n", generateEmbeddableWithBinary("post-applypatch", fake))
+				assert.Empty(t, run(standalone))
+				assert.Equal(t, "existing\n", run(embedded))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".git", state, "applying"), nil, 0o644))
+				assert.Equal(t, "post-commit\n", run(standalone))
+				// post-applypatch can point to post-commit.
+				assert.Equal(t, "post-commit\n", run(GeneratePostCommitWithBinary(fake)))
+				assert.Equal(t, "post-commit\nexisting\n", run(embedded))
+			}
+		})
+	}
 }
 
-func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
+func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}
 
-	tmpDir := t.TempDir()
-	roborevCapture := filepath.Join(tmpDir, "roborev-input")
-	downstreamCapture := filepath.Join(tmpDir, "downstream-input")
-	fakeRoborev := filepath.Join(tmpDir, "roborev")
-	require.NoError(t, os.WriteFile(fakeRoborev, []byte(
-		"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
-	), 0o755))
+	for _, name := range []string{hookPrePush, hookPostRewrite} {
+		for _, standalone := range []bool{false, true} {
+			mode := "embedded"
+			if standalone {
+				mode = "standalone"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				tmpDir := t.TempDir()
+				roborevCapture := filepath.Join(tmpDir, "roborev-input")
+				downstreamCapture := filepath.Join(tmpDir, "downstream-input")
+				fakeRoborev := filepath.Join(tmpDir, "roborev")
+				require.NoError(t, os.WriteFile(fakeRoborev, []byte(
+					"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
+				), 0o755))
 
-	hook := embedSnippet(
-		"#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n",
-		generateEmbeddablePrePushWithBinary(fakeRoborev),
-	)
-	hookPath := filepath.Join(tmpDir, "pre-push")
-	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
+				hook := generateContentWithBinary(name, fakeRoborev)
+				if !standalone {
+					hook = embedSnippet("#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n", generateEmbeddableWithBinary(name, fakeRoborev))
+				}
+				hookPath := filepath.Join(tmpDir, name)
+				require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
 
-	input := "refs/heads/feature abc refs/heads/feature def\n"
-	cmd := exec.Command("sh", hookPath)
-	cmd.Stdin = strings.NewReader(input)
-	cmd.Env = append(os.Environ(),
-		"ROBOREV_CAPTURE="+roborevCapture,
-		"DOWNSTREAM_CAPTURE="+downstreamCapture,
-	)
-	require.NoError(t, cmd.Run())
+				input := "refs/heads/feature abc refs/heads/feature def\n"
+				cmd := exec.CommandContext(t.Context(), "sh", hookPath)
+				cmd.Stdin = strings.NewReader(input)
+				cmd.Env = append(os.Environ(),
+					"ROBOREV_CAPTURE="+roborevCapture,
+					"DOWNSTREAM_CAPTURE="+downstreamCapture,
+				)
+				if standalone {
+					cmd.Env = append(cmd.Env, "TMPDIR="+fakeRoborev)
+				}
+				require.NoError(t, cmd.Run())
 
-	roborevInput, err := os.ReadFile(roborevCapture)
+				roborevInput, err := os.ReadFile(roborevCapture)
+				require.NoError(t, err)
+				assert.Equal(t, input, string(roborevInput))
+				if standalone {
+					return
+				}
+				downstreamInput, err := os.ReadFile(downstreamCapture)
+				require.NoError(t, err)
+				assert.Equal(t, input, string(downstreamInput))
+			})
+		}
+	}
+}
+
+func TestUninstallStandaloneRewriteV3(t *testing.T) {
+	path := filepath.Join(t.TempDir(), hookPostRewrite)
+	user := "ROBOREV=/custom/path\nreturn 0\nroborev remap\n"
+	old := `#!/bin/sh
+# roborev post-rewrite hook v3 - remaps reviews after rebase/amend
+ROBOREV="/usr/local/bin/roborev"
+"$ROBOREV" remap --quiet 2>/dev/null
+` + user
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o755))
+	require.NoError(t, Uninstall(path))
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	downstreamInput, err := os.ReadFile(downstreamCapture)
+	assert.Equal(t, "#!/bin/sh\n"+user, string(data))
+}
+
+func TestInstallUpgradeRewriteV3(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hookPostRewrite)
+	user := "#!/bin/sh\nROBOREV=/custom/path\nroborev remap\nreturn 0\ncat > rewritten\n"
+	old := embedSnippet(user, `# roborev post-rewrite hook v3 - remaps reviews after rebase/amend
+_roborev_remap() {
+ROBOREV="/usr/local/bin/roborev"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
+fi
+"$ROBOREV" remap --quiet 2>/dev/null
+}
+_roborev_remap
+`)
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o755))
+	require.NoError(t, Install(dir, hookPostRewrite, false))
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, input, string(roborevInput))
-	assert.Equal(t, input, string(downstreamInput))
+	assert.Contains(t, string(data), "post-rewrite hook v4")
+	require.NoError(t, Uninstall(path))
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, user, string(data))
 }
 
 func TestPrePushHookMasksFlushFailure(t *testing.T) {
@@ -160,7 +263,7 @@ func TestPrePushHookMasksFlushFailure(t *testing.T) {
 		hookPath, []byte(GeneratePrePushWithBinary(fakeRoborev)), 0o755,
 	))
 
-	cmd := exec.Command("sh", hookPath)
+	cmd := exec.CommandContext(t.Context(), "sh", hookPath)
 	cmd.Stdin = strings.NewReader(
 		"refs/heads/feature abc refs/heads/feature def\n",
 	)
@@ -181,12 +284,12 @@ func TestEmbeddablePrePushMasksFlushFailureUnderSetE(t *testing.T) {
 	downstreamCapture := filepath.Join(tmpDir, "downstream-ran")
 	hook := embedSnippet(
 		"#!/bin/sh\nset -e\ntouch \"$DOWNSTREAM_CAPTURE\"\n",
-		generateEmbeddablePrePushWithBinary(fakeRoborev),
+		generateEmbeddableWithBinary(hookPrePush, fakeRoborev),
 	)
 	hookPath := filepath.Join(tmpDir, "pre-push")
 	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
 
-	cmd := exec.Command("sh", hookPath)
+	cmd := exec.CommandContext(t.Context(), "sh", hookPath)
 	cmd.Stdin = strings.NewReader(
 		"refs/heads/feature abc refs/heads/feature def\n",
 	)
@@ -373,50 +476,29 @@ func stubRoborevPathDeps(t *testing.T, current, pathRoborev string) binaryResolv
 	}
 }
 
-func TestGenerateEmbeddablePostCommit(t *testing.T) {
+func TestGenerateEmbeddableHooks(t *testing.T) {
 	t.Parallel()
-	content := generateEmbeddablePostCommit()
-	assert.False(t, strings.HasPrefix(content, "#!"), "embeddable should not have shebang")
-	assert.Contains(t, content, "_roborev_hook() {", "embeddable should use function wrapper")
-	assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
-	assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
-	assert.Contains(t, content, PostCommitVersionMarker, "embeddable should contain version marker")
-	// Ends with function call
-	lines := strings.Split(
-		strings.TrimRight(content, "\n"), "\n",
-	)
-	last := strings.TrimSpace(lines[len(lines)-1])
-	assert.Equal(t, "_roborev_hook", last, "embeddable should end with function call, got: %s", last)
-}
-
-func TestGenerateEmbeddablePostRewrite(t *testing.T) {
-	t.Parallel()
-	content := generateEmbeddablePostRewrite()
-
-	if strings.HasPrefix(content, "#!") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "embeddable should not have shebang")
+	cases := []struct {
+		hookName string
+		funcName string
+		marker   string
+	}{
+		{hookPostCommit, "_roborev_hook", PostCommitVersionMarker},
+		{hookPostRewrite, "_roborev_remap", PostRewriteVersionMarker},
 	}
-	if !strings.Contains(content, "_roborev_remap() {") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "embeddable should use function wrapper")
-	}
-	if !strings.Contains(content, "return 0") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "embeddable should use return, not exit")
-	}
-	if strings.Contains(content, "exit 0") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "embeddable must not use exit 0")
-	}
-	if !strings.Contains(content, PostRewriteVersionMarker) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "embeddable should contain version marker")
+	for _, tc := range cases {
+		t.Run(tc.hookName, func(t *testing.T) {
+			t.Parallel()
+			content := generateEmbeddableWithBinary(tc.hookName, "/usr/local/bin/roborev")
+			assert.False(t, strings.HasPrefix(content, "#!"), "embeddable should not have shebang")
+			assert.Contains(t, content, tc.funcName+"() {", "embeddable should use function wrapper")
+			assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
+			assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
+			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
+			content = strings.TrimSuffix(content, roborevHookEndMarker+"\n")
+			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
+		})
 	}
 }
 
@@ -427,24 +509,11 @@ func TestEmbedSnippet(t *testing.T) {
 		existing := "#!/bin/sh\necho 'user code'\nexit 0\n"
 		snippet := "# roborev snippet\n_roborev_hook\n"
 		result := embedSnippet(existing, snippet)
-		if !strings.HasPrefix(result, shebang) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should preserve shebang")
-		}
+		assert.True(t, strings.HasPrefix(result, shebang), "should preserve shebang")
 		shebangEnd := strings.Index(result, "\n") + 1
 		afterShebang := result[shebangEnd:]
-		if !strings.HasPrefix(afterShebang, "# roborev snippet") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "snippet should come right after shebang, got:\n%s",
-				result)
-		}
-		if !strings.Contains(result, "echo 'user code'") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "user code should be preserved")
-		}
+		assert.True(t, strings.HasPrefix(afterShebang, "# roborev snippet"), "snippet should come right after shebang, got:\n%s", result)
+		assert.Contains(t, result, "echo 'user code'", "user code should be preserved")
 	})
 
 	t.Run("snippet before exit 0", func(t *testing.T) {
@@ -454,11 +523,7 @@ func TestEmbedSnippet(t *testing.T) {
 		result := embedSnippet(existing, snippet)
 		snippetIdx := strings.Index(result, "SNIPPET")
 		exitIdx := strings.Index(result, "exit 0")
-		if snippetIdx > exitIdx {
-			assert.Condition(t, func() bool {
-				return false
-			}, "snippet should appear before exit 0")
-		}
+		assert.LessOrEqual(t, snippetIdx, exitIdx, "snippet should appear before exit 0")
 	})
 
 	t.Run("no shebang prepends", func(t *testing.T) {
@@ -466,12 +531,7 @@ func TestEmbedSnippet(t *testing.T) {
 		existing := "echo 'no shebang'\n"
 		snippet := "SNIPPET\n"
 		result := embedSnippet(existing, snippet)
-		if !strings.HasPrefix(result, "SNIPPET\n") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "snippet should be prepended, got:\n%s",
-				result)
-		}
+		assert.True(t, strings.HasPrefix(result, "SNIPPET\n"), "snippet should be prepended, got:\n%s", result)
 	})
 
 	t.Run("shebang without trailing newline", func(t *testing.T) {
@@ -479,17 +539,8 @@ func TestEmbedSnippet(t *testing.T) {
 		existing := "#!/bin/sh"
 		snippet := "SNIPPET\n"
 		result := embedSnippet(existing, snippet)
-		if !strings.HasPrefix(result, shebang) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "shebang should get trailing newline, got:\n%q",
-				result)
-		}
-		if !strings.Contains(result, "SNIPPET") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "snippet should be present")
-		}
+		assert.True(t, strings.HasPrefix(result, shebang), "shebang should get trailing newline, got:\n%q", result)
+		assert.Contains(t, result, "SNIPPET", "snippet should be present")
 	})
 }
 
@@ -502,13 +553,9 @@ func TestNeedsUpgrade(t *testing.T) {
 			"#!/bin/sh\n# roborev post-commit hook\n" +
 				"roborev enqueue\n",
 		)
-		if !NeedsUpgrade(t.Context(),
+		assert.True(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostCommit, PostCommitVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should detect outdated hook")
-		}
+		), "should detect outdated hook")
 	})
 
 	t.Run("current hook", func(t *testing.T) {
@@ -519,38 +566,26 @@ func TestNeedsUpgrade(t *testing.T) {
 				PostCommitVersionMarker +
 				"\nroborev enqueue\n",
 		)
-		if NeedsUpgrade(t.Context(),
+		assert.False(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostCommit, PostCommitVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not flag current hook")
-		}
+		), "should not flag current hook")
 	})
 
 	t.Run("no hook", func(t *testing.T) {
 		t.Parallel()
 		repo := setupHooksRepo(t)
-		if NeedsUpgrade(t.Context(),
+		assert.False(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostCommit, PostCommitVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not flag missing hook")
-		}
+		), "should not flag missing hook")
 	})
 
 	t.Run("non-roborev hook", func(t *testing.T) {
 		t.Parallel()
 		repo := setupHooksRepo(t)
 		repo.WriteHook("#!/bin/sh\necho hello\n")
-		if NeedsUpgrade(t.Context(),
+		assert.False(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostCommit, PostCommitVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not flag non-roborev hook")
-		}
+		), "should not flag non-roborev hook")
 	})
 
 	t.Run("post-rewrite outdated", func(t *testing.T) {
@@ -562,14 +597,10 @@ func TestNeedsUpgrade(t *testing.T) {
 				"roborev remap\n"),
 			0o755,
 		)
-		if !NeedsUpgrade(t.Context(),
+		assert.True(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostRewrite,
 			PostRewriteVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should detect outdated post-rewrite hook")
-		}
+		), "should detect outdated post-rewrite hook")
 	})
 
 	t.Run("post-rewrite current", func(t *testing.T) {
@@ -582,14 +613,10 @@ func TestNeedsUpgrade(t *testing.T) {
 				"\nroborev remap\n"),
 			0o755,
 		)
-		if NeedsUpgrade(t.Context(),
+		assert.False(t, NeedsUpgrade(t.Context(),
 			repo.Root, hookPostRewrite,
 			PostRewriteVersionMarker,
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not flag current post-rewrite hook")
-		}
+		), "should not flag current post-rewrite hook")
 	})
 }
 
@@ -598,33 +625,21 @@ func TestNotInstalled(t *testing.T) {
 	t.Run("hook file absent", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
-		if !NotInstalled(t.Context(), repo.Root, hookPostCommit) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "absent hook should be not installed")
-		}
+		assert.True(t, NotInstalled(t.Context(), repo.Root, hookPostCommit), "absent hook should be not installed")
 	})
 
 	t.Run("hook without roborev", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 		repo.WriteHook("#!/bin/sh\necho hello\n")
-		if !NotInstalled(t.Context(), repo.Root, hookPostCommit) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "non-roborev hook should be not installed")
-		}
+		assert.True(t, NotInstalled(t.Context(), repo.Root, hookPostCommit), "non-roborev hook should be not installed")
 	})
 
 	t.Run("hook with roborev", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 		repo.WriteHook(GeneratePostCommit())
-		if NotInstalled(t.Context(), repo.Root, hookPostCommit) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "roborev hook should be installed")
-		}
+		assert.False(t, NotInstalled(t.Context(), repo.Root, hookPostCommit), "roborev hook should be installed")
 	})
 
 	t.Run(
@@ -638,12 +653,8 @@ func TestNotInstalled(t *testing.T) {
 				repo.Root, ".git", "hooks", hookPostCommit,
 			)
 			os.MkdirAll(hookPath, 0o755)
-			if NotInstalled(t.Context(), repo.Root, hookPostCommit) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "non-ENOENT error should not report "+
-					"as not installed")
-			}
+			assert.False(t, NotInstalled(t.Context(), repo.Root, hookPostCommit), "non-ENOENT error should not report "+
+				"as not installed")
 		},
 	)
 }
@@ -660,22 +671,14 @@ func TestMissing(t *testing.T) {
 					PostCommitVersionMarker + "\n" +
 					"roborev enqueue\n",
 			)
-			if !Missing(t.Context(), repo.Root, hookPostRewrite) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "should detect missing post-rewrite")
-			}
+			assert.True(t, Missing(t.Context(), repo.Root, hookPostRewrite), "should detect missing post-rewrite")
 		},
 	)
 
 	t.Run("no post-commit hook at all", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
-		if Missing(t.Context(), repo.Root, hookPostRewrite) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not warn without post-commit")
-		}
+		assert.False(t, Missing(t.Context(), repo.Root, hookPostRewrite), "should not warn without post-commit")
 	})
 
 	t.Run("post-rewrite exists with roborev", func(t *testing.T) {
@@ -694,22 +697,14 @@ func TestMissing(t *testing.T) {
 				"\nroborev remap\n"),
 			0o755,
 		)
-		if Missing(t.Context(), repo.Root, hookPostRewrite) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not warn when present")
-		}
+		assert.False(t, Missing(t.Context(), repo.Root, hookPostRewrite), "should not warn when present")
 	})
 
 	t.Run("non-roborev post-commit", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 		repo.WriteHook("#!/bin/sh\necho hello\n")
-		if Missing(t.Context(), repo.Root, hookPostRewrite) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "should not warn for non-roborev")
-		}
+		assert.False(t, Missing(t.Context(), repo.Root, hookPostRewrite), "should not warn for non-roborev")
 	})
 
 	t.Run(
@@ -731,11 +726,7 @@ func TestMissing(t *testing.T) {
 				repo.Root, ".git", "hooks", hookPostRewrite,
 			)
 			os.MkdirAll(prPath, 0o755)
-			if Missing(t.Context(), repo.Root, hookPostRewrite) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "non-ENOENT error should return false")
-			}
+			assert.False(t, Missing(t.Context(), repo.Root, hookPostRewrite), "non-ENOENT error should return false")
 		},
 	)
 }
@@ -833,10 +824,10 @@ func TestInstall(t *testing.T) {
 			expectExact:    "#!/usr/bin/env python3\nprint('hello')\n",
 		},
 		{
-			name:           "refuses upgrade of non-shell hook",
+			name:           "warns without changing a non-shell hook mentioning roborev only in comments",
+			expectedError:  ErrNonShellHook,
 			hookName:       hookPostCommit,
 			initialContent: "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
-			expectedError:  ErrNonShellHook,
 			expectExact:    "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
 		},
 		{
@@ -867,20 +858,9 @@ func TestInstall(t *testing.T) {
 			err := Install(repo.HooksDir, tc.hookName, tc.force)
 
 			if tc.expectedError != nil {
-				if err == nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "expected error, got nil")
-				}
-				if !errors.Is(err, tc.expectedError) {
-					assert.Condition(t, func() bool {
-						return false
-					}, "expected error %v, got %v", tc.expectedError, err)
-				}
-			} else if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "Install: %v", err)
+				require.ErrorIs(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err, "Install")
 			}
 
 			assertInstallResult(t, hookPath, tc)
@@ -892,6 +872,7 @@ func TestInstall(t *testing.T) {
 		shebangs := []string{
 			"#!/bin/sh", "#!/usr/bin/env sh",
 			"#!/bin/bash", "#!/usr/bin/env bash",
+			"#!/usr/bin/bash -e", "#! /bin/sh", "#!/usr/bin/env -S bash -e",
 			"#!/bin/zsh", "#!/usr/bin/env zsh",
 			"#!/bin/ksh", "#!/usr/bin/env ksh",
 			"#!/bin/dash", "#!/usr/bin/env dash",
@@ -913,6 +894,47 @@ func TestInstall(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestInstallSharedApplypatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	for _, name := range []string{hookPostCommit, hookPostRewrite} {
+		t.Run(name, func(t *testing.T) {
+			repo := setupHooksRepo(t)
+			path := filepath.Join(repo.HooksDir, name)
+			require.NoError(t, Install(repo.HooksDir, name, false))
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			patch := filepath.Join(repo.HooksDir, "post-applypatch")
+			require.NoError(t, os.Symlink(name, patch))
+			assert.False(t, NeedsUpgradeInDir(repo.HooksDir, "post-applypatch", PostApplypatchVersionMarker))
+			for _, force := range []bool{false, true} {
+				require.NoError(t, Install(repo.HooksDir, "post-applypatch", force))
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+				info, err := os.Lstat(patch)
+				require.NoError(t, err)
+				assert.Equal(t, force, info.Mode().IsRegular())
+			}
+		})
+	}
+}
+
+func TestInstallPreservesUnreadableHook(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hookPostCommit)
+	require.NoError(t, os.WriteFile(path, []byte("custom hook"), 0o200))
+	if _, err := os.ReadFile(path); !errors.Is(err, fs.ErrPermission) {
+		t.Skip("cannot enforce write-only permissions")
+	}
+	require.ErrorIs(t, InstallWithOptions(dir, hookPostCommit, InstallOptions{}), fs.ErrPermission)
+	require.NoError(t, os.Chmod(path, 0o600))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "custom hook", string(content))
 }
 
 func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
@@ -950,7 +972,7 @@ func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 		require.NoError(t, os.WriteFile(
 			hookPath,
 			[]byte(shebang+
-				generateEmbeddablePostCommitWithBinary("/old/roborev")+
+				generateEmbeddableWithBinary(hookPostCommit, "/old/roborev")+
 				"echo 'user code'\n"),
 			0o755,
 		))
@@ -975,7 +997,7 @@ func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 		require.NoError(t, os.WriteFile(
 			hookPath,
 			[]byte(shebang+
-				generateEmbeddablePrePushWithBinary("/old/roborev")+
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev")+
 				"cat > downstream-input\n"),
 			0o755,
 		))
@@ -991,7 +1013,7 @@ func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 			string(content), "_roborev_input=$(mktemp",
 		))
 		assert.Contains(t, string(content), "cat > downstream-input")
-		cmd := exec.Command("sh", "-n", hookPath)
+		cmd := exec.CommandContext(t.Context(), "sh", "-n", hookPath)
 		assert.NoError(t, cmd.Run())
 	})
 }
@@ -1013,11 +1035,7 @@ func assertInstallResult(t *testing.T, hookPath string, tc installTestCase) {
 	}
 	if len(tc.orderedChecks) > 1 {
 		content, err := os.ReadFile(hookPath)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		require.NoError(t, err)
 		assertSubstringsInOrder(t, string(content), tc.orderedChecks...)
 	}
 }
@@ -1038,21 +1056,9 @@ func TestInstall_ReReadError(t *testing.T) {
 	t.Cleanup(func() { ReadFile = origReadFile })
 
 	err := Install(repo.HooksDir, hookPostCommit, false)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error from re-read failure")
-	}
-	if !strings.Contains(err.Error(), "re-read") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error should mention re-read: %v", err)
-	}
-	if !errors.Is(err, fs.ErrPermission) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "should wrap ErrPermission: %v", err)
-	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "re-read", "error should mention re-read: %v", err)
+	assert.ErrorIs(t, err, fs.ErrPermission, "should wrap ErrPermission: %v", err)
 }
 
 func TestInstallAll(t *testing.T) {
@@ -1063,28 +1069,13 @@ func TestInstallAll(t *testing.T) {
 
 	repo := setupHooksRepo(t)
 
-	if err := InstallAll(repo.HooksDir, false); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "InstallAll: %v", err)
-	}
+	require.NoError(t, InstallAllWithOptions(repo.HooksDir, InstallOptions{}))
 
-	for _, name := range []string{hookPostCommit, hookPostRewrite, hookPrePush} {
+	for _, name := range HookNames {
 		path := filepath.Join(repo.HooksDir, name)
 		content, err := os.ReadFile(path)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%s hook not created: %v", name, err)
-			continue
-		}
-		if !strings.Contains(
-			string(content), VersionMarker(name),
-		) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%s should contain version marker", name)
-		}
+		require.NoError(t, err, "%s hook not created", name)
+		assert.Contains(t, string(content), VersionMarker(name), "%s should contain version marker", name)
 	}
 }
 
@@ -1117,7 +1108,7 @@ func TestUninstall(t *testing.T) {
 			name:     "v3 function wrapper removed",
 			hookName: hookPostCommit,
 			initialContent: shebang +
-				generateEmbeddablePostCommit() +
+				generateEmbeddableWithBinary(hookPostCommit, "roborev") +
 				"echo 'user code after'\n",
 			expectContent: []string{"echo 'user code after'"},
 			expectMissing: []string{"_roborev_hook", "return 0"},
@@ -1126,7 +1117,7 @@ func TestUninstall(t *testing.T) {
 			name:     "v3 mixed hook preserves user content",
 			hookName: hookPostCommit,
 			initialContent: shebang +
-				generateEmbeddablePostCommit() +
+				generateEmbeddableWithBinary(hookPostCommit, "roborev") +
 				"echo 'before'\necho 'after'\n",
 			expectContent: []string{"echo 'before'", "echo 'after'"},
 			expectMissing: []string{"roborev"},
@@ -1135,7 +1126,7 @@ func TestUninstall(t *testing.T) {
 			name:     "embedded pre-push block removed cleanly",
 			hookName: hookPrePush,
 			initialContent: shebang +
-				generateEmbeddablePrePushWithBinary("/old/roborev") +
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev") +
 				"cat > downstream-input\n",
 			expectExact: shebang + "cat > downstream-input\n",
 		},
@@ -1143,7 +1134,7 @@ func TestUninstall(t *testing.T) {
 			name:     "unmarked pre-push v1 block removed cleanly",
 			hookName: hookPrePush,
 			initialContent: shebang + strings.Replace(
-				generateEmbeddablePrePushWithBinary("/old/roborev"),
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev"),
 				roborevHookEndMarker+"\n", "", 1,
 			) + "cat > downstream-input\n",
 			expectExact: shebang + "cat > downstream-input\n",
@@ -1266,30 +1257,18 @@ func TestHasRealErrors(t *testing.T) {
 
 	t.Run("nil", func(t *testing.T) {
 		t.Parallel()
-		if HasRealErrors(nil) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "nil should return false")
-		}
+		assert.False(t, HasRealErrors(nil), "nil should return false")
 	})
 
 	t.Run("only non-shell", func(t *testing.T) {
 		t.Parallel()
 		err := fmt.Errorf("hook: %w", ErrNonShellHook)
-		if HasRealErrors(err) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "single ErrNonShellHook should return false")
-		}
+		assert.False(t, HasRealErrors(err), "single ErrNonShellHook should return false")
 	})
 
 	t.Run("only real", func(t *testing.T) {
 		t.Parallel()
-		if !HasRealErrors(realErr) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "real error should return true")
-		}
+		assert.True(t, HasRealErrors(realErr), "real error should return true")
 	})
 
 	t.Run("joined all non-shell", func(t *testing.T) {
@@ -1298,11 +1277,7 @@ func TestHasRealErrors(t *testing.T) {
 			fmt.Errorf("a: %w", ErrNonShellHook),
 			fmt.Errorf("b: %w", ErrNonShellHook),
 		)
-		if HasRealErrors(err) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "joined non-shell only should return false")
-		}
+		assert.False(t, HasRealErrors(err), "joined non-shell only should return false")
 	})
 
 	t.Run("joined mixed", func(t *testing.T) {
@@ -1311,21 +1286,13 @@ func TestHasRealErrors(t *testing.T) {
 			fmt.Errorf("a: %w", ErrNonShellHook),
 			realErr,
 		)
-		if !HasRealErrors(err) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "joined with real error should return true")
-		}
+		assert.True(t, HasRealErrors(err), "joined with real error should return true")
 	})
 
 	t.Run("joined all real", func(t *testing.T) {
 		t.Parallel()
 		err := errors.Join(realErr, errors.New("disk full"))
-		if !HasRealErrors(err) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "joined real errors should return true")
-		}
+		assert.True(t, HasRealErrors(err), "joined real errors should return true")
 	})
 }
 
@@ -1349,11 +1316,7 @@ func TestIsRoborevSnippetLine(t *testing.T) {
 		`_roborev_remap`,
 	}
 	for _, line := range positives {
-		if !isRoborevSnippetLine(line) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected true for %q", line)
-		}
+		assert.True(t, isRoborevSnippetLine(line), "expected true for %q", line)
 	}
 
 	negatives := []string{
@@ -1363,11 +1326,7 @@ func TestIsRoborevSnippetLine(t *testing.T) {
 		"npm test",
 	}
 	for _, line := range negatives {
-		if isRoborevSnippetLine(line) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for %q", line)
-		}
+		assert.False(t, isRoborevSnippetLine(line), "expected false for %q", line)
 	}
 }
 
@@ -1387,11 +1346,7 @@ func setupHooksRepo(t *testing.T) *testutil.TestRepo {
 func readFileForAssert(t *testing.T, path string) string {
 	t.Helper()
 	content, err := os.ReadFile(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to read %s: %v", path, err)
-	}
+	require.NoError(t, err, "failed to read %s: %v", path, err)
 	return string(content)
 }
 
@@ -1399,11 +1354,7 @@ func assertFileContains(t *testing.T, path string, substrings ...string) {
 	t.Helper()
 	str := readFileForAssert(t, path)
 	for _, sub := range substrings {
-		if !strings.Contains(str, sub) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "file %s should contain %q", filepath.Base(path), sub)
-		}
+		assert.Contains(t, str, sub, "file %s should contain %q", filepath.Base(path), sub)
 	}
 }
 
@@ -1423,32 +1374,70 @@ func assertFileNotContains(t *testing.T, path string, substrings ...string) {
 		return
 	}
 	for _, sub := range substrings {
-		if strings.Contains(str, sub) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "file %s should NOT contain %q", filepath.Base(path), sub)
-		}
+		assert.NotContains(t, str, sub, "file %s should NOT contain %q", filepath.Base(path), sub)
 	}
 }
 
 func assertFileEquals(t *testing.T, path string, expected string) {
 	t.Helper()
 	str := readFileForAssert(t, path)
-	if str != expected {
-		assert.Condition(t, func() bool {
-			return false
-		}, "file %s content mismatch.\nGot:\n%q\nWant:\n%q", filepath.Base(path), str, expected)
-	}
+	assert.Equal(t, expected, str, "file %s content mismatch.\nGot:\n%q\nWant:\n%q", filepath.Base(path), str, expected)
 }
 
 func assertFileHasPrefix(t *testing.T, path string, prefix string) {
 	t.Helper()
 	str := readFileForAssert(t, path)
-	if !strings.HasPrefix(str, prefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "file %s should start with:\n%q\nGot start:\n%q", filepath.Base(path), prefix, str)
-	}
+	assert.True(t, strings.HasPrefix(str, prefix), "file %s should start with:\n%q\nGot start:\n%q", filepath.Base(path), prefix, str)
+}
+
+func TestHookActive(t *testing.T) {
+	t.Run("missing hook", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("active roborev shell hook", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-shell hook without roborev", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, "#!/usr/bin/env python3\nprint('hi')\n")
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-shell hook invoking roborev", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-executable hook", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not use Unix execute bits")
+		}
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		require.NoError(t, os.Chmod(filepath.Join(repo.Path(), ".git", "hooks", hookPostCommit), 0o644))
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("external hooksPath overrides default hooks", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		external := t.TempDir()
+		repo.Run("config", "core.hooksPath", external)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+
+		require.NoError(t, os.WriteFile(filepath.Join(external, hookPostCommit), []byte(GeneratePostCommit()), 0o755))
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-git directory", func(t *testing.T) {
+		assert.False(t, HookActive(t.Context(), t.TempDir(), hookPostCommit))
+	})
 }
 
 func assertSubstringsInOrder(t *testing.T, s string, substrings ...string) {
@@ -1487,3 +1476,100 @@ fi
 "$ROBOREV" enqueue --quiet 2>/dev/null &
 `
 )
+
+func TestHuskyReinstall(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	for name := range hookTemplates {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "_", name), []byte(wrapper), 0o755))
+	}
+	path := filepath.Join(dir, "post-commit")
+	require.NoError(t, os.WriteFile(path, []byte("echo existing\n"), 0o644))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	require.NoError(t, InstallAllWithOptions(hooks, InstallOptions{}))
+	for name := range hookTemplates {
+		data, err := os.ReadFile(filepath.Join(dir, "_", name))
+		require.NoError(t, err)
+		assert.Equal(t, wrapper, string(data))
+		assert.True(t, HookActive(t.Context(), repo.Root, name))
+	}
+	assert.Empty(t, IgnoredHooksWarning(t.Context(), repo.Root))
+	inside, err := HooksInsideGitDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	assert.False(t, inside)
+	require.NoError(t, Uninstall(path))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "echo existing\n", string(data))
+}
+
+func TestHookActiveQuotedHash(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.WriteNamedHook(hookPostCommit, shebang+`echo "build #1"; roborev post-commit`)
+	assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+}
+
+func TestHuskyWrapperSelection(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
+	wrapper := filepath.Join(dir, "_", hookPostCommit)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "${0%/*}/h"`), 0o755))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	assert.Equal(t, want, hooks)
+
+	if runtime.GOOS != "windows" {
+		repo.Run("config", "core.hooksPath", ".husky")
+		require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "$(dirname "$0")/h"`), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
+		assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+	}
+}
+
+func TestHuskyMissingBinary(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	missing := filepath.Join(dir, "roborev")
+	for _, script := range []string{generateContentWithBinary(hookPrePush, missing), generateEmbeddableWithBinary(hookPrePush, missing)} {
+		assert.NoError(t, exec.CommandContext(t.Context(), sh, "-ec", script).Run())
+	}
+}
+
+func TestRepairHuskyWrapper(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	generated := filepath.Join(dir, "_")
+	require.NoError(t, os.MkdirAll(generated, 0o755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	path := filepath.Join(generated, hookPostCommit)
+	require.NoError(t, os.WriteFile(path, []byte(wrapper), 0o755))
+	require.NoError(t, InstallWithOptions(generated, hookPostCommit, InstallOptions{}))
+	binary := filepath.Join(t.TempDir(), "roborev")
+	require.NoError(t, os.WriteFile(binary, []byte(shebang), 0o755))
+	user := filepath.Join(dir, hookPostCommit)
+	require.NoError(t, os.WriteFile(user, []byte("echo existing\n"), 0o644))
+
+	found, err := RepairRepoHooks(t.Context(), repo.Root, binary)
+	require.NoError(t, err)
+	require.True(t, found)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, wrapper, string(data))
+	data, err = os.ReadFile(user)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "echo existing")
+	assert.True(t, hookUsesBinary(string(data), binary))
+}

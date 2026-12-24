@@ -1,34 +1,29 @@
 package agent
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"os/exec"
+	"maps"
 	"path"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
+
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // errNoStreamJSON indicates no valid stream-json events were parsed.
 // Stream-json output is required; this error means the Gemini CLI may need to be upgraded.
 var errNoStreamJSON = errors.New("no valid stream-json events parsed from output")
-
-// maxStderrLen is the maximum number of bytes of stderr to include in error messages.
-const maxStderrLen = 1024
-
-// truncateStderr truncates stderr output to a reasonable size for error messages.
-func truncateStderr(stderr string) string {
-	if len(stderr) <= maxStderrLen {
-		return stderr
-	}
-	return stderr[:maxStderrLen] + "... (truncated)"
-}
 
 // defaultGeminiModel is the built-in default that may be auto-retried
 // without -m if Google retires the model name.
@@ -39,9 +34,9 @@ type GeminiAgent struct {
 	Command       string         // The gemini-compatible command to run (default: "gemini"; "agy" is preferred at resolution time)
 	Model         string         // Model to use (e.g., "gemini-3.1-pro-preview")
 	ModelExplicit bool           // Whether Model came from WithModel/config rather than the built-in default
-	CommandAuto   bool           // Whether Command was selected from compatible command candidates
 	Reasoning     ReasoningLevel // Reasoning level (for future support)
 	Agentic       bool           // Whether agentic mode is enabled (allow file edits)
+	SessionID     string         // Existing session ID to resume
 }
 
 // NewGeminiAgent creates a new Gemini agent
@@ -52,43 +47,30 @@ func NewGeminiAgent(command string) *GeminiAgent {
 	return &GeminiAgent{Command: command, Model: defaultGeminiModel, Reasoning: ReasoningStandard}
 }
 
-func (a *GeminiAgent) clone(opts ...agentCloneOption) *GeminiAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		"",
-		opts...,
-	)
-	return &GeminiAgent{
-		Command:       cfg.Command,
-		Model:         cfg.Model,
-		ModelExplicit: a.ModelExplicit,
-		CommandAuto:   a.CommandAuto,
-		Reasoning:     cfg.Reasoning,
-		Agentic:       cfg.Agentic,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the model preserved (reasoning not yet supported).
 func (a *GeminiAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *GeminiAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *GeminiAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *GeminiAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *GeminiAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	clone := a.clone(withClonedModel(model))
-	clone.ModelExplicit = true
-	return clone
+	return cloneAgent(a, func(c *GeminiAgent) {
+		c.Model = model
+		c.ModelExplicit = true
+	})
+}
+
+func (a *GeminiAgent) WithSessionID(sessionID string) Agent {
+	return cloneAgent(a, func(c *GeminiAgent) { c.SessionID = sessionID })
+}
+
+func (a *GeminiAgent) WithCommand(command string) Agent {
+	return cloneAgent(a, func(c *GeminiAgent) { c.Command = command })
 }
 
 func (a *GeminiAgent) Name() string {
@@ -97,6 +79,15 @@ func (a *GeminiAgent) Name() string {
 
 func (a *GeminiAgent) CommandName() string {
 	return a.Command
+}
+
+func (a *GeminiAgent) signInProbe() ([]string, []string, bool) {
+	return []string{"login", "--status"}, nil, a.usesAntigravity()
+}
+
+// SessionCLI identifies which Gemini-compatible executable owns a session.
+func (a *GeminiAgent) SessionCLI() string {
+	return commandBaseName(a.Command)
 }
 
 func (a *GeminiAgent) CommandNames() []string {
@@ -108,6 +99,15 @@ func (a *GeminiAgent) CommandNames() []string {
 
 func (a *GeminiAgent) CommandLine() string {
 	agenticMode := a.Agentic || AllowUnsafeAgents()
+	return a.commandLine(agenticMode)
+}
+
+// PlanningCommandLine returns Gemini's representative read-only planning command.
+func (a *GeminiAgent) PlanningCommandLine() string {
+	return a.commandLine(false)
+}
+
+func (a *GeminiAgent) commandLine(agenticMode bool) string {
 	args := a.buildArgs(agenticMode)
 	return a.Command + " " + strings.Join(args, " ")
 }
@@ -117,31 +117,117 @@ func (a *GeminiAgent) buildArgs(agenticMode bool) []string {
 }
 
 func (a *GeminiAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
-	if a.usesAntigravity() && a.ModelExplicit {
-		return "", fmt.Errorf("antigravity CLI does not support explicit Gemini model selection; remove the model override or configure gemini_cmd to the legacy gemini CLI")
-	}
+	return a.review(ctx, repoPath, prompt, nil, output)
+}
 
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-	args := a.buildArgs(agenticMode)
-
-	result, stderrStr, err := a.runGemini(ctx, repoPath, prompt, args, output)
-	if err != nil && a.Model == defaultGeminiModel && isModelNotFoundError(stderrStr) {
-		// Built-in default model may be stale (Google renames
-		// frequently). Retry without -m to let the Gemini CLI use
-		// its own default. Non-default models (set via WithModel /
-		// config) fail fast so config errors are surfaced.
-		log.Printf("gemini: model %q not found, retrying without -m flag", a.Model)
-		noModelArgs := a.buildArgsWithModel("", agenticMode)
-		result, _, err = a.runGemini(ctx, repoPath, prompt, noModelArgs, output)
+// ReviewWithSchema runs agy with --json-schema and returns the result event's
+// structured_output. The legacy gemini CLI has no schema mode, so
+// StructuredReviewSupported reports false for it and callers use Review.
+func (a *GeminiAgent) ReviewWithSchema(
+	ctx context.Context,
+	repoPath, gitRef, prompt string,
+	schema jsontext.Value,
+	out io.Writer,
+) (jsontext.Value, error) {
+	if !a.usesAntigravity() {
+		return nil, fmt.Errorf("gemini CLI %q has no JSON Schema output mode; schema-constrained reviews need agy", a.Command)
 	}
-	return result, err
+	result, err := a.review(ctx, repoPath, prompt, schema, out)
+	if err != nil {
+		return nil, err
+	}
+	return jsontext.Value(result), nil
+}
+
+// StructuredReviewSupported reports whether the resolved command can run
+// schema-constrained reviews: agy can, the legacy gemini CLI cannot.
+func (a *GeminiAgent) StructuredReviewSupported() bool {
+	return a.usesAntigravity()
+}
+
+// review runs one review turn. A non-nil schema makes agy constrain the final
+// reply and return it as the result.
+func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schema jsontext.Value, output io.Writer) (string, error) {
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
+	if a.usesAntigravity() && !agenticMode {
+		prompt += "\n\n" + readOnlyReviewNotice
+	}
+	capabilities := a.capabilities(ctx)
+	if a.usesAntigravity() && capabilities.versionErr != nil && (a.ModelExplicit || schema != nil) {
+		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --model and --json-schema support: %w", capabilities.versionErr)
+	}
+	if a.usesAntigravity() && a.ModelExplicit && !capabilities.model {
+		return "", fmt.Errorf("antigravity CLI before %s ignores --model in print mode; upgrade agy or remove the model override", antigravityModelVersion)
+	}
+	if schema != nil && !capabilities.streamJSON {
+		return "", fmt.Errorf("antigravity CLI before %s has no --json-schema; upgrade agy to run schema-constrained reviews", antigravityStreamJSONVersion)
+	}
+	if a.SessionID != "" && !capabilities.resume {
+		if resetErr := resetSessionCapture(output); resetErr != nil {
+			return "", resetErr
+		}
+		a = a.WithSessionID("").(*GeminiAgent)
+	}
+	model := a.Model
+	for {
+		args := a.buildArgsWithModel(model, agenticMode)
+		result, stderrStr, turnStarted, err := a.runGemini(ctx, repoPath, prompt, args, schema, capabilities, output)
+		switch {
+		case err != nil && !turnStarted && model == defaultGeminiModel && isModelNotFoundError(stderrStr):
+			// Built-in default model may be stale (Google renames
+			// frequently). Retry without -m to let the Gemini CLI use
+			// its own default. Non-default models (set via WithModel /
+			// config) fail fast so config errors are surfaced.
+			if resetErr := resetUnlessResuming(output, a.SessionID); resetErr != nil {
+				return "", errors.Join(err, resetErr)
+			}
+			log.Printf("gemini: model %q not found, retrying without -m flag", model)
+			model = ""
+		case a.SessionID != "" && ctx.Err() == nil && !turnStarted &&
+			(err != nil || result == "No review output generated"):
+			if resetErr := resetSessionCapture(output); resetErr != nil {
+				return "", errors.Join(err, resetErr)
+			}
+			log.Printf("gemini: resumed session failed (%v), retrying in a fresh session", err)
+			a = a.WithSessionID("").(*GeminiAgent)
+		default:
+			return result, err
+		}
+	}
+}
+
+// resetUnlessResuming restarts capture for a retry, preserving inherited job
+// metadata when the retry resumes the same non-empty session ID.
+func resetUnlessResuming(output io.Writer, sessionID string) error {
+	if sessionID != "" {
+		return restartSessionCapture(output)
+	}
+	return resetSessionCapture(output)
+}
+
+func restartSessionCapture(output io.Writer) error {
+	if restarter, ok := output.(interface{ RestartSessionCapture() error }); ok {
+		return restarter.RestartSessionCapture()
+	}
+	return nil
+}
+
+func resetSessionCapture(output io.Writer) error {
+	if resetter, ok := output.(interface{ ResetSessionID() error }); ok {
+		return resetter.ResetSessionID()
+	}
+	return nil
 }
 
 // buildArgsWithModel builds CLI args with an explicit model override
-// (empty string omits the -m flag entirely).
+// (empty string omits the -m flag entirely). agy gets only a configured
+// model: the built-in default names a legacy gemini CLI model.
 func (a *GeminiAgent) buildArgsWithModel(model string, agenticMode bool) []string {
 	if a.usesAntigravity() {
-		return a.buildAntigravityArgs(agenticMode)
+		if !a.ModelExplicit {
+			model = ""
+		}
+		return a.buildAntigravityArgs(model, agenticMode)
 	}
 
 	args := []string{"--output-format", "stream-json"}
@@ -156,7 +242,38 @@ func (a *GeminiAgent) buildArgsWithModel(model string, agenticMode bool) []strin
 		args = append(args, "--approval-mode", "plan")
 	}
 
+	if a.SessionID != "" {
+		args = append(args, "--resume", a.SessionID)
+	}
+
 	return args
+}
+
+type geminiCLICapabilities struct {
+	streamJSON bool // agy stream-json, which also carries --json-schema results
+	resume     bool
+	promptFlag bool
+	model      bool // agy applies --model in print mode
+	versionErr error
+}
+
+const geminiResumeVersion = "0.20.0" // newer releases accept resumed prompts on stdin
+
+// capabilities gates new CLI flags by the installed version. An undetectable
+// version leaves them off.
+func (a *GeminiAgent) capabilities(ctx context.Context) geminiCLICapabilities {
+	version, err := cliVersion(ctx, a.Command)
+	if a.usesAntigravity() {
+		return geminiCLICapabilities{
+			streamJSON: versionAtLeast(version, antigravityStreamJSONVersion),
+			resume:     versionAtLeast(version, antigravityStreamJSONVersion),
+			// An undetectable version keeps the established --prompt contract.
+			promptFlag: err != nil || antigravityVersionUsesPromptFlag(version),
+			model:      versionAtLeast(version, antigravityModelVersion),
+			versionErr: err,
+		}
+	}
+	return geminiCLICapabilities{resume: versionAtLeast(version, geminiResumeVersion)}
 }
 
 func (a *GeminiAgent) usesAntigravity() bool {
@@ -169,12 +286,15 @@ func commandBaseName(command string) string {
 	return base
 }
 
-func (a *GeminiAgent) buildAntigravityArgs(agenticMode bool) []string {
+func (a *GeminiAgent) buildAntigravityArgs(model string, agenticMode bool) []string {
 	// These are the flags common to both print-mode contracts. runAntigravity
 	// adds the prompt-carrying flag (a bare --print for old agy that reads
 	// stdin, or --prompt <text> for agy >= 1.1.1) after detecting the version,
 	// so no --print is emitted here where it would swallow --print-timeout.
 	args := []string{"--print-timeout", "30m"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
 
 	if agenticMode {
 		args = append(args, "--dangerously-skip-permissions")
@@ -186,13 +306,14 @@ func (a *GeminiAgent) buildAntigravityArgs(agenticMode bool) []string {
 	return args
 }
 
-// runGemini executes the Gemini CLI with the given args and returns
-// the review result, captured stderr, and any error.
-func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, args []string, output io.Writer) (string, string, error) {
+// runGemini returns the review result, captured stderr, whether the turn
+// started, and any error from the CLI.
+func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, args []string, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
 	if a.usesAntigravity() {
-		return a.runAntigravity(ctx, repoPath, prompt, args, output)
+		return a.runAntigravity(ctx, repoPath, prompt, args, schema, capabilities, output)
 	}
 
+	var turnStarted bool
 	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
 		Name:         "gemini",
 		Command:      a.Command,
@@ -203,29 +324,30 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 		StreamStderr: true,
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			parsed, err := a.parseStreamJSON(r, sw)
+			turnStarted = parsed.turnStarted
 			return parsed.result, err
 		},
 	})
 	if runErr != nil {
-		return "", "", runErr
+		return "", "", turnStarted, runErr
 	}
 
 	if runResult.WaitErr != nil {
-		return "", runResult.Stderr, formatStreamingCLIWaitError("gemini", runResult, truncateStderr(runResult.Stderr))
+		return "", runResult.Stderr, turnStarted, formatStreamingCLIWaitError("gemini", runResult, runResult.Stderr)
 	}
 
 	if runResult.ParseErr != nil {
 		if errors.Is(runResult.ParseErr, errNoStreamJSON) {
-			return "", runResult.Stderr, fmt.Errorf("gemini CLI must support --output-format stream-json; upgrade to latest version\nstderr: %s: %w", truncateStderr(runResult.Stderr), errNoStreamJSON)
+			return "", runResult.Stderr, turnStarted, fmt.Errorf("gemini CLI must support --output-format stream-json; upgrade to latest version\nstderr: %s: %w", runResult.Stderr, errNoStreamJSON)
 		}
-		return "", runResult.Stderr, runResult.ParseErr
+		return "", runResult.Stderr, turnStarted, runResult.ParseErr
 	}
 
 	if runResult.Result != "" {
-		return runResult.Result, runResult.Stderr, nil
+		return runResult.Result, runResult.Stderr, turnStarted, nil
 	}
 
-	return "No review output generated", runResult.Stderr, nil
+	return "No review output generated", runResult.Stderr, turnStarted, nil
 }
 
 // antigravityPromptFlagVersion is the agy release where print mode began taking
@@ -235,10 +357,12 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 // the reported version rather than assuming one contract.
 const (
 	antigravityPromptFlagVersion   = "1.1.1"
+	antigravityStreamJSONVersion   = "1.1.8"  // stream-json, --conversation, and --json-schema
+	antigravityModelVersion        = "1.1.10" // earlier print mode ignored --model
 	antigravityVersionProbeTimeout = 10 * time.Second
 )
 
-func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt string, args []string, output io.Writer) (string, string, error) {
+func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt string, args []string, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
 	// Headless print mode soft-denies tools that need a confirmation. Merge
 	// read_file(*) and inspect command() allows into the official settings
 	// file before launch so reviews emit output. Agentic runs already pass
@@ -246,12 +370,37 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	if !a.Agentic {
 		if err := ensureAntigravityReviewSettings(ctx); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", "", ctxErr
+				return "", "", false, ctxErr
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", "", false, err
+	}
+
+	// Antigravity tools need an explicit workspace root. cmd.Dir controls the
+	// process cwd, but the CLI resolves its tool workspace separately and can
+	// fall back to its scratch directory for ephemeral worktrees.
+	args = append(append([]string(nil), args...), "--add-dir", repoPath)
+	parse := parsePlainTextOutput
+	var turnStarted bool
+	if a.SessionID != "" {
+		args = append(args, "--conversation", a.SessionID)
+	}
+	if schema != nil {
+		converted, err := antigravityJSONSchema(schema)
+		if err != nil {
+			return "", "", false, err
+		}
+		args = append(args, "--json-schema", string(converted))
+	}
+	if capabilities.streamJSON {
+		args = append(args, "--output-format", "stream-json")
+		parse = func(r io.Reader, sw *syncWriter) (string, error) {
+			result, started, err := parseAntigravityStreamJSON(r, sw, schema != nil)
+			turnStarted = started
+			return result, err
+		}
 	}
 
 	// Choose the prompt-carrying flag by agy version: >= 1.1.1 takes the prompt
@@ -266,7 +415,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	trimmedPrompt := strings.TrimRight(prompt, "\n")
 	var finalArgs []string
 	var stdin io.Reader
-	if antigravityPromptViaFlag(ctx, a.Command) {
+	if capabilities.promptFlag {
 		if size, limit := antigravityPromptArgSize(trimmedPrompt), antigravityMaxPromptArgLen(); size > limit {
 			finalArgs = append([]string(nil), args...)
 			stdin = strings.NewReader(trimmedPrompt + "\n")
@@ -286,24 +435,22 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 		Stdin:        stdin,
 		Output:       output,
 		StreamStderr: true,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
-			return parseAntigravityOutput(r, sw)
-		},
+		Parse:        parse,
 	})
 	if runErr != nil {
-		return "", "", runErr
+		return "", "", turnStarted, runErr
 	}
 
 	if runResult.WaitErr != nil {
-		return "", runResult.Stderr, formatStreamingCLIWaitError("antigravity", runResult, truncateStderr(runResult.Stderr))
+		return "", runResult.Stderr, turnStarted, formatStreamingCLIWaitError("antigravity", runResult, runResult.Stderr)
 	}
 
 	if runResult.ParseErr != nil {
-		return "", runResult.Stderr, runResult.ParseErr
+		return "", runResult.Stderr, turnStarted, runResult.ParseErr
 	}
 
 	if runResult.Result != "" {
-		return runResult.Result, runResult.Stderr, nil
+		return runResult.Result, runResult.Stderr, turnStarted, nil
 	}
 
 	// Agentic jobs keep the shared non-fatal placeholder: fix jobs
@@ -312,7 +459,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	// gates on workflow intent, not agenticMode: allow_unsafe_agents
 	// changes tool permissions, not what a review must produce.
 	if a.Agentic {
-		return "No review output generated", runResult.Stderr, nil
+		return "No review output generated", runResult.Stderr, turnStarted, nil
 	}
 
 	// A clean exit with no output is a failure, not an empty review: agy >=
@@ -323,35 +470,109 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	if strings.Contains(runResult.Stderr, "permissions.allow") {
 		msg += "; add read_file(*) to permissions.allow in agy's settings.json"
 	}
-	if s := truncateStderr(runResult.Stderr); s != "" {
+	if s := runResult.Stderr; s != "" {
 		msg += "\nstderr: " + s
 	}
-	return "", runResult.Stderr, errors.New(msg)
+	return "", runResult.Stderr, turnStarted, errors.New(msg)
 }
 
-// antigravityPromptViaFlag reports whether the installed agy expects the prompt
-// as a --prompt flag value (agy >= 1.1.1) rather than on stdin (agy <= 1.1.0).
-// It shells out to `agy --version`; the `agy version` subcommand needs a TTY
-// and fails in pipes/subprocesses. Any detection failure (missing binary,
-// timeout, unparseable output) defaults to the current flag contract, since the
-// stdin form only exists in old agy builds.
-func antigravityPromptViaFlag(ctx context.Context, command string) bool {
+var errAntigravityPrintTimeout = errors.New("antigravity print timed out; response is partial")
+
+// antigravityJSONSchema rewrites each nullable type array that carries other
+// keywords, such as {"type": ["integer", "null"], "minimum": 1}, into the
+// equivalent anyOf of the typed schema and {"type": "null"}. agy 1.5.13 turns
+// --json-schema into a Gemini "finish" function declaration, and Gemini
+// rejects such a property with "schema didn't specify the schema type field".
+// A bare nullable type array and anyOf both pass, so the rest stays as given.
+func antigravityJSONSchema(schema jsontext.Value) (jsontext.Value, error) {
+	var doc any
+	if err := json.Unmarshal(schema, &doc); err != nil {
+		return nil, fmt.Errorf("decode review JSON schema: %w", err)
+	}
+	converted, err := json.Marshal(nullableTypesToAnyOf(doc))
+	if err != nil {
+		return nil, fmt.Errorf("encode review JSON schema for antigravity: %w", err)
+	}
+	return jsontext.Value(converted), nil
+}
+
+func nullableTypesToAnyOf(node any) any {
+	switch v := node.(type) {
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = nullableTypesToAnyOf(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, value := range v {
+			out[key] = nullableTypesToAnyOf(value)
+		}
+		typeName, ok := nullableTypeName(out["type"])
+		if !ok || len(out) == 1 {
+			return out
+		}
+		typed := maps.Clone(out)
+		typed["type"] = typeName
+		if values, ok := typed["enum"].([]any); ok {
+			typed["enum"] = slices.DeleteFunc(slices.Clone(values), func(value any) bool { return value == nil })
+		}
+		return map[string]any{"anyOf": []any{typed, map[string]any{"type": "null"}}}
+	default:
+		return node
+	}
+}
+
+// nullableTypeName returns T for a type array of exactly T and "null".
+func nullableTypeName(value any) (string, bool) {
+	types, ok := value.([]any)
+	if !ok || len(types) != 2 {
+		return "", false
+	}
+	first, firstOK := types[0].(string)
+	second, secondOK := types[1].(string)
+	switch {
+	case !firstOK || !secondOK:
+		return "", false
+	case second == "null" && first != "null":
+		return first, true
+	case first == "null" && second != "null":
+		return second, true
+	default:
+		return "", false
+	}
+}
+
+// cliVersion returns `--version` output, or an error when the probe fails or
+// prints no version; agy's `agy version` subcommand needs a TTY and fails in
+// pipes/subprocesses.
+func cliVersion(ctx context.Context, command string) (string, error) {
 	// Cap the probe: `agy --version` returns instantly, but agy's sibling
 	// `agy version` subcommand hangs without a TTY, so don't let a wedged probe
 	// consume the whole review timeout.
 	vctx, cancel := context.WithTimeout(ctx, antigravityVersionProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(vctx, command, "--version")
+	cmd := procutil.CommandContext(vctx, command, "--version")
 	// Run the probe from a stable cwd and without a console window, and avoid
 	// inheriting a deleted daemon working directory (a bad cwd otherwise makes
 	// the probe fail and mis-default a legacy agy to the --prompt contract).
-	configureCapabilityProbe(cmd)
+	configureCapabilityProbe(ctx, cmd)
 	out, err := cmd.Output()
-	if err != nil {
-		log.Printf("antigravity: could not read agy version (%v); assuming the --prompt flag contract", err)
-		return true
+	switch {
+	case err != nil && ctx.Err() == nil && vctx.Err() != nil:
+		// Not wrapped: the worker reads DeadlineExceeded as a job timeout.
+		err = fmt.Errorf("no answer to --version within %s", antigravityVersionProbeTimeout)
+	case err != nil:
+		err = procutil.WithStderr(err)
+	case !versionAtLeast(string(out), "0"):
+		err = fmt.Errorf("no version in output %q", strings.TrimSpace(string(out)))
 	}
-	return antigravityVersionUsesPromptFlag(string(out))
+	if err != nil {
+		log.Printf("gemini: could not read %s version (%v)", command, err)
+		return "", err
+	}
+	return string(out), nil
 }
 
 // antigravityPromptArgSize measures the prompt against the platform's
@@ -403,73 +624,23 @@ func antigravityMaxPromptArgLen() int {
 // antigravityVersionUsesPromptFlag reports whether agy's `--version` output
 // indicates the --prompt flag contract (>= 1.1.1). It scans for the first
 // dotted version token, so decorated output ("agy version 1.1.0", a trailing
-// build hash) still resolves. Output with no parseable version defaults to
-// true, the current contract.
+// build hash) still resolves. Unparseable output is false.
 func antigravityVersionUsesPromptFlag(versionOutput string) bool {
+	return versionAtLeast(versionOutput, antigravityPromptFlagVersion)
+}
+
+// versionAtLeast reports whether the first dotted version token in
+// versionOutput is >= minimum. Versions follow semver ordering, so a
+// prerelease ("0.34.0-preview.1") sorts below its final release. A leading 'v'
+// and two-part versions ("1.2") are accepted; unparseable output is false.
+func versionAtLeast(versionOutput, minimum string) bool {
 	for tok := range strings.FieldsSeq(versionOutput) {
-		if !strings.Contains(tok, ".") {
-			continue
-		}
-		if cmp, ok := compareDotVersion(tok, antigravityPromptFlagVersion); ok {
-			return cmp >= 0
+		v := "v" + strings.TrimPrefix(tok, "v")
+		if strings.Contains(tok, ".") && semver.IsValid(v) {
+			return semver.Compare(v, "v"+strings.TrimPrefix(minimum, "v")) >= 0
 		}
 	}
-	return true
-}
-
-// compareDotVersion compares two dotted numeric versions (major.minor.patch,
-// with an optional leading 'v' and any -prerelease/+build suffix ignored). It
-// returns -1, 0, or 1, and ok=false if either side has no parseable version.
-func compareDotVersion(a, b string) (int, bool) {
-	av, aok := parseDotVersion(a)
-	bv, bok := parseDotVersion(b)
-	if !aok || !bok {
-		return 0, false
-	}
-	for i := range av {
-		switch {
-		case av[i] < bv[i]:
-			return -1, true
-		case av[i] > bv[i]:
-			return 1, true
-		}
-	}
-	return 0, true
-}
-
-// parseDotVersion parses a single major[.minor[.patch]] numeric version token,
-// tolerating a 'v' prefix and dropping any -prerelease/+build metadata.
-func parseDotVersion(v string) ([3]int, bool) {
-	var out [3]int
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
-	}
-	if v == "" {
-		return out, false
-	}
-	parts := strings.Split(v, ".")
-	if len(parts) > 3 {
-		return out, false
-	}
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return out, false
-		}
-		out[i] = n
-	}
-	return out, true
-}
-
-func parseAntigravityOutput(r io.Reader, sw *syncWriter) (string, error) {
-	var buf strings.Builder
-	if sw == nil {
-		_, err := io.Copy(&buf, r)
-		return strings.TrimSpace(buf.String()), err
-	}
-	_, err := io.Copy(io.MultiWriter(&buf, sw), r)
-	return strings.TrimSpace(buf.String()), err
+	return false
 }
 
 // isModelNotFoundError returns true if stderr indicates the requested
@@ -487,6 +658,7 @@ func isModelNotFoundError(stderr string) bool {
 type geminiStreamMessage struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype,omitempty"`
+	Status  string `json:"status,omitempty"`
 	// Top-level fields for "message" type events
 	Role    string `json:"role,omitempty"`
 	Content string `json:"content,omitempty"`
@@ -501,30 +673,43 @@ type geminiStreamMessage struct {
 
 // parseResult contains the parsed result from stream-json output
 type parseResult struct {
-	result string // The extracted result text
+	result      string // The extracted result text
+	turnStarted bool
 }
 
-// parseStreamJSON parses Gemini's stream-json output and extracts the final result.
-// Returns parseResult with the extracted content, or error on I/O or parse failure.
+// parseStreamJSON parses Gemini's stream-json output and extracts its result
+// and whether the stream shows that a turn started.
 // The sw parameter is the shared sync writer for thread-safe output (may be nil).
 func (a *GeminiAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (parseResult, error) {
 	var lastResult string
 	assistantMessages := newTrailingReviewText()
 	var validEventsParsed bool
+	var turnStarted bool
+	var lastAssistantWasDelta bool
 
 	err := scanStreamJSONLines(r, sw, func(trimmed string) error {
 		var msg geminiStreamMessage
 		if jsonErr := json.Unmarshal([]byte(trimmed), &msg); jsonErr == nil {
 			validEventsParsed = true
+			turnStarted = turnStarted || (msg.Type != "" && msg.Type != "init" &&
+				(msg.Type != "message" || msg.Role != "user") &&
+				(msg.Type != "result" || !strings.EqualFold(msg.Status, "error") || msg.Result != ""))
 
 			if msg.Type == "message" && msg.Role == "assistant" && msg.Content != "" {
-				assistantMessages.Add(msg.Content)
-			}
-			if msg.Type == "assistant" && msg.Message.Content != "" {
-				assistantMessages.Add(msg.Message.Content)
-			}
-			if msg.Type == "tool" || msg.Type == "tool_result" {
-				assistantMessages.ResetAfterTool()
+				if msg.Delta && lastAssistantWasDelta {
+					assistantMessages.ExtendLast(msg.Content)
+				} else {
+					assistantMessages.Add(msg.Content)
+				}
+				lastAssistantWasDelta = msg.Delta
+			} else {
+				lastAssistantWasDelta = false
+				if msg.Type == "assistant" && msg.Message.Content != "" {
+					assistantMessages.Add(msg.Message.Content)
+				}
+				if msg.Type == "tool" || msg.Type == "tool_use" || msg.Type == "tool_result" {
+					assistantMessages.ResetAfterTool()
+				}
 			}
 
 			if msg.Type == "result" && msg.Result != "" {
@@ -534,7 +719,7 @@ func (a *GeminiAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (parseResult,
 		return nil
 	})
 	if err != nil {
-		return parseResult{}, err
+		return parseResult{turnStarted: turnStarted}, err
 	}
 
 	// If no valid events were parsed, return error
@@ -544,14 +729,90 @@ func (a *GeminiAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (parseResult,
 
 	// Prefer the result field if present, otherwise join assistant messages
 	if lastResult != "" {
-		return parseResult{result: lastResult}, nil
+		return parseResult{result: lastResult, turnStarted: turnStarted}, nil
 	}
 	if result := assistantMessages.Join("\n"); result != "" {
-		return parseResult{result: result}, nil
+		return parseResult{result: result, turnStarted: turnStarted}, nil
 	}
-
-	return parseResult{}, nil
+	return parseResult{turnStarted: turnStarted}, nil
 }
+
+type antigravityStreamEvent struct {
+	Event  string `json:"event"`
+	Result struct {
+		Status         string `json:"status"`
+		Response       string `json:"response"`
+		Error          string `json:"error"`
+		FinishedReason string `json:"finished_reason"`
+		NumTurns       int    `json:"num_turns"`
+		// StructuredOutput is the reply agy validated against --json-schema.
+		StructuredOutput jsontext.Value `json:"structured_output"`
+	} `json:"result"`
+}
+
+// parseAntigravityStreamJSON reads the documented result event and reports
+// whether a non-init event shows that the turn started. With structured set,
+// the result is the event's structured_output.
+func parseAntigravityStreamJSON(r io.Reader, sw *syncWriter, structured bool) (string, bool, error) {
+	var final *antigravityStreamEvent
+	var turnStarted bool
+	err := scanStreamJSONLines(r, sw, func(line string) error {
+		var event antigravityStreamEvent
+		if json.Unmarshal([]byte(line), &event) == nil && event.Event != "" {
+			res := event.Result
+			turnStarted = turnStarted || (event.Event != "init" && (event.Event != "result" ||
+				res.Status == "SUCCESS" || strings.TrimSpace(res.Response) != "" || res.NumTurns > 0))
+			if final == nil && event.Event == "result" {
+				final = &event
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", turnStarted, err
+	}
+	if structured {
+		result, err := final.structuredResult()
+		return result, turnStarted, err
+	}
+	result, err := final.reviewResult()
+	return result, turnStarted, err
+}
+
+// structuredResult returns the JSON object agy produced for --json-schema. A
+// successful turn without one means the model never satisfied the schema.
+func (event *antigravityStreamEvent) structuredResult() (string, error) {
+	if event == nil {
+		return "", errNoStreamJSON
+	}
+	if event.Result.FinishedReason == "print_timeout" {
+		return "", errAntigravityPrintTimeout
+	}
+	if event.Result.Status != "SUCCESS" {
+		return "", fmt.Errorf("antigravity ended with status %q: %s", event.Result.Status, event.Result.Error)
+	}
+	output := bytes.TrimSpace(event.Result.StructuredOutput)
+	if len(output) == 0 || output[0] != '{' {
+		return "", fmt.Errorf("antigravity result has no structured_output object for --json-schema; reply: %s", strings.TrimSpace(event.Result.Response))
+	}
+	return string(output), nil
+}
+
+func (event *antigravityStreamEvent) reviewResult() (string, error) {
+	if event == nil {
+		return "", errNoStreamJSON
+	}
+	if event.Result.FinishedReason == "print_timeout" {
+		return "", errAntigravityPrintTimeout
+	}
+	if event.Result.Status != "SUCCESS" &&
+		(event.Result.Status != "ERROR" || event.Result.NumTurns == 0 || strings.TrimSpace(event.Result.Response) == "") {
+		return "", fmt.Errorf("antigravity ended with status %q: %s", event.Result.Status, event.Result.Error)
+	}
+	return strings.TrimSpace(event.Result.Response), nil
+}
+
+var _ StructuredReviewAgent = (*GeminiAgent)(nil)
 
 func init() {
 	Register(NewGeminiAgent(""))

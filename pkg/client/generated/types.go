@@ -3,8 +3,13 @@
 package generated
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"time"
+
+	"encoding/json/jsontext"
+	"uuid"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
@@ -24,11 +29,14 @@ func (a ActivityEntry) Validate() error {
 type ActivityOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema  *string         `json:"$schema,omitempty"`
-	Entries []ActivityEntry `json:"entries,omitempty" validate:"required"`
+	Entries []ActivityEntry `json:"entries" validate:"required"`
 }
 
 func (a ActivityOutputBody) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(a.Entries, "required"); err != nil {
+		errors = errors.Append("Entries", err)
+	}
 	for i, item := range a.Entries {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -44,15 +52,129 @@ func (a ActivityOutputBody) Validate() error {
 
 type AddCommentRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema    *string `json:"$schema,omitempty"`
-	Comment   string  `json:"comment" validate:"required"`
-	Commenter string  `json:"commenter" validate:"required"`
-	JobID     *int64  `json:"job_id,omitempty"`
-	Sha       *string `json:"sha,omitempty"`
+	Schema             *string    `json:"$schema,omitempty"`
+	Comment            string     `json:"comment" validate:"required"`
+	Commenter          string     `json:"commenter" validate:"required"`
+	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
+	JobID              *int64     `json:"job_id,omitempty"`
+	Sha                *string    `json:"sha,omitempty"`
 }
 
 func (a AddCommentRequest) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(a))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(a.Comment, "required"); err != nil {
+		errors = errors.Append("Comment", err)
+	}
+	if err := typesValidator.Var(a.Commenter, "required"); err != nil {
+		errors = errors.Append("Commenter", err)
+	}
+	if a.ExpectedReviewUUID != nil {
+		if v, ok := any(a.ExpectedReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ExpectedReviewUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type AgentHookFixDoneOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Ok     bool    `json:"ok"`
+}
+
+type AgentHookFixDoneRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema       *string   `json:"$schema,omitempty"`
+	FixSessionID uuid.UUID `json:"fix_session_id" validate:"required"`
+}
+
+func (a AgentHookFixDoneRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(a.FixSessionID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("FixSessionID", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type AgentHookResetOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Ok     bool    `json:"ok"`
+}
+
+type AgentHookResetRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema    *string `json:"$schema,omitempty"`
+	All       *bool   `json:"all,omitempty"`
+	SessionID *string `json:"session_id,omitempty"`
+}
+
+type AgentHookResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string    `json:"$schema,omitempty"`
+	CommitCount           *int64     `json:"commit_count,omitempty"`
+	CommitThreshold       *int64     `json:"commit_threshold,omitempty"`
+	Count                 int64      `json:"count"`
+	Diagnosis             *string    `json:"diagnosis,omitempty"`
+	FailedReviewCount     *int64     `json:"failed_review_count,omitempty"`
+	FailedReviewThreshold *int64     `json:"failed_review_threshold,omitempty"`
+	FixSessionID          *uuid.UUID `json:"fix_session_id,omitempty"`
+	Reason                *string    `json:"reason,omitempty"`
+	RemindCount           *int64     `json:"remind_count,omitempty"`
+	SessionID             string     `json:"session_id" validate:"required"`
+	Skipped               *bool      `json:"skipped,omitempty"`
+	Threshold             int64      `json:"threshold"`
+	Triggered             bool       `json:"triggered"`
+	TriggeredBy           *string    `json:"triggered_by,omitempty"`
+}
+
+func (a AgentHookResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if a.FixSessionID != nil {
+		if v, ok := any(a.FixSessionID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("FixSessionID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(a.SessionID, "required"); err != nil {
+		errors = errors.Append("SessionID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type AgentHookSessionsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string                 `json:"$schema,omitempty"`
+	Sessions map[string]SessionState `json:"sessions"`
+}
+
+func (a AgentHookSessionsOutputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	for k, v := range a.Sessions {
+		if validator, ok := any(v).(runtime.Validator); ok {
+			if err := validator.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Sessions[%s]", k), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type AgentHookSnooze struct {
@@ -174,10 +296,10 @@ func (a AnalyticsDimensionRow) Validate() error {
 }
 
 type AnalyticsFilterOptions struct {
-	Agents   []string `json:"agents,omitempty" validate:"required"`
-	Models   []string `json:"models,omitempty" validate:"required"`
-	Projects []string `json:"projects,omitempty" validate:"required"`
-	Sources  []string `json:"sources,omitempty" validate:"required"`
+	Agents   []string `json:"agents" validate:"required"`
+	Models   []string `json:"models" validate:"required"`
+	Projects []string `json:"projects" validate:"required"`
+	Sources  []string `json:"sources" validate:"required"`
 }
 
 func (a AnalyticsFilterOptions) Validate() error {
@@ -185,12 +307,13 @@ func (a AnalyticsFilterOptions) Validate() error {
 }
 
 type AnalyticsFilters struct {
-	Agents   []string   `json:"agents,omitempty" validate:"required"`
+	Agents   []string   `json:"agents" validate:"required"`
 	Bucket   string     `json:"bucket" validate:"required"`
-	Models   []string   `json:"models,omitempty" validate:"required"`
-	Projects []string   `json:"projects,omitempty" validate:"required"`
+	Models   []string   `json:"models" validate:"required"`
+	Projects []string   `json:"projects" validate:"required"`
 	Since    *time.Time `json:"since,omitempty"`
-	Sources  []string   `json:"sources,omitempty" validate:"required"`
+	Sources  []string   `json:"sources" validate:"required"`
+	Split    *string    `json:"split,omitempty"`
 	Until    time.Time  `json:"until" validate:"required"`
 }
 
@@ -263,19 +386,23 @@ type AnalyticsReviewStats struct {
 type AnalyticsSnapshot struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema        *string                 `json:"$schema,omitempty"`
-	Agents        []AnalyticsDimensionRow `json:"agents,omitempty" validate:"required"`
+	Agents        []AnalyticsDimensionRow `json:"agents" validate:"required"`
 	Filters       AnalyticsFilters        `json:"filters"`
-	Models        []AnalyticsDimensionRow `json:"models,omitempty" validate:"required"`
+	Models        []AnalyticsDimensionRow `json:"models" validate:"required"`
 	Options       AnalyticsFilterOptions  `json:"options"`
-	Projects      []AnalyticsProjectRow   `json:"projects,omitempty" validate:"required"`
+	Projects      []AnalyticsProjectRow   `json:"projects" validate:"required"`
 	SchemaVersion int64                   `json:"schema_version"`
-	Sources       []AnalyticsDimensionRow `json:"sources,omitempty" validate:"required"`
+	Sources       []AnalyticsDimensionRow `json:"sources" validate:"required"`
+	SplitSeries   []AnalyticsSplitSeries  `json:"split_series" validate:"required"`
 	Summary       AnalyticsSummary        `json:"summary"`
-	TimeSeries    []AnalyticsTimeBucket   `json:"time_series,omitempty" validate:"required"`
+	TimeSeries    []AnalyticsTimeBucket   `json:"time_series" validate:"required"`
 }
 
 func (a AnalyticsSnapshot) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(a.Agents, "required"); err != nil {
+		errors = errors.Append("Agents", err)
+	}
 	for i, item := range a.Agents {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -287,6 +414,9 @@ func (a AnalyticsSnapshot) Validate() error {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Filters", err)
 		}
+	}
+	if err := typesValidator.Var(a.Models, "required"); err != nil {
+		errors = errors.Append("Models", err)
 	}
 	for i, item := range a.Models {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -300,12 +430,18 @@ func (a AnalyticsSnapshot) Validate() error {
 			errors = errors.Append("Options", err)
 		}
 	}
+	if err := typesValidator.Var(a.Projects, "required"); err != nil {
+		errors = errors.Append("Projects", err)
+	}
 	for i, item := range a.Projects {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Projects[%d]", i), err)
 			}
 		}
+	}
+	if err := typesValidator.Var(a.Sources, "required"); err != nil {
+		errors = errors.Append("Sources", err)
 	}
 	for i, item := range a.Sources {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -314,10 +450,23 @@ func (a AnalyticsSnapshot) Validate() error {
 			}
 		}
 	}
+	if err := typesValidator.Var(a.SplitSeries, "required"); err != nil {
+		errors = errors.Append("SplitSeries", err)
+	}
+	for i, item := range a.SplitSeries {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("SplitSeries[%d]", i), err)
+			}
+		}
+	}
 	if v, ok := any(a.Summary).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Summary", err)
 		}
+	}
+	if err := typesValidator.Var(a.TimeSeries, "required"); err != nil {
+		errors = errors.Append("TimeSeries", err)
 	}
 	for i, item := range a.TimeSeries {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -325,6 +474,38 @@ func (a AnalyticsSnapshot) Validate() error {
 				errors = errors.Append(fmt.Sprintf("TimeSeries[%d]", i), err)
 			}
 		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type AnalyticsSplitSeries struct {
+	Summary    AnalyticsSummary      `json:"summary"`
+	TimeSeries []AnalyticsTimeBucket `json:"time_series" validate:"required"`
+	Value      string                `json:"value" validate:"required"`
+}
+
+func (a AnalyticsSplitSeries) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(a.Summary).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Summary", err)
+		}
+	}
+	if err := typesValidator.Var(a.TimeSeries, "required"); err != nil {
+		errors = errors.Append("TimeSeries", err)
+	}
+	for i, item := range a.TimeSeries {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("TimeSeries[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(a.Value, "required"); err != nil {
+		errors = errors.Append("Value", err)
 	}
 	if len(errors) == 0 {
 		return nil
@@ -443,11 +624,14 @@ type BackfillTokensRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema   *string               `json:"$schema,omitempty"`
 	DryRun   *bool                 `json:"dry_run,omitempty"`
-	Sessions []SessionUsagePayload `json:"sessions,omitempty" validate:"required"`
+	Sessions []SessionUsagePayload `json:"sessions" validate:"required"`
 }
 
 func (b BackfillTokensRequest) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(b.Sessions, "required"); err != nil {
+		errors = errors.Append("Sessions", err)
+	}
 	for i, item := range b.Sessions {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -459,6 +643,12 @@ func (b BackfillTokensRequest) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type BackfillVerdictsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Count  int64   `json:"count"`
 }
 
 type BatchJobsOutputBody struct {
@@ -485,7 +675,7 @@ func (b BatchJobsOutputBody) Validate() error {
 type BatchJobsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
-	JobIds []int64 `json:"job_ids,omitempty" validate:"required"`
+	JobIds []int64 `json:"job_ids" validate:"required"`
 }
 
 func (b BatchJobsRequest) Validate() error {
@@ -501,6 +691,78 @@ func (b BranchWithCount) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(b))
 }
 
+type CIPRSummary struct {
+	Cost         CostAggregate `json:"cost"`
+	GithubRepo   string        `json:"github_repo" validate:"required"`
+	PeakHourRuns int64         `json:"peak_hour_runs"`
+	PrNumber     int64         `json:"pr_number"`
+	Runs         int64         `json:"runs"`
+}
+
+func (c CIPRSummary) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(c.GithubRepo, "required"); err != nil {
+		errors = errors.Append("GithubRepo", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CISummary struct {
+	ActivePanels          int64            `json:"active_panels"`
+	ClosedBeforePost      int64            `json:"closed_before_post"`
+	Cost                  CostAggregate    `json:"cost"`
+	DistinctPrs           int64            `json:"distinct_prs"`
+	Outcomes              map[string]int64 `json:"outcomes"`
+	PostedPanels          int64            `json:"posted_panels"`
+	Prs                   []CIPRSummary    `json:"prs" validate:"required"`
+	RetiredByReason       map[string]int64 `json:"retired_by_reason"`
+	RetiredUnpostedCost   CostAggregate    `json:"retired_unposted_cost"`
+	RetiredUnpostedPanels int64            `json:"retired_unposted_panels"`
+	RunsPerPrMax          int64            `json:"runs_per_pr_max"`
+	RunsPerPrP50          float64          `json:"runs_per_pr_p50"`
+	RunsPerPrP90          float64          `json:"runs_per_pr_p90"`
+	TotalPanels           int64            `json:"total_panels"`
+	TurnaroundP50Secs     float64          `json:"turnaround_p50_secs"`
+	TurnaroundP90Secs     float64          `json:"turnaround_p90_secs"`
+	TurnaroundSamples     int64            `json:"turnaround_samples"`
+}
+
+func (c CISummary) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(c.Prs, "required"); err != nil {
+		errors = errors.Append("Prs", err)
+	}
+	for i, item := range c.Prs {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Prs[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(c.RetiredUnpostedCost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RetiredUnpostedCost", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type CancelJobOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema  *string `json:"$schema,omitempty"`
@@ -513,6 +775,61 @@ type CancelJobRequest struct {
 	JobID  int64   `json:"job_id"`
 }
 
+type Candidate struct {
+	Body    string          `json:"body" validate:"required"`
+	Labels  []string        `json:"labels,omitzero"`
+	Links   []CandidateLink `json:"links,omitzero"`
+	ShortID *string         `json:"short_id,omitempty"`
+	Title   string          `json:"title" validate:"required"`
+}
+
+func (c Candidate) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Body, "required"); err != nil {
+		errors = errors.Append("Body", err)
+	}
+	for i, item := range c.Links {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Links[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(c.Title, "required"); err != nil {
+		errors = errors.Append("Title", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CandidateLink struct {
+	Incoming *bool  `json:"incoming,omitempty"`
+	ToRef    string `json:"to_ref" validate:"required"`
+	Type     string `json:"type" validate:"required"`
+}
+
+func (c CandidateLink) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CleanJobLogsInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Days   int64   `json:"days" validate:"gte=0,lte=3650"`
+}
+
+func (c CleanJobLogsInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CleanJobLogsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema  *string `json:"$schema,omitempty"`
+	Removed int64   `json:"removed"`
+}
+
 type CloseReviewOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema  *string `json:"$schema,omitempty"`
@@ -521,19 +838,67 @@ type CloseReviewOutputBody struct {
 
 type CloseReviewRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	Closed bool    `json:"closed"`
-	JobID  int64   `json:"job_id"`
+	Schema             *string    `json:"$schema,omitempty"`
+	Closed             bool       `json:"closed"`
+	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
+	JobID              int64      `json:"job_id"`
+}
+
+func (c CloseReviewRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if c.ExpectedReviewUUID != nil {
+		if v, ok := any(c.ExpectedReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ExpectedReviewUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ComponentHealth struct {
-	Healthy bool    `json:"healthy"`
-	Message *string `json:"message,omitempty"`
-	Name    string  `json:"name" validate:"required"`
+	Healthy  bool               `json:"healthy"`
+	Message  *string            `json:"message,omitempty"`
+	Name     string             `json:"name" validate:"required"`
+	Recovery *ComponentRecovery `json:"recovery,omitempty"`
 }
 
 func (c ComponentHealth) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Name, "required"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if c.Recovery != nil {
+		if v, ok := any(c.Recovery).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Recovery", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ComponentRecovery struct {
+	Deadline   time.Time `json:"deadline" validate:"required"`
+	ObservedAt time.Time `json:"observed_at" validate:"required"`
+}
+
+func (c ComponentRecovery) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type ConvertLegacyReviewsInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema      *string `json:"$schema,omitempty"`
+	DB          *string `json:"db,omitempty"`
+	DryRun      bool    `json:"dry_run"`
+	PostgresURL *string `json:"postgres_url,omitempty"`
 }
 
 type CostAggregate struct {
@@ -551,35 +916,44 @@ type CostEnvelope struct {
 
 type DaemonStatus struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema               *string           `json:"$schema,omitempty"`
-	ActiveSnoozes        []AgentHookSnooze `json:"active_snoozes,omitempty" validate:"required"`
-	ActiveWorkers        int64             `json:"active_workers"`
-	Address              *string           `json:"address,omitempty"`
-	AppliedJobs          int64             `json:"applied_jobs"`
-	AutoDesign           *AutoDesignStatus `json:"auto_design,omitempty"`
-	CanceledJobs         int64             `json:"canceled_jobs"`
-	CompletedJobs        int64             `json:"completed_jobs"`
-	ConfigReloadCounter  *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
-	ConfigReloadedAt     *string           `json:"config_reloaded_at,omitempty"`
-	FailedJobs           int64             `json:"failed_jobs"`
-	MachineID            *string           `json:"machine_id,omitempty"`
-	MaxWorkers           int64             `json:"max_workers"`
-	Network              *string           `json:"network,omitempty"`
-	Port                 *int64            `json:"port,omitempty"`
-	QueuePaused          bool              `json:"queue_paused"`
-	QueuedJobs           int64             `json:"queued_jobs"`
-	RebasedJobs          int64             `json:"rebased_jobs"`
-	RunningJobs          int64             `json:"running_jobs"`
-	SkippedJobs          int64             `json:"skipped_jobs"`
-	UpdateDrainExpiresAt *string           `json:"update_drain_expires_at,omitempty"`
-	UpdateDrainPolicy    *string           `json:"update_drain_policy,omitempty"`
-	UpdateDraining       bool              `json:"update_draining"`
-	Version              string            `json:"version" validate:"required"`
-	WebCapabilities      []string          `json:"web_capabilities,omitempty" validate:"required"`
+	Schema                         *string           `json:"$schema,omitempty"`
+	ActiveSnoozes                  []AgentHookSnooze `json:"active_snoozes" validate:"required"`
+	ActiveWorkers                  int64             `json:"active_workers"`
+	Address                        *string           `json:"address,omitempty"`
+	AppliedJobs                    int64             `json:"applied_jobs"`
+	AutoDesign                     *AutoDesignStatus `json:"auto_design,omitempty"`
+	AutomaticReviewAgent           *string           `json:"automatic_review_agent,omitempty"`
+	AutomaticReviewAgentSignIn     *string           `json:"automatic_review_agent_sign_in,omitempty"`
+	AutomaticReviewAgentsAvailable bool              `json:"automatic_review_agents_available"`
+	CanceledJobs                   int64             `json:"canceled_jobs"`
+	CompletedJobs                  int64             `json:"completed_jobs"`
+	ConfigReloadCounter            *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
+	ConfigReloadedAt               *string           `json:"config_reloaded_at,omitempty"`
+	FailedJobs                     int64             `json:"failed_jobs"`
+	MachineID                      *uuid.UUID        `json:"machine_id,omitempty"`
+	MaxWorkers                     int64             `json:"max_workers"`
+	Network                        *string           `json:"network,omitempty"`
+	Port                           *int64            `json:"port,omitempty"`
+	QueuePaused                    bool              `json:"queue_paused"`
+	QueuedJobs                     int64             `json:"queued_jobs"`
+	RebasedJobs                    int64             `json:"rebased_jobs"`
+	ReviewAgentSignIn              *string           `json:"review_agent_sign_in,omitempty"`
+	ReviewAgentsAvailable          bool              `json:"review_agents_available"`
+	ReviewAgentsChecking           *bool             `json:"review_agents_checking,omitempty"`
+	RunningJobs                    int64             `json:"running_jobs"`
+	SkippedJobs                    int64             `json:"skipped_jobs"`
+	UpdateDrainExpiresAt           *string           `json:"update_drain_expires_at,omitempty"`
+	UpdateDrainPolicy              *string           `json:"update_drain_policy,omitempty"`
+	UpdateDraining                 bool              `json:"update_draining"`
+	Version                        string            `json:"version" validate:"required"`
+	WebCapabilities                []string          `json:"web_capabilities" validate:"required"`
 }
 
 func (d DaemonStatus) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(d.ActiveSnoozes, "required"); err != nil {
+		errors = errors.Append("ActiveSnoozes", err)
+	}
 	for i, item := range d.ActiveSnoozes {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -599,6 +973,13 @@ func (d DaemonStatus) Validate() error {
 			errors = errors.Append("ConfigReloadCounter", err)
 		}
 	}
+	if d.MachineID != nil {
+		if v, ok := any(d.MachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("MachineID", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(d.Version, "required"); err != nil {
 		errors = errors.Append("Version", err)
 	}
@@ -609,6 +990,247 @@ func (d DaemonStatus) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type DeleteRepoInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema  *string `json:"$schema,omitempty"`
+	Cascade bool    `json:"cascade"`
+	RepoID  int64   `json:"repo_id" validate:"gte=1"`
+}
+
+func (d DeleteRepoInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type Diagnosis struct {
+	Available    bool    `json:"available"`
+	Command      *string `json:"command,omitempty"`
+	ErrorData    *string `json:"error,omitempty"`
+	Name         string  `json:"name" validate:"required"`
+	Path         *string `json:"path,omitempty"`
+	SignInNeeded *bool   `json:"sign_in_needed,omitempty"`
+	Unknown      *bool   `json:"unknown,omitempty"`
+}
+
+func (d Diagnosis) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type DoctorAgentsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// Agents Every agent the daemon knows
+	Agents []Diagnosis `json:"agents" validate:"required"`
+
+	// HookTools CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH
+	HookTools      []Diagnosis           `json:"hook_tools" validate:"required"`
+	KataConnection *DoctorKataConnection `json:"kata_connection,omitempty"`
+
+	// Panels Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review
+	Panels []DoctorPanel `json:"panels" validate:"required"`
+
+	// PanelsError Why the review experiment configuration could not be applied; panels were not checked
+	PanelsError *string `json:"panels_error,omitempty"`
+
+	// PathEnv PATH environment variable of the daemon process
+	PathEnv string `json:"path_env" validate:"required"`
+
+	// RepoConfigError Why the repository config could not be loaded; results use global config only
+	RepoConfigError *string `json:"repo_config_error,omitempty"`
+
+	// Requested The requested agent names, resolved by the daemon; unknown names report an error
+	Requested     []Diagnosis          `json:"requested" validate:"required"`
+	RubricSetup   *DoctorRubricSetup   `json:"rubric_setup,omitempty"`
+	UsageProvider *DoctorUsageProvider `json:"usage_provider,omitempty"`
+}
+
+func (d DoctorAgentsOutputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(d.Agents, "required"); err != nil {
+		errors = errors.Append("Agents", err)
+	}
+	for i, item := range d.Agents {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Agents[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(d.HookTools, "required"); err != nil {
+		errors = errors.Append("HookTools", err)
+	}
+	for i, item := range d.HookTools {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("HookTools[%d]", i), err)
+			}
+		}
+	}
+	if d.KataConnection != nil {
+		if v, ok := any(d.KataConnection).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("KataConnection", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(d.Panels, "required"); err != nil {
+		errors = errors.Append("Panels", err)
+	}
+	for i, item := range d.Panels {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Panels[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(d.PathEnv, "required"); err != nil {
+		errors = errors.Append("PathEnv", err)
+	}
+	if err := typesValidator.Var(d.Requested, "required"); err != nil {
+		errors = errors.Append("Requested", err)
+	}
+	for i, item := range d.Requested {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Requested[%d]", i), err)
+			}
+		}
+	}
+	if d.RubricSetup != nil {
+		if v, ok := any(d.RubricSetup).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RubricSetup", err)
+			}
+		}
+	}
+	if d.UsageProvider != nil {
+		if v, ok := any(d.UsageProvider).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UsageProvider", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type DoctorKataConnection struct {
+	// APISchemaVersion Kata API schema version
+	APISchemaVersion *string `json:"api_schema_version,omitempty"`
+
+	// DefaultProject The configured default project
+	DefaultProject *string `json:"default_project,omitempty"`
+
+	// Enabled Whether [integrations.kata] is enabled on the daemon
+	Enabled bool `json:"enabled"`
+
+	// Message Plain description of the state
+	Message string `json:"message" validate:"required"`
+
+	// Project Project a review hook files into for this repository: its binding, else the default project
+	Project *string `json:"project,omitempty"`
+
+	// SecurityNote Reduced security guarantee on this platform, if any
+	SecurityNote *string `json:"security_note,omitempty"`
+
+	// ServerVersion Kata server version
+	ServerVersion *string `json:"server_version,omitempty"`
+
+	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
+	State string `json:"state" validate:"required"`
+}
+
+func (d DoctorKataConnection) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type DoctorPanel struct {
+	// ErrorData Why queueing this panel would be rejected
+	ErrorData *string `json:"error,omitempty"`
+
+	// Experiment ID of the review experiment whose experimental arm runs this panel; empty for the default configuration
+	Experiment *string             `json:"experiment,omitempty"`
+	Members    []DoctorPanelMember `json:"members" validate:"required"`
+	Name       string              `json:"name" validate:"required"`
+	Synthesis  Diagnosis           `json:"synthesis"`
+
+	// UsedFor Which reviews select this panel: post_commit, manual, or both
+	UsedFor []string `json:"used_for" validate:"required"`
+}
+
+func (d DoctorPanel) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(d.Members, "required"); err != nil {
+		errors = errors.Append("Members", err)
+	}
+	for i, item := range d.Members {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Members[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(d.Name, "required"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if v, ok := any(d.Synthesis).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Synthesis", err)
+		}
+	}
+	if err := typesValidator.Var(d.UsedFor, "required"); err != nil {
+		errors = errors.Append("UsedFor", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type DoctorPanelMember struct {
+	Agent string `json:"agent" validate:"required"`
+	Name  string `json:"name" validate:"required"`
+}
+
+func (d DoctorPanelMember) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type DoctorRubricSetup struct {
+	// ErrorData Safe binding or health error
+	ErrorData *string `json:"error,omitempty"`
+
+	// Mode Resolved rubric archiving mode
+	Mode string `json:"mode" validate:"required"`
+
+	// Project Bound Kata project
+	Project *string `json:"project,omitempty"`
+
+	// State Diagnostic state
+	State string `json:"state" validate:"required"`
+}
+
+func (d DoctorRubricSetup) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type DoctorUsageProvider struct {
+	// ErrorData Configuration or probe failure; empty means the diagnosis succeeded
+	ErrorData *string `json:"error,omitempty"`
+
+	// Provider Selected provider: local_cli, cost_endpoint, or agentsview
+	Provider string `json:"provider" validate:"required"`
+
+	// URL Validated AgentsView base URL, when selected
+	URL *string `json:"url,omitempty"`
+}
+
+func (d DoctorUsageProvider) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
 }
 
 type DurationStats struct {
@@ -623,6 +1245,9 @@ type DurationStats struct {
 type EnqueueCreatedResponse struct {
 	Agent                 string                 `json:"agent" validate:"required"`
 	Agentic               bool                   `json:"agentic"`
+	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
+	AnalysisType          *string                `json:"analysis_type,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -636,19 +1261,22 @@ type EnqueueCreatedResponse struct {
 	EnqueuedAt            time.Time              `json:"enqueued_at" validate:"required"`
 	ErrorData             *string                `json:"error,omitempty"`
 	Experiments           []ExperimentAssignment `json:"experiments,omitempty"`
+	FindingCounts         *FindingCounts         `json:"finding_counts,omitempty"`
 	FinishedAt            *time.Time             `json:"finished_at,omitempty"`
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
+	NonVoting             *bool                  `json:"non_voting,omitempty"`
+	OriginalReviewUUID    *uuid.UUID             `json:"original_review_uuid,omitempty"`
 	OutputPrefix          *string                `json:"output_prefix,omitempty"`
 	PanelMemberConfigJSON *string                `json:"panel_member_config_json,omitempty"`
 	PanelMemberIndex      *int64                 `json:"panel_member_index,omitempty"`
 	PanelMemberName       *string                `json:"panel_member_name,omitempty"`
 	PanelName             *string                `json:"panel_name,omitempty"`
 	PanelRole             *string                `json:"panel_role,omitempty"`
-	PanelRunUUID          *string                `json:"panel_run_uuid,omitempty"`
+	PanelRunUUID          *uuid.UUID             `json:"panel_run_uuid,omitempty"`
 	PanelSummary          *PanelSummary          `json:"panel_summary,omitempty"`
 	ParentJobID           *int64                 `json:"parent_job_id,omitempty"`
 	Patch                 *string                `json:"patch,omitempty"`
@@ -662,20 +1290,22 @@ type EnqueueCreatedResponse struct {
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
-	ResumeSourceJobUUID   *string                `json:"resume_source_job_uuid,omitempty"`
+	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
+	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`
-	SourceMachineID       *string                `json:"source_machine_id,omitempty"`
+	SourceMachineID       *uuid.UUID             `json:"source_machine_id,omitempty"`
 	StartedAt             *time.Time             `json:"started_at,omitempty"`
 	Status                string                 `json:"status" validate:"required"`
 	SyncedAt              *time.Time             `json:"synced_at,omitempty"`
 	TokenUsage            *string                `json:"token_usage,omitempty"`
 	UpdatedAt             *time.Time             `json:"updated_at,omitempty"`
-	UUID                  string                 `json:"uuid" validate:"required"`
+	UUID                  uuid.UUID              `json:"uuid" validate:"required"`
 	Verdict               *string                `json:"verdict,omitempty"`
+	WebURL                *string                `json:"web_url,omitempty"`
 	WorkerID              *string                `json:"worker_id,omitempty"`
 	WorktreePath          *string                `json:"worktree_path,omitempty"`
 }
@@ -695,11 +1325,32 @@ func (e EnqueueCreatedResponse) Validate() error {
 			}
 		}
 	}
+	if e.FindingCounts != nil {
+		if v, ok := any(e.FindingCounts).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("FindingCounts", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(e.GitRef, "required"); err != nil {
 		errors = errors.Append("GitRef", err)
 	}
 	if err := typesValidator.Var(e.JobType, "required"); err != nil {
 		errors = errors.Append("JobType", err)
+	}
+	if e.OriginalReviewUUID != nil {
+		if v, ok := any(e.OriginalReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("OriginalReviewUUID", err)
+			}
+		}
+	}
+	if e.PanelRunUUID != nil {
+		if v, ok := any(e.PanelRunUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PanelRunUUID", err)
+			}
+		}
 	}
 	if e.PanelSummary != nil {
 		if v, ok := any(e.PanelSummary).(runtime.Validator); ok {
@@ -708,11 +1359,27 @@ func (e EnqueueCreatedResponse) Validate() error {
 			}
 		}
 	}
+	if e.ResumeSourceJobUUID != nil {
+		if v, ok := any(e.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
+		}
+	}
+	if e.SourceMachineID != nil {
+		if v, ok := any(e.SourceMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceMachineID", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(e.Status, "required"); err != nil {
 		errors = errors.Append("Status", err)
 	}
-	if err := typesValidator.Var(e.UUID, "required"); err != nil {
-		errors = errors.Append("UUID", err)
+	if v, ok := any(e.UUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("UUID", err)
+		}
 	}
 	if len(errors) == 0 {
 		return nil
@@ -722,30 +1389,52 @@ func (e EnqueueCreatedResponse) Validate() error {
 
 type EnqueueRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema       *string  `json:"$schema,omitempty"`
-	Agent        *string  `json:"agent,omitempty"`
-	Agentic      *bool    `json:"agentic,omitempty"`
-	Branch       *string  `json:"branch,omitempty"`
-	CommitSha    *string  `json:"commit_sha,omitempty"`
-	CustomPrompt *string  `json:"custom_prompt,omitempty"`
-	DiffContent  *string  `json:"diff_content,omitempty"`
-	DirtyFiles   []string `json:"dirty_files,omitempty"`
-	GitRef       *string  `json:"git_ref,omitempty"`
-	JobType      *string  `json:"job_type,omitempty"`
-	MinSeverity  *string  `json:"min_severity,omitempty"`
-	Model        *string  `json:"model,omitempty"`
-	OutputPrefix *string  `json:"output_prefix,omitempty"`
-	Panel        *string  `json:"panel,omitempty"`
-	Provider     *string  `json:"provider,omitempty"`
-	Reasoning    *string  `json:"reasoning,omitempty"`
-	RepoPath     string   `json:"repo_path" validate:"required"`
-	ReviewType   *string  `json:"review_type,omitempty"`
-	Since        *string  `json:"since,omitempty"`
-	Source       *string  `json:"source,omitempty"`
+	Schema            *string                 `json:"$schema,omitempty"`
+	Agent             *string                 `json:"agent,omitempty"`
+	Agentic           *bool                   `json:"agentic,omitempty"`
+	AnalysisCommitSha *string                 `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles     []string                `json:"analysis_files,omitempty"`
+	AnalysisType      *string                 `json:"analysis_type,omitempty"`
+	Branch            *string                 `json:"branch,omitempty"`
+	CommitSha         *string                 `json:"commit_sha,omitempty"`
+	CustomPrompt      *string                 `json:"custom_prompt,omitempty"`
+	DiffContent       *string                 `json:"diff_content,omitempty"`
+	DirtyFiles        []string                `json:"dirty_files,omitempty"`
+	GitRef            *string                 `json:"git_ref,omitempty"`
+	HoldSynthesis     *bool                   `json:"hold_synthesis,omitempty"`
+	JobType           *string                 `json:"job_type,omitempty"`
+	MinSeverity       *string                 `json:"min_severity,omitempty"`
+	Model             *string                 `json:"model,omitempty"`
+	OutputPrefix      *string                 `json:"output_prefix,omitempty"`
+	Panel             *string                 `json:"panel,omitempty"`
+	PlanFile          *string                 `json:"plan_file,omitempty"`
+	Provider          *string                 `json:"provider,omitempty"`
+	Reasoning         *string                 `json:"reasoning,omitempty"`
+	RepoPath          string                  `json:"repo_path" validate:"required"`
+	ReviewPrompt      *string                 `json:"review_prompt,omitempty"`
+	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"`
+	ReviewType        *string                 `json:"review_type,omitempty"`
+	Since             *string                 `json:"since,omitempty"`
+	Source            *string                 `json:"source,omitempty"`
+	SpecFile          *string                 `json:"spec_file,omitempty"`
 }
 
 func (e EnqueueRequest) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.RepoPath, "required"); err != nil {
+		errors = errors.Append("RepoPath", err)
+	}
+	if e.ReviewSettings != nil {
+		if v, ok := any(e.ReviewSettings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewSettings", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type EnqueueSkippedResponse struct {
@@ -755,6 +1444,60 @@ type EnqueueSkippedResponse struct {
 
 func (e EnqueueSkippedResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+}
+
+type EnqueueSuppliedPanelInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// GitRef Commit or range resolved once for every reviewer and synthesis
+	GitRef        string                `json:"git_ref" validate:"required,min=1"`
+	HoldSynthesis *bool                 `json:"hold_synthesis,omitempty"`
+	Members       []SuppliedPanelMember `json:"members" validate:"required"`
+	RepoPath      string                `json:"repo_path" validate:"required,min=1"`
+
+	// RequestID Retry an identical submission with this ID to recover its original panel
+	RequestID *uuid.UUID             `json:"request_id,omitempty"`
+	Synthesis SuppliedPanelSynthesis `json:"synthesis"`
+}
+
+func (e EnqueueSuppliedPanelInputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.GitRef, "required,min=1"); err != nil {
+		errors = errors.Append("GitRef", err)
+	}
+	if err := typesValidator.Var(e.Members, "required"); err != nil {
+		errors = errors.Append("Members", err)
+	}
+	if e.Members != nil && len(e.Members) < 1 {
+		errors = errors.Add("Members", fmt.Sprintf("must have at least 1 items, got %d", len(e.Members)))
+	}
+	for i, item := range e.Members {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Members[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.RepoPath, "required,min=1"); err != nil {
+		errors = errors.Append("RepoPath", err)
+	}
+	if e.RequestID != nil {
+		if v, ok := any(e.RequestID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RequestID", err)
+			}
+		}
+	}
+	if v, ok := any(e.Synthesis).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Synthesis", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ErrorDetail struct {
@@ -836,6 +1579,60 @@ func (s ErrorResponse) Error() string {
 	return "unmapped client error"
 }
 
+type ExperimentAllocation struct {
+	Approximate          bool     `json:"approximate"`
+	ChiSquare            *float64 `json:"chi_square"`
+	DefaultSubjects      int64    `json:"default_subjects"`
+	ExpectedDefault      *float64 `json:"expected_default"`
+	ExpectedExperimental *float64 `json:"expected_experimental"`
+	ExperimentalSubjects int64    `json:"experimental_subjects"`
+	PValue               *float64 `json:"p_value"`
+	Warning              *string  `json:"warning,omitempty"`
+}
+
+type ExperimentArmReport struct {
+	AttributionCompleteUnits int64                       `json:"attribution_complete_units"`
+	CanceledUnits            int64                       `json:"canceled_units"`
+	CanonicalStatuses        ExperimentCanonicalStatuses `json:"canonical_statuses"`
+	Cost                     ExperimentCostCoverage      `json:"cost"`
+	CostliestUnits           []ExperimentCostliestUnit   `json:"costliest_units" validate:"required"`
+	FailedUnits              int64                       `json:"failed_units"`
+	OutputUnits              int64                       `json:"output_units"`
+	PendingUnits             int64                       `json:"pending_units"`
+	ReviewUnits              int64                       `json:"review_units"`
+	SkippedUnits             int64                       `json:"skipped_units"`
+	Subjects                 int64                       `json:"subjects"`
+	TerminalUnits            int64                       `json:"terminal_units"`
+}
+
+func (e ExperimentArmReport) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(e.CanonicalStatuses).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("CanonicalStatuses", err)
+		}
+	}
+	if v, ok := any(e.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(e.CostliestUnits, "required"); err != nil {
+		errors = errors.Append("CostliestUnits", err)
+	}
+	for i, item := range e.CostliestUnits {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("CostliestUnits[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type ExperimentAssignment struct {
 	Arm                 string `json:"arm" validate:"required"`
 	DefinitionHash      string `json:"definition_hash" validate:"required"`
@@ -848,18 +1645,303 @@ func (e ExperimentAssignment) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(e))
 }
 
+type ExperimentCanonicalStatuses struct {
+	Applied  int64 `json:"applied"`
+	Canceled int64 `json:"canceled"`
+	Done     int64 `json:"done"`
+	Failed   int64 `json:"failed"`
+	Missing  int64 `json:"missing"`
+	Queued   int64 `json:"queued"`
+	Rebased  int64 `json:"rebased"`
+	Running  int64 `json:"running"`
+	Skipped  int64 `json:"skipped"`
+}
+
+type ExperimentComponentReference struct {
+	Agent              string   `json:"agent" validate:"required"`
+	JobID              int64    `json:"job_id"`
+	JobUUID            string   `json:"job_uuid" validate:"required"`
+	Provider           *string  `json:"provider,omitempty"`
+	ProviderSessionIds []string `json:"provider_session_ids,omitempty"`
+	Role               *string  `json:"role,omitempty"`
+	SessionID          *string  `json:"session_id,omitempty"`
+}
+
+func (e ExperimentComponentReference) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+}
+
+type ExperimentCostCoverage struct {
+	Complete           bool     `json:"complete"`
+	CompleteUnits      int64    `json:"complete_units"`
+	EligibleComponents int64    `json:"eligible_components"`
+	PricedComponents   int64    `json:"priced_components"`
+	Reason             *string  `json:"reason,omitempty"`
+	RecordedUsd        *float64 `json:"recorded_usd"`
+}
+
+type ExperimentCostliestUnit struct {
+	Complete    bool                           `json:"complete"`
+	Components  []ExperimentComponentReference `json:"components" validate:"required"`
+	Kind        string                         `json:"kind" validate:"required"`
+	RecordedUsd float64                        `json:"recorded_usd"`
+	UUID        string                         `json:"uuid" validate:"required"`
+}
+
+func (e ExperimentCostliestUnit) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.Components, "required"); err != nil {
+		errors = errors.Append("Components", err)
+	}
+	for i, item := range e.Components {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Components[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.Kind, "required"); err != nil {
+		errors = errors.Append("Kind", err)
+	}
+	if err := typesValidator.Var(e.UUID, "required"); err != nil {
+		errors = errors.Append("UUID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ExperimentGuardResult struct {
+	Guard  string `json:"guard" validate:"required"`
+	Reason string `json:"reason" validate:"required"`
+	State  string `json:"state" validate:"required"`
+}
+
+func (e ExperimentGuardResult) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+}
+
+type ExperimentIntegrity struct {
+	Complete            bool    `json:"complete"`
+	ConflictingSubjects int64   `json:"conflicting_subjects"`
+	IncompleteUnits     int64   `json:"incomplete_units"`
+	Reason              *string `json:"reason,omitempty"`
+}
+
+type ExperimentInterval struct {
+	High float64 `json:"high"`
+	Low  float64 `json:"low"`
+}
+
+type ExperimentMetricComparison struct {
+	Approximate            bool                  `json:"approximate"`
+	Default                ExperimentMetricValue `json:"default"`
+	Delta                  *float64              `json:"delta"`
+	Experiment             ExperimentMetricValue `json:"experiment"`
+	Interval               *ExperimentInterval   `json:"interval"`
+	Metric                 string                `json:"metric" validate:"required"`
+	PValue                 *float64              `json:"p_value"`
+	Permutations           int64                 `json:"permutations"`
+	RandomizationThreshold *float64              `json:"randomization_threshold"`
+	Reason                 *string               `json:"reason,omitempty"`
+	State                  string                `json:"state" validate:"required"`
+}
+
+func (e ExperimentMetricComparison) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(e.Default).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Default", err)
+		}
+	}
+	if v, ok := any(e.Experiment).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Experiment", err)
+		}
+	}
+	if e.Interval != nil {
+		if v, ok := any(e.Interval).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Interval", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.Metric, "required"); err != nil {
+		errors = errors.Append("Metric", err)
+	}
+	if err := typesValidator.Var(e.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ExperimentMetricValue struct {
+	Complete      bool     `json:"complete"`
+	Coverage      *float64 `json:"coverage"`
+	ExpectedUnits int64    `json:"expected_units"`
+	Subjects      int64    `json:"subjects"`
+	Units         int64    `json:"units"`
+	Value         *float64 `json:"value"`
+}
+
+type ExperimentReport struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema         *string                      `json:"$schema,omitempty"`
+	Allocation     ExperimentAllocation         `json:"allocation"`
+	AsOf           time.Time                    `json:"as_of" validate:"required"`
+	Default        ExperimentArmReport          `json:"default"`
+	DefinitionHash string                       `json:"definition_hash" validate:"required"`
+	Experiment     ExperimentArmReport          `json:"experiment"`
+	ID             string                       `json:"id" validate:"required"`
+	Integrity      ExperimentIntegrity          `json:"integrity"`
+	Method         ExperimentReportMethod       `json:"method"`
+	Metrics        []ExperimentMetricComparison `json:"metrics" validate:"required"`
+	MinSubjects    int64                        `json:"min_subjects"`
+	Ratio          *float64                     `json:"ratio"`
+	Since          *time.Time                   `json:"since" validate:"required"`
+	Success        *ExperimentSuccessResult     `json:"success,omitempty"`
+	Until          *time.Time                   `json:"until" validate:"required"`
+}
+
+func (e ExperimentReport) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(e.Allocation).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Allocation", err)
+		}
+	}
+	if err := typesValidator.Var(e.AsOf, "required"); err != nil {
+		errors = errors.Append("AsOf", err)
+	}
+	if v, ok := any(e.Default).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Default", err)
+		}
+	}
+	if err := typesValidator.Var(e.DefinitionHash, "required"); err != nil {
+		errors = errors.Append("DefinitionHash", err)
+	}
+	if v, ok := any(e.Experiment).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Experiment", err)
+		}
+	}
+	if err := typesValidator.Var(e.ID, "required"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if v, ok := any(e.Integrity).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Integrity", err)
+		}
+	}
+	if v, ok := any(e.Method).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Method", err)
+		}
+	}
+	if err := typesValidator.Var(e.Metrics, "required"); err != nil {
+		errors = errors.Append("Metrics", err)
+	}
+	for i, item := range e.Metrics {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Metrics[%d]", i), err)
+			}
+		}
+	}
+	if e.Since != nil {
+		if err := typesValidator.Var(e.Since, "required"); err != nil {
+			errors = errors.Append("Since", err)
+		}
+	}
+	if e.Success != nil {
+		if v, ok := any(e.Success).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Success", err)
+			}
+		}
+	}
+	if e.Until != nil {
+		if err := typesValidator.Var(e.Until, "required"); err != nil {
+			errors = errors.Append("Until", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ExperimentReportMethod struct {
+	Adjusted     bool    `json:"adjusted"`
+	Confidence   float64 `json:"confidence"`
+	Exploratory  bool    `json:"exploratory"`
+	OutcomeBasis string  `json:"outcome_basis" validate:"required"`
+	Resamples    int64   `json:"resamples"`
+}
+
+func (e ExperimentReportMethod) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+}
+
+type ExperimentSuccessResult struct {
+	Direction string                  `json:"direction" validate:"required"`
+	Guards    []ExperimentGuardResult `json:"guards" validate:"required"`
+	Metric    string                  `json:"metric" validate:"required"`
+	MinEffect string                  `json:"min_effect" validate:"required"`
+	Reason    string                  `json:"reason" validate:"required"`
+	State     string                  `json:"state" validate:"required"`
+}
+
+func (e ExperimentSuccessResult) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.Direction, "required"); err != nil {
+		errors = errors.Append("Direction", err)
+	}
+	if err := typesValidator.Var(e.Guards, "required"); err != nil {
+		errors = errors.Append("Guards", err)
+	}
+	for i, item := range e.Guards {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Guards[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.Metric, "required"); err != nil {
+		errors = errors.Append("Metric", err)
+	}
+	if err := typesValidator.Var(e.MinEffect, "required"); err != nil {
+		errors = errors.Append("MinEffect", err)
+	}
+	if err := typesValidator.Var(e.Reason, "required"); err != nil {
+		errors = errors.Append("Reason", err)
+	}
+	if err := typesValidator.Var(e.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type ExportCICostDocument struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
 
 	// DatabaseID Stable identity for the local review database; changes when the database is recreated.
-	DatabaseID  string            `json:"database_id" validate:"required"`
+	DatabaseID  uuid.UUID         `json:"database_id" validate:"required"`
 	GeneratedAt string            `json:"generated_at" validate:"required"`
-	Jobs        []ExportCICostJob `json:"jobs,omitempty" validate:"required"`
+	Jobs        []ExportCICostJob `json:"jobs" validate:"required"`
 	Legacy      bool              `json:"legacy"`
 
 	// NextCursor Opaque resume cursor emitted when jobs is non-empty.
-	NextCursor    *string `json:"next_cursor,omitempty" validate:"required"`
+	NextCursor    *string `json:"next_cursor" validate:"required"`
 	SchemaVersion int64   `json:"schema_version"`
 	Tool          string  `json:"tool" validate:"required"`
 	ToolVersion   string  `json:"tool_version" validate:"required"`
@@ -871,11 +1953,16 @@ type ExportCICostDocument struct {
 
 func (e ExportCICostDocument) Validate() error {
 	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(e.DatabaseID, "required"); err != nil {
-		errors = errors.Append("DatabaseID", err)
+	if v, ok := any(e.DatabaseID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("DatabaseID", err)
+		}
 	}
 	if err := typesValidator.Var(e.GeneratedAt, "required"); err != nil {
 		errors = errors.Append("GeneratedAt", err)
+	}
+	if err := typesValidator.Var(e.Jobs, "required"); err != nil {
+		errors = errors.Append("Jobs", err)
 	}
 	for i, item := range e.Jobs {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -908,13 +1995,13 @@ func (e ExportCICostDocument) Validate() error {
 
 type ExportCICostJob struct {
 	Agent               string                 `json:"agent" validate:"required"`
-	CostUsd             *float64               `json:"cost_usd,omitempty"`
-	Experiments         []ExperimentAssignment `json:"experiments,omitempty" validate:"required"`
+	CostUsd             *float64               `json:"cost_usd"`
+	Experiments         []ExperimentAssignment `json:"experiments" validate:"required"`
 	FinishedAt          string                 `json:"finished_at" validate:"required"`
-	JobUUID             string                 `json:"job_uuid" validate:"required"`
-	Model               *string                `json:"model,omitempty" validate:"required"`
-	Provider            *string                `json:"provider,omitempty" validate:"required"`
-	ResumeSourceJobUUID *string                `json:"resume_source_job_uuid,omitempty" validate:"required"`
+	JobUUID             uuid.UUID              `json:"job_uuid" validate:"required"`
+	Model               *string                `json:"model" validate:"required"`
+	Provider            *string                `json:"provider" validate:"required"`
+	ResumeSourceJobUUID *uuid.UUID             `json:"resume_source_job_uuid" validate:"required"`
 	Role                string                 `json:"role" validate:"required"`
 	Status              string                 `json:"status" validate:"required"`
 }
@@ -923,6 +2010,9 @@ func (e ExportCICostJob) Validate() error {
 	var errors runtime.ValidationErrors
 	if err := typesValidator.Var(e.Agent, "required"); err != nil {
 		errors = errors.Append("Agent", err)
+	}
+	if err := typesValidator.Var(e.Experiments, "required"); err != nil {
+		errors = errors.Append("Experiments", err)
 	}
 	for i, item := range e.Experiments {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -934,8 +2024,10 @@ func (e ExportCICostJob) Validate() error {
 	if err := typesValidator.Var(e.FinishedAt, "required"); err != nil {
 		errors = errors.Append("FinishedAt", err)
 	}
-	if err := typesValidator.Var(e.JobUUID, "required"); err != nil {
-		errors = errors.Append("JobUUID", err)
+	if v, ok := any(e.JobUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("JobUUID", err)
+		}
 	}
 	if e.Model != nil {
 		if err := typesValidator.Var(e.Model, "required"); err != nil {
@@ -948,8 +2040,10 @@ func (e ExportCICostJob) Validate() error {
 		}
 	}
 	if e.ResumeSourceJobUUID != nil {
-		if err := typesValidator.Var(e.ResumeSourceJobUUID, "required"); err != nil {
-			errors = errors.Append("ResumeSourceJobUUID", err)
+		if v, ok := any(e.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
 		}
 	}
 	if err := typesValidator.Var(e.Role, "required"); err != nil {
@@ -969,12 +2063,12 @@ type ExportCIMetricsDocument struct {
 	Schema *string `json:"$schema,omitempty"`
 
 	// DatabaseID Stable identity for the local review database; changes when the database is recreated.
-	DatabaseID  string `json:"database_id" validate:"required"`
-	GeneratedAt string `json:"generated_at" validate:"required"`
+	DatabaseID  uuid.UUID `json:"database_id" validate:"required"`
+	GeneratedAt string    `json:"generated_at" validate:"required"`
 
 	// NextCursor Opaque resume cursor emitted when panels is non-empty.
-	NextCursor    *string         `json:"next_cursor,omitempty" validate:"required"`
-	Panels        []ExportCIPanel `json:"panels,omitempty" validate:"required"`
+	NextCursor    *string         `json:"next_cursor" validate:"required"`
+	Panels        []ExportCIPanel `json:"panels" validate:"required"`
 	SchemaVersion int64           `json:"schema_version"`
 	Tool          string          `json:"tool" validate:"required"`
 	ToolVersion   string          `json:"tool_version" validate:"required"`
@@ -986,8 +2080,10 @@ type ExportCIMetricsDocument struct {
 
 func (e ExportCIMetricsDocument) Validate() error {
 	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(e.DatabaseID, "required"); err != nil {
-		errors = errors.Append("DatabaseID", err)
+	if v, ok := any(e.DatabaseID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("DatabaseID", err)
+		}
 	}
 	if err := typesValidator.Var(e.GeneratedAt, "required"); err != nil {
 		errors = errors.Append("GeneratedAt", err)
@@ -996,6 +2092,9 @@ func (e ExportCIMetricsDocument) Validate() error {
 		if err := typesValidator.Var(e.NextCursor, "required"); err != nil {
 			errors = errors.Append("NextCursor", err)
 		}
+	}
+	if err := typesValidator.Var(e.Panels, "required"); err != nil {
+		errors = errors.Append("Panels", err)
 	}
 	for i, item := range e.Panels {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -1022,22 +2121,25 @@ func (e ExportCIMetricsDocument) Validate() error {
 }
 
 type ExportCIPanel struct {
-	AttemptCount   *int64                 `json:"attempt_count,omitempty"`
-	Experiments    []ExperimentAssignment `json:"experiments,omitempty" validate:"required"`
-	FirstAttemptAt *string                `json:"first_attempt_at,omitempty" validate:"required"`
+	AttemptCount   *int64                 `json:"attempt_count"`
+	Experiments    []ExperimentAssignment `json:"experiments" validate:"required"`
+	FirstAttemptAt *string                `json:"first_attempt_at" validate:"required"`
 	GithubRepo     string                 `json:"github_repo" validate:"required"`
 	HeadSha        string                 `json:"head_sha" validate:"required"`
-	Jobs           []ExportCIPanelJob     `json:"jobs,omitempty" validate:"required"`
+	Jobs           []ExportCIPanelJob     `json:"jobs" validate:"required"`
 	Outcome        string                 `json:"outcome" validate:"required"`
 	PanelCreatedAt string                 `json:"panel_created_at" validate:"required"`
 	PostedAt       string                 `json:"posted_at" validate:"required"`
 	PrNumber       int64                  `json:"pr_number"`
-	SynthesisAgent *string                `json:"synthesis_agent,omitempty" validate:"required"`
-	SynthesisModel *string                `json:"synthesis_model,omitempty" validate:"required"`
+	SynthesisAgent *string                `json:"synthesis_agent" validate:"required"`
+	SynthesisModel *string                `json:"synthesis_model" validate:"required"`
 }
 
 func (e ExportCIPanel) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.Experiments, "required"); err != nil {
+		errors = errors.Append("Experiments", err)
+	}
 	for i, item := range e.Experiments {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1055,6 +2157,9 @@ func (e ExportCIPanel) Validate() error {
 	}
 	if err := typesValidator.Var(e.HeadSha, "required"); err != nil {
 		errors = errors.Append("HeadSha", err)
+	}
+	if err := typesValidator.Var(e.Jobs, "required"); err != nil {
+		errors = errors.Append("Jobs", err)
 	}
 	for i, item := range e.Jobs {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -1089,41 +2194,138 @@ func (e ExportCIPanel) Validate() error {
 }
 
 type ExportCIPanelJob struct {
-	Agent               string  `json:"agent" validate:"required"`
-	FinishedAt          *string `json:"finished_at,omitempty" validate:"required"`
-	JobUUID             string  `json:"job_uuid" validate:"required"`
-	Model               *string `json:"model,omitempty" validate:"required"`
-	Provider            *string `json:"provider,omitempty" validate:"required"`
-	ResumeSourceJobUUID *string `json:"resume_source_job_uuid,omitempty" validate:"required"`
-	Role                string  `json:"role" validate:"required"`
-	StartedAt           *string `json:"started_at,omitempty" validate:"required"`
-	Status              string  `json:"status" validate:"required"`
+	Agent               string     `json:"agent" validate:"required"`
+	FinishedAt          *string    `json:"finished_at" validate:"required"`
+	JobUUID             uuid.UUID  `json:"job_uuid" validate:"required"`
+	Model               *string    `json:"model" validate:"required"`
+	Provider            *string    `json:"provider" validate:"required"`
+	ResumeSourceJobUUID *uuid.UUID `json:"resume_source_job_uuid" validate:"required"`
+	Role                string     `json:"role" validate:"required"`
+	StartedAt           *string    `json:"started_at" validate:"required"`
+	Status              string     `json:"status" validate:"required"`
 }
 
 func (e ExportCIPanelJob) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.Agent, "required"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if e.FinishedAt != nil {
+		if err := typesValidator.Var(e.FinishedAt, "required"); err != nil {
+			errors = errors.Append("FinishedAt", err)
+		}
+	}
+	if v, ok := any(e.JobUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("JobUUID", err)
+		}
+	}
+	if e.Model != nil {
+		if err := typesValidator.Var(e.Model, "required"); err != nil {
+			errors = errors.Append("Model", err)
+		}
+	}
+	if e.Provider != nil {
+		if err := typesValidator.Var(e.Provider, "required"); err != nil {
+			errors = errors.Append("Provider", err)
+		}
+	}
+	if e.ResumeSourceJobUUID != nil {
+		if v, ok := any(e.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.Role, "required"); err != nil {
+		errors = errors.Append("Role", err)
+	}
+	if e.StartedAt != nil {
+		if err := typesValidator.Var(e.StartedAt, "required"); err != nil {
+			errors = errors.Append("StartedAt", err)
+		}
+	}
+	if err := typesValidator.Var(e.Status, "required"); err != nil {
+		errors = errors.Append("Status", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ExportLegacyReviewsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema          *string                `json:"$schema,omitempty"`
+	PostgresRecords []PostgresLegacyReview `json:"postgres_records" validate:"required"`
+	SqliteRecords   []LegacyReview         `json:"sqlite_records" validate:"required"`
+}
+
+func (e ExportLegacyReviewsOutputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(e.PostgresRecords, "required"); err != nil {
+		errors = errors.Append("PostgresRecords", err)
+	}
+	for i, item := range e.PostgresRecords {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("PostgresRecords[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(e.SqliteRecords, "required"); err != nil {
+		errors = errors.Append("SqliteRecords", err)
+	}
+	for i, item := range e.SqliteRecords {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("SqliteRecords[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ExportReview struct {
-	Agent               string                 `json:"agent" validate:"required"`
-	Branch              *string                `json:"branch,omitempty" validate:"required"`
-	CommitSha           *string                `json:"commit_sha,omitempty" validate:"required"`
-	CompletedAt         string                 `json:"completed_at" validate:"required"`
-	Content             *string                `json:"content,omitempty" validate:"required"`
-	Cost                ExportReviewCost       `json:"cost"`
-	CreatedAt           string                 `json:"created_at" validate:"required"`
-	DurationMs          *int64                 `json:"duration_ms,omitempty"`
-	Experiments         []ExperimentAssignment `json:"experiments,omitempty" validate:"required"`
-	Model               *string                `json:"model,omitempty" validate:"required"`
-	PrNumber            *int64                 `json:"pr_number,omitempty"`
-	PrURL               *string                `json:"pr_url,omitempty" validate:"required"`
-	Project             string                 `json:"project" validate:"required"`
-	Repo                string                 `json:"repo" validate:"required"`
-	ResumeSourceJobUUID *string                `json:"resume_source_job_uuid,omitempty" validate:"required"`
-	ReviewID            string                 `json:"review_id" validate:"required"`
-	Status              string                 `json:"status" validate:"required"`
-	Subagents           []ExportSubagent       `json:"subagents,omitempty" validate:"required"`
-	Verdict             string                 `json:"verdict" validate:"required"`
+	Agent  string  `json:"agent" validate:"required"`
+	Branch *string `json:"branch" validate:"required"`
+
+	// Closed True when the review is marked closed.
+	Closed      bool             `json:"closed"`
+	CommitSha   *string          `json:"commit_sha" validate:"required"`
+	CompletedAt string           `json:"completed_at" validate:"required"`
+	Content     *string          `json:"content" validate:"required"`
+	Cost        ExportReviewCost `json:"cost"`
+	CreatedAt   string           `json:"created_at" validate:"required"`
+
+	// Document The stored review document in canonical JSON. Null in the metadata profile and for reviews stored without a document. content is the Markdown rendering of this document.
+	Document    ExportReview_Document  `json:"document"`
+	DurationMs  *int64                 `json:"duration_ms"`
+	Experiments []ExperimentAssignment `json:"experiments" validate:"required"`
+
+	// ExportedByMachineID The machine running this export.
+	ExportedByMachineID *uuid.UUID `json:"exported_by_machine_id,omitempty"`
+	Model               *string    `json:"model" validate:"required"`
+	PrNumber            *int64     `json:"pr_number"`
+	PrURL               *string    `json:"pr_url" validate:"required"`
+	Project             string     `json:"project" validate:"required"`
+	Repo                string     `json:"repo" validate:"required"`
+	ResumeSourceJobUUID *uuid.UUID `json:"resume_source_job_uuid" validate:"required"`
+	ReviewID            uuid.UUID  `json:"review_id" validate:"required"`
+
+	// SourceMachineID The roborev machine that ran the review. Omitted when unknown.
+	SourceMachineID *uuid.UUID       `json:"source_machine_id,omitempty"`
+	Status          string           `json:"status" validate:"required"`
+	Subagents       []ExportSubagent `json:"subagents" validate:"required"`
+
+	// UpdatedAt RFC3339 UTC time the review row last changed, including close and reopen. Falls back to completed_at when the row has no recorded update time.
+	UpdatedAt string `json:"updated_at" validate:"required"`
+
+	// Verdict pass, fail, or unknown when a legacy review has no recorded verdict.
+	Verdict string `json:"verdict" validate:"required"`
 }
 
 func (e ExportReview) Validate() error {
@@ -1157,10 +2359,25 @@ func (e ExportReview) Validate() error {
 	if err := typesValidator.Var(e.CreatedAt, "required"); err != nil {
 		errors = errors.Append("CreatedAt", err)
 	}
+	if v, ok := any(e.Document).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Document", err)
+		}
+	}
+	if err := typesValidator.Var(e.Experiments, "required"); err != nil {
+		errors = errors.Append("Experiments", err)
+	}
 	for i, item := range e.Experiments {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Experiments[%d]", i), err)
+			}
+		}
+	}
+	if e.ExportedByMachineID != nil {
+		if v, ok := any(e.ExportedByMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ExportedByMachineID", err)
 			}
 		}
 	}
@@ -1181,15 +2398,29 @@ func (e ExportReview) Validate() error {
 		errors = errors.Append("Repo", err)
 	}
 	if e.ResumeSourceJobUUID != nil {
-		if err := typesValidator.Var(e.ResumeSourceJobUUID, "required"); err != nil {
-			errors = errors.Append("ResumeSourceJobUUID", err)
+		if v, ok := any(e.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
 		}
 	}
-	if err := typesValidator.Var(e.ReviewID, "required"); err != nil {
-		errors = errors.Append("ReviewID", err)
+	if v, ok := any(e.ReviewID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("ReviewID", err)
+		}
+	}
+	if e.SourceMachineID != nil {
+		if v, ok := any(e.SourceMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceMachineID", err)
+			}
+		}
 	}
 	if err := typesValidator.Var(e.Status, "required"); err != nil {
 		errors = errors.Append("Status", err)
+	}
+	if err := typesValidator.Var(e.Subagents, "required"); err != nil {
+		errors = errors.Append("Subagents", err)
 	}
 	for i, item := range e.Subagents {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -1197,6 +2428,9 @@ func (e ExportReview) Validate() error {
 				errors = errors.Append(fmt.Sprintf("Subagents[%d]", i), err)
 			}
 		}
+	}
+	if err := typesValidator.Var(e.UpdatedAt, "required"); err != nil {
+		errors = errors.Append("UpdatedAt", err)
 	}
 	if err := typesValidator.Var(e.Verdict, "required"); err != nil {
 		errors = errors.Append("Verdict", err)
@@ -1207,10 +2441,64 @@ func (e ExportReview) Validate() error {
 	return errors
 }
 
+// ExportReview_Document The stored review document in canonical JSON. Null in the metadata profile and for reviews stored without a document. content is the Markdown rendering of this document.
+type ExportReview_Document struct {
+	ExportReview_Document_OneOf *ExportReview_Document_OneOf `json:"-"`
+}
+
+func (e ExportReview_Document) Validate() error {
+	var errors runtime.ValidationErrors
+	if e.ExportReview_Document_OneOf != nil {
+		if v, ok := any(e.ExportReview_Document_OneOf).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ExportReview_Document_OneOf", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+func (e ExportReview_Document) MarshalJSON() ([]byte, error) {
+	var parts []json.RawMessage
+
+	{
+		b, err := runtime.MarshalJSON(e.ExportReview_Document_OneOf)
+		if err != nil {
+			return nil, fmt.Errorf("ExportReview_Document_OneOf marshal: %w", err)
+		}
+		parts = append(parts, b)
+	}
+
+	return runtime.CoalesceOrMerge(parts...)
+}
+
+func (e *ExportReview_Document) UnmarshalJSON(data []byte) error {
+	trim := bytes.TrimSpace(data)
+	if bytes.Equal(trim, []byte("null")) {
+		return nil
+	}
+	if len(trim) == 0 {
+		return fmt.Errorf("empty JSON input")
+	}
+
+	if e.ExportReview_Document_OneOf == nil {
+		e.ExportReview_Document_OneOf = &ExportReview_Document_OneOf{}
+	}
+
+	if err := runtime.UnmarshalJSON(data, e.ExportReview_Document_OneOf); err != nil {
+		return fmt.Errorf("ExportReview_Document_OneOf unmarshal: %w", err)
+	}
+
+	return nil
+}
+
 type ExportReviewCost struct {
-	TokensIn  *int64   `json:"tokens_in,omitempty"`
-	TokensOut *int64   `json:"tokens_out,omitempty"`
-	Usd       *float64 `json:"usd,omitempty"`
+	TokensIn  *int64   `json:"tokens_in"`
+	TokensOut *int64   `json:"tokens_out"`
+	Usd       *float64 `json:"usd"`
 }
 
 type ExportReviewsDocument struct {
@@ -1218,13 +2506,13 @@ type ExportReviewsDocument struct {
 	Schema *string `json:"$schema,omitempty"`
 
 	// DatabaseID Stable identity for the local review database; changes when the database is recreated.
-	DatabaseID  string `json:"database_id" validate:"required"`
-	GeneratedAt string `json:"generated_at" validate:"required"`
+	DatabaseID  uuid.UUID `json:"database_id" validate:"required"`
+	GeneratedAt string    `json:"generated_at" validate:"required"`
 
 	// NextCursor Opaque resume cursor emitted when reviews is non-empty; pass as cursor to resume after the last returned review.
-	NextCursor    *string        `json:"next_cursor,omitempty" validate:"required"`
+	NextCursor    *string        `json:"next_cursor" validate:"required"`
 	Profile       string         `json:"profile" validate:"required"`
-	Reviews       []ExportReview `json:"reviews,omitempty" validate:"required"`
+	Reviews       []ExportReview `json:"reviews" validate:"required"`
 	SchemaVersion int64          `json:"schema_version"`
 	Tool          string         `json:"tool" validate:"required"`
 	ToolVersion   string         `json:"tool_version" validate:"required"`
@@ -1236,8 +2524,10 @@ type ExportReviewsDocument struct {
 
 func (e ExportReviewsDocument) Validate() error {
 	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(e.DatabaseID, "required"); err != nil {
-		errors = errors.Append("DatabaseID", err)
+	if v, ok := any(e.DatabaseID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("DatabaseID", err)
+		}
 	}
 	if err := typesValidator.Var(e.GeneratedAt, "required"); err != nil {
 		errors = errors.Append("GeneratedAt", err)
@@ -1249,6 +2539,9 @@ func (e ExportReviewsDocument) Validate() error {
 	}
 	if err := typesValidator.Var(e.Profile, "required"); err != nil {
 		errors = errors.Append("Profile", err)
+	}
+	if err := typesValidator.Var(e.Reviews, "required"); err != nil {
+		errors = errors.Append("Reviews", err)
 	}
 	for i, item := range e.Reviews {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -1276,8 +2569,8 @@ func (e ExportReviewsDocument) Validate() error {
 
 type ExportReviewsWindow struct {
 	Field string  `json:"field" validate:"required"`
-	Since *string `json:"since,omitempty" validate:"required"`
-	Until *string `json:"until,omitempty" validate:"required"`
+	Since *string `json:"since" validate:"required"`
+	Until *string `json:"until" validate:"required"`
 }
 
 func (e ExportReviewsWindow) Validate() error {
@@ -1285,17 +2578,25 @@ func (e ExportReviewsWindow) Validate() error {
 }
 
 type ExportSubagent struct {
-	Agent               string           `json:"agent" validate:"required"`
-	CompletedAt         string           `json:"completed_at" validate:"required"`
-	Content             *string          `json:"content,omitempty" validate:"required"`
-	Cost                ExportReviewCost `json:"cost"`
-	DurationMs          *int64           `json:"duration_ms,omitempty"`
-	Model               *string          `json:"model,omitempty" validate:"required"`
-	Name                string           `json:"name" validate:"required"`
-	ResumeSourceJobUUID *string          `json:"resume_source_job_uuid,omitempty" validate:"required"`
-	ReviewID            string           `json:"review_id" validate:"required"`
-	ReviewType          *string          `json:"review_type,omitempty" validate:"required"`
-	Verdict             string           `json:"verdict" validate:"required"`
+	Agent       string           `json:"agent" validate:"required"`
+	CompletedAt string           `json:"completed_at" validate:"required"`
+	Content     *string          `json:"content" validate:"required"`
+	Cost        ExportReviewCost `json:"cost"`
+
+	// Document The stored review document in canonical JSON. Null in the metadata profile and for reviews stored without a document. content is the Markdown rendering of this document.
+	Document   ExportSubagent_Document `json:"document"`
+	DurationMs *int64                  `json:"duration_ms"`
+	Model      *string                 `json:"model" validate:"required"`
+	Name       string                  `json:"name" validate:"required"`
+
+	// NonVoting True when the panel member is advisory and does not affect the panel verdict.
+	NonVoting           bool       `json:"non_voting"`
+	ResumeSourceJobUUID *uuid.UUID `json:"resume_source_job_uuid" validate:"required"`
+	ReviewID            uuid.UUID  `json:"review_id" validate:"required"`
+	ReviewType          *string    `json:"review_type" validate:"required"`
+
+	// Verdict pass, fail, or unknown when a legacy review has no recorded verdict.
+	Verdict string `json:"verdict" validate:"required"`
 }
 
 func (e ExportSubagent) Validate() error {
@@ -1316,6 +2617,11 @@ func (e ExportSubagent) Validate() error {
 			errors = errors.Append("Cost", err)
 		}
 	}
+	if v, ok := any(e.Document).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Document", err)
+		}
+	}
 	if e.Model != nil {
 		if err := typesValidator.Var(e.Model, "required"); err != nil {
 			errors = errors.Append("Model", err)
@@ -1325,12 +2631,16 @@ func (e ExportSubagent) Validate() error {
 		errors = errors.Append("Name", err)
 	}
 	if e.ResumeSourceJobUUID != nil {
-		if err := typesValidator.Var(e.ResumeSourceJobUUID, "required"); err != nil {
-			errors = errors.Append("ResumeSourceJobUUID", err)
+		if v, ok := any(e.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
 		}
 	}
-	if err := typesValidator.Var(e.ReviewID, "required"); err != nil {
-		errors = errors.Append("ReviewID", err)
+	if v, ok := any(e.ReviewID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("ReviewID", err)
+		}
 	}
 	if e.ReviewType != nil {
 		if err := typesValidator.Var(e.ReviewType, "required"); err != nil {
@@ -1346,10 +2656,336 @@ func (e ExportSubagent) Validate() error {
 	return errors
 }
 
+// ExportSubagent_Document The stored review document in canonical JSON. Null in the metadata profile and for reviews stored without a document. content is the Markdown rendering of this document.
+type ExportSubagent_Document struct {
+	ExportSubagent_Document_OneOf *ExportSubagent_Document_OneOf `json:"-"`
+}
+
+func (e ExportSubagent_Document) Validate() error {
+	var errors runtime.ValidationErrors
+	if e.ExportSubagent_Document_OneOf != nil {
+		if v, ok := any(e.ExportSubagent_Document_OneOf).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ExportSubagent_Document_OneOf", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+func (e ExportSubagent_Document) MarshalJSON() ([]byte, error) {
+	var parts []json.RawMessage
+
+	{
+		b, err := runtime.MarshalJSON(e.ExportSubagent_Document_OneOf)
+		if err != nil {
+			return nil, fmt.Errorf("ExportSubagent_Document_OneOf marshal: %w", err)
+		}
+		parts = append(parts, b)
+	}
+
+	return runtime.CoalesceOrMerge(parts...)
+}
+
+func (e *ExportSubagent_Document) UnmarshalJSON(data []byte) error {
+	trim := bytes.TrimSpace(data)
+	if bytes.Equal(trim, []byte("null")) {
+		return nil
+	}
+	if len(trim) == 0 {
+		return fmt.Errorf("empty JSON input")
+	}
+
+	if e.ExportSubagent_Document_OneOf == nil {
+		e.ExportSubagent_Document_OneOf = &ExportSubagent_Document_OneOf{}
+	}
+
+	if err := runtime.UnmarshalJSON(data, e.ExportSubagent_Document_OneOf); err != nil {
+		return fmt.Errorf("ExportSubagent_Document_OneOf unmarshal: %w", err)
+	}
+
+	return nil
+}
+
 type FailureStats struct {
 	Errors  map[string]int64 `json:"errors"`
 	Retries int64            `json:"retries"`
 	Total   int64            `json:"total"`
+}
+
+type Finding struct {
+	Fix      string   `json:"fix" validate:"required"`
+	Location Location `json:"location"`
+	Message  string   `json:"message" validate:"required"`
+	Severity string   `json:"severity" validate:"required"`
+}
+
+func (f Finding) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(f.Fix, "required"); err != nil {
+		errors = errors.Append("Fix", err)
+	}
+	if v, ok := any(f.Location).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Location", err)
+		}
+	}
+	if err := typesValidator.Var(f.Message, "required"); err != nil {
+		errors = errors.Append("Message", err)
+	}
+	if err := typesValidator.Var(f.Severity, "required"); err != nil {
+		errors = errors.Append("Severity", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingCounts struct {
+	Critical int64 `json:"critical"`
+	High     int64 `json:"high"`
+	Low      int64 `json:"low"`
+	Medium   int64 `json:"medium"`
+}
+
+type FindingKataCoverage struct {
+	Conflicting     int64                    `json:"conflicting"`
+	Edited          int64                    `json:"edited"`
+	Eligible        int64                    `json:"eligible"`
+	Excluded        int64                    `json:"excluded"`
+	ExplicitReasons int64                    `json:"explicit_reasons"`
+	Incomplete      int64                    `json:"incomplete"`
+	Invalid         int64                    `json:"invalid"`
+	Labeled         int64                    `json:"labeled"`
+	Mapped          int64                    `json:"mapped"`
+	Readable        int64                    `json:"readable"`
+	Refutes         int64                    `json:"refutes"`
+	Stale           int64                    `json:"stale"`
+	State           FindingKataCoverageState `json:"state" validate:"required"`
+	Unavailable     int64                    `json:"unavailable"`
+	Unmapped        int64                    `json:"unmapped"`
+}
+
+func (f FindingKataCoverage) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.State).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("State", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingOutcomeCounts struct {
+	ClosedReviews  int64                         `json:"closed_reviews"`
+	Confirmed      int64                         `json:"confirmed"`
+	ConfirmedRate  *float64                      `json:"confirmed_rate"`
+	FailingReviews int64                         `json:"failing_reviews"`
+	Findings       int64                         `json:"findings"`
+	Labeled        int64                         `json:"labeled"`
+	RateState      FindingOutcomeCountsRateState `json:"rate_state" validate:"required"`
+	RefuteReasons  RefuteReasonCounts            `json:"refute_reasons"`
+	Refuted        int64                         `json:"refuted"`
+	ResolutionRate *float64                      `json:"resolution_rate"`
+	Superseded     int64                         `json:"superseded"`
+	Unlabeled      int64                         `json:"unlabeled"`
+}
+
+func (f FindingOutcomeCounts) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
+	}
+	if v, ok := any(f.RefuteReasons).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RefuteReasons", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingReply struct {
+	Author        string     `json:"author" validate:"required"`
+	Backlinks     []string   `json:"backlinks,omitempty"`
+	Body          string     `json:"body" validate:"required"`
+	CreatedAt     time.Time  `json:"created_at" validate:"required"`
+	EditedAt      *time.Time `json:"edited_at,omitempty"`
+	Evidence      *string    `json:"evidence,omitempty"`
+	Handle        *string    `json:"handle,omitempty"`
+	Kind          *string    `json:"kind,omitempty"`
+	Reason        *string    `json:"reason,omitempty"`
+	ReasonState   *string    `json:"reason_state,omitempty"`
+	ReplyToHandle *string    `json:"reply_to_handle,omitempty"`
+	ReplyToUID    *string    `json:"reply_to_uid,omitempty"`
+	Teammate      *string    `json:"teammate,omitempty"`
+	UID           string     `json:"uid" validate:"required"`
+}
+
+func (f FindingReply) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
+type FindingRoot struct {
+	Author    *string        `json:"author,omitempty"`
+	Backlinks []string       `json:"backlinks,omitempty"`
+	Body      *string        `json:"body,omitempty"`
+	Edited    *bool          `json:"edited,omitempty"`
+	Handle    *string        `json:"handle,omitempty"`
+	Position  int64          `json:"position"`
+	Replies   []FindingReply `json:"replies,omitempty"`
+	State     string         `json:"state" validate:"required"`
+	Teammate  *string        `json:"teammate,omitempty"`
+	UID       *string        `json:"uid,omitempty"`
+}
+
+func (f FindingRoot) Validate() error {
+	var errors runtime.ValidationErrors
+	for i, item := range f.Replies {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Replies[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(f.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingStats struct {
+	AsOf              time.Time            `json:"as_of" validate:"required"`
+	Cost              CostAggregate        `json:"cost"`
+	EligibleFindings  int64                `json:"eligible_findings"`
+	GroupBy           FindingStatsGroupBy  `json:"group_by" validate:"required"`
+	InvalidDocuments  int64                `json:"invalid_documents"`
+	Kata              *FindingKataCoverage `json:"kata,omitempty"`
+	LegacyDocuments   int64                `json:"legacy_documents"`
+	LogicalReviews    int64                `json:"logical_reviews"`
+	Members           *MemberStats         `json:"members,omitempty"`
+	MinSamples        int64                `json:"min_samples"`
+	MissingDocuments  int64                `json:"missing_documents"`
+	Rebuttals         RebuttalCoverage     `json:"rebuttals"`
+	Rows              []FindingStatsRow    `json:"rows" validate:"required"`
+	StructuredReviews int64                `json:"structured_reviews"`
+	Total             FindingOutcomeCounts `json:"total"`
+	UnableDocuments   int64                `json:"unable_documents"`
+}
+
+func (f FindingStats) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(f.AsOf, "required"); err != nil {
+		errors = errors.Append("AsOf", err)
+	}
+	if v, ok := any(f.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if v, ok := any(f.GroupBy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("GroupBy", err)
+		}
+	}
+	if f.Kata != nil {
+		if v, ok := any(f.Kata).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Kata", err)
+			}
+		}
+	}
+	if f.Members != nil {
+		if v, ok := any(f.Members).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Members", err)
+			}
+		}
+	}
+	if v, ok := any(f.Rebuttals).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Rebuttals", err)
+		}
+	}
+	if err := typesValidator.Var(f.Rows, "required"); err != nil {
+		errors = errors.Append("Rows", err)
+	}
+	for i, item := range f.Rows {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Rows[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(f.Total).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Total", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingStatsRow struct {
+	ClosedReviews     int64                    `json:"closed_reviews"`
+	Confirmed         int64                    `json:"confirmed"`
+	ConfirmedRate     *float64                 `json:"confirmed_rate"`
+	Cost              CostAggregate            `json:"cost"`
+	CostPerConfirmed  *float64                 `json:"cost_per_confirmed"`
+	FailingReviews    int64                    `json:"failing_reviews"`
+	Findings          int64                    `json:"findings"`
+	Key               string                   `json:"key" validate:"required"`
+	Labeled           int64                    `json:"labeled"`
+	RateState         FindingStatsRowRateState `json:"rate_state" validate:"required"`
+	RefuteReasons     RefuteReasonCounts       `json:"refute_reasons"`
+	Refuted           int64                    `json:"refuted"`
+	ResolutionRate    *float64                 `json:"resolution_rate"`
+	Reviews           int64                    `json:"reviews"`
+	StructuredReviews int64                    `json:"structured_reviews"`
+	Superseded        int64                    `json:"superseded"`
+	Unlabeled         int64                    `json:"unlabeled"`
+}
+
+func (f FindingStatsRow) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(f.Key, "required"); err != nil {
+		errors = errors.Append("Key", err)
+	}
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
+	}
+	if v, ok := any(f.RefuteReasons).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RefuteReasons", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type FixJobRequest struct {
@@ -1357,23 +2993,96 @@ type FixJobRequest struct {
 	Schema      *string `json:"$schema,omitempty"`
 	GitRef      *string `json:"git_ref,omitempty"`
 	ParentJobID int64   `json:"parent_job_id"`
+	PlanFirst   *bool   `json:"plan_first,omitempty"`
 	Prompt      *string `json:"prompt,omitempty"`
 	StaleJobID  *int64  `json:"stale_job_id,omitempty"`
+}
+
+type GoalGateRequest struct {
+	Candidate *Candidate `json:"candidate,omitempty"`
+	PlanFile  *string    `json:"plan_file,omitempty"`
+	RepoPath  string     `json:"repo_path" validate:"required"`
+	SpecFile  *string    `json:"spec_file,omitempty"`
+}
+
+func (g GoalGateRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if g.Candidate != nil {
+		if v, ok := any(g.Candidate).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Candidate", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(g.RepoPath, "required"); err != nil {
+		errors = errors.Append("RepoPath", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type GoalGateResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string   `json:"$schema,omitempty"`
+	Blocked    bool      `json:"blocked"`
+	ErrorData  *string   `json:"error,omitempty"`
+	Findings   []Finding `json:"findings" validate:"required"`
+	Mode       string    `json:"mode" validate:"required"`
+	SnapshotID *string   `json:"snapshot_id,omitempty"`
+	Status     string    `json:"status" validate:"required"`
+	Version    int64     `json:"version"`
+}
+
+func (g GoalGateResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.Findings, "required"); err != nil {
+		errors = errors.Append("Findings", err)
+	}
+	for i, item := range g.Findings {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Findings[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(g.Mode, "required"); err != nil {
+		errors = errors.Append("Mode", err)
+	}
+	if err := typesValidator.Var(g.Status, "required"); err != nil {
+		errors = errors.Append("Status", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+func (s GoalGateResponse) Error() string {
+	return "unmapped client error"
 }
 
 type HealthStatus struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema        *string           `json:"$schema,omitempty"`
-	Components    []ComponentHealth `json:"components,omitempty" validate:"required"`
+	Components    []ComponentHealth `json:"components" validate:"required"`
 	ErrorCount24H int64             `json:"error_count_24h"`
 	Healthy       bool              `json:"healthy"`
-	RecentErrors  []ErrorEntry      `json:"recent_errors,omitempty" validate:"required"`
-	Uptime        string            `json:"uptime" validate:"required"`
-	Version       string            `json:"version" validate:"required"`
+
+	// Ready Daemon can process work; CI review failures remain unhealthy while recovery runs
+	Ready        bool          `json:"ready"`
+	RecentErrors []ErrorEntry  `json:"recent_errors" validate:"required"`
+	Search       *SearchHealth `json:"search,omitempty"`
+	Uptime       string        `json:"uptime" validate:"required"`
+	Version      string        `json:"version" validate:"required"`
 }
 
 func (h HealthStatus) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(h.Components, "required"); err != nil {
+		errors = errors.Append("Components", err)
+	}
 	for i, item := range h.Components {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1381,10 +3090,20 @@ func (h HealthStatus) Validate() error {
 			}
 		}
 	}
+	if err := typesValidator.Var(h.RecentErrors, "required"); err != nil {
+		errors = errors.Append("RecentErrors", err)
+	}
 	for i, item := range h.RecentErrors {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("RecentErrors[%d]", i), err)
+			}
+		}
+	}
+	if h.Search != nil {
+		if v, ok := any(h.Search).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Search", err)
 			}
 		}
 	}
@@ -1400,21 +3119,95 @@ func (h HealthStatus) Validate() error {
 	return errors
 }
 
+type ImportLegacyReviewInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema      *string        `json:"$schema,omitempty"`
+	DB          *string        `json:"db,omitempty"`
+	Document    jsontext.Value `json:"document"`
+	ID          *int64         `json:"id,omitempty"`
+	PostgresURL *string        `json:"postgres_url,omitempty"`
+	UUID        *uuid.UUID     `json:"uuid,omitempty"`
+}
+
+func (i ImportLegacyReviewInputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(i.Document).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Document", err)
+		}
+	}
+	if i.UUID != nil {
+		if v, ok := any(i.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type Input struct {
+	Cwd                  *string             `json:"cwd,omitempty"`
+	HookEventName        *string             `json:"hook_event_name,omitempty"`
+	LastAssistantMessage *string             `json:"last_assistant_message,omitempty"`
+	SessionID            string              `json:"session_id" validate:"required"`
+	StopHookActive       *bool               `json:"stop_hook_active,omitempty"`
+	ToolInput            map[string]struct{} `json:"tool_input,omitempty"`
+	ToolName             *string             `json:"tool_name,omitempty"`
+	ToolResponse         *struct{}           `json:"tool_response,omitempty"`
+	ToolUseID            *string             `json:"tool_use_id,omitempty"`
+	TranscriptPath       *string             `json:"transcript_path,omitempty"`
+	TurnID               *string             `json:"turn_id,omitempty"`
+}
+
+func (i Input) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(i))
+}
+
 type JobIDRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
 	JobID  int64   `json:"job_id"`
 }
 
+type JobInvocationsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema      *string            `json:"$schema,omitempty"`
+	Invocations []ReviewInvocation `json:"invocations" validate:"required"`
+}
+
+func (j JobInvocationsOutputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(j.Invocations, "required"); err != nil {
+		errors = errors.Append("Invocations", err)
+	}
+	for i, item := range j.Invocations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Invocations[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type JobStats struct {
-	Canceled int64 `json:"canceled"`
-	Closed   int64 `json:"closed"`
-	Done     int64 `json:"done"`
-	Failed   int64 `json:"failed"`
-	Open     int64 `json:"open"`
-	Queued   int64 `json:"queued"`
-	Running  int64 `json:"running"`
-	Skipped  int64 `json:"skipped"`
+	Canceled  int64  `json:"canceled"`
+	Closed    int64  `json:"closed"`
+	Done      int64  `json:"done"`
+	Failed    int64  `json:"failed"`
+	Open      int64  `json:"open"`
+	Queued    int64  `json:"queued"`
+	RepoCount *int64 `json:"repo_count,omitempty"`
+	Running   int64  `json:"running"`
+	Skipped   int64  `json:"skipped"`
+	Total     *int64 `json:"total,omitempty"`
 }
 
 type JobStatusOutputBody struct {
@@ -1463,16 +3256,266 @@ func (j JobWithReview) Validate() error {
 	return errors
 }
 
+type KataCommentRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// Body Reply message or evidence
+	Body string `json:"body" validate:"required"`
+
+	// Force Allow a duplicate reply kind from the same actor and teammate
+	Force *bool `json:"force,omitempty"`
+
+	// Issue Explicit Kata issue reference (project#short, short ID, or UID)
+	Issue *string `json:"issue,omitempty"`
+
+	// JobID Local roborev job ID
+	JobID *int64 `json:"job_id,omitempty"`
+
+	// Kind Reply kind: reply, confirm, refute, or supersede
+	Kind string `json:"kind" validate:"required"`
+
+	// Reason Optional refute classification: false-positive, spurious, or risk-accepted
+	Reason *string `json:"reason,omitempty"`
+
+	// Target 1-based finding number, exact comment UID, or exact c:<handle>
+	Target string `json:"target" validate:"required"`
+
+	// Teammate Optional teammate handle overriding [integrations.kata].teammate
+	Teammate *string `json:"teammate,omitempty"`
+
+	// Workdir Optional working directory for resolving a bare Kata short ID
+	Workdir *string `json:"workdir,omitempty"`
+}
+
+func (k KataCommentRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataCommentResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	Author     string  `json:"author" validate:"required"`
+	Changed    bool    `json:"changed"`
+	CommentUID string  `json:"comment_uid" validate:"required"`
+	IssueRef   *string `json:"issue_ref,omitempty"`
+	IssueUID   string  `json:"issue_uid" validate:"required"`
+	Kind       string  `json:"kind" validate:"required"`
+	Project    *string `json:"project,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
+	ReplyToUID string  `json:"reply_to_uid" validate:"required"`
+	Teammate   *string `json:"teammate,omitempty"`
+}
+
+func (k KataCommentResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataDiscussionResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema          *string        `json:"$schema,omitempty"`
+	Expired         *bool          `json:"expired,omitempty"`
+	GeneralComments []FindingReply `json:"general_comments,omitempty"`
+	IssueShortID    *string        `json:"issue_short_id,omitempty"`
+	IssueStatus     *string        `json:"issue_status,omitempty"`
+	IssueTitle      *string        `json:"issue_title,omitempty"`
+	IssueUID        *string        `json:"issue_uid,omitempty"`
+	JobID           *int64         `json:"job_id,omitempty"`
+	Message         *string        `json:"message,omitempty"`
+	Policy          *string        `json:"policy,omitempty"`
+	Project         *string        `json:"project,omitempty"`
+	PromptText      *string        `json:"prompt_text,omitempty"`
+	ReviewUUID      *uuid.UUID     `json:"review_uuid,omitempty"`
+	Roots           []FindingRoot  `json:"roots" validate:"required"`
+	State           string         `json:"state" validate:"required"`
+}
+
+func (k KataDiscussionResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	for i, item := range k.GeneralComments {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("GeneralComments[%d]", i), err)
+			}
+		}
+	}
+	if k.ReviewUUID != nil {
+		if v, ok := any(k.ReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewUUID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(k.Roots, "required"); err != nil {
+		errors = errors.Append("Roots", err)
+	}
+	for i, item := range k.Roots {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Roots[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(k.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type KataPublishRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// JobID Local roborev job ID to publish or resume
+	JobID int64 `json:"job_id"`
+}
+
+type LegacyConversionReport struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string          `json:"$schema,omitempty"`
+	Converted  int64            `json:"converted"`
+	DryRun     bool             `json:"dry_run"`
+	Refused    map[string]int64 `json:"refused"`
+	Unresolved int64            `json:"unresolved"`
+}
+
+type LegacyMaintenanceTarget struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema      *string `json:"$schema,omitempty"`
+	DB          *string `json:"db,omitempty"`
+	PostgresURL *string `json:"postgres_url,omitempty"`
+}
+
+type LegacyReview struct {
+	ID             int64                `json:"id"`
+	JobID          int64                `json:"job_id"`
+	JobType        string               `json:"job_type" validate:"required"`
+	Markdown       string               `json:"markdown" validate:"required"`
+	MigrationError string               `json:"migration_error" validate:"required"`
+	PreviousJSON   string               `json:"previous_json" validate:"required"`
+	ReviewID       *int64               `json:"review_id,omitempty"`
+	Sources        []LegacyReviewSource `json:"sources,omitempty"`
+}
+
+func (l LegacyReview) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.JobType, "required"); err != nil {
+		errors = errors.Append("JobType", err)
+	}
+	if err := typesValidator.Var(l.Markdown, "required"); err != nil {
+		errors = errors.Append("Markdown", err)
+	}
+	if err := typesValidator.Var(l.MigrationError, "required"); err != nil {
+		errors = errors.Append("MigrationError", err)
+	}
+	if err := typesValidator.Var(l.PreviousJSON, "required"); err != nil {
+		errors = errors.Append("PreviousJSON", err)
+	}
+	for i, item := range l.Sources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Sources[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// LegacyReviewDocument Historical Markdown without extracted findings.
+type LegacyReviewDocument struct {
+	Findings []StructuredReviewFinding `json:"findings,omitempty"`
+
+	// Legacy Historical Markdown without extracted findings. Only present in storage-only schema version 0.
+	Legacy        LegacyReviewDocument_Legacy `json:"legacy"`
+	SchemaVersion int64                       `json:"schema_version" validate:"gte=0,lte=0"`
+	Summary       *string                     `json:"summary,omitempty" validate:"omitempty,max=0"`
+}
+
+func (l LegacyReviewDocument) Validate() error {
+	var errors runtime.ValidationErrors
+	if len(l.Findings) > 0 {
+		errors = errors.Add("Findings", fmt.Sprintf("must have at most 0 items, got %d", len(l.Findings)))
+	}
+	for i, item := range l.Findings {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Findings[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(l.Legacy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Legacy", err)
+		}
+	}
+	if err := typesValidator.Var(l.SchemaVersion, "gte=0,lte=0"); err != nil {
+		errors = errors.Append("SchemaVersion", err)
+	}
+	if l.Summary != nil {
+		if err := typesValidator.Var(l.Summary, "omitempty,max=0"); err != nil {
+			errors = errors.Append("Summary", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// LegacyReviewDocument_Legacy Historical Markdown without extracted findings. Only present in storage-only schema version 0.
+type LegacyReviewDocument_Legacy struct {
+	Markdown        string `json:"markdown" validate:"required"`
+	RecordedVerdict *bool  `json:"recorded_verdict"`
+}
+
+func (l LegacyReviewDocument_Legacy) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(l))
+}
+
+type LegacyReviewSource struct {
+	Agent    string          `json:"agent" validate:"required"`
+	Document *jsontext.Value `json:"document,omitempty"`
+	Markdown *string         `json:"markdown,omitempty"`
+	Number   int64           `json:"number"`
+}
+
+func (l LegacyReviewSource) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.Agent, "required"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if l.Document != nil {
+		if v, ok := any(l.Document).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Document", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type ListBranchesOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema         *string           `json:"$schema,omitempty"`
-	Branches       []BranchWithCount `json:"branches,omitempty" validate:"required"`
+	Branches       []BranchWithCount `json:"branches" validate:"required"`
 	NullsRemaining int64             `json:"nulls_remaining"`
 	TotalCount     int64             `json:"total_count"`
 }
 
 func (l ListBranchesOutputBody) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.Branches, "required"); err != nil {
+		errors = errors.Append("Branches", err)
+	}
 	for i, item := range l.Branches {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1489,11 +3532,14 @@ func (l ListBranchesOutputBody) Validate() error {
 type ListCommentsOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema    *string    `json:"$schema,omitempty"`
-	Responses []Response `json:"responses,omitempty" validate:"required"`
+	Responses []Response `json:"responses" validate:"required"`
 }
 
 func (l ListCommentsOutputBody) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.Responses, "required"); err != nil {
+		errors = errors.Append("Responses", err)
+	}
 	for i, item := range l.Responses {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1512,10 +3558,10 @@ type ListJobsOutputBody struct {
 	Schema        *string     `json:"$schema,omitempty"`
 	FilteredStats *JobStats   `json:"filtered_stats,omitempty"`
 	HasMore       bool        `json:"has_more"`
-	Jobs          []ReviewJob `json:"jobs,omitempty" validate:"required"`
+	Jobs          []ReviewJob `json:"jobs" validate:"required"`
 
 	// NextCursor Opaque resume cursor when more jobs are available
-	NextCursor *string   `json:"next_cursor,omitempty" validate:"required"`
+	NextCursor *string   `json:"next_cursor" validate:"required"`
 	Stats      *JobStats `json:"stats,omitempty"`
 }
 
@@ -1527,6 +3573,9 @@ func (l ListJobsOutputBody) Validate() error {
 				errors = errors.Append("FilteredStats", err)
 			}
 		}
+	}
+	if err := typesValidator.Var(l.Jobs, "required"); err != nil {
+		errors = errors.Append("Jobs", err)
 	}
 	for i, item := range l.Jobs {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -1556,12 +3605,15 @@ func (l ListJobsOutputBody) Validate() error {
 type ListReposOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string         `json:"$schema,omitempty"`
-	Repos      []RepoWithCount `json:"repos,omitempty" validate:"required"`
+	Repos      []RepoWithCount `json:"repos" validate:"required"`
 	TotalCount int64           `json:"total_count"`
 }
 
 func (l ListReposOutputBody) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.Repos, "required"); err != nil {
+		errors = errors.Append("Repos", err)
+	}
 	for i, item := range l.Repos {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1575,6 +3627,137 @@ func (l ListReposOutputBody) Validate() error {
 	return errors
 }
 
+type Location struct {
+	File   *string `json:"file,omitempty"`
+	KataID *string `json:"kata_id,omitempty"`
+	Line   *int64  `json:"line,omitempty"`
+}
+
+type MemberStats struct {
+	Cost             CostAggregate    `json:"cost"`
+	Rows             []MemberStatsRow `json:"rows" validate:"required"`
+	SkippedPanelRuns int64            `json:"skipped_panel_runs"`
+}
+
+func (m MemberStats) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(m.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(m.Rows, "required"); err != nil {
+		errors = errors.Append("Rows", err)
+	}
+	for i, item := range m.Rows {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Rows[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type MemberStatsRow struct {
+	Agreed         int64         `json:"agreed"`
+	AttributedRuns int64         `json:"attributed_runs"`
+	Cited          int64         `json:"cited"`
+	Cost           CostAggregate `json:"cost"`
+	CostPerCited   *float64      `json:"cost_per_cited"`
+	FindingsRaised int64         `json:"findings_raised"`
+	MemberName     string        `json:"member_name" validate:"required"`
+	PanelName      string        `json:"panel_name" validate:"required"`
+	RepoPath       string        `json:"repo_path" validate:"required"`
+	Runs           int64         `json:"runs"`
+	SkippedRuns    int64         `json:"skipped_runs"`
+	Solo           int64         `json:"solo"`
+	StructuredRuns int64         `json:"structured_runs"`
+}
+
+func (m MemberStatsRow) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(m.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(m.MemberName, "required"); err != nil {
+		errors = errors.Append("MemberName", err)
+	}
+	if err := typesValidator.Var(m.PanelName, "required"); err != nil {
+		errors = errors.Append("PanelName", err)
+	}
+	if err := typesValidator.Var(m.RepoPath, "required"); err != nil {
+		errors = errors.Append("RepoPath", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type MergeReposInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	SourceID int64   `json:"source_id" validate:"gte=1"`
+	TargetID int64   `json:"target_id" validate:"gte=1"`
+}
+
+func (m MergeReposInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MergeReposOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Moved  int64   `json:"moved"`
+}
+
+type MigrateReviewInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string        `json:"$schema,omitempty"`
+	Document jsontext.Value `json:"document"`
+	ReviewID int64          `json:"review_id" validate:"gte=1"`
+}
+
+func (m MigrateReviewInputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(m.Document).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Document", err)
+		}
+	}
+	if err := typesValidator.Var(m.ReviewID, "gte=1"); err != nil {
+		errors = errors.Append("ReviewID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type MigrateReviewOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema  *string `json:"$schema,omitempty"`
+	Success bool    `json:"success"`
+}
+
+type MoveRepoInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	Identity string  `json:"identity" validate:"required"`
+	Path     string  `json:"path" validate:"required,min=1"`
+	RepoID   int64   `json:"repo_id" validate:"gte=1"`
+}
+
+func (m MoveRepoInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
 type OverviewStats struct {
 	Applied  int64 `json:"applied"`
 	Canceled int64 `json:"canceled"`
@@ -1583,12 +3766,18 @@ type OverviewStats struct {
 	Queued   int64 `json:"queued"`
 	Rebased  int64 `json:"rebased"`
 	Running  int64 `json:"running"`
+	Skipped  int64 `json:"skipped"`
 	Total    int64 `json:"total"`
 }
 
 type PanelEnqueueResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string                `json:"$schema,omitempty"`
 	Agent                 string                 `json:"agent" validate:"required"`
 	Agentic               bool                   `json:"agentic"`
+	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
+	AnalysisType          *string                `json:"analysis_type,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -1602,20 +3791,23 @@ type PanelEnqueueResponse struct {
 	EnqueuedAt            time.Time              `json:"enqueued_at" validate:"required"`
 	ErrorData             *string                `json:"error,omitempty"`
 	Experiments           []ExperimentAssignment `json:"experiments,omitempty"`
+	FindingCounts         *FindingCounts         `json:"finding_counts,omitempty"`
 	FinishedAt            *time.Time             `json:"finished_at,omitempty"`
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
-	MemberJobIds          []int64                `json:"member_job_ids,omitempty" validate:"required"`
+	MemberJobIds          []int64                `json:"member_job_ids" validate:"required"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
+	NonVoting             *bool                  `json:"non_voting,omitempty"`
+	OriginalReviewUUID    *uuid.UUID             `json:"original_review_uuid,omitempty"`
 	OutputPrefix          *string                `json:"output_prefix,omitempty"`
 	PanelMemberConfigJSON *string                `json:"panel_member_config_json,omitempty"`
 	PanelMemberIndex      *int64                 `json:"panel_member_index,omitempty"`
 	PanelMemberName       *string                `json:"panel_member_name,omitempty"`
 	PanelName             *string                `json:"panel_name,omitempty"`
 	PanelRole             *string                `json:"panel_role,omitempty"`
-	PanelRunUUID          string                 `json:"panel_run_uuid" validate:"required"`
+	PanelRunUUID          uuid.UUID              `json:"panel_run_uuid" validate:"required"`
 	PanelSummary          *PanelSummary          `json:"panel_summary,omitempty"`
 	ParentJobID           *int64                 `json:"parent_job_id,omitempty"`
 	Patch                 *string                `json:"patch,omitempty"`
@@ -1629,20 +3821,22 @@ type PanelEnqueueResponse struct {
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
-	ResumeSourceJobUUID   *string                `json:"resume_source_job_uuid,omitempty"`
+	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
+	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`
-	SourceMachineID       *string                `json:"source_machine_id,omitempty"`
+	SourceMachineID       *uuid.UUID             `json:"source_machine_id,omitempty"`
 	StartedAt             *time.Time             `json:"started_at,omitempty"`
 	Status                string                 `json:"status" validate:"required"`
 	SyncedAt              *time.Time             `json:"synced_at,omitempty"`
 	TokenUsage            *string                `json:"token_usage,omitempty"`
 	UpdatedAt             *time.Time             `json:"updated_at,omitempty"`
-	UUID                  *string                `json:"uuid,omitempty"`
+	UUID                  *uuid.UUID             `json:"uuid,omitempty"`
 	Verdict               *string                `json:"verdict,omitempty"`
+	WebURL                *string                `json:"web_url,omitempty"`
 	WorkerID              *string                `json:"worker_id,omitempty"`
 	WorktreePath          *string                `json:"worktree_path,omitempty"`
 }
@@ -1662,6 +3856,13 @@ func (p PanelEnqueueResponse) Validate() error {
 			}
 		}
 	}
+	if p.FindingCounts != nil {
+		if v, ok := any(p.FindingCounts).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("FindingCounts", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(p.GitRef, "required"); err != nil {
 		errors = errors.Append("GitRef", err)
 	}
@@ -1671,8 +3872,17 @@ func (p PanelEnqueueResponse) Validate() error {
 	if err := typesValidator.Var(p.MemberJobIds, "required"); err != nil {
 		errors = errors.Append("MemberJobIds", err)
 	}
-	if err := typesValidator.Var(p.PanelRunUUID, "required"); err != nil {
-		errors = errors.Append("PanelRunUUID", err)
+	if p.OriginalReviewUUID != nil {
+		if v, ok := any(p.OriginalReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("OriginalReviewUUID", err)
+			}
+		}
+	}
+	if v, ok := any(p.PanelRunUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PanelRunUUID", err)
+		}
 	}
 	if p.PanelSummary != nil {
 		if v, ok := any(p.PanelSummary).(runtime.Validator); ok {
@@ -1681,8 +3891,29 @@ func (p PanelEnqueueResponse) Validate() error {
 			}
 		}
 	}
+	if p.ResumeSourceJobUUID != nil {
+		if v, ok := any(p.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
+		}
+	}
+	if p.SourceMachineID != nil {
+		if v, ok := any(p.SourceMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceMachineID", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(p.Status, "required"); err != nil {
 		errors = errors.Append("Status", err)
+	}
+	if p.UUID != nil {
+		if v, ok := any(p.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
 	}
 	if len(errors) == 0 {
 		return nil
@@ -1694,6 +3925,7 @@ type PanelSummary struct {
 	FirstStartedAt      *time.Time `json:"first_started_at,omitempty"`
 	MembersCanceled     int64      `json:"members_canceled"`
 	MembersCostComplete *bool      `json:"members_cost_complete,omitempty"`
+	MembersCostKnown    *bool      `json:"members_cost_known,omitempty"`
 	MembersCostUsd      *float64   `json:"members_cost_usd,omitempty"`
 	MembersFailed       int64      `json:"members_failed"`
 	MembersSkipped      int64      `json:"members_skipped"`
@@ -1701,16 +3933,47 @@ type PanelSummary struct {
 	MembersTerminal     int64      `json:"members_terminal"`
 	MembersTotal        int64      `json:"members_total"`
 	MembersWithCost     *int64     `json:"members_with_cost,omitempty"`
-	PanelRunUUID        string     `json:"panel_run_uuid" validate:"required"`
+	PanelRunUUID        uuid.UUID  `json:"panel_run_uuid" validate:"required"`
 }
 
 func (p PanelSummary) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.PanelRunUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PanelRunUUID", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PendingReminder struct {
+	Branch              *string   `json:"branch,omitempty"`
+	CommitCount         *int64    `json:"commit_count,omitempty"`
+	CreatedAt           time.Time `json:"created_at" validate:"required"`
+	FailedReviewCount   *int64    `json:"failed_review_count,omitempty"`
+	Head                *string   `json:"head,omitempty"`
+	Instruction         *string   `json:"instruction,omitempty"`
+	LineageKey          string    `json:"lineage_key" validate:"required"`
+	Reason              string    `json:"reason" validate:"required"`
+	TrackedRepoIdentity *string   `json:"tracked_repo_identity,omitempty"`
+	TrackedRepoRoot     string    `json:"tracked_repo_root" validate:"required"`
+	TriggeredBy         string    `json:"triggered_by" validate:"required"`
+	WorktreeRoot        string    `json:"worktree_root" validate:"required"`
+}
+
+func (p PendingReminder) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(p))
 }
 
 type PingInfo struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema  *string `json:"$schema,omitempty"`
+	Schema *string `json:"$schema,omitempty"`
+
+	// McpURL Streamable HTTP MCP endpoint when [mcp] is enabled and the daemon listens on TCP
+	McpURL  *string `json:"mcp_url,omitempty"`
 	Ok      bool    `json:"ok"`
 	Pid     *int64  `json:"pid,omitempty"`
 	Service string  `json:"service" validate:"required"`
@@ -1721,10 +3984,108 @@ func (p PingInfo) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(p))
 }
 
+type PostCommitScheduleRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	Branch   string  `json:"branch" validate:"required,min=1"`
+	Head     string  `json:"head" validate:"required,min=1"`
+	RepoPath string  `json:"repo_path" validate:"required,min=1"`
+}
+
+func (p PostCommitScheduleRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PostgresLegacyReview struct {
+	ID             uuid.UUID            `json:"id" validate:"required"`
+	JobType        string               `json:"job_type" validate:"required"`
+	JobUUID        uuid.UUID            `json:"job_uuid" validate:"required"`
+	Markdown       string               `json:"markdown" validate:"required"`
+	MigrationError string               `json:"migration_error" validate:"required"`
+	PreviousJSON   string               `json:"previous_json" validate:"required"`
+	Sources        []LegacyReviewSource `json:"sources,omitempty"`
+}
+
+func (p PostgresLegacyReview) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.ID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("ID", err)
+		}
+	}
+	if err := typesValidator.Var(p.JobType, "required"); err != nil {
+		errors = errors.Append("JobType", err)
+	}
+	if v, ok := any(p.JobUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("JobUUID", err)
+		}
+	}
+	if err := typesValidator.Var(p.Markdown, "required"); err != nil {
+		errors = errors.Append("Markdown", err)
+	}
+	if err := typesValidator.Var(p.MigrationError, "required"); err != nil {
+		errors = errors.Append("MigrationError", err)
+	}
+	if err := typesValidator.Var(p.PreviousJSON, "required"); err != nil {
+		errors = errors.Append("PreviousJSON", err)
+	}
+	for i, item := range p.Sources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Sources[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type QueuePauseOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string `json:"$schema,omitempty"`
 	QueuePaused bool    `json:"queue_paused"`
+}
+
+type RebuttalCoverage struct {
+	Ambiguous  int64 `json:"ambiguous"`
+	Ineligible int64 `json:"ineligible"`
+	Invalid    int64 `json:"invalid"`
+	Stale      int64 `json:"stale"`
+	Unbound    int64 `json:"unbound"`
+	Valid      int64 `json:"valid"`
+}
+
+type RebuttalRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema    *string `json:"$schema,omitempty"`
+	Comment   string  `json:"comment" validate:"required"`
+	Commenter string  `json:"commenter" validate:"required"`
+	Finding   string  `json:"finding" validate:"required"`
+	JobID     int64   `json:"job_id"`
+}
+
+func (r RebuttalRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type RecheckAgentsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                         *string `json:"$schema,omitempty"`
+	AutomaticReviewAgentsAvailable bool    `json:"automatic_review_agents_available"`
+	ReviewAgentsAvailable          bool    `json:"review_agents_available"`
+}
+
+type RefuteReasonCounts struct {
+	Absent        int64 `json:"absent"`
+	Conflicting   int64 `json:"conflicting"`
+	FalsePositive int64 `json:"false_positive"`
+	Invalid       int64 `json:"invalid"`
+	RiskAccepted  int64 `json:"risk_accepted"`
+	Spurious      int64 `json:"spurious"`
+	Unspecified   int64 `json:"unspecified"`
 }
 
 type RegisterRepoRequest struct {
@@ -1735,6 +4096,65 @@ type RegisterRepoRequest struct {
 
 func (r RegisterRepoRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type RegisterRepoResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema             *string   `json:"$schema,omitempty"`
+	CreatedAt          time.Time `json:"created_at" validate:"required"`
+	ID                 int64     `json:"id"`
+	Identity           *string   `json:"identity,omitempty"`
+	Name               string    `json:"name" validate:"required"`
+	ReviewAgent        *string   `json:"review_agent,omitempty"`
+	ReviewAgentProblem *string   `json:"review_agent_problem,omitempty"`
+	RootPath           string    `json:"root_path" validate:"required"`
+}
+
+func (r RegisterRepoResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type ReleaseNote struct {
+	Body        string    `json:"body" validate:"required"`
+	HTMLURL     string    `json:"html_url" validate:"required"`
+	Name        string    `json:"name" validate:"required"`
+	Prerelease  bool      `json:"prerelease"`
+	PublishedAt time.Time `json:"published_at" validate:"required"`
+	TagName     string    `json:"tag_name" validate:"required"`
+	UpdatedAt   time.Time `json:"updated_at" validate:"required"`
+}
+
+func (r ReleaseNote) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type ReleaseNotesResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema    *string       `json:"$schema,omitempty"`
+	FetchedAt time.Time     `json:"fetched_at" validate:"required"`
+	Releases  []ReleaseNote `json:"releases" validate:"required"`
+	Stale     bool          `json:"stale"`
+}
+
+func (r ReleaseNotesResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(r.FetchedAt, "required"); err != nil {
+		errors = errors.Append("FetchedAt", err)
+	}
+	if err := typesValidator.Var(r.Releases, "required"); err != nil {
+		errors = errors.Append("Releases", err)
+	}
+	for i, item := range r.Releases {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Releases[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ReleaseUpdateOutputBody struct {
@@ -1759,12 +4179,15 @@ func (r RemapMapping) Validate() error {
 type RemapRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema   *string        `json:"$schema,omitempty"`
-	Mappings []RemapMapping `json:"mappings,omitempty" validate:"required"`
+	Mappings []RemapMapping `json:"mappings" validate:"required"`
 	RepoPath string         `json:"repo_path" validate:"required"`
 }
 
 func (r RemapRequest) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(r.Mappings, "required"); err != nil {
+		errors = errors.Append("Mappings", err)
+	}
 	for i, item := range r.Mappings {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -1788,9 +4211,38 @@ type RemapResult struct {
 	Skipped  int64   `json:"skipped"`
 }
 
-type Repo struct {
+type RenameRepoInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema    *string   `json:"$schema,omitempty"`
+	Schema     *string `json:"$schema,omitempty"`
+	ByPath     bool    `json:"by_path"`
+	Identifier string  `json:"identifier" validate:"required,min=1"`
+	Name       string  `json:"name" validate:"required,min=1"`
+}
+
+func (r RenameRepoInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type RenameRepoOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Repo   Repo    `json:"repo"`
+}
+
+func (r RenameRepoOutputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(r.Repo).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Repo", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type Repo struct {
 	CreatedAt time.Time `json:"created_at" validate:"required"`
 	ID        int64     `json:"id"`
 	Identity  *string   `json:"identity,omitempty"`
@@ -1800,6 +4252,35 @@ type Repo struct {
 
 func (r Repo) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type RepoStats struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema        *string `json:"$schema,omitempty"`
+	ClosedReviews int64   `json:"closed_reviews"`
+	CompletedJobs int64   `json:"completed_jobs"`
+	FailedJobs    int64   `json:"failed_jobs"`
+	FailedReviews int64   `json:"failed_reviews"`
+	OpenReviews   int64   `json:"open_reviews"`
+	PassedReviews int64   `json:"passed_reviews"`
+	QueuedJobs    int64   `json:"queued_jobs"`
+	Repo          Repo    `json:"repo"`
+	ReviewCounts  *bool   `json:"review_counts,omitempty"`
+	RunningJobs   int64   `json:"running_jobs"`
+	TotalJobs     int64   `json:"total_jobs"`
+}
+
+func (r RepoStats) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(r.Repo).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Repo", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type RepoSummary struct {
@@ -1816,34 +4297,98 @@ func (r RepoSummary) Validate() error {
 }
 
 type RepoWithCount struct {
-	Count    int64   `json:"count"`
-	Identity *string `json:"identity,omitempty"`
-	Name     string  `json:"name" validate:"required"`
-	RootPath string  `json:"root_path" validate:"required"`
+	Count       int64   `json:"count"`
+	Identity    *string `json:"identity,omitempty"`
+	Name        string  `json:"name" validate:"required"`
+	ReviewCount *int64  `json:"review_count,omitempty"`
+	RootPath    string  `json:"root_path" validate:"required"`
 }
 
 func (r RepoWithCount) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type Request struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string `json:"$schema,omitempty"`
+	Agent                 string  `json:"agent" validate:"required"`
+	CommitThreshold       int64   `json:"commit_threshold"`
+	DeferPostToolReminder *bool   `json:"defer_post_tool_reminder,omitempty"`
+	Event                 Input   `json:"event"`
+	FailedReviewThreshold int64   `json:"failed_review_threshold"`
+	Instruction           string  `json:"instruction" validate:"required"`
+	Threshold             int64   `json:"threshold"`
+}
+
+func (r Request) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(r.Agent, "required"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if v, ok := any(r.Event).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Event", err)
+		}
+	}
+	if err := typesValidator.Var(r.Instruction, "required"); err != nil {
+		errors = errors.Append("Instruction", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type RerunJobOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema    *string `json:"$schema,omitempty"`
-	JobID     int64   `json:"job_id"`
-	RequestID string  `json:"request_id" validate:"required"`
-	RunUUID   *string `json:"run_uuid,omitempty"`
-	Success   bool    `json:"success"`
+	Schema    *string    `json:"$schema,omitempty"`
+	JobID     int64      `json:"job_id"`
+	RequestID uuid.UUID  `json:"request_id" validate:"required"`
+	RunUUID   *uuid.UUID `json:"run_uuid,omitempty"`
+	Success   bool       `json:"success"`
 }
 
 func (r RerunJobOutputBody) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+	var errors runtime.ValidationErrors
+	if v, ok := any(r.RequestID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RequestID", err)
+		}
+	}
+	if r.RunUUID != nil {
+		if v, ok := any(r.RunUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RunUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type RerunJobRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema    *string `json:"$schema,omitempty"`
-	JobID     int64   `json:"job_id"`
-	RequestID *string `json:"request_id,omitempty"`
+	Schema    *string    `json:"$schema,omitempty"`
+	Agent     *string    `json:"agent,omitempty"`
+	JobID     int64      `json:"job_id"`
+	RequestID *uuid.UUID `json:"request_id,omitempty"`
+}
+
+func (r RerunJobRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if r.RequestID != nil {
+		if v, ok := any(r.RequestID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RequestID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ResolveRepoOutputBody struct {
@@ -1889,32 +4434,61 @@ type Response struct {
 	Responder       string     `json:"responder" validate:"required"`
 	Response        string     `json:"response" validate:"required"`
 	Source          *string    `json:"source,omitempty"`
-	SourceMachineID *string    `json:"source_machine_id,omitempty"`
+	SourceMachineID *uuid.UUID `json:"source_machine_id,omitempty"`
 	SyncedAt        *time.Time `json:"synced_at,omitempty"`
-	UUID            *string    `json:"uuid,omitempty"`
+	UUID            *uuid.UUID `json:"uuid,omitempty"`
 }
 
 func (r Response) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(r.CreatedAt, "required"); err != nil {
+		errors = errors.Append("CreatedAt", err)
+	}
+	if err := typesValidator.Var(r.Responder, "required"); err != nil {
+		errors = errors.Append("Responder", err)
+	}
+	if err := typesValidator.Var(r.Response, "required"); err != nil {
+		errors = errors.Append("Response", err)
+	}
+	if r.SourceMachineID != nil {
+		if v, ok := any(r.SourceMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceMachineID", err)
+			}
+		}
+	}
+	if r.UUID != nil {
+		if v, ok := any(r.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type Review struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema             *string        `json:"$schema,omitempty"`
-	Agent              string         `json:"agent" validate:"required"`
-	Closed             bool           `json:"closed"`
-	CreatedAt          time.Time      `json:"created_at" validate:"required"`
-	ID                 int64          `json:"id"`
-	Job                *ReviewJob     `json:"job,omitempty"`
-	JobID              int64          `json:"job_id"`
-	Output             string         `json:"output" validate:"required"`
-	Prompt             string         `json:"prompt" validate:"required"`
-	StructuredOutput   map[string]any `json:"structured_output,omitempty"`
-	SyncedAt           *time.Time     `json:"synced_at,omitempty"`
-	UpdatedAt          *time.Time     `json:"updated_at,omitempty"`
-	UpdatedByMachineID *string        `json:"updated_by_machine_id,omitempty"`
-	UUID               *string        `json:"uuid,omitempty"`
-	VerdictBool        *int64         `json:"verdict_bool,omitempty"`
+	Schema             *string             `json:"$schema,omitempty"`
+	Agent              string              `json:"agent" validate:"required"`
+	Closed             bool                `json:"closed"`
+	CreatedAt          time.Time           `json:"created_at" validate:"required"`
+	FileCoverage       *ReviewFileCoverage `json:"file_coverage,omitempty"`
+	ID                 int64               `json:"id"`
+	Job                *ReviewJob          `json:"job,omitempty"`
+	JobID              int64               `json:"job_id"`
+	Output             string              `json:"output" validate:"required"`
+	Prompt             string              `json:"prompt" validate:"required"`
+	StructuredOutput   map[string]any      `json:"structured_output,omitempty"`
+	SyncedAt           *time.Time          `json:"synced_at,omitempty"`
+	UpdatedAt          *time.Time          `json:"updated_at,omitempty"`
+	UpdatedByMachineID *uuid.UUID          `json:"updated_by_machine_id,omitempty"`
+	UUID               *uuid.UUID          `json:"uuid,omitempty"`
+	VerdictBool        *int64              `json:"verdict_bool,omitempty"`
+	WebURL             *string             `json:"web_url,omitempty"`
 }
 
 func (r Review) Validate() error {
@@ -1924,6 +4498,13 @@ func (r Review) Validate() error {
 	}
 	if err := typesValidator.Var(r.CreatedAt, "required"); err != nil {
 		errors = errors.Append("CreatedAt", err)
+	}
+	if r.FileCoverage != nil {
+		if v, ok := any(r.FileCoverage).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("FileCoverage", err)
+			}
+		}
 	}
 	if r.Job != nil {
 		if v, ok := any(r.Job).(runtime.Validator); ok {
@@ -1938,6 +4519,105 @@ func (r Review) Validate() error {
 	if err := typesValidator.Var(r.Prompt, "required"); err != nil {
 		errors = errors.Append("Prompt", err)
 	}
+	if r.UpdatedByMachineID != nil {
+		if v, ok := any(r.UpdatedByMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UpdatedByMachineID", err)
+			}
+		}
+	}
+	if r.UUID != nil {
+		if v, ok := any(r.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ReviewFileCoverage struct {
+	Excluded *int64 `json:"excluded,omitempty"`
+	Reviewed *int64 `json:"reviewed,omitempty"`
+}
+
+type ReviewIDSetValue = map[string]any
+
+type ReviewInvocation struct {
+	Agent            string         `json:"agent" validate:"required"`
+	EnqueuedAt       time.Time      `json:"enqueued_at" validate:"required"`
+	ErrorData        string         `json:"error" validate:"required"`
+	FinishedAt       *time.Time     `json:"finished_at" validate:"required"`
+	GitRef           string         `json:"git_ref" validate:"required"`
+	ID               int64          `json:"id"`
+	JobID            int64          `json:"job_id"`
+	Model            string         `json:"model" validate:"required"`
+	Output           string         `json:"output" validate:"required"`
+	Provider         string         `json:"provider" validate:"required"`
+	RawOutput        string         `json:"raw_output" validate:"required"`
+	Reasoning        string         `json:"reasoning" validate:"required"`
+	RetryCount       int64          `json:"retry_count"`
+	SessionID        string         `json:"session_id" validate:"required"`
+	StartedAt        time.Time      `json:"started_at" validate:"required"`
+	Status           string         `json:"status" validate:"required"`
+	StructuredOutput map[string]any `json:"structured_output,omitempty"`
+	Usage            *Usage         `json:"usage"`
+	UsageError       *string        `json:"usage_error,omitempty"`
+}
+
+func (r ReviewInvocation) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(r.Agent, "required"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if err := typesValidator.Var(r.EnqueuedAt, "required"); err != nil {
+		errors = errors.Append("EnqueuedAt", err)
+	}
+	if err := typesValidator.Var(r.ErrorData, "required"); err != nil {
+		errors = errors.Append("ErrorData", err)
+	}
+	if r.FinishedAt != nil {
+		if err := typesValidator.Var(r.FinishedAt, "required"); err != nil {
+			errors = errors.Append("FinishedAt", err)
+		}
+	}
+	if err := typesValidator.Var(r.GitRef, "required"); err != nil {
+		errors = errors.Append("GitRef", err)
+	}
+	if err := typesValidator.Var(r.Model, "required"); err != nil {
+		errors = errors.Append("Model", err)
+	}
+	if err := typesValidator.Var(r.Output, "required"); err != nil {
+		errors = errors.Append("Output", err)
+	}
+	if err := typesValidator.Var(r.Provider, "required"); err != nil {
+		errors = errors.Append("Provider", err)
+	}
+	if err := typesValidator.Var(r.RawOutput, "required"); err != nil {
+		errors = errors.Append("RawOutput", err)
+	}
+	if err := typesValidator.Var(r.Reasoning, "required"); err != nil {
+		errors = errors.Append("Reasoning", err)
+	}
+	if err := typesValidator.Var(r.SessionID, "required"); err != nil {
+		errors = errors.Append("SessionID", err)
+	}
+	if err := typesValidator.Var(r.StartedAt, "required"); err != nil {
+		errors = errors.Append("StartedAt", err)
+	}
+	if err := typesValidator.Var(r.Status, "required"); err != nil {
+		errors = errors.Append("Status", err)
+	}
+	if r.Usage != nil {
+		if v, ok := any(r.Usage).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Usage", err)
+			}
+		}
+	}
 	if len(errors) == 0 {
 		return nil
 	}
@@ -1949,6 +4629,9 @@ type ReviewJob struct {
 	Schema                *string                `json:"$schema,omitempty"`
 	Agent                 string                 `json:"agent" validate:"required"`
 	Agentic               bool                   `json:"agentic"`
+	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
+	AnalysisType          *string                `json:"analysis_type,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -1962,19 +4645,22 @@ type ReviewJob struct {
 	EnqueuedAt            time.Time              `json:"enqueued_at" validate:"required"`
 	ErrorData             *string                `json:"error,omitempty"`
 	Experiments           []ExperimentAssignment `json:"experiments,omitempty"`
+	FindingCounts         *FindingCounts         `json:"finding_counts,omitempty"`
 	FinishedAt            *time.Time             `json:"finished_at,omitempty"`
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
+	NonVoting             *bool                  `json:"non_voting,omitempty"`
+	OriginalReviewUUID    *uuid.UUID             `json:"original_review_uuid,omitempty"`
 	OutputPrefix          *string                `json:"output_prefix,omitempty"`
 	PanelMemberConfigJSON *string                `json:"panel_member_config_json,omitempty"`
 	PanelMemberIndex      *int64                 `json:"panel_member_index,omitempty"`
 	PanelMemberName       *string                `json:"panel_member_name,omitempty"`
 	PanelName             *string                `json:"panel_name,omitempty"`
 	PanelRole             *string                `json:"panel_role,omitempty"`
-	PanelRunUUID          *string                `json:"panel_run_uuid,omitempty"`
+	PanelRunUUID          *uuid.UUID             `json:"panel_run_uuid,omitempty"`
 	PanelSummary          *PanelSummary          `json:"panel_summary,omitempty"`
 	ParentJobID           *int64                 `json:"parent_job_id,omitempty"`
 	Patch                 *string                `json:"patch,omitempty"`
@@ -1982,26 +4668,29 @@ type ReviewJob struct {
 	Prompt                *string                `json:"prompt,omitempty"`
 	PromptPrebuilt        bool                   `json:"prompt_prebuilt"`
 	Provider              *string                `json:"provider,omitempty"`
+	Readable              *bool                  `json:"readable,omitempty"`
 	Reasoning             *string                `json:"reasoning,omitempty"`
 	RepoID                int64                  `json:"repo_id"`
 	RepoName              *string                `json:"repo_name,omitempty"`
 	RepoPath              *string                `json:"repo_path,omitempty"`
 	RequestedModel        *string                `json:"requested_model,omitempty"`
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
-	ResumeSourceJobUUID   *string                `json:"resume_source_job_uuid,omitempty"`
+	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
+	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`
-	SourceMachineID       *string                `json:"source_machine_id,omitempty"`
+	SourceMachineID       *uuid.UUID             `json:"source_machine_id,omitempty"`
 	StartedAt             *time.Time             `json:"started_at,omitempty"`
 	Status                string                 `json:"status" validate:"required"`
 	SyncedAt              *time.Time             `json:"synced_at,omitempty"`
 	TokenUsage            *string                `json:"token_usage,omitempty"`
 	UpdatedAt             *time.Time             `json:"updated_at,omitempty"`
-	UUID                  *string                `json:"uuid,omitempty"`
+	UUID                  *uuid.UUID             `json:"uuid,omitempty"`
 	Verdict               *string                `json:"verdict,omitempty"`
+	WebURL                *string                `json:"web_url,omitempty"`
 	WorkerID              *string                `json:"worker_id,omitempty"`
 	WorktreePath          *string                `json:"worktree_path,omitempty"`
 }
@@ -2021,11 +4710,32 @@ func (r ReviewJob) Validate() error {
 			}
 		}
 	}
+	if r.FindingCounts != nil {
+		if v, ok := any(r.FindingCounts).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("FindingCounts", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(r.GitRef, "required"); err != nil {
 		errors = errors.Append("GitRef", err)
 	}
 	if err := typesValidator.Var(r.JobType, "required"); err != nil {
 		errors = errors.Append("JobType", err)
+	}
+	if r.OriginalReviewUUID != nil {
+		if v, ok := any(r.OriginalReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("OriginalReviewUUID", err)
+			}
+		}
+	}
+	if r.PanelRunUUID != nil {
+		if v, ok := any(r.PanelRunUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PanelRunUUID", err)
+			}
+		}
 	}
 	if r.PanelSummary != nil {
 		if v, ok := any(r.PanelSummary).(runtime.Validator); ok {
@@ -2034,8 +4744,29 @@ func (r ReviewJob) Validate() error {
 			}
 		}
 	}
+	if r.ResumeSourceJobUUID != nil {
+		if v, ok := any(r.ResumeSourceJobUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ResumeSourceJobUUID", err)
+			}
+		}
+	}
+	if r.SourceMachineID != nil {
+		if v, ok := any(r.SourceMachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceMachineID", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(r.Status, "required"); err != nil {
 		errors = errors.Append("Status", err)
+	}
+	if r.UUID != nil {
+		if v, ok := any(r.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
 	}
 	if len(errors) == 0 {
 		return nil
@@ -2047,8 +4778,8 @@ type ReviewProjection struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema        *string                    `json:"$schema,omitempty"`
 	Job           ReviewProjectionJob        `json:"job"`
-	PanelMembers  []ReviewProjectionJob      `json:"panel_members,omitempty" validate:"required"`
-	Responses     []ReviewProjectionResponse `json:"responses,omitempty" validate:"required"`
+	PanelMembers  []ReviewProjectionJob      `json:"panel_members" validate:"required"`
+	Responses     []ReviewProjectionResponse `json:"responses" validate:"required"`
 	Review        *ReviewProjectionReview    `json:"review,omitempty"`
 	SchemaVersion int64                      `json:"schema_version"`
 }
@@ -2060,12 +4791,18 @@ func (r ReviewProjection) Validate() error {
 			errors = errors.Append("Job", err)
 		}
 	}
+	if err := typesValidator.Var(r.PanelMembers, "required"); err != nil {
+		errors = errors.Append("PanelMembers", err)
+	}
 	for i, item := range r.PanelMembers {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("PanelMembers[%d]", i), err)
 			}
 		}
+	}
+	if err := typesValidator.Var(r.Responses, "required"); err != nil {
+		errors = errors.Append("Responses", err)
 	}
 	for i, item := range r.Responses {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -2096,6 +4833,7 @@ type ReviewProjectionJob struct {
 	GitRef          string        `json:"git_ref" validate:"required"`
 	ID              int64         `json:"id"`
 	Model           *string       `json:"model,omitempty"`
+	NonVoting       *bool         `json:"non_voting,omitempty"`
 	PanelMemberName *string       `json:"panel_member_name,omitempty"`
 	PanelName       *string       `json:"panel_name,omitempty"`
 	PanelRole       *string       `json:"panel_role,omitempty"`
@@ -2105,7 +4843,7 @@ type ReviewProjectionJob struct {
 	Source          *string       `json:"source,omitempty"`
 	StartedAt       *time.Time    `json:"started_at,omitempty"`
 	Status          string        `json:"status" validate:"required"`
-	UUID            *string       `json:"uuid,omitempty"`
+	UUID            *uuid.UUID    `json:"uuid,omitempty"`
 	Verdict         *string       `json:"verdict,omitempty"`
 }
 
@@ -2132,6 +4870,13 @@ func (r ReviewProjectionJob) Validate() error {
 	}
 	if err := typesValidator.Var(r.Status, "required"); err != nil {
 		errors = errors.Append("Status", err)
+	}
+	if r.UUID != nil {
+		if v, ok := any(r.UUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("UUID", err)
+			}
+		}
 	}
 	if len(errors) == 0 {
 		return nil
@@ -2161,13 +4906,258 @@ func (r ReviewProjectionReview) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type ReviewToolPolicy struct {
+	Mcp  map[string][]string `json:"mcp"`
+	Mode string              `json:"mode" validate:"required"`
+}
+
+func (r ReviewToolPolicy) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type ScanTokenUsageInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	DryRun bool    `json:"dry_run"`
+}
+
+type ScanTokenUsageReport struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema  *string             `json:"$schema,omitempty"`
+	Failed  int64               `json:"failed"`
+	Jobs    []ScannedTokenUsage `json:"jobs" validate:"required"`
+	Skipped int64               `json:"skipped"`
+	Total   int64               `json:"total"`
+	Updated int64               `json:"updated"`
+}
+
+func (s ScanTokenUsageReport) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Jobs, "required"); err != nil {
+		errors = errors.Append("Jobs", err)
+	}
+	for i, item := range s.Jobs {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Jobs[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ScannedTokenUsage struct {
+	Agent   string `json:"agent" validate:"required"`
+	JobID   int64  `json:"job_id"`
+	Summary string `json:"summary" validate:"required"`
+}
+
+func (s ScannedTokenUsage) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SearchCoverage struct {
+	EmbeddingBacklog     int64  `json:"embedding_backlog"`
+	EmbeddingsConfigured bool   `json:"embeddings_configured"`
+	MirrorBacklog        *int64 `json:"mirror_backlog,omitempty"`
+	MirrorComplete       bool   `json:"mirror_complete"`
+	Skipped              int64  `json:"skipped"`
+	VectorState          string `json:"vector_state" validate:"required"`
+}
+
+func (s SearchCoverage) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SearchHealth struct {
+	ActiveGeneration *string `json:"active_generation,omitempty"`
+
+	// Credential Embedding credential availability; ok means a key resolved, not provider acceptance
+	Credential *SearchHealthCredential `json:"credential,omitempty"`
+
+	// CredentialReason Sanitized reason semantic search is unavailable because of credentials
+	CredentialReason *string `json:"credential_reason,omitempty"`
+
+	// CredentialSource Credential source (inline, env:NAME, or file:path), never its value
+	CredentialSource     *string    `json:"credential_source,omitempty"`
+	Embedded             int64      `json:"embedded"`
+	EmbeddingBacklog     int64      `json:"embedding_backlog"`
+	EmbeddingsConfigured bool       `json:"embeddings_configured"`
+	EtaSeconds           *int64     `json:"eta_seconds,omitempty"`
+	Indexed              int64      `json:"indexed"`
+	LastError            *string    `json:"last_error,omitempty"`
+	LastErrorStatus      *int64     `json:"last_error_status,omitempty"`
+	LastProgressAt       *time.Time `json:"last_progress_at,omitempty"`
+	LastSuccessAt        *time.Time `json:"last_success_at,omitempty"`
+	MirrorBacklog        *int64     `json:"mirror_backlog,omitempty"`
+	MirrorComplete       bool       `json:"mirror_complete"`
+	RatePerSecond        *float64   `json:"rate_per_second,omitempty"`
+	Skipped              int64      `json:"skipped"`
+	VectorState          string     `json:"vector_state" validate:"required"`
+}
+
+func (s SearchHealth) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.Credential != nil {
+		if v, ok := any(s.Credential).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Credential", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.VectorState, "required"); err != nil {
+		errors = errors.Append("VectorState", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SearchHint struct {
+	Code    string `json:"code" validate:"required"`
+	Message string `json:"message" validate:"required"`
+}
+
+func (s SearchHint) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SearchHit struct {
+	Agent         string    `json:"agent" validate:"required"`
+	Branch        *string   `json:"branch,omitempty"`
+	Closed        bool      `json:"closed"`
+	CommitSha     *string   `json:"commit_sha,omitempty"`
+	CommitSubject *string   `json:"commit_subject,omitempty"`
+	Excerpt       string    `json:"excerpt" validate:"required"`
+	FinishedAt    time.Time `json:"finished_at" validate:"required"`
+	GitRef        string    `json:"git_ref" validate:"required"`
+	JobID         int64     `json:"job_id"`
+	JobUUID       *string   `json:"job_uuid,omitempty"`
+	MatchedIn     []string  `json:"matched_in" validate:"required"`
+	PanelRole     *string   `json:"panel_role,omitempty"`
+	RepoName      string    `json:"repo_name" validate:"required"`
+	RepoPath      string    `json:"repo_path" validate:"required"`
+	ReviewID      int64     `json:"review_id"`
+	ReviewType    string    `json:"review_type" validate:"required"`
+	ReviewUUID    *string   `json:"review_uuid,omitempty"`
+	Score         float64   `json:"score"`
+	Verdict       *string   `json:"verdict,omitempty"`
+}
+
+func (s SearchHit) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SearchResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema         *string        `json:"$schema,omitempty"`
+	Bounded        bool           `json:"bounded"`
+	BoundedReason  *string        `json:"bounded_reason,omitempty"`
+	Coverage       SearchCoverage `json:"coverage"`
+	Degraded       bool           `json:"degraded"`
+	DegradedReason *string        `json:"degraded_reason,omitempty"`
+	Hints          []SearchHint   `json:"hints,omitempty"`
+	Hits           []SearchHit    `json:"hits" validate:"required"`
+	Mode           string         `json:"mode" validate:"required"`
+	Partial        bool           `json:"partial"`
+	Query          string         `json:"query" validate:"required"`
+}
+
+func (s SearchResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(s.Coverage).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Coverage", err)
+		}
+	}
+	for i, item := range s.Hints {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Hints[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.Hits, "required"); err != nil {
+		errors = errors.Append("Hits", err)
+	}
+	for i, item := range s.Hits {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Hits[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.Mode, "required"); err != nil {
+		errors = errors.Append("Mode", err)
+	}
+	if err := typesValidator.Var(s.Query, "required"); err != nil {
+		errors = errors.Append("Query", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SessionState struct {
+	AcknowledgedReviewIds       map[string]map[string]ReviewIDSetValue `json:"acknowledged_review_ids,omitempty"`
+	CommitCount                 *int64                                 `json:"commit_count,omitempty"`
+	CommitCountsSincePrompt     map[string]int64                       `json:"commit_counts_since_prompt,omitempty"`
+	CommitShasSincePrompt       map[string][]string                    `json:"commit_shas_since_prompt,omitempty"`
+	CommitTriggeredAt           *time.Time                             `json:"commit_triggered_at,omitempty"`
+	Count                       int64                                  `json:"count"`
+	FailedReviewCount           *int64                                 `json:"failed_review_count,omitempty"`
+	FailedReviewTriggeredAt     *time.Time                             `json:"failed_review_triggered_at,omitempty"`
+	FailedReviewTriggeredCounts map[string]int64                       `json:"failed_review_triggered_counts,omitempty"`
+	LastCommitHead              *string                                `json:"last_commit_head,omitempty"`
+	LastCommitRepo              *string                                `json:"last_commit_repo,omitempty"`
+	LastCwd                     *string                                `json:"last_cwd,omitempty"`
+	LastFailedReviewBranch      *string                                `json:"last_failed_review_branch,omitempty"`
+	LastFailedReviewRepo        *string                                `json:"last_failed_review_repo,omitempty"`
+	LastSeenAt                  *time.Time                             `json:"last_seen_at,omitempty"`
+	LastTurnID                  *string                                `json:"last_turn_id,omitempty"`
+	OwnedCommits                map[string]bool                        `json:"owned_commits,omitempty"`
+	PendingReminders            map[string]PendingReminder             `json:"pending_reminders,omitempty"`
+	RemindCount                 *int64                                 `json:"remind_count,omitempty"`
+	RepoHeads                   map[string]string                      `json:"repo_heads,omitempty"`
+	StopCountsSincePrompt       map[string]int64                       `json:"stop_counts_since_prompt,omitempty"`
+	TriggeredAt                 *time.Time                             `json:"triggered_at,omitempty"`
+	WorktreeLineageKeys         map[string]string                      `json:"worktree_lineage_keys,omitempty"`
+}
+
+func (s SessionState) Validate() error {
+	var errors runtime.ValidationErrors
+	for k, v := range s.AcknowledgedReviewIds {
+		if validator, ok := any(v).(runtime.Validator); ok {
+			if err := validator.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("AcknowledgedReviewIds[%s]", k), err)
+			}
+		}
+	}
+	for k, v := range s.PendingReminders {
+		if validator, ok := any(v).(runtime.Validator); ok {
+			if err := validator.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("PendingReminders[%s]", k), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type SessionUsagePayload struct {
 	Agent             *string       `json:"agent,omitempty"`
 	CachedInputTokens *int64        `json:"cached_input_tokens,omitempty"`
 	Cost              *CostEnvelope `json:"cost,omitempty"`
 	CostUsd           *float64      `json:"cost_usd,omitempty"`
-	HasCost           *bool         `json:"has_cost,omitempty"`
-	HasTokenData      *bool         `json:"has_token_data,omitempty"`
+	HasCost           *bool         `json:"has_cost"`
+	HasTokenData      *bool         `json:"has_token_data"`
 	InputTokens       *int64        `json:"input_tokens,omitempty"`
 	PeakContextTokens *int64        `json:"peak_context_tokens,omitempty"`
 	Project           *string       `json:"project,omitempty"`
@@ -2203,15 +5193,242 @@ func (s ShutdownOutputBody) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
+type StartPanelSynthesisInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// PanelRunUUID The held panel to synthesize after its voting members finish
+	PanelRunUUID uuid.UUID `json:"panel_run_uuid" validate:"required"`
+}
+
+func (s StartPanelSynthesisInputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(s.PanelRunUUID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PanelRunUUID", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// StructuredReviewCheck How the CI checker judged the review's findings before roborev stored and posted it.
+type StructuredReviewCheck struct {
+	// Findings One entry per finding the checker received, in that order. Kept entries keep their order in the document's findings. Empty when status is failed.
+	Findings []StructuredReviewCheckedFinding `json:"findings" validate:"required"`
+
+	// Status completed when the checker returned verdicts, or failed when it ran but the review was stored unchecked.
+	Status string `json:"status" validate:"required"`
+}
+
+func (s StructuredReviewCheck) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Findings, "required"); err != nil {
+		errors = errors.Append("Findings", err)
+	}
+	for i, item := range s.Findings {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Findings[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.Status, "required"); err != nil {
+		errors = errors.Append("Status", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// StructuredReviewCheckVerdict One verdict as the CI checker returned it. A member the checker left blank is omitted.
+type StructuredReviewCheckVerdict struct {
+	// Evidence The command the checker ran and its output, or what refutes the finding.
+	Evidence *string `json:"evidence,omitempty"`
+
+	// Keep The checker's decision to keep the finding.
+	Keep *bool `json:"keep,omitempty"`
+
+	// Reason The checker's one-sentence explanation.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// StructuredReviewCheckedFinding One finding the CI checker tried and what became of it.
+type StructuredReviewCheckedFinding struct {
+	// Finding One finding in a structured review document.
+	Finding StructuredReviewFinding `json:"finding"`
+
+	// Labels Independent classifications of a kept finding.
+	Labels *StructuredReviewCheckedFinding_Labels `json:"labels,omitempty"`
+
+	// Outcome kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it.
+	Outcome string `json:"outcome" validate:"required"`
+
+	// Verdicts Every verdict the checker returned for this finding. A finding drops only with exactly one verdict whose keep is false and whose evidence and reason are both set; otherwise it is kept, including when this list is empty.
+	Verdicts []StructuredReviewCheckVerdict `json:"verdicts" validate:"required"`
+}
+
+func (s StructuredReviewCheckedFinding) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(s.Finding).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Finding", err)
+		}
+	}
+	if s.Labels != nil {
+		if v, ok := any(s.Labels).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Labels", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.Outcome, "required"); err != nil {
+		errors = errors.Append("Outcome", err)
+	}
+	if err := typesValidator.Var(s.Verdicts, "required"); err != nil {
+		errors = errors.Append("Verdicts", err)
+	}
+	for i, item := range s.Verdicts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Verdicts[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// StructuredReviewCheckedFinding_Labels Independent classifications of a kept finding.
+type StructuredReviewCheckedFinding_Labels []StructuredReviewCheckedFinding_Labels_Item
+
+func (s StructuredReviewCheckedFinding_Labels) Validate() error {
+	if s == nil {
+		return nil
+	}
+	var errors runtime.ValidationErrors
+	for i, item := range s {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type StructuredReviewCheckedFinding_Labels_Item struct {
+	Label  string `json:"label" validate:"required"`
+	Reason string `json:"reason" validate:"required"`
+}
+
+func (s StructuredReviewCheckedFinding_Labels_Item) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+// StructuredReviewDocument The canonical JSON review document. The Go package go.kenn.io/roborev/pkg/structuredreview decodes and renders it.
+type StructuredReviewDocument struct {
+	// Check How the CI checker judged the review's findings before roborev stored and posted it.
+	Check    *StructuredReviewCheck    `json:"check,omitempty"`
+	Findings []StructuredReviewFinding `json:"findings" validate:"required"`
+
+	// SchemaVersion Version of the document format, separate from the export schema_version. Export schema_version 2 writes structured documents in version 3.
+	SchemaVersion int64 `json:"schema_version" validate:"gte=1,lte=3"`
+
+	// SourceLabels Names of the input reviews that findings cite in sources, indexed by review number minus one.
+	SourceLabels []string `json:"source_labels,omitempty"`
+	Summary      string   `json:"summary" validate:"required"`
+
+	// Verdict The agent's own assessment: pass, fail, or unable_to_review. Omitted when the review stated none, as in converted version 1 reviews.
+	Verdict *string `json:"verdict,omitempty"`
+}
+
+func (s StructuredReviewDocument) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.Check != nil {
+		if v, ok := any(s.Check).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Check", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.Findings, "required"); err != nil {
+		errors = errors.Append("Findings", err)
+	}
+	for i, item := range s.Findings {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Findings[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.SchemaVersion, "gte=1,lte=3"); err != nil {
+		errors = errors.Append("SchemaVersion", err)
+	}
+	if err := typesValidator.Var(s.Summary, "required"); err != nil {
+		errors = errors.Append("Summary", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+// StructuredReviewFinding One finding in a structured review document.
+type StructuredReviewFinding struct {
+	// Confidence The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 documents.
+	Confidence *float64 `json:"confidence,omitempty" validate:"omitempty,gte=0,lte=1"`
+
+	// EndLine Last line of the problem in the reviewed file, or null. Present on version 3 documents.
+	EndLine *int64 `json:"end_line,omitempty"`
+
+	// File Path relative to the repository root, or null. Present on version 3 documents.
+	File *string `json:"file,omitempty"`
+	Fix  string  `json:"fix" validate:"required"`
+
+	// Kind defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 documents.
+	Kind *string `json:"kind,omitempty"`
+
+	// Location Where the problem is, or null when the finding has no location. Derived from file, start_line, and end_line when file is set; otherwise free text.
+	Location *string `json:"location" validate:"-"`
+	Problem  string  `json:"problem" validate:"required"`
+
+	// Severity One of critical, high, medium, or low.
+	Severity string `json:"severity" validate:"required"`
+
+	// Sources 1-based numbers of the input reviews that reported this finding. Present on synthesized documents.
+	Sources []int64 `json:"sources,omitempty"`
+
+	// StartLine First line of the problem in the reviewed file, or null. Present on version 3 documents.
+	StartLine *int64 `json:"start_line,omitempty"`
+
+	// Topic One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents.
+	Topic *string `json:"topic,omitempty"`
+}
+
+func (s StructuredReviewFinding) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
 type Summary struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema   *string        `json:"$schema,omitempty"`
-	Agents   []AgentStats   `json:"agents,omitempty" validate:"required"`
+	Agents   []AgentStats   `json:"agents" validate:"required"`
 	Branch   *string        `json:"branch,omitempty"`
+	Ci       *CISummary     `json:"ci,omitempty"`
 	Cost     CostAggregate  `json:"cost"`
 	Duration DurationStats  `json:"duration"`
 	Failures FailureStats   `json:"failures"`
-	JobTypes []JobTypeStats `json:"job_types,omitempty" validate:"required"`
+	Findings *FindingStats  `json:"findings,omitempty"`
+	JobTypes []JobTypeStats `json:"job_types" validate:"required"`
 	Overview OverviewStats  `json:"overview"`
 	RepoPath *string        `json:"repo_path,omitempty"`
 	Repos    []RepoSummary  `json:"repos,omitempty"`
@@ -2221,10 +5438,20 @@ type Summary struct {
 
 func (s Summary) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Agents, "required"); err != nil {
+		errors = errors.Append("Agents", err)
+	}
 	for i, item := range s.Agents {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Agents[%d]", i), err)
+			}
+		}
+	}
+	if s.Ci != nil {
+		if v, ok := any(s.Ci).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Ci", err)
 			}
 		}
 	}
@@ -2242,6 +5469,16 @@ func (s Summary) Validate() error {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Failures", err)
 		}
+	}
+	if s.Findings != nil {
+		if v, ok := any(s.Findings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Findings", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.JobTypes, "required"); err != nil {
+		errors = errors.Append("JobTypes", err)
 	}
 	for i, item := range s.JobTypes {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -2276,16 +5513,182 @@ func (s Summary) Validate() error {
 	return errors
 }
 
+type SuppliedPanelCheck struct {
+	// Model Codex model for the check and rewrite calls
+	Model       *string                   `json:"model,omitempty"`
+	PullRequest *SuppliedPanelPullRequest `json:"pull_request,omitempty"`
+	Reasoning   *string                   `json:"reasoning,omitempty"`
+
+	// Rewrite Restate the kept findings in plain words
+	Rewrite *bool `json:"rewrite,omitempty"`
+}
+
+func (s SuppliedPanelCheck) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.PullRequest != nil {
+		if v, ok := any(s.PullRequest).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PullRequest", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SuppliedPanelMember struct {
+	Agent          string                 `json:"agent" validate:"required,min=1"`
+	MinSeverity    *string                `json:"min_severity,omitempty"`
+	Model          *string                `json:"model,omitempty"`
+	Name           string                 `json:"name" validate:"required,min=1"`
+	Provider       *string                `json:"provider,omitempty"`
+	Reasoning      *string                `json:"reasoning,omitempty"`
+	ReviewPrompt   string                 `json:"review_prompt" validate:"required,min=1"`
+	ReviewSettings SuppliedReviewSettings `json:"review_settings"`
+	ReviewType     *string                `json:"review_type,omitempty"`
+}
+
+func (s SuppliedPanelMember) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Agent, "required,min=1"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if err := typesValidator.Var(s.Name, "required,min=1"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if err := typesValidator.Var(s.ReviewPrompt, "required,min=1"); err != nil {
+		errors = errors.Append("ReviewPrompt", err)
+	}
+	if v, ok := any(s.ReviewSettings).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("ReviewSettings", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SuppliedPanelPullRequest struct {
+	Description *string `json:"description,omitempty"`
+	Title       *string `json:"title,omitempty"`
+}
+
+type SuppliedPanelSynthesis struct {
+	Agent        string              `json:"agent" validate:"required,min=1"`
+	BackupAgent  *string             `json:"backup_agent,omitempty"`
+	BackupModel  *string             `json:"backup_model,omitempty"`
+	Check        *SuppliedPanelCheck `json:"check,omitempty"`
+	Instructions *string             `json:"instructions,omitempty"`
+	MinSeverity  *string             `json:"min_severity,omitempty"`
+	Model        *string             `json:"model,omitempty"`
+	Provider     *string             `json:"provider,omitempty"`
+	Reasoning    *string             `json:"reasoning,omitempty"`
+	Tools        *ReviewToolPolicy   `json:"tools,omitempty"`
+}
+
+func (s SuppliedPanelSynthesis) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Agent, "required,min=1"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if s.Check != nil {
+		if v, ok := any(s.Check).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Check", err)
+			}
+		}
+	}
+	if s.Tools != nil {
+		if v, ok := any(s.Tools).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Tools", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SuppliedReviewSettings struct {
+	BackupAgent     *string           `json:"backup_agent,omitempty"`
+	BackupModel     *string           `json:"backup_model,omitempty"`
+	BinaryEvidence  *bool             `json:"binary_evidence,omitempty"`
+	ExcludePatterns []string          `json:"exclude_patterns,omitempty"`
+	Tools           *ReviewToolPolicy `json:"tools,omitempty"`
+}
+
+func (s SuppliedReviewSettings) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.Tools != nil {
+		if v, ok := any(s.Tools).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Tools", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SyncPendingCounts struct {
+	Comments int64 `json:"comments"`
+	Jobs     int64 `json:"jobs"`
+	Reviews  int64 `json:"reviews"`
+}
+
 type SyncStatusOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema    *string `json:"$schema,omitempty"`
-	Connected bool    `json:"connected"`
-	Enabled   bool    `json:"enabled"`
-	Message   string  `json:"message" validate:"required"`
+	Schema            *string           `json:"$schema,omitempty"`
+	Connected         bool              `json:"connected"`
+	Enabled           bool              `json:"enabled"`
+	Interval          string            `json:"interval" validate:"required"`
+	MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
+	MachineName       string            `json:"machine_name" validate:"required"`
+	Message           string            `json:"message" validate:"required"`
+	PendingIncomplete bool              `json:"pending_incomplete"`
+	PendingLimit      int64             `json:"pending_limit"`
+	PendingPush       SyncPendingCounts `json:"pending_push"`
+	Warnings          []string          `json:"warnings" validate:"required"`
 }
 
 func (s SyncStatusOutputBody) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Interval, "required"); err != nil {
+		errors = errors.Append("Interval", err)
+	}
+	if s.MachineID != nil {
+		if v, ok := any(s.MachineID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("MachineID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.MachineName, "required"); err != nil {
+		errors = errors.Append("MachineName", err)
+	}
+	if err := typesValidator.Var(s.Message, "required"); err != nil {
+		errors = errors.Append("Message", err)
+	}
+	if v, ok := any(s.PendingPush).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PendingPush", err)
+		}
+	}
+	if err := typesValidator.Var(s.Warnings, "required"); err != nil {
+		errors = errors.Append("Warnings", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type TokenResult struct {
@@ -2305,7 +5708,7 @@ type TokenSummary struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema  *string       `json:"$schema,omitempty"`
 	Failed  int64         `json:"failed"`
-	Results []TokenResult `json:"results,omitempty" validate:"required"`
+	Results []TokenResult `json:"results" validate:"required"`
 	Skipped int64         `json:"skipped"`
 	Total   int64         `json:"total"`
 	Updated int64         `json:"updated"`
@@ -2313,6 +5716,9 @@ type TokenSummary struct {
 
 func (t TokenSummary) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Results, "required"); err != nil {
+		errors = errors.Append("Results", err)
+	}
 	for i, item := range t.Results {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -2393,6 +5799,21 @@ func (u UpdateLeaseRequestBody) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(u))
 }
 
+type Usage struct {
+	CacheCreationTokens      *int64   `json:"cache_creation_tokens,omitempty"`
+	CachedInputTokens        *int64   `json:"cached_input_tokens,omitempty"`
+	CostUsd                  float64  `json:"cost_usd"`
+	EventOffset              *int64   `json:"event_offset,omitempty"`
+	ExpectedProviderSessions *int64   `json:"expected_provider_sessions,omitempty"`
+	HasCost                  *bool    `json:"has_cost,omitempty"`
+	InputTokens              *int64   `json:"input_tokens,omitempty"`
+	PeakContextTokens        *int64   `json:"peak_context_tokens,omitempty"`
+	ProviderSessionIds       []string `json:"provider_session_ids,omitempty"`
+	ThreadID                 *string  `json:"thread_id,omitempty"`
+	TotalOutputTokens        *int64   `json:"total_output_tokens,omitempty"`
+	UsageSource              *string  `json:"usage_source,omitempty"`
+}
+
 type VerdictStats struct {
 	Addressed      int64   `json:"addressed"`
 	Failed         int64   `json:"failed"`
@@ -2402,9 +5823,25 @@ type VerdictStats struct {
 	Total          int64   `json:"total"`
 }
 
+type WebBackupSettings struct {
+	Agent string `json:"agent" validate:"required"`
+	Model string `json:"model" validate:"required"`
+}
+
+func (w WebBackupSettings) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
 type WebBootstrapInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
+}
+
+type WebBudgetSettings struct {
+	AgentCosts        map[string]int64 `json:"agent_costs"`
+	DailyLimitCents   int64            `json:"daily_limit_cents"`
+	Enabled           bool             `json:"enabled"`
+	ReserveFloorCents int64            `json:"reserve_floor_cents"`
 }
 
 type WebLoginRequest struct {
@@ -2417,9 +5854,121 @@ func (w WebLoginRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 
+type WebRepositories struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema       *string         `json:"$schema,omitempty"`
+	Repositories []WebRepository `json:"repositories" validate:"required"`
+}
+
+func (w WebRepositories) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Repositories, "required"); err != nil {
+		errors = errors.Append("Repositories", err)
+	}
+	for i, item := range w.Repositories {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Repositories[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebRepository struct {
+	HeadSha        *string `json:"head_sha,omitempty"`
+	HeadSubject    *string `json:"head_subject,omitempty"`
+	Name           string  `json:"name" validate:"required"`
+	NoCommits      *bool   `json:"no_commits,omitempty"`
+	Paused         bool    `json:"paused"`
+	PostCommitHook bool    `json:"post_commit_hook"`
+
+	// ReviewOrigin Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root.
+	ReviewOrigin *string `json:"review_origin,omitempty"`
+	RootPath     string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepository) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryAddInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema    *string `json:"$schema,omitempty"`
+	ExactRoot *bool   `json:"exact_root,omitempty"`
+	Path      string  `json:"path" validate:"required"`
+}
+
+func (w WebRepositoryAddInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryPausedInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	Paused   bool    `json:"paused"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryPausedInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryRemoveInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryRemoveInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryReviewInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// RequestID Send the same ID again to retry without queuing the review twice
+	RequestID *uuid.UUID `json:"request_id,omitempty"`
+	RootPath  string     `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryReviewInputBody) Validate() error {
+	var errors runtime.ValidationErrors
+	if w.RequestID != nil {
+		if v, ok := any(w.RequestID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RequestID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(w.RootPath, "required"); err != nil {
+		errors = errors.Append("RootPath", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebReviewOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Queued bool    `json:"queued"`
+	Reason string  `json:"reason" validate:"required"`
+}
+
+func (w WebReviewOutputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
 type WebSessionCapabilities struct {
 	CancelAnyJob    bool `json:"cancel_any_job"`
 	CancelReviewJob bool `json:"cancel_review_job"`
+	EditSettings    bool `json:"edit_settings"`
 	RerunJob        bool `json:"rerun_job"`
 }
 
@@ -2495,4 +6044,225 @@ func (w WebSessionStatus) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type WebSettings struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string             `json:"$schema,omitempty"`
+	Agents   []WebSettingsAgent  `json:"agents" validate:"required"`
+	Analysis WebWorkflowSettings `json:"analysis"`
+
+	// AnalysisModelOverrideAgents Agents pinned by analysis types that use the shared analysis model.
+	AnalysisModelOverrideAgents []string            `json:"analysis_model_override_agents,omitempty"`
+	AutoClosePassingReviews     bool                `json:"auto_close_passing_reviews"`
+	Backup                      WebBackupSettings   `json:"backup"`
+	Budget                      WebBudgetSettings   `json:"budget"`
+	DefaultAgent                string              `json:"default_agent" validate:"required"`
+	ExcludePatterns             []string            `json:"exclude_patterns" validate:"required"`
+	Fix                         WebWorkflowSettings `json:"fix"`
+
+	// InheritedAnalysisModelAgent Agent for a shared analysis model when Analysis uses Default.
+	InheritedAnalysisModelAgent *string `json:"inherited_analysis_model_agent,omitempty"`
+
+	// JobLogRetentionDays Days to keep job logs; zero keeps them forever.
+	JobLogRetentionDays int64 `json:"job_log_retention_days"`
+
+	// JobTimeoutMinutes Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+	JobTimeoutMinutes int64 `json:"job_timeout_minutes"`
+
+	// MaxWorkers Changed values must be at least 1.
+	MaxWorkers int64 `json:"max_workers"`
+
+	// ModelSuggestions Suggested model IDs by agent from its catalog or RoboRev settings and job history, supplied for local sessions.
+	ModelSuggestions map[string][]string   `json:"model_suggestions,omitempty"`
+	Overrides        []WebSettingsOverride `json:"overrides" validate:"required"`
+	PinnedMaxWorkers int64                 `json:"pinned_max_workers"`
+
+	// PromptRetentionDays Days to keep prompts; zero keeps them forever.
+	PromptRetentionDays int64               `json:"prompt_retention_days"`
+	Review              WebWorkflowSettings `json:"review"`
+	ReviewGuidelines    string              `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity   string              `json:"review_min_severity" validate:"required"`
+	Revision            string              `json:"revision" validate:"required"`
+}
+
+func (w WebSettings) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Agents, "required"); err != nil {
+		errors = errors.Append("Agents", err)
+	}
+	for i, item := range w.Agents {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Agents[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(w.Analysis).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Analysis", err)
+		}
+	}
+	if v, ok := any(w.Backup).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Backup", err)
+		}
+	}
+	if v, ok := any(w.Budget).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Budget", err)
+		}
+	}
+	if err := typesValidator.Var(w.DefaultAgent, "required"); err != nil {
+		errors = errors.Append("DefaultAgent", err)
+	}
+	if err := typesValidator.Var(w.ExcludePatterns, "required"); err != nil {
+		errors = errors.Append("ExcludePatterns", err)
+	}
+	if v, ok := any(w.Fix).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Fix", err)
+		}
+	}
+	if err := typesValidator.Var(w.Overrides, "required"); err != nil {
+		errors = errors.Append("Overrides", err)
+	}
+	for i, item := range w.Overrides {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Overrides[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(w.Review).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Review", err)
+		}
+	}
+	if err := typesValidator.Var(w.ReviewGuidelines, "required"); err != nil {
+		errors = errors.Append("ReviewGuidelines", err)
+	}
+	if err := typesValidator.Var(w.ReviewMinSeverity, "required"); err != nil {
+		errors = errors.Append("ReviewMinSeverity", err)
+	}
+	if err := typesValidator.Var(w.Revision, "required"); err != nil {
+		errors = errors.Append("Revision", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebSettingsAgent struct {
+	Available    bool   `json:"available"`
+	Name         string `json:"name" validate:"required"`
+	SignInNeeded *bool  `json:"sign_in_needed,omitempty"`
+}
+
+func (w WebSettingsAgent) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebSettingsOverride struct {
+	Key   string `json:"key" validate:"required"`
+	Label string `json:"label" validate:"required"`
+	Value string `json:"value" validate:"required"`
+}
+
+func (w WebSettingsOverride) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebSettingsUpdate struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                  *string             `json:"$schema,omitempty"`
+	Analysis                WebWorkflowSettings `json:"analysis"`
+	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
+	Backup                  WebBackupSettings   `json:"backup"`
+	Budget                  WebBudgetSettings   `json:"budget"`
+	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
+	Fix                     WebWorkflowSettings `json:"fix"`
+
+	// JobLogRetentionDays Days to keep job logs; zero keeps them forever.
+	JobLogRetentionDays int64 `json:"job_log_retention_days"`
+
+	// JobTimeoutMinutes Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+	JobTimeoutMinutes int64 `json:"job_timeout_minutes"`
+
+	// MaxWorkers Changed values must be at least 1.
+	MaxWorkers int64                 `json:"max_workers"`
+	Overrides  []WebSettingsOverride `json:"overrides" validate:"required"`
+
+	// PromptRetentionDays Days to keep prompts; zero keeps them forever.
+	PromptRetentionDays int64               `json:"prompt_retention_days"`
+	Review              WebWorkflowSettings `json:"review"`
+	ReviewGuidelines    string              `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity   string              `json:"review_min_severity" validate:"required"`
+	Revision            string              `json:"revision" validate:"required"`
+}
+
+func (w WebSettingsUpdate) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(w.Analysis).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Analysis", err)
+		}
+	}
+	if v, ok := any(w.Backup).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Backup", err)
+		}
+	}
+	if v, ok := any(w.Budget).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Budget", err)
+		}
+	}
+	if err := typesValidator.Var(w.ExcludePatterns, "required"); err != nil {
+		errors = errors.Append("ExcludePatterns", err)
+	}
+	if v, ok := any(w.Fix).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Fix", err)
+		}
+	}
+	if err := typesValidator.Var(w.Overrides, "required"); err != nil {
+		errors = errors.Append("Overrides", err)
+	}
+	for i, item := range w.Overrides {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Overrides[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(w.Review).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Review", err)
+		}
+	}
+	if err := typesValidator.Var(w.ReviewGuidelines, "required"); err != nil {
+		errors = errors.Append("ReviewGuidelines", err)
+	}
+	if err := typesValidator.Var(w.ReviewMinSeverity, "required"); err != nil {
+		errors = errors.Append("ReviewMinSeverity", err)
+	}
+	if err := typesValidator.Var(w.Revision, "required"); err != nil {
+		errors = errors.Append("Revision", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebWorkflowSettings struct {
+	Agent     string `json:"agent" validate:"required"`
+	Model     string `json:"model" validate:"required"`
+	Reasoning string `json:"reasoning" validate:"required"`
+}
+
+func (w WebWorkflowSettings) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }

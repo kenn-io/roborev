@@ -9,12 +9,18 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/procutil"
+	"go.kenn.io/roborev/internal/searchdoc"
+	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/version"
@@ -25,6 +31,152 @@ var (
 	daemonStop     = stopDaemon
 	daemonDiscover = uiRuntimeInfo
 )
+
+var (
+	openDaemonSearchIndex  = searchindex.Open
+	closeDaemonSearchIndex = func(index *searchindex.Index) error { return index.Close() }
+)
+
+type daemonSearch struct {
+	path       string
+	index      *searchindex.Index
+	service    *searchindex.Service
+	reconciler *searchindex.Reconciler
+	closeOnce  sync.Once
+	closeErr   error
+}
+
+func newDaemonTelemetry(owner *daemonDatabaseOwner, opts telemetry.Options) *telemetry.Reporter {
+	opts.Version = version.Version
+	opts.DailyClaimsPath = telemetry.DailyClaimsPath(owner.path)
+	return telemetry.NewReporterOrDisabled(opts)
+}
+
+func newDaemonSearch(
+	ctx context.Context, db *storage.DB, dbPath string, cfg *config.Config,
+) (_ *daemonSearch, err error) {
+	path := searchindex.PathFor(dbPath)
+	index, err := openDaemonSearchIndex(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("open search sidecar: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, closeDaemonSearchIndex(index))
+		}
+	}()
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate daemon config: %w", err)
+	}
+
+	var embedder searchindex.Embedder
+	reconcilerConfig := searchindex.ReconcilerConfig{}
+	if embeddings := cfg.Search.Embeddings; embeddings != nil && embeddings.Enabled() {
+		// Config loading already rejected a malformed key, so an error here
+		// means the configured source has no key. Search then stays
+		// lexical-only and reports why; an endpoint with no key configured is
+		// called without authentication.
+		credential, credentialErr := embeddings.ResolveAPIKey()
+		client, err := searchindex.NewEmbeddings(*embeddings, credential.Value, searchdoc.RecipeVersion)
+		if err != nil {
+			return nil, err
+		}
+		reconcilerConfig.CredentialSource = embeddingKeySource(embeddings.APIKey)
+		legacyEnv, legacyNote := cfg.SearchEmbeddingsLegacyAPIKeyEnv()
+		if legacyNote != "" && embeddings.APIKey.IsZero() {
+			reconcilerConfig.CredentialReason = legacyNote
+		} else if credentialErr != nil {
+			reason := "no embedding API key (" +
+				strings.TrimPrefix(credentialErr.Error(), "embed api_key: secretref: ") + ")"
+			if legacyEnv != "" && embeddings.APIKey.Env == legacyEnv {
+				reason += fmt.Sprintf("; search.embeddings.api_key_env is deprecated, use api_key = { env = %q }", legacyEnv)
+			}
+			reconcilerConfig.CredentialReason = reason
+		} else {
+			embedder = client
+		}
+	}
+
+	reconciler := searchindex.NewReconciler(db, index, embedder, reconcilerConfig)
+	service := searchindex.NewService(db, index, embedder, reconciler)
+	return &daemonSearch{
+		path: path, index: index, service: service, reconciler: reconciler,
+	}, nil
+}
+
+// embeddingKeySource names where the embedding key comes from, without the
+// key itself: "inline", "env:NAME", "file:PATH", or "" when none is set.
+func embeddingKeySource(ref secretref.Ref) string {
+	switch {
+	case ref.Env != "":
+		return "env:" + strings.TrimSpace(ref.Env)
+	case ref.File != "":
+		return "file:" + strings.TrimSpace(ref.File)
+	case ref.Value != "":
+		return "inline"
+	default:
+		return ""
+	}
+}
+
+func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
+	for _, w := range cfg.DeprecationWarnings() {
+		log.Printf("Warning: %s", w)
+	}
+	filtered := ignoredGlobalKeys(path, cfg)
+	if len(filtered) > 0 {
+		log.Printf("Warning: unknown key(s) in %s are ignored: %s", path, strings.Join(filtered, ", "))
+	}
+}
+
+func ignoredGlobalKeys(path string, cfg *config.Config) []string {
+	hasDeprecatedAPIKeyEnv := false
+	for _, w := range cfg.DeprecationWarnings() {
+		if strings.Contains(w, "search.embeddings.api_key_env") {
+			hasDeprecatedAPIKeyEnv = true
+		}
+	}
+	unknown, err := config.UnknownGlobalKeys(path)
+	if err != nil || len(unknown) == 0 {
+		return nil
+	}
+	filtered := make([]string, 0, len(unknown))
+	for _, key := range unknown {
+		if hasDeprecatedAPIKeyEnv && key == "search.embeddings.api_key_env" {
+			continue
+		}
+		filtered = append(filtered, key)
+	}
+	return filtered
+}
+
+func (s *daemonSearch) Close() error {
+	s.closeOnce.Do(func() {
+		s.closeErr = closeDaemonSearchIndex(s.index)
+	})
+	return s.closeErr
+}
+
+type daemonLifecycle interface {
+	Start(context.Context) error
+	Stop() error
+}
+
+type searchCloser interface {
+	Close() error
+}
+
+func runDaemonWithSearch(
+	ctx context.Context, server daemonLifecycle, search searchCloser,
+) error {
+	startErr := server.Start(ctx)
+	stopErr := server.Stop()
+	closeErr := search.Close()
+	return errors.Join(startErr, stopErr, closeErr)
+}
+
+var interruptDaemon = daemon.InterruptDaemon
 
 func daemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -59,17 +211,52 @@ func daemonCmd() *cobra.Command {
 		},
 	})
 
-	cmd.AddCommand(&cobra.Command{
-		Use:   "restart",
+	var runningPolicy string
+	restartCmd := &cobra.Command{
+		Use:   "restart [flags]",
 		Short: "Restart the daemon",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if runningPolicy != "wait" && runningPolicy != "interrupt" {
+				return fmt.Errorf("invalid --running value %q (use wait or interrupt)", runningPolicy)
+			}
+			var owner *daemonService
+			var runtimes []*daemon.RuntimeInfo
+			stop := daemonStop
+			drain := drainManagedDaemon
+			message := daemonShutdownWaitMessage
+			if runningPolicy == "interrupt" {
+				drain = interruptDaemon
+				message = "Interrupting running jobs and waiting for daemon shutdown..."
+				stop = func() error {
+					return stopDaemonRuntimesWithMessage(listAllRuntimes, drain, os.Stderr, message)
+				}
+			}
+			var release func()
+			if restartThroughService {
+				var err error
+				owner, runtimes, release, err = restartService(cmd.Context(), listAllRuntimes)
+				if err != nil {
+					return err
+				}
+				if release != nil {
+					defer release()
+				}
+				stop = func() error {
+					return stopDaemonSnapshotWithMessage(runtimes, drain, os.Stderr, message)
+				}
+			}
 			wasRunning := true
-			if err := daemonStop(); errors.Is(err, ErrDaemonNotRunning) {
+			if err := stop(); errors.Is(err, ErrDaemonNotRunning) {
 				wasRunning = false
 			} else if err != nil {
 				return err
 			}
-			if err := daemonEnsure(); err != nil {
+			if owner != nil {
+				if _, err := startServiceReplacement(cmd.Context(), owner); err != nil {
+					return err
+				}
+			} else if err := daemonEnsure(); err != nil {
 				return err
 			}
 			if wasRunning {
@@ -79,7 +266,9 @@ func daemonCmd() *cobra.Command {
 			}
 			return nil
 		},
-	})
+	}
+	restartCmd.Flags().StringVar(&runningPolicy, "running", "wait", "how to handle running jobs: wait or interrupt")
+	cmd.AddCommand(restartCmd)
 
 	cmd.AddCommand(statusCmd())
 	cmd.AddCommand(daemonRunCmd())
@@ -127,6 +316,8 @@ func displayWebUI(status webUIStatus) string {
 	return "unavailable"
 }
 
+var killDaemonWithAuth = daemon.KillDaemonWithAuth
+
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
 	var (
@@ -135,25 +326,94 @@ func daemonRunCmd() *cobra.Command {
 		addr         string
 		workers      int
 		webDevOrigin string
+		queuePaused  bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run the daemon in foreground",
 		Long:  "Run the daemon in the foreground. Usually invoked by 'daemon start' in the background.",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			// Defense-in-depth: clear git repo-context env vars that hooks may set.
 			// The spawn sites (startDaemon, upgrade) filter these out, but
 			// clear them here too in case the daemon is started manually.
 			for _, e := range os.Environ() {
-				if isGitRepoEnvKey(e) {
+				if procutil.IsGitRepoEnvKey(e) {
 					key, _, _ := strings.Cut(e, "=")
 					os.Unsetenv(key)
 				}
 			}
 
-			log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
+			// Resolve relative paths before switching working directory away
+			// from the caller's directory (for example, a git worktree).
+			if err := resolveDaemonStartupPaths(&dbPath, &configPath); err != nil {
+				return err
+			}
+			// Defense-in-depth: switch into the data directory before loading
+			// or validating config so manually started daemons do not hold a
+			// worktree handle on Windows and all relative config paths resolve
+			// from one consistent working directory across validation, runtime,
+			// and reloads. Restoring on return keeps in-process tests from
+			// being left in a deleted temporary directory.
+			restoreDir, chdirErr := enterDaemonWorkingDir(config.DataDir())
+			if restoreDir != nil {
+				defer restoreDir()
+			}
+
+			// An explicitly selected config must exist; never silently start an
+			// unauthenticated daemon because its credential file is missing.
+			if cmd.Flags().Changed("config") {
+				if _, err := os.Stat(configPath); err != nil {
+					return fmt.Errorf("failed to read daemon config: %w", err)
+				}
+			}
+			cfg, err := config.LoadGlobalFrom(configPath)
+			if err != nil {
+				return withHint(fmt.Errorf("failed to load config from %s: %w", configPath, err), "fix "+configPath+" and try again")
+			}
+			if addr != "" {
+				cfg.ServerAddr = addr
+			}
+			if workers > 0 {
+				cfg.MaxWorkers = workers
+			}
+			if err := cfg.Validate(); err != nil {
+				return fmt.Errorf("validate daemon config: %w", err)
+			}
+			if err := cfg.ResolveAuthKey(); err != nil {
+				return fmt.Errorf("resolve auth_key: %w", err)
+			}
+			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
+				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
+				if err := globalHeuristics.Validate(); err != nil {
+					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
+				}
+			}
+			preparedStartup, err := daemon.PrepareStartup(cfg)
+			if err != nil {
+				return fmt.Errorf("prepare daemon startup: %w", err)
+			}
+			defer func() { runErr = errors.Join(runErr, preparedStartup.Close()) }()
+			if err := checkDaemonDatabasePath(dbPath); err != nil {
+				return fmt.Errorf("check database path: %w", err)
+			}
+			clientAuth := config.ClientAuth{Key: cfg.EffectiveAuthKey(), TLS: cfg.DaemonTLS}
+			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
+				return killDaemonWithAuth(info, clientAuth)
+			}); err != nil {
+				return err
+			}
+
+			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+			if err != nil {
+				return err
+			}
+			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+			if chdirErr != nil {
+				log.Printf("Warning: could not change daemon working directory to %s: %v", config.DataDir(), chdirErr)
+			}
 			log.Printf("Starting roborev daemon (version %s)...", version.Version)
+			extendDaemonPATH()
 
 			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
 			if exePath, err := os.Executable(); err == nil {
@@ -164,32 +424,18 @@ func daemonRunCmd() *cobra.Command {
 				os.Remove(oldDaemonPath) // Ignore errors silently
 			}
 
-			// Load configuration from specified path
-			cfg, err := config.LoadGlobalFrom(configPath)
+			logGlobalConfigDiagnostics(configPath, cfg)
+
+			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
+				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
+			}
+
+			// Establish database ownership before opening or migrating SQLite.
+			owner, err := lockDaemonDatabase(dbPath)
 			if err != nil {
-				log.Printf("Warning: failed to load config from %s: %v", configPath, err)
-				cfg = config.DefaultConfig()
+				return err
 			}
-
-			// Fail fast on invalid auto-design heuristic config. An
-			// unchecked typo in trigger_paths/skip_paths or in one of
-			// the message-pattern regexes would otherwise surface only
-			// at dispatch time as a "heuristic error" skipped row,
-			// silently suppressing every automatic design review.
-			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
-				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
-				if err := globalHeuristics.Validate(); err != nil {
-					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
-				}
-			}
-
-			// Apply flag overrides
-			if addr != "" {
-				cfg.ServerAddr = addr
-			}
-			if workers > 0 {
-				cfg.MaxWorkers = workers
-			}
+			defer owner.Close()
 
 			// Open database
 			db, err := storage.Open(dbPath)
@@ -197,17 +443,23 @@ func daemonRunCmd() *cobra.Command {
 				return fmt.Errorf("failed to open database: %w", err)
 			}
 			defer db.Close()
+			if cmd.Flags().Changed("queue-paused") {
+				if err := db.SetQueuePaused(queuePaused); err != nil {
+					return fmt.Errorf("persist initial queue pause state: %w", err)
+				}
+			}
 			log.Printf("Database: %s", dbPath)
 
-			telemetryReporter := telemetry.NewReporterOrDisabled(telemetry.Options{
+			search, err := newDaemonSearch(cmd.Context(), db, dbPath, cfg)
+			if err != nil {
+				return err
+			}
+			log.Printf("Search database: %s", search.path)
+
+			telemetryReporter := newDaemonTelemetry(owner, telemetry.Options{
 				Database: db,
-				Version:  version.Version,
 			})
-			defer func() {
-				if err := telemetryReporter.Close(); err != nil {
-					log.Printf("Warning: close telemetry: %v", err)
-				}
-			}()
+			defer telemetryReporter.Close()
 
 			// Start sync worker if enabled
 			var syncWorker *storage.SyncWorker
@@ -231,11 +483,8 @@ func daemonRunCmd() *cobra.Command {
 				}
 
 				syncWorker = storage.NewSyncWorker(db, cfg.Sync)
-				if err := syncWorker.Start(); err != nil {
-					log.Printf("Warning: failed to start sync worker: %v", err)
-				} else {
-					log.Printf("Sync worker started (interval: %s)", cfg.Sync.Interval)
-				}
+				search.reconciler.ShareVectors(syncWorker)
+				syncWorker.SetAfterReviewPush(search.reconciler.ReviewsPushed)
 			}
 
 			// Create context for config watcher
@@ -244,20 +493,28 @@ func daemonRunCmd() *cobra.Command {
 
 			// Create and start server
 			var serverOptions []daemon.ServerOption
+			serverOptions = append(serverOptions, daemon.WithPreparedStartup(preparedStartup))
 			if webDevOrigin != "" {
 				serverOptions = append(serverOptions, daemon.WithWebDevelopmentOrigin(webDevOrigin))
+			}
+			serverOptions = append(serverOptions, daemon.WithSearch(search.service, search.reconciler))
+			if workers > 0 {
+				serverOptions = append(serverOptions, daemon.WithPinnedMaxWorkers(workers))
 			}
 			server := daemon.NewServer(db, cfg, configPath, serverOptions...)
 			server.SetTelemetry(telemetryReporter)
 			if syncWorker != nil {
 				server.SetSyncWorker(syncWorker)
+				if err := syncWorker.Start(); err != nil {
+					log.Printf("Warning: failed to start sync worker: %v", err)
+				} else {
+					log.Printf("Sync worker started (interval: %s)", cfg.Sync.Interval)
+				}
 			}
 
-			// Start CI poller if enabled
-			var ciPoller *daemon.CIPoller
+			ciPoller := daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+			server.SetCIPoller(ciPoller)
 			if cfg.CI.Enabled {
-				ciPoller = daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
-				server.SetCIPoller(ciPoller) // wire callbacks before Start to avoid race
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {
@@ -277,6 +534,9 @@ func daemonRunCmd() *cobra.Command {
 				select {
 				case sig := <-sigCh:
 					log.Printf("Received signal %v, shutting down...", sig)
+					if sig == os.Interrupt {
+						interruptRunningJobs(ctx, server)
+					}
 				case <-server.ShutdownRequested():
 					log.Printf("Shutdown requested via API, shutting down...")
 				case <-cmd.Context().Done():
@@ -291,9 +551,7 @@ func daemonRunCmd() *cobra.Command {
 
 			// Start blocks until HTTP serving stops. Join Stop before returning so
 			// the process cannot exit while workers are still finalizing.
-			startErr := server.Start(ctx)
-			stopErr := server.Stop()
-			return errors.Join(startErr, stopErr)
+			return runDaemonWithSearch(ctx, server, search)
 		},
 	}
 
@@ -301,6 +559,8 @@ func daemonRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", config.GlobalConfigPath(), "path to config file")
 	cmd.Flags().StringVar(&addr, "addr", "", "server address (overrides config)")
 	cmd.Flags().IntVar(&workers, "workers", 0, "number of workers (overrides config)")
+	cmd.Flags().BoolVar(&queuePaused, "queue-paused", false, "initial queue pause state before workers start")
+	_ = cmd.Flags().MarkHidden("queue-paused")
 	cmd.Flags().StringVar(&webDevOrigin, "web-dev-origin", "", "exact loopback origin for web development")
 	if err := cmd.Flags().MarkHidden("web-dev-origin"); err != nil {
 		panic(err)
@@ -309,13 +569,82 @@ func daemonRunCmd() *cobra.Command {
 	return cmd
 }
 
-func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {
-	for {
-		if err := stop(); err != nil {
-			log.Printf("Prepare daemon shutdown failed; retrying: %v", err)
-			time.Sleep(retryDelay)
-			continue
+func resolveDaemonStartupPaths(dbPath, configPath *string) error {
+	if rawDataDir := os.Getenv("ROBOREV_DATA_DIR"); rawDataDir != "" && !filepath.IsAbs(rawDataDir) {
+		absDataDir, err := filepath.Abs(rawDataDir)
+		if err != nil {
+			return fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
 		}
-		return
+		if err := os.Setenv("ROBOREV_DATA_DIR", absDataDir); err != nil {
+			return fmt.Errorf("set ROBOREV_DATA_DIR: %w", err)
+		}
+	}
+	if dbPath != nil && *dbPath != "" && !filepath.IsAbs(*dbPath) {
+		absDBPath, err := filepath.Abs(*dbPath)
+		if err != nil {
+			return fmt.Errorf("resolve database path: %w", err)
+		}
+		*dbPath = absDBPath
+	}
+	if configPath != nil && *configPath != "" && !filepath.IsAbs(*configPath) {
+		absConfigPath, err := filepath.Abs(*configPath)
+		if err != nil {
+			return fmt.Errorf("resolve config path: %w", err)
+		}
+		*configPath = absConfigPath
+	}
+	return nil
+}
+
+// enterDaemonWorkingDir switches the daemon process's working directory to dir
+// so a manually started daemon does not keep the caller's repository or
+// worktree locked on Windows. It returns a cleanup function that restores the
+// previous working directory if it still exists.
+func enterDaemonWorkingDir(dir string) (func(), error) {
+	if !filepath.IsAbs(dir) {
+		return nil, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	origDir, origErr := os.Getwd()
+	if origErr == nil {
+		if origInfo, err1 := os.Stat(origDir); err1 == nil {
+			if targetInfo, err2 := os.Stat(dir); err2 == nil && os.SameFile(origInfo, targetInfo) {
+				return nil, nil
+			}
+		}
+	}
+	if err := os.Chdir(dir); err != nil {
+		return nil, err
+	}
+	if origErr != nil {
+		return nil, nil
+	}
+	return func() {
+		_ = os.Chdir(origDir)
+	}, nil
+}
+
+func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {
+	_, _ = backoff.Retry(context.Background(), func() (struct{}, error) {
+		return struct{}{}, stop()
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(retryDelay)),
+		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
+		backoff.WithNotify(func(err error, _ time.Duration) {
+			log.Printf("Prepare daemon shutdown failed; retrying: %v", err)
+		}))
+}
+
+// interruptRunningJobs returns running attempts to the queue on Ctrl-C, so the
+// daemon exits promptly. Agents run in their own process groups and do not
+// receive the terminal's SIGINT themselves. If an update drain refuses the
+// interrupt, the graceful stop that follows still shuts the daemon down.
+func interruptRunningJobs(ctx context.Context, server *daemon.Server) {
+	switch err := server.InterruptShutdown(context.WithoutCancel(ctx)); {
+	case errors.Is(err, daemon.ErrUpdateDrainActive):
+		log.Printf("An update drain is waiting for running jobs; they finish before the daemon exits")
+	case err != nil:
+		log.Printf("Interrupt shutdown failed (%v); running jobs finish before the daemon exits", err)
 	}
 }

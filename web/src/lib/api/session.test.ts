@@ -17,6 +17,7 @@ const credentials = {
     cancel_any_job: false,
     cancel_review_job: true,
     rerun_job: false,
+    edit_settings: false,
   },
 };
 
@@ -48,6 +49,7 @@ describe("browser session client", () => {
         cancelAnyJob: false,
         cancelReviewJob: true,
         rerunJob: false,
+        editSettings: false,
       },
     });
     expect(fetchMock).toHaveBeenCalledWith("/api/ui/session/bootstrap", {
@@ -74,6 +76,7 @@ describe("browser session client", () => {
         cancelAnyJob: false,
         cancelReviewJob: true,
         rerunJob: false,
+        editSettings: false,
       },
     });
     const [url, options] = fetchMock.mock.calls[0] as unknown as [

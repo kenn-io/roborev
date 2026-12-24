@@ -16,7 +16,7 @@ roborev fix                                                    # Fix all open fi
 
 ## Analysis Types
 
-Seven built-in analysis types target common refactoring concerns:
+Eight built-in analysis types cover refactoring and security:
 
 | Type | Description |
 |------|-------------|
@@ -27,10 +27,18 @@ Seven built-in analysis types target common refactoring concerns:
 | `api-design` | Reviews public API surface for naming consistency, parameter ordering, and error handling patterns. |
 | `dead-code` | Finds unused exports, unreachable code paths, and stale commented-out code. |
 | `architecture` | Evaluates package organization, dependency flow, separation of concerns, and layering violations. |
+| `security` | Finds concrete security risks such as missing permission checks, injection, path traversal, and exposed secrets. |
 
 List available types with `roborev analyze --list`, or preview a prompt template
 with `roborev analyze --show-prompt <type>`. If you have shell completions
 enabled, `roborev analyze <TAB>` will suggest analysis types with descriptions.
+
+## Scheduled analysis
+
+The daemon can run bundled analysis periodically on changed tracked files,
+including binary files. Enable it globally or for a repository. See
+[Scheduled analysis](../configuration.md#scheduled-analysis) for opt-in and
+configuration.
 
 ## Basic Usage
 
@@ -51,10 +59,20 @@ roborev analyze api-design 'pkg/api/*.go'
 roborev analyze architecture internal/storage/
 ```
 
+In a Git repository, passing a directory, a quoted glob, or `./...` skips files
+that Git ignores, unless you also name the file itself.
+
 Results appear in the TUI as jobs labeled with their analysis type (e.g.
-`test-fixtures`, `duplication`). Use `roborev show <job_id>` or the TUI to read
-findings. You can then run `roborev fix` to address open findings, or pass
+`test-fixtures`, `duplication`). Use `roborev job show <job_id>` or the TUI to
+read findings. You can then run `roborev fix` to address open findings, or pass
 specific job IDs with `roborev fix <job_id>`.
+
+Analysis jobs use the agent's non-agentic permissions, including when large
+inputs are passed as file paths. Claude Code loads only `Read`, `Glob`, and
+`Grep` and blocks MCP tools. Codex uses its read-only sandbox and, by default,
+ignores user-level Codex config. The global `allow_unsafe_agents` and
+`codex_sandbox` overrides still apply. With `--fix`, a separate foreground agent
+gets edit access after analysis finishes.
 
 ## Branch Mode
 
@@ -75,6 +93,8 @@ roborev analyze refactor --branch=feature-xyz
 roborev analyze duplication --branch=feature-xyz --per-file
 ```
 
+To use `--fix`, check out the named branch first.
+
 Note: use `--branch=name` (with `=`), not `--branch name`. The space-separated
 form treats `name` as a positional file argument.
 
@@ -92,6 +112,11 @@ to create a separate job for each file:
 roborev analyze complexity --per-file 'internal/storage/*.go'
 roborev analyze refactor --per-file --wait '*.go'
 ```
+
+With `--wait`, and without `--fix` or `--json`, roborev waits for every job. It
+exits with status 1 if any job fails, is canceled, or can't have its status or
+result read, even with `--quiet`. Findings and skipped jobs don't cause a
+nonzero exit.
 
 Per-file mode is useful when:
 
@@ -117,18 +142,20 @@ roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --min-severity medium  # Skip low-severity findings
 ```
 
-The agent reads the review findings, applies changes, commits, and closes the
-review. This is a one-shot fix. For an iterative loop with re-review, see
-[`roborev refine`](/guides/auto-fixing/).
+The agent reads the review findings, applies changes, commits them, and closes
+the review, unless a review of the fix commit can't be queued. This is a
+one-shot fix. For an iterative loop with re-review, see
+[`roborev refine`](/docs/guides/auto-fixing/).
 
 To require the fix agent to verify suggestions rather than apply them blindly,
-set global [`fix_guidelines`](/configuration/#fix-guidelines). The policy
-reaches direct fixes, batch fixes, and commit retries. It does not change the
-separate `analyze --fix` or `refine` workflows. When the agent intentionally
-leaves a finding unchanged, the job records the no-change outcome and the
-agent's explanation before it closes. A policy-aware batch records a neutral
-batch outcome and preserves the agent's fixed or skipped disposition for every
-job ID.
+set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
+reaches direct fixes, batch fixes, fix commit retries, and `refine`, including
+refine planning. It does not change the separate `analyze --fix` workflow. If
+`roborev fix` changes nothing because the agent declined the findings, the
+review stays open with the agent's explanation. If you agree, close it with
+`roborev job close <job_id>`. A policy-aware batch that makes changes records a
+neutral batch outcome and preserves the agent's fixed or skipped disposition for
+every job ID.
 
 Use `--batch` to concatenate multiple reviews into a single prompt so the agent
 sees all findings at once. This is faster and gives the agent more context to
@@ -157,11 +184,21 @@ roborev analyze refactor --fix ./...
 roborev analyze duplication --fix --fix-agent claude-code src/
 ```
 
+If the agent leaves changes uncommitted without making any commit, roborev exits
+nonzero and leaves the analysis job open. If the agent commits only part of a
+fix, the job still closes, so check `git status` for the rest.
+
+If roborev can't queue a review of the fix commit, it prints a warning, leaves
+the analysis job open, and still exits zero.
+
 When combined with `--per-file`, files are analyzed and fixed sequentially:
 
 ```bash
 roborev analyze complexity --per-file --fix 'internal/storage/*.go'
 ```
+
+If an analysis or fix fails, roborev continues with the remaining files and
+exits nonzero, even with `--quiet`.
 
 ### Separately with `roborev fix`
 
@@ -172,8 +209,8 @@ Run analysis first, review the results, then apply fixes for specific jobs:
 roborev analyze test-fixtures 'internal/storage/*_test.go'
 # => Job 42
 
-# Step 2: Review findings in TUI or with roborev show
-roborev show 42
+# Step 2: Review findings in TUI or with roborev job show
+roborev job show 42
 
 # Step 3: Apply fixes
 roborev fix 42
@@ -191,7 +228,10 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-When complete, the agent commits its changes and the jobs are closed.
+If the agent makes any changes, roborev closes every job in the batch, including
+jobs whose findings it skipped, unless a review of the fix commit can't be
+queued. If it changes nothing, they all stay open, unless the agent reports that
+every finding is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 
@@ -268,7 +308,8 @@ roborev fix 42 | tee fix-log.json
 
 ## JSON Output
 
-Use `--json` for programmatic output, useful for agent-driven workflows:
+Use `--json` to get job IDs without waiting for results. In both combined and
+per-file mode, omit `--wait` and `--fix`:
 
 ```bash
 roborev analyze refactor --json 'cmd/*.go'
@@ -299,10 +340,10 @@ In `--per-file` mode, each job includes a `file` field:
 
 ## Large File Handling
 
-When file content exceeds the configured prompt size limit (default 200KB),
-roborev switches to **agentic mode** automatically. Instead of embedding file
-contents in the prompt, it passes file paths and lets the agent read them
-directly.
+When the prompt exceeds the size limit (default 200 KB), roborev gives the agent
+paths to the files you named. With `--branch`, it saves the prompt to a file so
+the agent reads the selected commit's code even if you have another branch
+checked out.
 
 Configure the limit in `config.toml`:
 
@@ -322,7 +363,7 @@ max_prompt_size = 204800
 |------|-------------|
 | `--agent <name>` | Agent to use for analysis (default: from config) |
 | `--model <model>` | Model for analysis agent |
-| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/configuration/#reasoning-levels) |
+| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/docs/configuration/#reasoning-levels) |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name with `--branch=name`) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--wait` | Wait for job to complete and show result |
@@ -341,12 +382,14 @@ max_prompt_size = 204800
 |------|-------------|
 | `--agent <name>` | Agent to use for fixes (default: from config) |
 | `--model <model>` | Model for fix agent |
-| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/configuration/#reasoning-levels) |
+| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/docs/configuration/#reasoning-levels) |
 | `--quiet` | Suppress agent output |
 | `--open` | Fix all open reviews on the current branch (default when no job IDs given) |
+| `--goal` | Run implementation in Codex Goal mode until Codex completes the goal (requires Codex CLI with App Server Goal support; incompatible with `--list` and `--plan-only`) |
 | `--batch` | Concatenate multiple reviews into a single agent prompt instead of fixing one at a time |
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
+| `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
 | `--branch <name>` | Filter by branch (requires `--open` or `--batch`) |
 | `--all-branches` | Include jobs from all branches (requires `--open` or `--batch`) |
 | `--newest-first` | Process jobs newest first (requires `--open` or `--batch`) |
@@ -355,11 +398,11 @@ max_prompt_size = 204800
 
 ## See Also
 
-- [Custom Agent Tasks](/advanced/custom-tasks/): Ad hoc analysis with
+- [Custom Agent Tasks](/docs/advanced/custom-tasks/): Ad hoc analysis with
     `roborev run`
-- [Auto-Fix Agentic Loop with Refine](/guides/auto-fixing/): Fix failed reviews
-    automatically
-- [Consolidating Reviews](/commands/#consolidating-reviews): Verify and
+- [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/): Fix failed
+    reviews automatically
+- [Consolidating Reviews](/docs/commands/#consolidating-reviews): Verify and
     deduplicate findings before fixing
-- [Terminal UI](/integrations/tui/): Browse analysis results interactively
-- [Configuration](/configuration/): Prompt size and agent settings
+- [Terminal UI](/docs/integrations/tui/): Browse analysis results interactively
+- [Configuration](/docs/configuration/): Prompt size and agent settings

@@ -1,11 +1,18 @@
 import { appPath } from "../base-path";
-import type { RoborevClient } from "../api/client";
-import type { components, operations } from "../api/generated";
+import {
+  executeRoborevRequest,
+  retryIdempotentRead,
+  RoborevHTTPError,
+} from "../api/client";
+import {
+  GetWebAnalyticsSplit,
+  type AnalyticsSnapshot,
+  type GetWebAnalyticsParams,
+} from "../api/generated/models";
+import { getWebAnalytics } from "../api/generated/web-ui/web-ui";
 
-export type AnalyticsSnapshot = components["schemas"]["AnalyticsSnapshot"];
-export type AnalyticsQuery = NonNullable<
-  operations["get-web-analytics"]["parameters"]["query"]
->;
+export type { AnalyticsSnapshot };
+export type AnalyticsQuery = GetWebAnalyticsParams;
 export type AnalyticsLoader = (
   query: AnalyticsQuery,
   signal: AbortSignal,
@@ -13,6 +20,7 @@ export type AnalyticsLoader = (
 
 export type AnalyticsRange = "24h" | "7d" | "30d" | "90d" | "1y" | "all";
 export type AnalyticsBucket = "auto" | "hour" | "day" | "week" | "month";
+export type AnalyticsSplit = "" | GetWebAnalyticsSplit;
 
 export interface AnalyticsFilters {
   range: AnalyticsRange;
@@ -21,10 +29,10 @@ export interface AnalyticsFilters {
   agent: string;
   model: string;
   bucket: AnalyticsBucket;
+  split: AnalyticsSplit;
 }
 
 interface AnalyticsStoreOptions {
-  client?: RoborevClient;
   loader?: AnalyticsLoader;
   now?: () => Date;
 }
@@ -52,6 +60,7 @@ const VALID_BUCKETS = new Set<AnalyticsBucket>([
   "week",
   "month",
 ]);
+const VALID_SPLITS = new Set<string>(Object.values(GetWebAnalyticsSplit));
 const BUCKET_ORDER: Record<Exclude<AnalyticsBucket, "auto">, number> = {
   hour: 0,
   day: 1,
@@ -59,8 +68,11 @@ const BUCKET_ORDER: Record<Exclude<AnalyticsBucket, "auto">, number> = {
   month: 3,
 };
 
+const loadGeneratedAnalytics: AnalyticsLoader = (query, signal) =>
+  getWebAnalytics(query, { signal });
+
 export function createAnalyticsStore(options: AnalyticsStoreOptions) {
-  const loader = options.loader ?? makeAnalyticsLoader(options.client);
+  const loader = options.loader ?? loadGeneratedAnalytics;
   const now = options.now ?? (() => new Date());
   const initialFilters = readAnalyticsFilters(globalThis.location.search);
   let filters = $state(initialFilters);
@@ -80,14 +92,21 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions) {
     const key = analyticsFilterKey(filters);
     const generation = ++requestGeneration;
     controller?.abort();
-    controller = new AbortController();
+    const requestController = new AbortController();
+    controller = requestController;
+    const query = analyticsRequestQuery(filters, now());
     loading = true;
     stale = false;
     error = null;
     try {
-      const result = await loader(
-        analyticsRequestQuery(filters, now()),
-        controller.signal,
+      const result = await retryIdempotentRead(
+        (signal) =>
+          executeRoborevRequest(
+            "load Roborev analytics",
+            (requestSignal) => loader(query, requestSignal),
+            signal,
+          ),
+        requestController.signal,
       );
       if (
         generation !== requestGeneration ||
@@ -99,7 +118,8 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions) {
       snapshotKey = key;
       lastUpdatedAt = Date.now();
     } catch (cause) {
-      if (generation !== requestGeneration || controller.signal.aborted) return;
+      if (generation !== requestGeneration || requestController.signal.aborted)
+        return;
       error = analyticsErrorMessage(cause);
       if (snapshot !== null && snapshotKey === key) {
         stale = true;
@@ -173,26 +193,6 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions) {
   };
 }
 
-function makeAnalyticsLoader(
-  client: RoborevClient | undefined,
-): AnalyticsLoader {
-  if (client === undefined) {
-    throw new Error("analytics store requires a client or loader");
-  }
-  return async (query, signal) => {
-    const result = await client.GET("/api/ui/analytics", {
-      params: { query },
-      signal,
-    });
-    if (result.data !== undefined) return result.data;
-    const detail =
-      result.error && "detail" in result.error
-        ? result.error.detail
-        : undefined;
-    throw new Error(detail ?? "Analytics request failed");
-  };
-}
-
 export function readAnalyticsFilters(search: string): AnalyticsFilters {
   const params = new URLSearchParams(search);
   const rangeValue = params.get("range") ?? "30d";
@@ -208,6 +208,7 @@ export function readAnalyticsFilters(search: string): AnalyticsFilters {
     bucket: VALID_BUCKETS.has(bucketValue as AnalyticsBucket)
       ? (bucketValue as AnalyticsBucket)
       : "auto",
+    split: (params.get("split") ?? "") as AnalyticsSplit,
   });
 }
 
@@ -226,6 +227,7 @@ function normalizeAnalyticsFilters(
     agent: filters.agent.trim(),
     model: filters.model.trim(),
     bucket: compatibleAnalyticsBucket(range, bucket),
+    split: VALID_SPLITS.has(filters.split) ? filters.split : "",
   };
 }
 
@@ -254,6 +256,7 @@ function writeAnalyticsFilters(
   if (filters.agent !== "") params.set("agent", filters.agent);
   if (filters.model !== "") params.set("model", filters.model);
   if (filters.bucket !== "auto") params.set("bucket", filters.bucket);
+  if (filters.split !== "") params.set("split", filters.split);
   const target = `${appPath("/analytics")}?${params.toString()}`;
   if (replace) globalThis.history.replaceState(null, "", target);
   else globalThis.history.pushState(null, "", target);
@@ -277,6 +280,7 @@ function analyticsRequestQuery(
   if (filters.agent !== "") query.agent = filters.agent;
   if (filters.model !== "") query.model = filters.model;
   if (filters.bucket !== "auto") query.bucket = filters.bucket;
+  if (filters.split !== "") query.split = filters.split;
   return query;
 }
 
@@ -293,6 +297,9 @@ function sortedUnique(values: string[]): string[] {
 }
 
 function analyticsErrorMessage(cause: unknown): string {
+  if (cause instanceof RoborevHTTPError && cause.detail !== undefined) {
+    return cause.detail;
+  }
   if (cause instanceof Error && cause.message !== "") return cause.message;
   return "Analytics request failed";
 }

@@ -8,135 +8,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+	"uuid"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-func TestIsValidConsolidatedReview(t *testing.T) {
-	tests := []struct {
-		name   string
-		output string
-		want   bool
-	}{
-		{
-			name:   "valid_with_findings",
-			output: "# Review Summary\n\n## Critical Issues\n\n1. SQL injection in main.go:42",
-			want:   true,
-		},
-		{
-			name:   "valid_all_addressed",
-			output: "All previous findings have been addressed.",
-			want:   true,
-		},
-		{
-			name: "invalid_remaining_count_without_findings",
-			output: `Verdict: Fail
-
-## Compact Analysis
-
-Verified and consolidated 6 open reviews from branch main
-
-Original jobs: 46, 45, 44, 41, 40, 38
-
----
-
-Done. All 6 reviews have been verified against the current codebase: 4 previously-reported issues are fixed, 5 verified findings remain (1 high, 2 medium, 2 low).`,
-			want: false,
-		},
-		{
-			name:   "invalid_empty",
-			output: "",
-			want:   false,
-		},
-		{
-			name:   "invalid_whitespace_only",
-			output: "   \n\t  ",
-			want:   false,
-		},
-		{
-			name:   "invalid_error_at_start",
-			output: "Error: failed to read file main.go",
-			want:   false,
-		},
-		{
-			name:   "invalid_exception_at_start",
-			output: "Exception: cannot connect to database",
-			want:   false,
-		},
-		{
-			name:   "valid_error_in_content",
-			output: "## Findings\n\nFixed the error: Cannot reproduce issue. High severity in main.go:10",
-			want:   true,
-		},
-		{
-			name:   "valid_cannot_in_content",
-			output: "## Issues\n\nThe code cannot handle null values. Medium severity. See utils.go:42",
-			want:   true,
-		},
-		{
-			name:   "valid_with_severity_and_structure",
-			output: "## High Severity Issues\n\nBuffer overflow found in authentication",
-			want:   true,
-		},
-		{
-			name:   "valid_consolidated_review",
-			output: "## VERIFIED FINDINGS\n\n### **High Severity**\n\n#### 1. SQL Injection\n**Files:** main.go:42\n**Issue:** User input not sanitized",
-			want:   true,
-		},
-		{
-			name:   "valid_with_critical",
-			output: "## Critical Issues\n\nBuffer overflow detected in authentication",
-			want:   true,
-		},
-		{
-			name:   "valid_with_medium",
-			output: "## Medium Severity\n\nImprove error handling in parser",
-			want:   true,
-		},
-		{
-			name:   "valid_with_low",
-			output: "## Low Priority Issues\n\nConsider adding documentation",
-			want:   true,
-		},
-		{
-			name:   "valid_with_go_file_reference",
-			output: "## Issues\n\nMemory leak in main.go:123",
-			want:   true,
-		},
-		{
-			name:   "valid_with_py_file_reference",
-			output: "## Findings\n\nLogic error in script.py:45",
-			want:   true,
-		},
-		{
-			name:   "invalid_traceback",
-			output: "Traceback (most recent call last):\n  File main.py",
-			want:   false,
-		},
-		{
-			name:   "valid_plain_text_no_structure",
-			output: "No remaining issues found. The codebase looks clean.",
-			want:   true,
-		},
-		{
-			name:   "valid_alternative_wording",
-			output: "All findings have been resolved in the current codebase.",
-			want:   true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := isValidConsolidatedReview(tt.output)
-			assert.Equal(t, tt.want, got, "isValidConsolidatedReview(%q)", tt.output)
-		})
-	}
-}
 
 func TestFilterReviewJobs(t *testing.T) {
 	tests := []struct {
@@ -145,15 +29,16 @@ func TestFilterReviewJobs(t *testing.T) {
 		wantIDs []int64
 	}{
 		{
-			name: "excludes_compact_and_task",
+			name: "keeps_compact_excludes_task_goal",
 			jobs: []storage.ReviewJob{
 				{ID: 1, JobType: "review"},
 				{ID: 2, JobType: "compact"},
 				{ID: 3, JobType: "range"},
 				{ID: 4, JobType: "task"},
 				{ID: 5, JobType: "dirty"},
+				{ID: 6, JobType: storage.JobTypeGoalReview},
 			},
-			wantIDs: []int64{1, 3, 5},
+			wantIDs: []int64{1, 2, 3, 5},
 		},
 		{
 			name: "keeps_all_review_types",
@@ -173,8 +58,8 @@ func TestFilterReviewJobs(t *testing.T) {
 		{
 			name: "all_excluded",
 			jobs: []storage.ReviewJob{
-				{ID: 1, JobType: "compact"},
-				{ID: 2, JobType: "task"},
+				{ID: 1, JobType: "task"},
+				{ID: 3, JobType: storage.JobTypeGoalReview},
 			},
 			wantIDs: nil,
 		},
@@ -182,7 +67,6 @@ func TestFilterReviewJobs(t *testing.T) {
 			name: "empty_job_type_kept",
 			jobs: []storage.ReviewJob{
 				{ID: 1, JobType: ""},
-				{ID: 2, JobType: "compact"},
 			},
 			wantIDs: []int64{1},
 		},
@@ -198,128 +82,6 @@ func TestFilterReviewJobs(t *testing.T) {
 			}
 
 			assert.Equal(t, tt.wantIDs, gotIDs, "filterReviewJobs()")
-		})
-	}
-}
-
-func TestExtractJobIDs(t *testing.T) {
-	tests := []struct {
-		name    string
-		reviews []jobReview
-		want    []int64
-	}{
-		{
-			name: "three_jobs",
-			reviews: []jobReview{
-				{jobID: 123},
-				{jobID: 456},
-				{jobID: 789},
-			},
-			want: []int64{123, 456, 789},
-		},
-		{
-			name:    "empty",
-			reviews: []jobReview{},
-			want:    []int64{},
-		},
-		{
-			name: "single_job",
-			reviews: []jobReview{
-				{jobID: 999},
-			},
-			want: []int64{999},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractJobIDs(tt.reviews)
-
-			assert.Equal(t, tt.want, got, "extractJobIDs()")
-		})
-	}
-}
-
-func mockJobReview(id int64, ref, output string) jobReview {
-	return jobReview{
-		jobID:  id,
-		job:    &storage.ReviewJob{ID: id, GitRef: ref},
-		review: &storage.Review{Output: output},
-	}
-}
-
-func TestBuildCompactPrompt(t *testing.T) {
-	tests := []struct {
-		name           string
-		jobReviews     []jobReview
-		branch         string
-		wantContains   []string
-		wantNotContain []string
-	}{
-		{
-			name: "single_job_no_branch",
-			jobReviews: []jobReview{
-				mockJobReview(123, "abc123def456", "Finding 1: Issue in main.go"),
-			},
-			branch: "",
-			wantContains: []string{
-				"Verification and Consolidation Request",
-				"1 open review",
-				"Job 123",
-				"Finding 1: Issue in main.go",
-				"abc123d", // short SHA
-				"Do not include any front matter",
-				"Use the review output format above",
-				"Every verified finding that still applies must be repeated",
-				"Separate repeated findings with the same `---` delimiter",
-				"may mention how many prior findings were dropped",
-			},
-			wantNotContain: []string{
-				"If verified findings remain, format it exactly like this",
-				"     - **Severity**: High/Medium/Low",
-			},
-		},
-		{
-			name: "multiple_jobs_with_branch",
-			jobReviews: []jobReview{
-				mockJobReview(123, "sha1", "Issue 1"),
-				mockJobReview(124, "sha2", "Issue 2"),
-			},
-			branch: "main",
-			wantContains: []string{
-				"2 open reviews from branch main",
-				"Job 123",
-				"Job 124",
-				"Issue 1",
-				"Issue 2",
-			},
-		},
-		{
-			name: "all_branches",
-			jobReviews: []jobReview{
-				mockJobReview(100, "", "Finding"),
-			},
-			branch: "",
-			wantContains: []string{
-				"1 open review",
-			},
-			wantNotContain: []string{
-				"from branch",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := buildCompactPrompt(t.Context(), tt.jobReviews, tt.branch, "", "codex")
-
-			for _, want := range tt.wantContains {
-				assert.Contains(t, got, want, "buildCompactPrompt() missing")
-			}
-
-			for _, notWant := range tt.wantNotContain {
-				assert.NotContains(t, got, notWant, "buildCompactPrompt() should not contain")
-			}
 		})
 	}
 }
@@ -375,58 +137,49 @@ func TestBuildCompactOutputPrefix(t *testing.T) {
 	}
 }
 
-func TestWriteCompactMetadata(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
+func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 	tests := []struct {
-		name           string
-		consolidatedID int64
-		sourceIDs      []int64
-		expectFile     bool
+		name      string
+		agentName string
+		model     string
+		want      string
 	}{
-		{
-			name:           "write_valid_metadata",
-			consolidatedID: 999,
-			sourceIDs:      []int64{100, 200, 300},
-			expectFile:     true,
-		},
-		{
-			name:           "write_empty_source_ids",
-			consolidatedID: 888,
-			sourceIDs:      []int64{},
-			expectFile:     false,
-		},
-		{
-			name:           "write_single_source_id",
-			consolidatedID: 777,
-			sourceIDs:      []int64{42},
-			expectFile:     true,
-		},
+		{name: "override agent keeps its own default", agentName: "claude-code", want: ""},
+		{name: "paired default agent uses fix_model", agentName: "codex", want: "gpt-5.4"},
+		{name: "explicit model wins", agentName: "claude-code", model: "claude-opus", want: "claude-opus"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := writeCompactMetadata(tt.consolidatedID, tt.sourceIDs)
-			require.NoError(t, err, "writeCompactMetadata")
+			var got daemon.EnqueueRequest
+			_ = newMockDaemonBuilder(t).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+					w.WriteHeader(http.StatusCreated)
+					writeJSON(w, storage.ReviewJob{ID: 1})
+				}).
+				Build()
+			require.NoError(t, os.WriteFile(
+				filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "config.toml"),
+				[]byte("default_agent = \"codex\"\nfix_model = \"gpt-5.4\"\n"),
+				0o644,
+			))
 
-			path := filepath.Join(tmpDir, getCompactMetadataFilename(tt.consolidatedID))
+			repo := newTestGitRepo(t)
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			id := uuid.New()
+			source, err := compactSourceFor(jobReview{jobID: 1, job: &storage.ReviewJob{ID: 1}, review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}})
+			require.NoError(t, err)
+			source.Findings[0].ID = "F1"
+			_, err = enqueueConsolidation(
+				t.Context(), cmd, repo.Dir, review.CompactManifest{Version: 1, Sources: []review.CompactSource{source}}, "",
+				compactOptions{agentName: tt.agentName, model: tt.model, quiet: true},
+			)
+			require.NoError(t, err)
 
-			if !tt.expectFile {
-				_, err := os.Stat(path)
-				require.ErrorIs(t, err, os.ErrNotExist, "Expected os.ErrNotExist")
-				return
-			}
-
-			data, err := os.ReadFile(path)
-			require.NoError(t, err, "Failed to read metadata file")
-
-			var metadata struct {
-				SourceJobIDs []int64 `json:"source_job_ids"`
-			}
-			require.NoError(t, json.Unmarshal(data, &metadata), "Failed to parse metadata JSON")
-
-			assert.Equal(t, tt.sourceIDs, metadata.SourceJobIDs, "SourceJobIDs")
+			assert.Equal(t, tt.agentName, got.Agent)
+			assert.Equal(t, tt.want, got.Model)
 		})
 	}
 }
@@ -436,10 +189,7 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			receivedRepo = r.URL.Query().Get("repo")
-			writeJSON(w, map[string]any{
-				"jobs":     []storage.ReviewJob{},
-				"has_more": false,
-			})
+			writeJobs(w, nil)
 		}).
 		Build()
 
@@ -455,4 +205,238 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 
 	require.NotEmpty(t, receivedRepo, "expected repo param to be sent")
 	assert.Equal(t, repo.Dir, receivedRepo, "repo: want main repo path")
+}
+
+func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
+	t.Run("eligible limit and lineage", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.CommitFile("a.txt", "a", "initial")
+		chdir(t, repo.Dir)
+		verdict, passed := "F", "P"
+		jobs := []storage.ReviewJob{
+			{ID: 1, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+			{ID: 2, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+			{ID: 3, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+			{ID: 4, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+			{ID: 5, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &passed},
+			{ID: 6, JobType: storage.JobTypeReview, GitRef: "missing-ref", Verdict: &verdict},
+			{ID: 7, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "feature", Verdict: &verdict},
+			{ID: 8, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "tail", Verdict: &verdict},
+		}
+		ids := make(map[int64]uuid.UUID, len(jobs))
+		for _, job := range jobs {
+			ids[job.ID] = uuid.New()
+		}
+		var enqueued []daemon.EnqueueRequest
+		var requests [][]int64
+		var projections []string
+		_ = newMockDaemonBuilder(t).
+			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+				projection := r.URL.Query().Get("include_findings")
+				projections = append(projections, projection)
+				metadata := append([]storage.ReviewJob(nil), jobs...)
+				if projection == "true" {
+					metadata[0].FindingCounts = &storage.FindingCounts{} // Valid review with no findings.
+					// IDs 2-4 represent missing, invalid, and legacy output: counts are unknown.
+					for i := 4; i < len(metadata); i++ {
+						metadata[i].FindingCounts = &storage.FindingCounts{Low: 1}
+					}
+				}
+				writeJobs(w, metadata)
+			}).
+			WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					JobIDs []int64 `json:"job_ids"`
+				}
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				requests = append(requests, req.JobIDs)
+				results := map[int64]storage.JobWithReview{}
+				for _, jobID := range req.JobIDs {
+					j := jobs[jobID-1]
+					id := ids[j.ID]
+					rv := &storage.Review{UUID: &id, Output: "unparseable"}
+					if j.ID == 2 {
+						rv = nil
+					}
+					if j.ID == 3 {
+						rv.StructuredOutput = storage.StructuredOutput{"invalid": true}
+					}
+					if j.ID == 4 {
+						rv.StructuredOutput = storage.StructuredOutput{"schema_version": 0, "legacy": map[string]any{"markdown": "Historical text", "recorded_verdict": false}}
+					}
+					if j.ID >= 5 {
+						verdict := "fail"
+						if j.ID == 5 {
+							verdict = "pass"
+						}
+						rv.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": verdict, "source_labels": []any{"reviewer alpha"}, "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix", "sources": []any{1}}}}
+					}
+					results[j.ID] = storage.JobWithReview{Job: j, Review: rv}
+				}
+				writeJSON(w, map[string]any{"results": results})
+			}).
+			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				enqueued = append(enqueued, req)
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+			}).Build()
+		cmd := &cobra.Command{}
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, dryRun: true}))
+		assert.Contains(t, output.String(), "up to 7 open reviews")
+		require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 3, quiet: true, agentName: "test"}))
+		assert.Equal(t, []string{"true", "true"}, projections)
+		require.Len(t, enqueued, 2)
+		assert.Equal(t, [][]int64{{2, 3, 4}, {5, 6, 7}}, requests)
+		assert.Empty(t, enqueued[0].Branch)
+		assert.Equal(t, "feature", enqueued[1].Branch)
+		m, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)
+		require.NoError(t, err)
+		require.Len(t, m.Sources, 2)
+		assert.Equal(t, int64(5), m.Sources[0].JobID)
+		assert.Equal(t, "F1", m.Sources[0].Findings[0].ID)
+		assert.Equal(t, "F2", m.Sources[1].Findings[0].ID)
+		assert.Equal(t, []string{"reviewer alpha"}, m.Sources[0].SourceLabels)
+		assert.Equal(t, []int{1}, m.Sources[0].Findings[0].Finding.Sources)
+		assert.Equal(t, int64(6), m.Sources[1].JobID)
+	})
+	t.Run("current and detached branch", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.CommitFile("source.txt", "source", "initial")
+		chdir(t, repo.Dir)
+		current := repo.Run("branch", "--show-current")
+		current = strings.TrimSpace(current)
+		id := uuid.New()
+		verdict := "F"
+		jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}}
+		var enqueued []daemon.EnqueueRequest
+		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				JobIDs []int64 `json:"job_ids"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			results := map[int64]storage.JobWithReview{}
+			for _, n := range req.JobIDs {
+				j := jobs[n-1]
+				results[n] = storage.JobWithReview{Job: j, Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
+			}
+			writeJSON(w, map[string]any{"results": results})
+		}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			enqueued = append(enqueued, req)
+			w.WriteHeader(http.StatusCreated)
+			writeJSON(w, storage.ReviewJob{ID: 99})
+		}).Build()
+		cmd := &cobra.Command{}
+		cmd.SetOut(&bytes.Buffer{})
+		require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test", limit: 1}))
+		require.Len(t, enqueued, 1)
+		assert.Equal(t, current, enqueued[0].Branch)
+		manifest, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)
+		require.NoError(t, err)
+		require.Len(t, manifest.Sources, 1)
+		assert.Equal(t, int64(1), manifest.Sources[0].JobID)
+		repo.Run("checkout", "--detach")
+		enqueued = nil
+		require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test"}))
+		require.Len(t, enqueued, 1)
+		assert.Empty(t, enqueued[0].Branch)
+	})
+}
+
+func TestCompactWaitAndPartialEnqueue(t *testing.T) {
+	oldInterval := pollStartInterval
+	pollStartInterval = time.Millisecond
+	t.Cleanup(func() { pollStartInterval = oldInterval })
+	for _, tc := range []struct {
+		name        string
+		failEnqueue bool
+		wait        bool
+	}{
+		{name: "wait after job failure", wait: true},
+		{name: "quiet partial enqueue", failEnqueue: true},
+		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			repo.CommitFile("source.txt", "source", "initial")
+			chdir(t, repo.Dir)
+			verdict := "F"
+			jobs := []storage.ReviewJob{
+				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "alpha", Verdict: &verdict},
+				{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "beta", Verdict: &verdict},
+			}
+			var enqueued []string
+			var observed []string
+			var completed []string
+			_ = newMockDaemonBuilder(t).
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					id := r.URL.Query().Get("id")
+					if id == "" {
+						writeJobs(w, jobs)
+						return
+					}
+					observed = append(observed, id)
+					job := storage.ReviewJob{ID: 102, Status: storage.JobStatusDone}
+					if id == "101" {
+						job.ID = 101
+						if !tc.failEnqueue {
+							job.Status = storage.JobStatusFailed
+							job.Error = "synthetic failure"
+						}
+					}
+					writeJobs(w, []storage.ReviewJob{job})
+				}).
+				WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+					var req struct {
+						JobIDs []int64 `json:"job_ids"`
+					}
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					results := map[int64]storage.JobWithReview{}
+					for _, n := range req.JobIDs {
+						id := uuid.New()
+						results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
+					}
+					writeJSON(w, map[string]any{"results": results})
+				}).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					enqueued = append(enqueued, req.Branch)
+					if tc.failEnqueue && len(enqueued) == 2 {
+						http.Error(w, "synthetic enqueue failure", http.StatusServiceUnavailable)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+				}).
+				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+					completed = append(completed, r.URL.Query().Get("job_id"))
+					writeJSON(w, storage.Review{Output: "completed"})
+				}).Build()
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
+			require.Error(t, err)
+			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
+			assert.Contains(t, err.Error(), "101")
+			if tc.failEnqueue {
+				assert.Contains(t, err.Error(), "synthetic enqueue failure")
+				if tc.wait {
+					assert.Equal(t, []string{"101"}, observed)
+					assert.Equal(t, []string{"101"}, completed)
+				} else {
+					assert.Empty(t, observed)
+				}
+			} else {
+				assert.Contains(t, err.Error(), "synthetic failure")
+				assert.Equal(t, []string{"101", "102"}, observed)
+				assert.Equal(t, []string{"102"}, completed)
+			}
+		})
+	}
 }

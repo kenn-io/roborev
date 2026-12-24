@@ -14,10 +14,9 @@ import (
 
 // BatchConfig holds parameters for a parallel review batch.
 type BatchConfig struct {
-	RepoPath    string
-	GitRef      string   // "BASE..HEAD" range
-	Agents      []string // agent names (resolved per-job)
-	ReviewTypes []string // resolved review types
+	RepoPath string
+	GitRef   string // "BASE..HEAD" range
+	Matrix   []config.AgentReviewType
 	// Reasoning is an explicit CLI reasoning override. Repository CI
 	// reasoning and per-type defaults are resolved separately for each job.
 	Reasoning    string
@@ -37,42 +36,27 @@ type BatchConfig struct {
 	// AgentRegistry is an optional registry for dependency injection in testing.
 	// If nil, the global agent registry is used.
 	AgentRegistry map[string]agent.Agent
-	// MinSeverity is the minimum severity threshold for the review prompt.
+	// MinSeverity is the lowest severity that fails a review. Lower
+	// findings are still reported.
 	// When non-empty (and not "low"), agents are instructed to filter findings.
 	MinSeverity string
+	// PullRequest is the reviewed pull or merge request's title and
+	// description, shown to agents as the author's statement of intent.
+	PullRequest prompt.PullRequest
 }
 
-// RunBatch executes all review_type x agent combinations in
+// RunBatch executes the configured agent and review type pairs in
 // parallel. Uses goroutines + sync.WaitGroup, no daemon/database.
 func RunBatch(
 	ctx context.Context,
 	cfg BatchConfig,
 ) []ReviewResult {
-	type job struct {
-		agent      string
-		reviewType string
-	}
-
-	var jobs []job
-	for _, rt := range cfg.ReviewTypes {
-		for _, ag := range cfg.Agents {
-			jobs = append(jobs, job{
-				agent:      ag,
-				reviewType: rt,
-			})
-		}
-	}
-
-	results := make([]ReviewResult, len(jobs))
+	results := make([]ReviewResult, len(cfg.Matrix))
 	var wg sync.WaitGroup
-
-	for i, j := range jobs {
-		wg.Add(1)
-		go func(idx int, j job) {
-			defer wg.Done()
-			results[idx] = runSingle(
-				ctx, cfg, j.agent, j.reviewType)
-		}(i, j)
+	for i, pair := range cfg.Matrix {
+		wg.Go(func() {
+			results[i] = runSingle(ctx, cfg, pair.Agent, pair.ReviewType)
+		})
 	}
 
 	wg.Wait()
@@ -88,6 +72,12 @@ func runSingle(
 	result := ReviewResult{
 		Agent:      agentName,
 		ReviewType: reviewType,
+	}
+	settings, err := config.ResolveReviewSettings(reviewType, nil, false, cfg.RepoConfig, cfg.GlobalConfig)
+	if err != nil {
+		result.Status = ResultFailed
+		result.Error = fmt.Sprintf("resolve review settings: %v", err)
+		return result
 	}
 
 	// Map review type to workflow name for config
@@ -192,7 +182,10 @@ func runSingle(
 	builder := prompt.NewBuilderWithConfig(nil, cfg.GlobalConfig).
 		WithContext(ctx).
 		ForRepo(cfg.RepoPath, 0).
-		WithRepoConfig(cfg.RepoConfig, cfg.RepoConfigRef)
+		WithRepoConfig(cfg.RepoConfig, cfg.RepoConfigRef).
+		WithBinaryEvidence(settings.BinaryEvidence).
+		WithStructuredOutput(true).
+		WithPullRequest(cfg.PullRequest)
 
 	// Normalize review type for prompt building
 	promptReviewType := reviewType
@@ -203,6 +196,17 @@ func runSingle(
 	excludes := config.ResolveExcludePatterns(
 		ctx, cfg.RepoPath, cfg.GlobalConfig, promptReviewType,
 	)
+	// An agent shown an empty diff reports no issues, which reads as a pass.
+	// Skip instead. A census failure leaves prompt building to report the
+	// Git error.
+	if census, censusErr := prompt.TakeReviewPathCensus(ctx, cfg.RepoPath, cfg.GitRef, excludes); censusErr == nil {
+		if emptyErr := census.Reviewable(ctx, settings.BinaryEvidence); emptyErr != nil {
+			result.Status = ResultSkipped
+			result.Skipped = true
+			result.SkipReason = emptyErr.Error()
+			return result
+		}
+	}
 	snapResult, err := builder.BuildWithSnapshot(
 		cfg.GitRef, cfg.ContextCount,
 		resolvedAgent.Name(), promptReviewType, cfg.MinSeverity, excludes)
@@ -217,6 +221,14 @@ func runSingle(
 		defer snapResult.Cleanup()
 	}
 
+	resolvedAgent, toolCleanup, err := agent.PrepareReviewToolPolicy(resolvedAgent, settings.Tools, cfg.GlobalConfig)
+	if err != nil {
+		result.Status = ResultFailed
+		result.Error = err.Error()
+		return result
+	}
+	defer toolCleanup()
+
 	// Run review
 	log.Printf(
 		"ci review: running agent=%s type=%s ref=%s",
@@ -224,7 +236,7 @@ func runSingle(
 
 	agentReview, err := RunAgentReview(
 		ctx, resolvedAgent, cfg.RepoPath, cfg.GitRef, reviewPrompt,
-		reviewType, cfg.MinSeverity, nil,
+		reviewType, cfg.MinSeverity, settings.Tools, nil,
 	)
 	if err != nil {
 		result.Status = ResultFailed
@@ -236,7 +248,7 @@ func runSingle(
 	result.Output = agentReview.Output
 	result.Structured = agentReview.Structured
 	result.StructuredOutput = agentReview.StructuredOutput
-	result.StructuredMinSeverity = agentReview.StructuredMinSeverity
+	result.MinSeverity = agentReview.MinSeverity
 	result.Verdict = agentReview.Verdict
 	return result
 }

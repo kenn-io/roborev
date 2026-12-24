@@ -1,21 +1,20 @@
 <script lang="ts">
-  import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { getAppRuntime } from "../../runtime/context";
-  import type { AppExecution } from "../../runtime/runtime";
   import { getReviewStores } from "../../stores/context";
+  import type { CancelableSearch } from "../../stores/roborev/jobs.svelte";
   import { Checkbox, FilterDropdown, SearchInput } from "@kenn-io/kit-ui";
   import RepoTreePicker from "./RepoTreePicker.svelte";
+  import { inHostTab } from "../../utils/hosted";
 
   interface Props {
-    onHelpClick?: () => void;
     disabled?: boolean;
   }
-  let { onHelpClick, disabled = false }: Props = $props();
+  let { disabled = false }: Props = $props();
 
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
-  const runtime = getAppRuntime();
+  // A host tab shows the picker in the top bar.
+  const hosted = inHostTab();
 
   const statusOptions = [
     { value: "", label: "All statuses" },
@@ -26,8 +25,17 @@
     { value: "canceled", label: "Canceled" },
   ];
 
-  let searchValue = $state(jobsStore?.getFilterSearch() ?? "");
-  let searchExecution: AppExecution<void, never> | undefined;
+  // Follows the store, so a cleared search also empties the box.
+  let searchValue = $derived(jobsStore?.getFilterSearch() ?? "");
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let submittedSearch: CancelableSearch | undefined;
+
+  function cancelPendingSearch(): void {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+    submittedSearch?.abort();
+    submittedSearch = undefined;
+  }
 
   function setStatusFilter(value: string): void {
     jobsStore?.setFilter("status", value || undefined);
@@ -65,24 +73,15 @@
 
   function onSearchInput(value: string): void {
     searchValue = value;
-    searchExecution?.interrupt();
-    searchExecution = runtime.runCommand(
-      Effect.sleep("300 millis").pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            jobsStore?.setFilter("search", value || undefined);
-          }),
-        ),
-      ),
-      {
-        operation: "apply Roborev search filter",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
+    cancelPendingSearch();
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined;
+      // Read the box again: Clear filters may have emptied it meanwhile.
+      jobsStore?.setFilter("search", searchValue || undefined);
+    }, 300);
   }
 
-  onDestroy(() => searchExecution?.interrupt());
+  onDestroy(cancelPendingSearch);
 
   function onHideClosedChange(checked: boolean): void {
     jobsStore?.setFilter("hideClosed", checked);
@@ -93,13 +92,15 @@
   }
 </script>
 
-<div class="filter-bar">
-  <div class:filter-disabled={disabled}>
-    <RepoTreePicker />
-  </div>
+<div class="filter-bar" class:filter-bar--hosted={hosted}>
+  {#if !hosted}
+    <div class:filter-disabled={disabled}>
+      <RepoTreePicker />
+    </div>
+  {/if}
 
   <FilterDropdown
-    label="Status"
+    label="Filter"
     active={(jobsStore?.getFilterStatus() ?? "") !== ""}
     showBadge={false}
     sections={statusSections}
@@ -114,9 +115,14 @@
       bind:value={searchValue}
       size="sm"
       block
-      placeholder="Search by ref..."
-      ariaLabel="Search by ref"
+      placeholder="Search ref, branch, PR"
+      ariaLabel="Search by ref, branch, or pull request"
       oninput={onSearchInput}
+      onkeydown={(event) => {
+        if (event.key !== "Enter" || event.isComposing || event.repeat) return;
+        cancelPendingSearch();
+        submittedSearch = jobsStore?.submitSearch(searchValue);
+      }}
       {disabled}
     />
   </div>
@@ -136,28 +142,27 @@
     onchange={onShowAutoDesignChange}
     {disabled}
   />
-
-  <button class="help-btn" title="Keyboard shortcuts" onclick={onHelpClick}>
-    ?
-  </button>
 </div>
 
 <style>
   .filter-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-muted);
-    background: var(--bg-surface);
-    flex-shrink: 0;
+    gap: var(--space-4);
     flex-wrap: wrap;
   }
 
   .search-wrap {
-    min-width: 140px;
+    min-width: 160px;
     flex: 1;
-    max-width: 220px;
+    max-width: 280px;
+  }
+
+  /* Without the repository picker, the first line is shorter than the
+     shortcuts button beside it, which sits low once the filters wrap. This
+     makes the line as tall as the button. */
+  .filter-bar--hosted .search-wrap {
+    margin-block: var(--space-1);
   }
 
   :global(.filter-checkbox) {
@@ -168,28 +173,6 @@
 
   :global(.filter-checkbox .kit-checkbox__label) {
     color: var(--text-secondary);
-  }
-
-  .help-btn {
-    width: 24px;
-    height: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-muted);
-    font-size: var(--font-size-sm);
-    font-weight: 600;
-    cursor: pointer;
-    flex-shrink: 0;
-    margin-left: auto;
-  }
-
-  .help-btn:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
   }
 
   .filter-disabled {

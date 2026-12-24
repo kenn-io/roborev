@@ -3,12 +3,17 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
@@ -29,6 +34,90 @@ func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
 			}
 			return
 		}
+	}
+}
+
+func TestCommentClose(t *testing.T) {
+	reviewUUID := uuid.New()
+	for _, tc := range []struct {
+		name, ref, wantErr         string
+		noReview                   bool
+		commentStatus, closeStatus int
+		wantCalls                  []string
+	}{
+		{name: "closes after comment", ref: "42", wantCalls: []string{"review", "comment", "close"}},
+		{name: "rejects SHA", ref: "abc123", wantErr: `--close requires a numeric review job ID, got "abc123"`},
+		{name: "rejects zero", ref: "0", wantErr: "--close requires a positive job ID"},
+		{name: "rejects negative", ref: "-1", wantErr: "--close requires a positive job ID"},
+		{name: "no review", ref: "42", noReview: true, wantErr: "job 42 has no review to close", wantCalls: []string{"review"}},
+		{name: "comment fails", ref: "42", commentStatus: http.StatusInternalServerError, wantErr: "failed to add comment", wantCalls: []string{"review", "comment"}},
+		{name: "review changed before comment", ref: "42", commentStatus: http.StatusConflict, wantErr: "review for job 42 changed; neither the comment nor the close was applied", wantCalls: []string{"review", "comment"}},
+		{name: "close fails", ref: "42", closeStatus: http.StatusInternalServerError, wantErr: "comment recorded on job 42 but close failed", wantCalls: []string{"review", "comment", "close"}},
+		{name: "review changed before close", ref: "42", closeStatus: http.StatusConflict, wantErr: "comment recorded on job 42 but the review changed before close; the new review was left open", wantCalls: []string{"review", "comment", "close"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/review":
+					calls = append(calls, "review")
+					assert.Equal(t, "42", r.URL.Query().Get("job_id"))
+					if tc.noReview {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					assert.NoError(t, json.NewEncoder(w).Encode(storage.Review{JobID: 42, UUID: &reviewUUID}))
+				case "/api/comment", "/api/review/close":
+					var body struct {
+						JobID              int64  `json:"job_id"`
+						Comment            string `json:"comment"`
+						Closed             bool   `json:"closed"`
+						ExpectedReviewUUID string `json:"expected_review_uuid"`
+					}
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+						return
+					}
+					assert.Equal(t, int64(42), body.JobID)
+					assert.Equal(t, reviewUUID.String(), body.ExpectedReviewUUID)
+					if r.URL.Path == "/api/comment" {
+						calls = append(calls, "comment")
+						assert.Equal(t, "msg", body.Comment)
+						if tc.commentStatus != 0 {
+							w.WriteHeader(tc.commentStatus)
+							return
+						}
+						w.WriteHeader(http.StatusCreated)
+					} else {
+						calls = append(calls, "close")
+						assert.True(t, body.Closed)
+						if tc.closeStatus != 0 {
+							w.WriteHeader(tc.closeStatus)
+						}
+					}
+				case "/api/telemetry/events":
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+				}
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs([]string{"-m", "msg", "--close", "--", tc.ref})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			var err error
+			stdout, _ := captureStdoutStderr(t, func() { err = cmd.Execute() })
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "Comment added successfully\nJob 42 closed\n", stdout)
+			}
+			if tc.closeStatus != 0 {
+				assert.Contains(t, stdout, "Comment added successfully")
+				assert.NotContains(t, stdout, "Job 42 closed")
+			}
+			drainCLIReports()
+			assert.Equal(t, tc.wantCalls, calls)
+		})
 	}
 }
 
@@ -83,4 +172,73 @@ func TestCommentJobFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommentInvalidUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"positional", []string{"42", "fixed caf\xe9"}},
+		{"flag", []string{"42", "-m", "fixed caf\xe9"}},
+		{"editor", []string{"42"}},
+		{"ref", []string{"bad\xffref", "ok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "editor" {
+				if runtime.GOOS == "windows" {
+					t.Skip("requires a shell editor")
+				}
+				editor := filepath.Join(t.TempDir(), "editor")
+				require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'fixed caf\\351' > \"$1\"\n"), 0o755))
+				t.Setenv("EDITOR", editor)
+			}
+			var got map[string]any
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs(append(tc.args, "--commenter", "Ren\xe9"))
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			err := cmd.Execute()
+			if tc.name == "ref" {
+				require.ErrorContains(t, err, "encode comment request")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "fixed caf�", got["comment"])
+			assert.Equal(t, "Ren�", got["commenter"])
+		})
+	}
+}
+
+func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.Run("tag", "bad\xff")
+	chdir(t, repo.Root)
+	var got map[string]any
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"bad\xff", "ok"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, repo.HeadSHA(), got["sha"])
+}
+
+func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
+	chdir(t, testutil.InitTestRepo(t).Root)
+	old := serverAddr
+	serverAddr = "http://["
+	t.Cleanup(func() { serverAddr = old })
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"missing\xff", "ok"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
 }

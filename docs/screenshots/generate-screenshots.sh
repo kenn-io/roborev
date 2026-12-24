@@ -46,11 +46,6 @@ if [[ -z "${ROBOREV_DATA_DIR:-}" ]]; then
 fi
 roborev config set advanced.tasks_enabled false --global
 roborev config set web.listen "127.0.0.1:7374" --global
-# Hide noisy columns so screenshots match the default-ish view. This must be
-# explicit: any "config set" rewrites the file with the hide-nothing sentinel
-# (hidden_columns = ['_']), which would otherwise unhide the default-hidden
-# Session / Req Model / Req Provider columns.
-roborev config set hidden_columns "session_id,requested_model,requested_provider" --global
 
 # --- Start tmux session (large enough for the split-screen hero) ---
 tmux -f /dev/null new-session -d -s "$SESSION" -x 160 -y 50
@@ -64,11 +59,23 @@ sleep 0.3
 # =====================
 echo "==> TUI screenshots"
 
+# The daemon reports health as degraded when it cannot find a review agent or
+# agentsview on PATH. The screenshots show a configured installation, and no
+# review runs during capture, so stand-ins that only answer --version suffice.
+STAND_INS=/tmp/screenshot-tools
+mkdir -p "$STAND_INS"
+for tool in codex agentsview; do
+    printf '#!/bin/sh\necho "%s 0.0.0"\n' "$tool" > "$STAND_INS/$tool"
+    chmod +x "$STAND_INS/$tool"
+done
+send "export PATH=$STAND_INS:\$PATH" Enter
+
 # Start the daemon in the background and wait for it to be ready
-send "roborev daemon run &" Enter
+# Keep daemon logs out of the pane so they cannot draw over the TUI.
+send "roborev daemon run >/tmp/roborev-daemon.log 2>&1 &" Enter
 daemon_ready=false
-for i in $(seq 1 60); do
-    status_out=$(roborev status 2>&1 || true)
+for _ in $(seq 1 60); do
+    status_out=$(roborev daemon status 2>&1 || true)
     if printf '%s' "$status_out" | grep -q 'Daemon:.*running'; then
         daemon_ready=true
         break
@@ -77,8 +84,8 @@ for i in $(seq 1 60); do
 done
 if [[ "$daemon_ready" != "true" ]]; then
     echo "ERROR: daemon did not become ready within 30s"
-    echo "  roborev status output:"
-    roborev status 2>&1 || true
+    echo "  roborev daemon status output:"
+    roborev daemon status 2>&1 || true
     exit 1
 fi
 
@@ -147,14 +154,15 @@ sleep 0.3
 send "clear" Enter
 sleep 0.5
 
-# 1. roborev status
-send "roborev status" Enter
+# 1. roborev daemon status
+send "roborev daemon status" Enter
 wait_until "Status"
 sleep 0.5
 capture "cli-status"
 
-# Clear and capture roborev help (output exceeds 40 rows, resize to fit)
-tmux resize-window -t "$SESSION" -x 120 -y 54
+# Clear and capture the complete help page, plus the command and prompt rows.
+help_rows=$(roborev help | wc -l)
+tmux resize-window -t "$SESSION" -x 120 -y "$((help_rows + 2))"
 sleep 0.5
 send "clear" Enter
 sleep 0.5
@@ -176,16 +184,46 @@ sleep 0.5
 capture "cli-repo-list"
 
 # =====================
-# Browser Screenshot
+# Browser Screenshots
 # =====================
-echo "==> Browser screenshot"
+echo "==> Browser screenshots"
+
+# Run a second daemon against an empty data directory so Playwright can capture
+# the first-run "Set up automatic reviews" screen alongside the populated views.
+SETUP_DATA_DIR=/tmp/roborev-setup-data
+rm -rf "$SETUP_DATA_DIR"
+mkdir -p "$SETUP_DATA_DIR"
+ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev config set server_addr "127.0.0.1:7375" --global
+ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev config set web.listen "127.0.0.1:7376" --global
+PATH="$STAND_INS:$PATH" ROBOREV_DATA_DIR="$SETUP_DATA_DIR" \
+    roborev daemon run >/tmp/roborev-setup-daemon.log 2>&1 &
+SETUP_DAEMON_PID=$!
+trap 'kill "$SETUP_DAEMON_PID" 2>/dev/null || true' EXIT
+
+setup_daemon_ready=false
+for _ in $(seq 1 60); do
+    status_out=$(ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev daemon status 2>&1 || true)
+    if printf '%s' "$status_out" | grep -q 'Daemon:.*running'; then
+        setup_daemon_ready=true
+        break
+    fi
+    sleep 0.5
+done
+if [[ "$setup_daemon_ready" != "true" ]]; then
+    echo "ERROR: setup daemon did not become ready within 30s"
+    cat /tmp/roborev-setup-daemon.log 2>/dev/null || true
+    exit 1
+fi
 
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
+ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
 npx playwright test --config /screenshots/playwright.config.ts --reporter=list
-CAPTURED=$((CAPTURED + 1))
+CAPTURED=$((CAPTURED + 3))
 
 # Cleanup
+kill "$SETUP_DAEMON_PID" 2>/dev/null || true
+wait "$SETUP_DAEMON_PID" 2>/dev/null || true
 tmux kill-session -t "$SESSION" 2>/dev/null || true
 
 echo ""

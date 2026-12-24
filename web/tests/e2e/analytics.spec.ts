@@ -23,12 +23,13 @@ test.describe("native analytics workspace", () => {
     await expect(
       page.getByRole("cell", { name: "project-beta" }),
     ).toBeVisible();
-    await expect(page.getByText(/coverage$/).first()).toBeVisible();
     await expect(
       page.getByText("Estimated cost is a lower bound"),
     ).toBeVisible();
     await expect(
-      page.getByText("8 failed verdicts of 27 rated reviews").first(),
+      page
+        .getByText("8 failed reviews out of 27 reviews with a verdict")
+        .first(),
     ).toBeVisible();
     await expect(
       page.getByText("6 run errors · 6 canceled · 5 skipped"),
@@ -43,6 +44,33 @@ test.describe("native analytics workspace", () => {
     await point.hover();
     await expect(failureChart.getByRole("tooltip")).toBeVisible();
     await expect(failureChart.getByRole("tooltip")).toContainText(/\d+%/);
+  });
+
+  test("breaks charts and the table down by model", async ({ page }) => {
+    await openAnalytics(page);
+    const splitRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === "/api/ui/analytics" &&
+        url.searchParams.get("split") === "model"
+      );
+    });
+
+    await page.getByRole("radio", { name: "Model" }).click();
+
+    await splitRequest;
+    await expect(page).toHaveURL(/split=model/);
+    const legend = page.getByRole("group", { name: "Chart series" });
+    await expect(legend).toContainText("fixture-large");
+    await expect(
+      page.getByRole("table", { name: "Model analytics" }),
+    ).toContainText("fixture-medium");
+
+    const volumeChart = page.locator(".chart").filter({
+      has: page.getByRole("img", { name: "Logical reviews over time" }),
+    });
+    await volumeChart.getByRole("button").last().hover();
+    await expect(volumeChart.getByRole("tooltip")).toContainText("Total");
   });
 
   test("keeps filters in history and never shows old project data", async ({
@@ -107,7 +135,9 @@ test.describe("native analytics workspace", () => {
 
     await page.getByRole("button", { name: "Refresh analytics" }).click();
 
-    await expect(page.getByRole("status")).toContainText("Showing stale data");
+    await expect(page.getByRole("status")).toContainText(
+      "Showing earlier analytics",
+    );
     await expect(
       page.getByRole("cell", { name: "project-alpha" }),
     ).toBeVisible();

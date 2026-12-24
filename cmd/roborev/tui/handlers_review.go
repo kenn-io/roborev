@@ -7,7 +7,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/tui/splitlayout"
 
+	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -96,32 +101,16 @@ func (m model) handleCloseKey() (tea.Model, tea.Cmd) {
 			// pendingClosed-style map for the review side) so
 			// handleClosedResultMsg's single rollback-on-failure path, gated
 			// on that one seq, can't roll back one half without the other.
-			if m.layout == layoutSplit && m.currentReview != nil && m.currentReview.JobID == job.ID {
+			if m.layout == splitlayout.Split && m.currentReview != nil && m.currentReview.JobID == job.ID {
 				m.currentReview.Closed = newState
 			}
 			if m.hideClosed && newState {
-				idx := m.findPrevVisibleJob(m.selectedIdx)
-				if idx < 0 {
-					idx = m.findNextVisibleJob(m.selectedIdx)
-				}
-				if idx < 0 {
-					idx = m.findFirstVisibleJob()
-				}
-				if idx >= 0 {
-					m.selectedIdx = idx
-					m.updateSelectedJobID()
-				} else {
-					// Closing the LAST visible job: clear the selection like
-					// the cancel twin below, or the list shows "No jobs"
-					// while the detail pane stays actionable for the hidden
-					// review. The rollback restores by msg.jobID
-					// (selectJobByID), so it works from a cleared selection.
-					m.selectedIdx = -1
-					m.selectedJobID = 0
-				}
+				// The rollback restores by msg.jobID (selectJobByID), so it
+				// works even when no visible job is left to select.
+				m.selectNearestVisibleOrClear(m.selectedIdx)
 				restoreSelection = true
 			}
-			return m, m.closeReviewInBackground(job.ID, newState, oldState, seq, restoreSelection)
+			return m, m.closeReviewInBackground(closedResultMsg{jobID: job.ID, newState: newState, oldState: oldState, seq: seq, restoreSelection: restoreSelection, fromKey: true})
 		}
 	}
 	return m, nil
@@ -145,20 +134,7 @@ func (m model) handleCancelKey() (tea.Model, tea.Cmd) {
 		// Canceled jobs are hidden when hideClosed is active
 		restoreSelection := false
 		if m.hideClosed {
-			idx := m.findPrevVisibleJob(m.selectedIdx)
-			if idx < 0 {
-				idx = m.findNextVisibleJob(m.selectedIdx)
-			}
-			if idx < 0 {
-				idx = m.findFirstVisibleJob()
-			}
-			if idx >= 0 {
-				m.selectedIdx = idx
-				m.updateSelectedJobID()
-			} else {
-				m.selectedIdx = -1
-				m.selectedJobID = 0
-			}
+			m.selectNearestVisibleOrClear(m.selectedIdx)
 			restoreSelection = true
 		}
 		return m, m.cancelJob(
@@ -177,7 +153,8 @@ func (m model) handleRerunKey() (tea.Model, tea.Cmd) {
 		m.setFlash("Select the panel's synthesis row to rerun the panel", 3*time.Second, m.currentView)
 		return m, nil
 	}
-	if job.Status == storage.JobStatusDone || job.Status == storage.JobStatusFailed || job.Status == storage.JobStatusCanceled {
+	if job.Status == storage.JobStatusDone || job.Status == storage.JobStatusFailed ||
+		job.Status == storage.JobStatusCanceled || job.Status == storage.JobStatusSkipped {
 		// A synthesis parent's row stays terminal while its rerun is in
 		// flight (see below), so the status check above cannot suppress
 		// a second press the way it does for an ordinary job. Without
@@ -191,44 +168,136 @@ func (m model) handleRerunKey() (tea.Model, tea.Cmd) {
 			)
 			return m, nil
 		}
-		snap := rerunSnapshot{
-			jobID:         job.ID,
-			oldStatus:     job.Status,
-			oldStartedAt:  job.StartedAt,
-			oldFinishedAt: job.FinishedAt,
-			oldError:      job.Error,
-			oldClosed:     job.Closed,
-			oldVerdict:    job.Verdict,
-			// 'r' is allowed on a panel SYNTHESIS parent (only members
-			// are blocked above), and the daemon answers that with a
-			// whole new panel run rather than a new attempt of this job
-			// -- record it now, while the job is in hand.
-			spawnsNewRun: job.IsSynthesisJob(),
-		}
-		// The optimistic re-queue is correct ONLY when the daemon really
-		// will re-run THIS row. For a synthesis parent it will not
-		// (rerunPanelRun enqueues a separate run and leaves this row and
-		// its review untouched), so writing it here would be wrong the
-		// moment it is written, not merely wrong if the request fails --
-		// and not only cosmetically: a fake queued status makes
-		// panelInProgressFlash (handlers_queue.go) refuse to open the
-		// parent's still-current review on Enter, flashing "Panel still
-		// synthesizing" with counts from the run that already finished.
-		// Clearing Closed would also flip the row's visibility under
-		// hideClosed. See handleRerunResultMsg's spawnsNewRun branch.
-		if !snap.spawnsNewRun {
-			job.Status = storage.JobStatusQueued
-			job.StartedAt = nil
-			job.FinishedAt = nil
-			job.Error = ""
-			job.Closed = nil
-			job.Verdict = nil
-		} else {
-			m.markPanelRerunInFlight(job.ID)
-		}
-		return m, m.rerunJob(snap)
+		cmd := m.startRerun(job, "")
+		return m, cmd
 	}
 	return m, nil
+}
+
+func rerunAgentEligible(job *storage.ReviewJob) bool {
+	if job == nil || job.PanelRole != "" || job.IsSynthesisJob() || len(job.Experiments) > 0 {
+		return false
+	}
+	if job.Status == storage.JobStatusCanceled && job.WorkerID != "" {
+		return false
+	}
+	return job.Status == storage.JobStatusDone ||
+		job.Status == storage.JobStatusFailed ||
+		job.Status == storage.JobStatusCanceled ||
+		job.Status == storage.JobStatusSkipped
+}
+
+func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
+	repoPath := job.RepoPath
+	if job.IsGoalReviewJob() {
+		repoPath = daemon.GoalReviewConfigRepoPath(job)
+	} else if job.WorktreePath != "" {
+		repoPath = job.WorktreePath
+	}
+	repoCfg, err := config.LoadRepoConfig(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg := m.globalCfg
+	if cfg == nil {
+		cfg = config.DefaultConfig()
+	}
+	current := agent.StorageNameFromConfig(agent.CanonicalName(job.Agent), repoCfg, cfg)
+	var available []string
+	for _, name := range agent.AvailableNamesFromConfig(repoCfg, cfg) {
+		if name == "test" || agent.StorageNameFromConfig(agent.CanonicalName(name), repoCfg, cfg) == current {
+			continue
+		}
+		selected, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
+		if err != nil || (job.JobType == storage.JobTypeClassify && !agent.IsSchemaAgent(selected)) {
+			continue
+		}
+		if job.IsGoalReviewJob() && goalreview.ValidateAgent(selected) != nil {
+			continue
+		}
+		if agent.ValidateStructuredReviewSelection(job.ReviewType, selected) == nil {
+			available = append(available, name)
+		}
+	}
+	return available, nil
+}
+
+func (m model) handleRerunAgentKey() (tea.Model, tea.Cmd) {
+	job, ok := m.selectedJob()
+	if m.currentView != viewQueue || !ok || !rerunAgentEligible(job) {
+		return m, nil
+	}
+	options, err := m.availableRerunAgents(job)
+	if err != nil {
+		m.setWarningFlash(
+			fmt.Sprintf("Cannot load rerun agents: %v", err),
+			4*time.Second, viewQueue,
+		)
+		return m, nil
+	}
+	if len(options) == 0 {
+		m.setFlash("No alternate agents available", 3*time.Second, viewQueue)
+		return m, nil
+	}
+	m.rerunAgentJobID = job.ID
+	m.rerunAgentOptions = options
+	m.rerunAgentSelected = 0
+	m.currentView = viewRerunAgent
+	return m, nil
+}
+
+func (m *model) closeRerunAgentPicker() {
+	m.currentView = viewQueue
+	m.rerunAgentJobID = 0
+	m.rerunAgentOptions = nil
+	m.rerunAgentSelected = 0
+}
+
+func (m model) handleRerunAgentPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		m.closeRerunAgentPicker()
+		return m, nil
+	case "up", "k", "ctrl+p":
+		if m.rerunAgentSelected > 0 {
+			m.rerunAgentSelected--
+		}
+		return m, nil
+	case "down", "j", "ctrl+n":
+		if m.rerunAgentSelected < len(m.rerunAgentOptions)-1 {
+			m.rerunAgentSelected++
+		}
+		return m, nil
+	case "enter":
+		return m.submitRerunAgentChoice()
+	default:
+		return m, nil
+	}
+}
+
+func (m model) submitRerunAgentChoice() (tea.Model, tea.Cmd) {
+	if m.rerunAgentSelected < 0 || m.rerunAgentSelected >= len(m.rerunAgentOptions) {
+		m.closeRerunAgentPicker()
+		return m, nil
+	}
+	var job *storage.ReviewJob
+	for i := range m.jobs {
+		if m.jobs[i].ID == m.rerunAgentJobID {
+			job = &m.jobs[i]
+			break
+		}
+	}
+	if !rerunAgentEligible(job) {
+		m.closeRerunAgentPicker()
+		m.setWarningFlash("Job is no longer eligible for an alternate-agent rerun", 4*time.Second, viewQueue)
+		return m, nil
+	}
+	selectedAgent := m.rerunAgentOptions[m.rerunAgentSelected]
+	m.closeRerunAgentPicker()
+	cmd := m.startRerun(job, selectedAgent)
+	return m, cmd
 }
 
 func (m model) handleLogKey2() (tea.Model, tea.Cmd) {
@@ -358,10 +427,16 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if job.IncompletePanel() || (m.currentView == viewReview && m.currentReview.IncompletePanel()) {
+		m.setFlash("No findings to fix. Rerun this panel with r in the queue", 2*time.Second, m.currentView)
+		return m, nil
+	}
+
 	if m.currentView == viewReview {
 		// Open inline fix panel within review view
 		m.fixPromptJobID = job.ID
 		m.fixPromptText = ""
+		m.fixPlanFirst = false
 		m.reviewFixPanelOpen = true
 		m.reviewFixPanelFocused = true
 		return m, nil
@@ -370,6 +445,7 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 	// Fetch the review and open the inline fix panel when it loads
 	m.fixPromptJobID = job.ID
 	m.fixPromptText = ""
+	m.fixPlanFirst = false
 	m.reviewFixPanelPending = true
 	m.fixPromptFollowRetried = false
 	// The origin of this fix REQUEST, for the consume-time view-switch
@@ -390,12 +466,16 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 // handleReviewFixPanelKey handles key input when the inline fix panel is focused.
 func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
+	case "ctrl+p":
+		m.fixPlanFirst = !m.fixPlanFirst
+		return m, nil
 	case "ctrl+c":
 		return m, tea.Quit
 	case "esc":
 		m.reviewFixPanelOpen = false
 		m.reviewFixPanelFocused = false
 		m.fixPromptText = ""
+		m.fixPlanFirst = false
 		m.fixPromptJobID = 0
 		// Complete the reset to match fixPromptSeq's doc claim (tui.go):
 		// "reset alongside fixPromptJobID wherever that is." These three
@@ -417,6 +497,7 @@ func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.reviewFixPanelOpen = false
 			m.reviewFixPanelFocused = false
 			m.fixPromptText = ""
+			m.fixPlanFirst = false
 			m.fixPromptJobID = 0
 			m.fixPromptOrigin = 0
 			m.fixPromptSeq = 0
@@ -426,15 +507,17 @@ func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		jobID := m.fixPromptJobID
 		prompt := m.fixPromptText
+		planFirst := m.fixPlanFirst
 		m.reviewFixPanelOpen = false
 		m.reviewFixPanelFocused = false
 		m.fixPromptText = ""
+		m.fixPlanFirst = false
 		m.fixPromptJobID = 0
 		m.fixPromptOrigin = 0
 		m.fixPromptSeq = 0
 		m.fixPromptFollowRetried = false
 		m.currentView = viewTasks
-		return m, m.triggerFix(jobID, prompt, "")
+		return m, m.triggerFix(jobID, prompt, "", planFirst)
 	case "backspace":
 		if len(m.fixPromptText) > 0 {
 			runes := []rune(m.fixPromptText)
@@ -457,7 +540,7 @@ func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // In split layout, tab from the list pane (with a review loaded) moves
 // focus to the detail pane instead.
 func (m model) handleTabKey() (tea.Model, tea.Cmd) {
-	if m.layout == layoutSplit && m.currentView == viewQueue {
+	if m.layout == splitlayout.Split && m.currentView == viewQueue {
 		if !m.selectedReviewLoaded() {
 			// Either nothing is loaded, or the loaded review belongs to a
 			// job other than the one currently highlighted (e.g. the
@@ -535,6 +618,7 @@ func (m *model) closeFixPanel() {
 	m.reviewFixPanelFocused = false
 	m.reviewFixPanelPending = false
 	m.fixPromptText = ""
+	m.fixPlanFirst = false
 	m.fixPromptJobID = 0
 	m.fixPromptOrigin = 0
 	m.fixPromptFollowRetried = false

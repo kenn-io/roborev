@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	roborevclient "go.kenn.io/roborev/pkg/client"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 var errReviewNotFound = errors.New("review not found")
@@ -23,27 +28,13 @@ func newDaemonReviewAPI(baseURL string, client *http.Client) daemonReviewAPI {
 }
 
 func (a daemonReviewAPI) getJob(ctx context.Context, jobID int64) (*storage.ReviewJob, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/jobs?id=%d", a.baseURL, jobID), nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-
-	resp, err := a.client.Do(req)
+	resp, err := newDaemonAPI(a.baseURL, a.client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
 	if err != nil {
 		return nil, fmt.Errorf("fetch job: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fetch job (%d): %s", resp.StatusCode, body)
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("parse job: %w", err)
+	result, err := decodeDaemonResponse[jobsResponse](resp, "fetch job")
+	if err != nil {
+		return nil, err
 	}
 	if len(result.Jobs) == 0 {
 		return nil, fmt.Errorf("%w: %d", ErrJobNotFound, jobID)
@@ -52,28 +43,74 @@ func (a daemonReviewAPI) getJob(ctx context.Context, jobID int64) (*storage.Revi
 }
 
 func (a daemonReviewAPI) getReview(ctx context.Context, jobID int64, label string) (*storage.Review, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/review?job_id=%d", a.baseURL, jobID), nil)
-	if err != nil {
-		return nil, fmt.Errorf("create %s request: %w", label, err)
-	}
-
-	resp, err := a.client.Do(req)
+	resp, err := newDaemonAPI(a.baseURL, a.client).GetReviewRaw(ctx, &generated.GetReviewRequestOptions{Query: &generated.GetReviewQuery{JobID: &jobID}})
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", label, err)
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
 		return nil, fmt.Errorf("%w: job %d", errReviewNotFound, jobID)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fetch %s (%d): %s", label, resp.StatusCode, body)
-	}
-
-	var review storage.Review
-	if err := json.NewDecoder(resp.Body).Decode(&review); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", label, err)
+	review, err := decodeDaemonResponse[storage.Review](resp, "fetch "+label)
+	if err != nil {
+		return nil, err
 	}
 	return &review, nil
+}
+
+// jobsResponse is the body of GET /api/jobs.
+type jobsResponse struct {
+	Jobs []storage.ReviewJob `json:"jobs"`
+}
+
+// commentsResponse is the body of GET /api/comments.
+type commentsResponse struct {
+	Responses []storage.Response `json:"responses"`
+}
+
+// checkDaemonResponse is where a daemon HTTP status becomes a Go error. It
+// maps 401 to daemon.ErrDaemonAccessDenied and any status outside ok
+// (default 200) to a *daemon.StatusError whose message names the operation
+// and carries the response body, so retry classifiers can see the code.
+func checkDaemonResponse(resp *http.Response, what string, ok ...int) error {
+	if len(ok) == 0 {
+		ok = []int{http.StatusOK}
+	}
+	if slices.Contains(ok, resp.StatusCode) {
+		return nil
+	}
+	if err := daemonAccessError(resp.StatusCode); err != nil {
+		return fmt.Errorf("%w: %s (%s)", err, what, resp.Status)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
+}
+
+func daemonAccessError(status int) error {
+	if status == http.StatusUnauthorized {
+		return daemon.ErrDaemonAccessDenied
+	}
+	return nil
+}
+
+// decodeDaemonResponse closes resp, checks its status with
+// checkDaemonResponse, and decodes the JSON body into T.
+func decodeDaemonResponse[T any](resp *http.Response, what string, ok ...int) (T, error) {
+	defer resp.Body.Close()
+	var out T
+	if err := checkDaemonResponse(resp, what, ok...); err != nil {
+		return out, err
+	}
+	if err := json.UnmarshalRead(resp.Body, &out); err != nil {
+		return out, fmt.Errorf("decode daemon response: %w", err)
+	}
+	return out, nil
+}
+
+func newDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client {
+	api, err := roborevclient.NewWithHTTPClient(baseURL, httpClient)
+	if err != nil {
+		panic(fmt.Sprintf("create daemon API client: %v", err))
+	}
+	return api
 }

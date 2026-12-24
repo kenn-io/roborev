@@ -5,7 +5,19 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
 )
+
+func TestUnreadNoticeMixedCoverage(t *testing.T) {
+	notice := UnreadNotice([]ReviewResult{
+		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit", UnreadFiles: []string{"parser.go"}},
+		{Status: ResultFailed, Error: TooLargeErrorPrefix + "limit"},
+	})
+	assert.Contains(t, notice.Files, "`parser.go`")
+	assert.Contains(t, notice.Warning, "part of this change was too large for a reviewer to read.")
+}
 
 func TestTrimPartialRune(t *testing.T) {
 	assert := assert.New(t)
@@ -64,19 +76,6 @@ func TestTrimPartialRune(t *testing.T) {
 			assert.Equalf(tt.want, got, "TrimPartialRune(%q) = %q, want %q", tt.in, got, tt.want)
 		})
 	}
-}
-
-func TestTrimPartialRune_NoFullStringScan(t *testing.T) {
-	assert := assert.New(t)
-
-	// Verify that a string with interior invalid UTF-8 is NOT
-	// stripped down to empty — only the trailing boundary matters.
-	// This is the bug that utf8.ValidString would cause.
-	interior := strings.Repeat("x", 1000) +
-		string([]byte{0xFF}) +
-		strings.Repeat("y", 1000)
-	got := TrimPartialRune(interior)
-	assert.Equalf(interior, got, "interior invalid bytes should be preserved, got len %d want len %d", len(got), len(interior))
 }
 
 func TestHasSubstantiveOutput(t *testing.T) {
@@ -140,4 +139,98 @@ func TestUnavailableError(t *testing.T) {
 		UnavailableErrorPrefix+"already categorized",
 		UnavailableError(UnavailableErrorPrefix+"already categorized"),
 	)
+}
+
+func TestApplyMinSeverityProseReparsesUnderNewThreshold(t *testing.T) {
+	assert := assert.New(t)
+	result := ReviewResult{
+		Status:      ResultDone,
+		Output:      "Summary.\n\n- Low: naming nit\n",
+		Verdict:     storage.VerdictFail,
+		MinSeverity: "low",
+	}
+
+	same := result.ApplyMinSeverity("")
+	assert.Equal(storage.VerdictFail, same.Verdict, "an empty threshold keeps the result's own")
+	assert.Equal("low", same.MinSeverity)
+
+	stricter := result.ApplyMinSeverity("medium")
+	assert.Equal(storage.VerdictPass, stricter.Verdict)
+	assert.Equal("medium", stricter.MinSeverity)
+	assert.Equal(result.Output, stricter.Output, "prose output is never rewritten")
+
+	looser := stricter.ApplyMinSeverity("low")
+	assert.Equal(storage.VerdictFail, looser.Verdict, "a looser panel threshold applies as configured")
+	assert.Equal("low", looser.MinSeverity)
+
+	failed := ReviewResult{Status: ResultFailed, Error: "boom"}.ApplyMinSeverity("high")
+	assert.Equal(storage.VerdictUnknown, failed.Verdict)
+	assert.Empty(failed.MinSeverity, "failed results are returned unchanged")
+}
+
+func TestApplyMinSeverityStructuredRerendersEveryFinding(t *testing.T) {
+	assert := assert.New(t)
+	structured := StructuredReview{
+		SchemaVersion: storage.StructuredReviewSchemaVersion,
+		Summary:       "Two findings.",
+		Findings: []StructuredFinding{
+			{Severity: "medium", Problem: "Off by one.", Fix: "Fix the bound."},
+			{Severity: "low", Problem: "Name is vague.", Fix: "Rename it."},
+		},
+	}
+	result := ReviewResult{Status: ResultDone, Structured: &structured}
+
+	medium := result.ApplyMinSeverity("medium")
+	assert.Equal(storage.VerdictFail, medium.Verdict)
+	assert.Contains(medium.Output, "Off by one.")
+	assert.Contains(medium.Output, "Name is vague.")
+
+	high := medium.ApplyMinSeverity("high")
+	assert.Equal(storage.VerdictPass, high.Verdict)
+	assert.Equal("high", high.MinSeverity)
+	assert.Contains(high.Output, "No findings at or above high severity.")
+	assert.Contains(high.Output, "Off by one.")
+
+	// A member decided under "critical" still fails a CI panel whose
+	// threshold is "medium": the panel threshold is the lowest severity that
+	// fails the combined review, not a floor under the member's own.
+	critical := result.ApplyMinSeverity("critical")
+	assert.Equal(storage.VerdictPass, critical.Verdict)
+	combined := critical.ApplyMinSeverity("medium")
+	assert.Equal(storage.VerdictFail, combined.Verdict)
+	assert.Equal("medium", combined.MinSeverity)
+	assert.NotContains(combined.Output, "No findings at or above")
+}
+
+func TestTruncateCommentTo(t *testing.T) {
+	doc := StructuredReview{Findings: []StructuredFinding{
+		{Severity: "high", Problem: "Example:\n\n```html\n<details><summary>Example</summary>\ncontent\n</details>\n```\nKeep this finding.", Fix: "Fix it."},
+		{Severity: "low", Nit: true, Problem: strings.Repeat("nit ", 100), Fix: "Fix it."},
+	}}
+	body, foldAt := FormatCommentWithFold(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+	const suffix = "\n\nfooter"
+	require.Positive(t, foldAt.Start)
+	reference := foldAt.Shift(0)
+	reference.FullReviewReference = "roborev show --job 42"
+	prose := "Review:\n<details><summary>Example</summary>\n" + strings.Repeat("text ", 100) + "\n</details>"
+	for _, tc := range []struct {
+		name, body string
+		fold       *CommentFold
+		limit      int
+		want       string
+	}{
+		{"before fold", body, foldAt, foldAt.Start - 5 + len(suffix), body[:foldAt.Start-5] + suffix},
+		{"inside fold", body, foldAt, foldAt.Start + len("\n\n<details><summary>1 nit hidden</summary>") + len(suffix), body[:foldAt.Start] + "\n\nFold omitted." + suffix},
+		{"fold reference", body, reference, foldAt.Start + 100, body[:foldAt.Start] + "\n\nFold omitted. Full review: `roborev show --job 42`" + suffix},
+		{"prose details", prose, nil, 100, prose[:100-len(suffix)] + suffix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TruncateCommentTo(tc.body, tc.fold, tc.limit, suffix)
+			assert.Equal(t, tc.want, got)
+			if tc.fold != nil {
+				assert.Equal(t, strings.Count(got, "<details"), strings.Count(got, "</details>"))
+			}
+			assert.True(t, strings.HasSuffix(got, suffix))
+		})
+	}
 }

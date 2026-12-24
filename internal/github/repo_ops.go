@@ -3,13 +3,15 @@ package github
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	googlegithub "github.com/google/go-github/v90/github"
+	googlegithub "github.com/google/go-github/v93/github"
 )
 
 type OpenPullRequest struct {
@@ -18,8 +20,13 @@ type OpenPullRequest struct {
 	HeadRefName string
 	BaseRefName string
 	Title       string
+	Body        string
 	AuthorLogin string
-	Labels      []string
+	// AuthorAssociation is GitHub's author_association, such as OWNER,
+	// MEMBER, COLLABORATOR, CONTRIBUTOR, or NONE.
+	AuthorAssociation string
+	Draft             bool
+	Labels            []string
 }
 
 type PullRequestInfo struct {
@@ -29,45 +36,54 @@ type PullRequestInfo struct {
 	HeadRefOID  string
 	HeadRefName string
 	BaseRefName string
+	Title       string
+	Body        string
 	AuthorLogin string
-	Labels      []string
+	// AuthorAssociation is GitHub's author_association, such as OWNER,
+	// MEMBER, COLLABORATOR, CONTRIBUTOR, or NONE.
+	AuthorAssociation string
+	Draft             bool
+	Labels            []string
 }
 
-func (c *Client) ListOpenPullRequests(ctx context.Context, ghRepo string, limit int) ([]OpenPullRequest, error) {
+// ListOpenPullRequests returns every open pull request, following all API pages.
+func (c *Client) ListOpenPullRequests(ctx context.Context, ghRepo string) ([]OpenPullRequest, error) {
 	owner, repo, err := parseRepo(ghRepo)
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 100 {
-		limit = 100
-	}
-
 	opts := &googlegithub.PullRequestListOptions{
 		State:   "open",
-		PerPage: limit,
+		PerPage: 100,
 	}
 
-	prs, _, err := c.api.PullRequests.List(ctx, owner, repo, opts)
-	if err != nil {
-		return nil, fmt.Errorf("list pull requests: %w", err)
-	}
-
-	result := make([]OpenPullRequest, 0, len(prs))
-	for _, pr := range prs {
-		result = append(result, OpenPullRequest{
-			Number:      pr.GetNumber(),
-			HeadRefOID:  pr.GetHead().GetSHA(),
-			HeadRefName: pr.GetHead().GetRef(),
-			BaseRefName: pr.GetBase().GetRef(),
-			Title:       pr.GetTitle(),
-			AuthorLogin: pr.GetUser().GetLogin(),
-			Labels:      pullRequestLabelNames(pr.GetLabels()),
+	var result []OpenPullRequest
+	for {
+		prs, resp, err := readGitHub(ctx, "list pull requests", func() ([]*googlegithub.PullRequest, *googlegithub.Response, error) {
+			return c.api.PullRequests.List(ctx, owner, repo, opts)
 		})
+		if err != nil {
+			return nil, err
+		}
+		for _, pr := range prs {
+			result = append(result, OpenPullRequest{
+				Number:            pr.GetNumber(),
+				HeadRefOID:        pr.GetHead().GetSHA(),
+				HeadRefName:       pr.GetHead().GetRef(),
+				BaseRefName:       pr.GetBase().GetRef(),
+				Title:             pr.GetTitle(),
+				Body:              pr.GetBody(),
+				AuthorLogin:       pr.GetUser().GetLogin(),
+				AuthorAssociation: pr.GetAuthorAssociation(),
+				Draft:             pr.GetDraft(),
+				Labels:            pullRequestLabelNames(pr.GetLabels()),
+			})
+		}
+		if resp.NextPage == 0 {
+			return result, nil
+		}
+		opts.Page = resp.NextPage
 	}
-	return result, nil
 }
 
 func (c *Client) IsPullRequestOpen(ctx context.Context, ghRepo string, prNumber int) (bool, error) {
@@ -84,20 +100,42 @@ func (c *Client) GetPullRequest(ctx context.Context, ghRepo string, prNumber int
 		return PullRequestInfo{}, err
 	}
 
-	pr, _, err := c.api.PullRequests.Get(ctx, owner, repo, prNumber)
+	pr, _, err := readGitHub(ctx, "get pull request", func() (*googlegithub.PullRequest, *googlegithub.Response, error) {
+		return c.api.PullRequests.Get(ctx, owner, repo, prNumber)
+	})
 	if err != nil {
-		return PullRequestInfo{}, fmt.Errorf("get pull request: %w", err)
+		return PullRequestInfo{}, err
 	}
 	return PullRequestInfo{
-		Number:      pr.GetNumber(),
-		State:       pr.GetState(),
-		Merged:      pr.GetMerged(),
-		HeadRefOID:  pr.GetHead().GetSHA(),
-		HeadRefName: pr.GetHead().GetRef(),
-		BaseRefName: pr.GetBase().GetRef(),
-		AuthorLogin: pr.GetUser().GetLogin(),
-		Labels:      pullRequestLabelNames(pr.GetLabels()),
+		Number:            pr.GetNumber(),
+		State:             pr.GetState(),
+		Merged:            pr.GetMerged(),
+		HeadRefOID:        pr.GetHead().GetSHA(),
+		HeadRefName:       pr.GetHead().GetRef(),
+		BaseRefName:       pr.GetBase().GetRef(),
+		Title:             pr.GetTitle(),
+		Body:              pr.GetBody(),
+		AuthorLogin:       pr.GetUser().GetLogin(),
+		AuthorAssociation: pr.GetAuthorAssociation(),
+		Draft:             pr.GetDraft(),
+		Labels:            pullRequestLabelNames(pr.GetLabels()),
 	}, nil
+}
+
+// IsIssue reports whether the number identifies an ordinary issue rather than
+// a pull request. GitHub's issue endpoint returns both kinds of records.
+func (c *Client) IsIssue(ctx context.Context, ghRepo string, number int) (bool, error) {
+	owner, repo, err := parseRepo(ghRepo)
+	if err != nil {
+		return false, err
+	}
+	issue, _, err := readGitHub(ctx, "get issue", func() (*googlegithub.Issue, *googlegithub.Response, error) {
+		return c.api.Issues.Get(ctx, owner, repo, number)
+	})
+	if err != nil {
+		return false, err
+	}
+	return !issue.IsPullRequest(), nil
 }
 
 func pullRequestLabelNames(labels []*googlegithub.Label) []string {
@@ -110,6 +148,8 @@ func pullRequestLabelNames(labels []*googlegithub.Label) []string {
 	return names
 }
 
+// ListOwnerRepos discovers CI repositories, excluding archived repositories and
+// those that explicitly disable pull requests.
 func (c *Client) ListOwnerRepos(ctx context.Context, owner string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 1000
@@ -135,9 +175,11 @@ func (c *Client) GetRepositoryFullName(ctx context.Context, ghRepo string) (stri
 	if err != nil {
 		return "", err
 	}
-	got, _, err := c.api.Repositories.Get(ctx, owner, repo)
+	got, _, err := readGitHub(ctx, "get repository", func() (*googlegithub.Repository, *googlegithub.Response, error) {
+		return c.api.Repositories.Get(ctx, owner, repo)
+	})
 	if err != nil {
-		return "", fmt.Errorf("get repository: %w", err)
+		return "", err
 	}
 	fullName := strings.TrimSpace(got.GetFullName())
 	if fullName == "" {
@@ -147,6 +189,13 @@ func (c *Client) GetRepositoryFullName(ctx context.Context, ghRepo string) (stri
 }
 
 func (c *Client) SetCommitStatus(ctx context.Context, ghRepo, sha, state, description string) error {
+	return c.SetNamedCommitStatus(ctx, ghRepo, sha, "roborev", state, description)
+}
+
+// SetNamedCommitStatus publishes a commit status under statusContext, the name
+// GitHub shows for it, so separate review flows on one commit do not replace
+// each other's results.
+func (c *Client) SetNamedCommitStatus(ctx context.Context, ghRepo, sha, statusContext, state, description string) error {
 	owner, repo, err := parseRepo(ghRepo)
 	if err != nil {
 		return err
@@ -155,12 +204,43 @@ func (c *Client) SetCommitStatus(ctx context.Context, ghRepo, sha, state, descri
 	_, _, err = c.api.Repositories.CreateStatus(ctx, owner, repo, sha, googlegithub.RepoStatus{
 		State:       ptr(state),
 		Description: ptr(description),
-		Context:     ptr("roborev"),
+		Context:     ptr(statusContext),
 	})
 	if err != nil {
 		return fmt.Errorf("create commit status: %w", err)
 	}
 	return nil
+}
+
+// EnsureSkippedCommitStatus publishes the skip only when the latest roborev
+// status differs, so polling a labeled PR does not create duplicate statuses.
+func (c *Client) EnsureSkippedCommitStatus(ctx context.Context, ghRepo, sha, description string) error {
+	owner, repo, err := parseRepo(ghRepo)
+	if err != nil {
+		return err
+	}
+	opts := &googlegithub.ListOptions{}
+	for {
+		combined, resp, err := readGitHub(ctx, "get commit statuses", func() (*googlegithub.CombinedStatus, *googlegithub.Response, error) {
+			return c.api.Repositories.GetCombinedStatus(ctx, owner, repo, sha, opts)
+		})
+		if err != nil {
+			return err
+		}
+		for _, status := range combined.Statuses {
+			if status.GetContext() != "roborev" {
+				continue
+			}
+			if status.GetState() == "success" && status.GetDescription() == description {
+				return nil
+			}
+			return c.SetCommitStatus(ctx, ghRepo, sha, "success", description)
+		}
+		if resp.NextPage == 0 {
+			return c.SetCommitStatus(ctx, ghRepo, sha, "success", description)
+		}
+		opts.Page = resp.NextPage
+	}
 }
 
 // EnsureSkippedCheckRun creates a completed roborev check run with a skipped
@@ -172,16 +252,18 @@ func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary
 	}
 
 	const checkName = "roborev"
-	runs, _, err := c.api.Checks.ListCheckRunsForRef(
-		ctx, owner, repo, sha,
-		&googlegithub.ListCheckRunsOptions{
-			CheckName: ptr(checkName),
-			Status:    ptr("completed"),
-			Filter:    ptr("latest"),
-		},
-	)
+	runs, _, err := readGitHub(ctx, "list check runs", func() (*googlegithub.ListCheckRunsResults, *googlegithub.Response, error) {
+		return c.api.Checks.ListCheckRunsForRef(
+			ctx, owner, repo, sha,
+			&googlegithub.ListCheckRunsOptions{
+				CheckName: ptr(checkName),
+				Status:    ptr("completed"),
+				Filter:    ptr("latest"),
+			},
+		)
+	})
 	if err != nil {
-		return fmt.Errorf("list roborev check runs: %w", err)
+		return err
 	}
 	for _, run := range runs.CheckRuns {
 		if run.GetConclusion() == "skipped" &&
@@ -211,10 +293,6 @@ func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary
 	return nil
 }
 
-func CloneURL(ghRepo string) (string, error) {
-	return CloneURLForBase(ghRepo, "")
-}
-
 func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 	if _, _, err := parseRepo(ghRepo); err != nil {
 		return "", err
@@ -224,10 +302,6 @@ func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%s%s.git", webBase, ghRepo), nil
-}
-
-func GitAuthEnv(baseEnv []string, token string) []string {
-	return GitAuthEnvForBase(baseEnv, token, "")
 }
 
 func GitAuthEnvForBase(baseEnv []string, token, rawBase string) []string {
@@ -331,7 +405,9 @@ func (c *Client) listOrgRepos(ctx context.Context, owner string, limit int) ([]s
 		PerPage: min(limit, 100),
 	}
 	return c.collectRepos(ctx, limit, func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
-		return c.api.Repositories.ListByOrg(ctx, owner, opts)
+		return readGitHub(ctx, "list organization repositories", func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+			return c.api.Repositories.ListByOrg(ctx, owner, opts)
+		})
 	}, func(nextPage int) {
 		opts.Page = nextPage
 	})
@@ -346,7 +422,9 @@ func (c *Client) listUserRepos(ctx context.Context, owner string, limit int) ([]
 		PerPage: min(limit, 100),
 	}
 	pageRepos, err := c.collectRepos(ctx, limit, func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
-		return c.api.Repositories.ListByUser(ctx, owner, userOpts)
+		return readGitHub(ctx, "list user repositories", func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+			return c.api.Repositories.ListByUser(ctx, owner, userOpts)
+		})
 	}, func(nextPage int) {
 		userOpts.Page = nextPage
 	})
@@ -361,19 +439,13 @@ func (c *Client) listUserRepos(ctx context.Context, owner string, limit int) ([]
 		repos = append(repos, repo)
 	}
 
-	authOpts := &googlegithub.RepositoryListByAuthenticatedUserOptions{
-		Affiliation: "owner,collaborator",
-		Visibility:  "all",
-		PerPage:     min(limit, 100),
-	}
-	for {
-		authPage, resp, err := c.api.Repositories.ListByAuthenticatedUser(ctx, authOpts)
-		if err != nil {
-			break
-		}
-		for _, repo := range authPage {
+	// The user listing above returns only public repositories. A user token
+	// adds private ones through /user/repos. A GitHub App installation token
+	// cannot call that endpoint, so it lists the installation's repositories.
+	add := func(page []*googlegithub.Repository) bool {
+		for _, repo := range page {
 			fullName := repo.GetFullName()
-			if repo.GetArchived() || !strings.EqualFold(strings.TrimSpace(repoOwner(repo)), owner) {
+			if repo.GetArchived() || (repo.HasPullRequests != nil && !repo.GetHasPullRequests()) || !strings.EqualFold(strings.TrimSpace(repoOwner(repo)), owner) {
 				continue
 			}
 			if _, ok := seen[strings.ToLower(fullName)]; ok {
@@ -382,14 +454,38 @@ func (c *Client) listUserRepos(ctx context.Context, owner string, limit int) ([]
 			seen[strings.ToLower(fullName)] = struct{}{}
 			repos = append(repos, fullName)
 			if len(repos) >= limit {
-				slices.Sort(repos)
-				return repos[:limit], nil
+				return true
 			}
 		}
-		if resp == nil || resp.NextPage == 0 {
-			break
-		}
-		authOpts.Page = resp.NextPage
+		return false
+	}
+	authOpts := &googlegithub.RepositoryListByAuthenticatedUserOptions{
+		Affiliation: "owner,collaborator",
+		Visibility:  "all",
+		PerPage:     min(limit, 100),
+	}
+	_, err = pagedRepos(func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+		return readGitHub(ctx, "list accessible repositories", func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+			return c.api.Repositories.ListByAuthenticatedUser(ctx, authOpts)
+		})
+	}, func(next int) { authOpts.Page = next }, add)
+	if refusedForToken(err) {
+		installOpts := &googlegithub.ListOptions{PerPage: min(limit, 100)}
+		_, err = pagedRepos(func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+			return readGitHub(ctx, "list installation repositories", func() ([]*googlegithub.Repository, *googlegithub.Response, error) {
+				list, resp, err := c.api.Apps.ListRepos(ctx, installOpts)
+				if list == nil {
+					return nil, resp, err
+				}
+				return list.Repositories, resp, err
+			})
+		}, func(next int) { installOpts.Page = next }, add)
+	}
+	// A token that may use neither listing still sees the public
+	// repositories. Any other failure leaves the private set incomplete, so
+	// discovery must keep what it found before instead of caching this list.
+	if err != nil && !refusedForToken(err) {
+		return nil, err
 	}
 
 	slices.Sort(repos)
@@ -399,15 +495,47 @@ func (c *Client) listUserRepos(ctx context.Context, owner string, limit int) ([]
 	return repos, nil
 }
 
+// refusedForToken reports whether GitHub declined a listing for the kind of
+// token in use, rather than failing to answer it.
+func refusedForToken(err error) bool {
+	failure, ok := errors.AsType[*googlegithub.ErrorResponse](err)
+	if !ok || failure.Response == nil {
+		return false
+	}
+	switch failure.Response.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	}
+	return false
+}
+
+// pagedRepos passes each page to add until add reports the limit is reached
+// or the pages end. It reports whether add reached the limit.
+func pagedRepos(fetch func() ([]*googlegithub.Repository, *googlegithub.Response, error), setPage func(int), add func([]*googlegithub.Repository) bool) (bool, error) {
+	for {
+		page, resp, err := fetch()
+		if err != nil {
+			return false, err
+		}
+		if add(page) {
+			return true, nil
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return false, nil
+		}
+		setPage(resp.NextPage)
+	}
+}
+
 func (c *Client) collectRepos(ctx context.Context, limit int, fetch func() ([]*googlegithub.Repository, *googlegithub.Response, error), setPage func(int)) ([]string, error) {
 	var repos []string
 	for {
 		pageRepos, resp, err := fetch()
 		if err != nil {
-			return nil, fmt.Errorf("list repositories: %w", err)
+			return nil, err
 		}
 		for _, repo := range pageRepos {
-			if repo.GetArchived() {
+			if repo.GetArchived() || (repo.HasPullRequests != nil && !repo.GetHasPullRequests()) {
 				continue
 			}
 			repos = append(repos, repo.GetFullName())

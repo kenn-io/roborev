@@ -5,15 +5,22 @@ package config
 import (
 	"fmt"
 	"maps"
+	"math"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // GitHubAppConfig holds GitHub App authentication settings.
 // Extracted from CIConfig for cohesion; embedded so TOML keys remain flat under [ci].
 type GitHubAppConfig struct {
+	// GitHubAPIURL is the REST API base URL. GitHub Enterprise Server uses
+	// https://HOST/api/v3. Empty uses GITHUB_API_URL, GH_HOST, or public GitHub.
+	GitHubAPIURL            string `toml:"github_api_url"`
 	GitHubAppID             int64  `toml:"github_app_id"`
 	GitHubAppPrivateKey     string `toml:"github_app_private_key" sensitive:"true"` // PEM file path or inline; supports ${ENV_VAR}
 	GitHubAppInstallationID int64  `toml:"github_app_installation_id"`
@@ -73,21 +80,12 @@ func (c *GitHubAppConfig) GitHubAppPrivateKeyResolved() (string, error) {
 		return trimmed, nil
 	}
 
-	// Expand leading ~ to home directory
-	if strings.HasPrefix(val, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve home for github_app_private_key: %w", err)
-		}
-		val = home + val[1:]
-	}
-
 	// Otherwise treat as file path
-	data, err := os.ReadFile(val)
+	secret, err := secretfile.Resolve(val)
 	if err != nil {
-		return "", fmt.Errorf("read private key file %s: %w", val, err)
+		return "", fmt.Errorf("read github_app_private_key file: %w", err)
 	}
-	return string(data), nil
+	return secret.Value, nil
 }
 
 // AgentReviewType pairs an agent name with a review type for the review matrix.
@@ -98,11 +96,26 @@ type AgentReviewType struct {
 
 // CIConfig holds configuration for the CI poller that watches GitHub PRs
 type CIConfig struct {
+	// Check runs a sandboxed Codex check before storing CI findings.
+	Check          bool   `toml:"check"`
+	CheckLogDir    string `toml:"check_log_dir"`
+	CheckModel     string `toml:"check_model"`
+	CheckReasoning string `toml:"check_reasoning"`
+	Label          bool   `toml:"label"`
+	LabelModel     string `toml:"label_model"`
+	LabelReasoning string `toml:"label_reasoning"`
+	Rewrite        bool   `toml:"rewrite"`
+
 	// Enabled enables the CI poller
 	Enabled bool `toml:"enabled"`
 
 	// PollInterval is how often to poll for PRs (e.g., "5m", "10m"). Default: 5m
 	PollInterval string `toml:"poll_interval"`
+
+	// RepoRefreshInterval is how often wildcard repository discovery and
+	// exact-repo canonicalization re-query GitHub (e.g., "5m", "15m").
+	// Default: "5m" (minimum "30s").
+	RepoRefreshInterval string `toml:"repo_refresh_interval"`
 
 	// Repos is the list of GitHub repos to poll in "owner/repo" format.
 	// Supports glob patterns (e.g., "myorg/*", "myorg/api-*") using path.Match syntax.
@@ -116,6 +129,33 @@ type CIConfig struct {
 	// SkipLabels is a list of GitHub PR labels that prevent CI reviews.
 	// Label matching is case-insensitive.
 	SkipLabels []string `toml:"skip_labels"`
+
+	// SkipDrafts prevents CI reviews of draft pull requests. Default: false.
+	SkipDrafts bool `toml:"skip_drafts"`
+
+	// ReviewDefaultBranch also reviews each commit that lands on a polled
+	// repository's default branch. Default: false.
+	ReviewDefaultBranch bool `toml:"review_default_branch"`
+
+	// AllowedAuthors and AllowedAuthorAssociations limit CI reviews to PRs
+	// from trusted authors. When either is set, a PR is reviewed only if its
+	// author's login is in AllowedAuthors (case-insensitive) or its GitHub
+	// author_association (OWNER, MEMBER, COLLABORATOR, ...) is in
+	// AllowedAuthorAssociations. Both empty reviews every author.
+	AllowedAuthors            []string `toml:"allowed_authors"`
+	AllowedAuthorAssociations []string `toml:"allowed_author_associations"`
+
+	// AllowCodeowners also admits PR authors that the repository's
+	// CODEOWNERS file on the PR base branch names as owners, directly or
+	// through a team. Setting it turns the author filter on.
+	AllowCodeowners bool `toml:"allow_codeowners"`
+
+	// IncludeBranches and ExcludeBranches filter PRs by head branch name
+	// using glob patterns in which * also matches "/". When IncludeBranches
+	// is set, only matching branches are reviewed. ExcludeBranches wins
+	// over IncludeBranches.
+	IncludeBranches []string `toml:"include_branches"`
+	ExcludeBranches []string `toml:"exclude_branches"`
 
 	// MaxRepos is a safety cap on the total number of expanded repos. Default: 100.
 	MaxRepos int `toml:"max_repos"`
@@ -166,6 +206,21 @@ type CIConfig struct {
 	// MinSeverity filters out findings below this severity level during synthesis.
 	// Valid values: critical, high, medium, low. Empty means no filter (include all).
 	MinSeverity string `toml:"min_severity"`
+
+	// CommentMinConfidence filters stated confidence in synthesized GitHub daemon comments.
+	// Nil disables the filter; zero includes every confidence.
+	CommentMinConfidence *float64 `toml:"comment_min_confidence"`
+
+	// CommentMaxFindings caps structured findings in synthesized GitHub daemon
+	// comments. Zero (the default) is unlimited. Stored reviews remain complete.
+	CommentMaxFindings int `toml:"comment_max_findings"`
+
+	// CommentShowAll displays all structured findings in CI comments.
+	CommentShowAll bool `toml:"comment_show_all"`
+
+	// CommentWhenClean controls new comments when display filters leave no
+	// findings. Unset defaults to true, including a zero-valued CIConfig.
+	CommentWhenClean *bool `toml:"comment_when_clean"`
 
 	// Panel names a [review.panels.X] panel to run for CI reviews. When set,
 	// the CI poller resolves the panel (members + synthesis) from the config
@@ -256,6 +311,86 @@ func (c *RepoCIConfig) ResolvedReviewMatrix() []AgentReviewType {
 		return m
 	}
 	return nil
+}
+
+// ResolveCIReviewMatrix returns the (agent, reviewType) pairs the CI poller
+// reviews a pull request with when no CI panel is configured, applying repo
+// overrides over global config. Review types are canonicalized and pairs that
+// collapse to the same (agent, type) are deduplicated. A repo [ci.reviews] is
+// authoritative even when empty (disables reviews).
+func ResolveCIReviewMatrix(
+	repoCfg *RepoConfig, rawRepoCfg map[string]any, globalCfg *Config,
+) []AgentReviewType {
+	var matrix []AgentReviewType
+	if globalCfg != nil {
+		matrix = globalCfg.CI.ResolvedReviewMatrix()
+	}
+	if repoCfg != nil {
+		switch {
+		case ExperimentOverridesCIReviews(repoCfg):
+			matrix = repoCfg.CI.ResolvedReviewMatrix()
+		case ExperimentOverridesCIFlatMatrix(repoCfg):
+			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
+		case IsKeyInTOMLFile(rawRepoCfg, "ci.reviews"):
+			matrix = repoCfg.CI.ResolvedReviewMatrix()
+		case IsKeyInTOMLFile(rawRepoCfg, "ci.agents") ||
+			IsKeyInTOMLFile(rawRepoCfg, "ci.review_types"):
+			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
+		}
+	}
+	return CanonicalizeMatrix(matrix)
+}
+
+// ResolveCIMatrixMemberReasoning returns the reasoning level the CI poller
+// runs one review type of the CI matrix at. A repo [ci].reasoning applies to
+// every type, falling back to "thorough" when it is invalid, unless a project
+// panel reasoning override is set; otherwise each type resolves its own level.
+func ResolveCIMatrixMemberReasoning(
+	repoCfg *RepoConfig, globalCfg *Config, reviewType string,
+) (string, error) {
+	if globalCfg.PanelReasoningOverride() == "" && repoCfg != nil &&
+		strings.TrimSpace(repoCfg.CI.Reasoning) != "" {
+		reasoning, err := ResolveCIReasoning("", repoCfg, globalCfg)
+		if err != nil {
+			return "thorough", nil
+		}
+		return reasoning, nil
+	}
+	return ResolveCIReviewReasoningForType("", repoCfg, globalCfg, reviewType)
+}
+
+// matrixFromFlatOverrides builds the matrix from the repo's flat agents/
+// review_types lists, falling back to global lists for the unset dimension.
+func matrixFromFlatOverrides(repoCfg *RepoConfig, globalCfg *Config) []AgentReviewType {
+	reviewTypes := ResolveCIReviewTypes("", repoCfg, globalCfg)
+	agents := ResolveCIAgents("", repoCfg, globalCfg)
+	matrix := make([]AgentReviewType, 0, len(reviewTypes)*len(agents))
+	for _, rt := range reviewTypes {
+		for _, ag := range agents {
+			matrix = append(matrix, AgentReviewType{Agent: ag, ReviewType: rt})
+		}
+	}
+	return matrix
+}
+
+// CanonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
+// and removes entries that collapse to the same (agent, type) pair.
+func CanonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
+	seen := make(map[string]bool, len(matrix))
+	canonical := matrix[:0]
+	for _, m := range matrix {
+		rt := m.ReviewType
+		if rt != "" && IsDefaultReviewType(rt) {
+			rt = ReviewTypeDefault
+		}
+		key := m.Agent + "|" + rt
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		canonical = append(canonical, AgentReviewType{Agent: m.Agent, ReviewType: rt})
+	}
+	return canonical
 }
 
 // reviewsMapToMatrix converts a Reviews map to a sorted slice of
@@ -446,6 +581,80 @@ func (c *CIConfig) IsThrottleBypassed(login string) bool {
 	return containsUsername(c.ThrottleBypassUsers, login)
 }
 
+// ciAuthorAssociations lists GitHub's author_association values.
+var ciAuthorAssociations = []string{
+	"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR",
+	"FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE",
+}
+
+// IsPRAuthorAllowed reports whether AllowedAuthors or
+// AllowedAuthorAssociations admit this author. With no author filter
+// configured, every author is allowed. When AllowCodeowners is set, an
+// author this reports as not allowed may still be a code owner; the caller
+// checks CODEOWNERS.
+func (c *CIConfig) IsPRAuthorAllowed(login, association string) bool {
+	if len(c.AllowedAuthors) == 0 && len(c.AllowedAuthorAssociations) == 0 && !c.AllowCodeowners {
+		return true
+	}
+	if login != "" && containsUsername(c.AllowedAuthors, login) {
+		return true
+	}
+	return association != "" && slices.ContainsFunc(c.AllowedAuthorAssociations, func(a string) bool {
+		return strings.EqualFold(strings.TrimSpace(a), association)
+	})
+}
+
+// IsPRBranchAllowed reports whether CI may review a PR whose head branch is
+// branch. ExcludeBranches wins over IncludeBranches; an empty
+// IncludeBranches allows every branch that is not excluded.
+func (c *CIConfig) IsPRBranchAllowed(branch string) bool {
+	if matchCIBranch(c.ExcludeBranches, branch) {
+		return false
+	}
+	return len(c.IncludeBranches) == 0 || matchCIBranch(c.IncludeBranches, branch)
+}
+
+// matchCIBranch reports whether branch matches any pattern. Patterns use
+// path.Match syntax, except that * and ? also match "/", as in
+// `git branch --list`, so "dependabot/*" matches "dependabot/npm/lodash".
+// Git forbids NUL in ref names, so it stands in for "/" on both sides.
+func matchCIBranch(patterns []string, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	name := strings.ReplaceAll(branch, "/", "\x00")
+	for _, pattern := range patterns {
+		pattern = strings.ReplaceAll(strings.TrimSpace(pattern), "/", "\x00")
+		if ok, err := path.Match(pattern, name); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validateCIPRFilters(ci CIConfig) error {
+	for _, filter := range []struct {
+		key      string
+		patterns []string
+	}{
+		{"include_branches", ci.IncludeBranches},
+		{"exclude_branches", ci.ExcludeBranches},
+	} {
+		for _, pattern := range filter.patterns {
+			if _, err := path.Match(strings.TrimSpace(pattern), ""); err != nil {
+				return fmt.Errorf("%s: invalid pattern %q: %w", filter.key, pattern, err)
+			}
+		}
+	}
+	for _, association := range ci.AllowedAuthorAssociations {
+		if !slices.Contains(ciAuthorAssociations, strings.ToUpper(strings.TrimSpace(association))) {
+			return fmt.Errorf("allowed_author_associations: unknown value %q (valid: %s)",
+				association, strings.Join(ciAuthorAssociations, ", "))
+		}
+	}
+	return nil
+}
+
 // ResolvedMaxRepos returns the maximum number of repos to poll.
 // Defaults to 100 if not set or non-positive.
 func (c *CIConfig) ResolvedMaxRepos() int {
@@ -455,9 +664,35 @@ func (c *CIConfig) ResolvedMaxRepos() int {
 	return 100
 }
 
+const (
+	defaultRepoRefreshInterval = 5 * time.Minute
+	minRepoRefreshInterval     = 30 * time.Second
+)
+
+// ResolvedRepoRefreshInterval returns how often wildcard repository discovery
+// and exact-repo canonicalization re-query GitHub. Defaults to 5m if empty,
+// unparseable, or below the 30s minimum.
+func (c *CIConfig) ResolvedRepoRefreshInterval() time.Duration {
+	if c == nil || c.RepoRefreshInterval == "" {
+		return defaultRepoRefreshInterval
+	}
+	d, err := time.ParseDuration(c.RepoRefreshInterval)
+	if err != nil || d < minRepoRefreshInterval {
+		return defaultRepoRefreshInterval
+	}
+	return d
+}
+
 // RepoCIConfig holds per-repo CI overrides (used by the CI poller for this repo).
 // These override the global [ci] settings when reviewing this specific repo.
 type RepoCIConfig struct {
+	Check   *bool `toml:"check" comment:"Check CI findings before posting."`
+	Label   *bool `toml:"label" comment:"Label checked CI findings for folding."`
+	Rewrite *bool `toml:"rewrite" comment:"Rewrite checked CI findings in plain words."`
+
+	// ReviewDefaultBranch can turn off default-branch commit reviews for this repo.
+	ReviewDefaultBranch *bool `toml:"review_default_branch" comment:"Set false to skip CI reviews of commits landing on this repo's default branch."`
+
 	// Agents overrides the list of agents for CI reviews of this repo.
 	Agents []string `toml:"agents" comment:"Override the agents used by CI for this repo."`
 
@@ -477,6 +712,18 @@ type RepoCIConfig struct {
 
 	// MinSeverity overrides the minimum severity filter for CI synthesis.
 	MinSeverity string `toml:"min_severity" comment:"Override the minimum CI severity included in synthesized output."`
+
+	// CommentMinConfidence overrides the global floor; zero disables it.
+	CommentMinConfidence *float64 `toml:"comment_min_confidence" comment:"Minimum recorded synthesis confidence in GitHub daemon comments (0..1). Unset inherits the global floor. Zero disables filtering."`
+
+	// CommentMaxFindings overrides the global cap; an explicit zero disables it.
+	CommentMaxFindings *int `toml:"comment_max_findings" comment:"Maximum structured findings in synthesized GitHub daemon comments; zero is unlimited."`
+
+	// CommentShowAll overrides whether structured comments show all findings.
+	CommentShowAll *bool `toml:"comment_show_all" comment:"Show all findings in CI comments."`
+
+	// CommentWhenClean overrides whether display-clean synthesis creates comments.
+	CommentWhenClean *bool `toml:"comment_when_clean" comment:"Post synthesized GitHub daemon comments when no findings survive display filters. Default: true."`
 
 	// UpsertComments overrides the global ci.upsert_comments setting.
 	// Use a pointer so we can distinguish "not set" from "explicitly false".
@@ -568,7 +815,7 @@ func ResolveCIReviewTypes(
 }
 
 // ResolveCIReasoning determines the reasoning level for CI review execution.
-// Priority: explicit > repo [ci].reasoning > "thorough".
+// Priority: explicit > project panel override > repo [ci].reasoning > project default > "thorough".
 func ResolveCIReasoning(
 	explicit string,
 	repoCfg *RepoConfig,
@@ -578,14 +825,23 @@ func ResolveCIReasoning(
 	if repoCfg != nil {
 		repoVal = repoCfg.CI.Reasoning
 	}
-	_ = globalCfg
-	return resolveNormalized("thorough", NormalizeReasoning, explicit, repoVal)
+	if value, ok := experimentOverlayString(repoCfg, "ci", "reasoning"); ok {
+		return resolveNormalized("thorough", NormalizeReasoning, explicit,
+			globalCfg.PanelReasoningOverride(), value)
+	}
+	var projectVal string
+	if globalCfg != nil {
+		projectVal = globalCfg.project.ReviewReasoning
+	}
+	return resolveNormalized("thorough", NormalizeReasoning, explicit,
+		globalCfg.PanelReasoningOverride(), repoVal, projectVal)
 }
 
 // ResolveCIReviewReasoningForType determines the reasoning level for one CI
 // review. An explicit CLI value or repository [ci].reasoning applies to every
-// type. Otherwise a custom type may supply its own reasoning before CI falls
-// back to "thorough".
+// type. A project panel policy overrides repository and type defaults. Otherwise
+// a custom type may supply its own reasoning before the project default and
+// CI fallback to "thorough".
 func ResolveCIReviewReasoningForType(
 	explicit string,
 	repoCfg *RepoConfig,
@@ -596,17 +852,15 @@ func ResolveCIReviewReasoningForType(
 	if repoCfg != nil {
 		repoVal = repoCfg.CI.Reasoning
 	}
-	if strings.TrimSpace(explicit) != "" || strings.TrimSpace(repoVal) != "" {
-		return resolveNormalized(
-			"thorough", NormalizeReasoning, explicit, repoVal,
-		)
+	if strings.TrimSpace(explicit) != "" || globalCfg.PanelReasoningOverride() != "" || strings.TrimSpace(repoVal) != "" {
+		return ResolveCIReasoning(explicit, repoCfg, globalCfg)
 	}
 	if resolved, ok := ResolveCustomReviewTypeFromConfig(
 		reviewType, repoCfg, globalCfg,
 	); ok && strings.TrimSpace(resolved.Spec.Reasoning) != "" {
 		return NormalizeReasoning(resolved.Spec.Reasoning)
 	}
-	return "thorough", nil
+	return ResolveCIReasoning("", repoCfg, globalCfg)
 }
 
 // ResolveCIMinSeverity determines the synthesis severity filter for CI review execution.
@@ -663,38 +917,49 @@ func ResolveCISynthesisAgent(
 	return resolve("", strings.TrimSpace(explicit), globalVal)
 }
 
-// ResolveCIUpsertComments determines whether CI should update an existing PR comment.
-// Priority: repo [ci].upsert_comments > global [ci].upsert_comments > false.
-func ResolveCIUpsertComments(
+// ResolveCISynthesisModel returns the synthesis model override.
+// Priority: explicit > scoped project override > global [ci].synthesis_model.
+// An empty result leaves model selection to the synthesis agent.
+func ResolveCISynthesisModel(explicit string, globalCfg *Config) string {
+	if globalCfg == nil {
+		return strings.TrimSpace(explicit)
+	}
+	return resolve("", strings.TrimSpace(explicit),
+		strings.TrimSpace(globalCfg.project.SynthesisModel),
+		strings.TrimSpace(globalCfg.CI.SynthesisModel))
+}
+
+func resolveCIBool(
+	defaultVal bool,
 	repoCfg *RepoConfig,
 	globalCfg *Config,
+	repoField func(*RepoCIConfig) *bool,
+	globalField func(*CIConfig) *bool,
 ) bool {
-	var repoVal *bool
+	var repoVal, globalVal *bool
 	if repoCfg != nil {
-		repoVal = repoCfg.CI.UpsertComments
+		repoVal = repoField(&repoCfg.CI)
 	}
-	var globalVal *bool
 	if globalCfg != nil {
-		globalVal = &globalCfg.CI.UpsertComments
+		globalVal = globalField(&globalCfg.CI)
 	}
-	return resolveBool(false, repoVal, globalVal)
+	return resolveBool(defaultVal, repoVal, globalVal)
+}
+
+// ResolveCIUpsertComments determines whether CI should update an existing PR comment.
+// Priority: repo [ci].upsert_comments > global [ci].upsert_comments > false.
+func ResolveCIUpsertComments(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.UpsertComments },
+		func(c *CIConfig) *bool { return &c.UpsertComments })
 }
 
 // ResolveCIIncludeCosts determines whether CI PR comments should include costs.
 // Priority: repo [ci].include_costs > global [ci].include_costs > false.
-func ResolveCIIncludeCosts(
-	repoCfg *RepoConfig,
-	globalCfg *Config,
-) bool {
-	var repoVal *bool
-	if repoCfg != nil {
-		repoVal = repoCfg.CI.IncludeCosts
-	}
-	var globalVal *bool
-	if globalCfg != nil {
-		globalVal = &globalCfg.CI.IncludeCosts
-	}
-	return resolveBool(false, repoVal, globalVal)
+func ResolveCIIncludeCosts(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.IncludeCosts },
+		func(c *CIConfig) *bool { return &c.IncludeCosts })
 }
 
 // ResolveCIWorkflowAgents determines which agents to encode into a generated CI workflow.
@@ -704,8 +969,8 @@ func ResolveCIWorkflowAgents(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) []string {
-	if explicit != "" {
-		return splitTrimmedCSV(explicit)
+	if agents := splitTrimmedCSV(explicit); len(agents) > 0 {
+		return agents
 	}
 	var repoCIAgents []string
 	var repoAgent []string
@@ -726,4 +991,91 @@ func ResolveCIWorkflowAgents(
 		globalCIAgents,
 		globalAgent,
 	)
+}
+
+// ResolveCICheck lets the repository override the global checker switch.
+func ResolveCICheck(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Check },
+		func(c *CIConfig) *bool { return &c.Check })
+}
+
+// ResolveCIReviewDefaultBranch reports whether the CI poller reviews commits
+// that land on the repository's default branch. The global switch enables the
+// feature; a repository can only turn it off.
+func ResolveCIReviewDefaultBranch(repoCfg *RepoConfig, globalCfg *Config) bool {
+	if globalCfg == nil || !globalCfg.CI.ReviewDefaultBranch {
+		return false
+	}
+	if repoCfg != nil && repoCfg.CI.ReviewDefaultBranch != nil {
+		return *repoCfg.CI.ReviewDefaultBranch
+	}
+	return true
+}
+
+// ResolveCIRewrite lets the repository override the global rewrite switch.
+func ResolveCIRewrite(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Rewrite },
+		func(c *CIConfig) *bool { return &c.Rewrite })
+}
+
+// ResolveCILabel lets the repository override the global label switch.
+func ResolveCILabel(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Label },
+		func(c *CIConfig) *bool { return &c.Label })
+}
+
+// ResolveCICommentMaxFindings resolves the display cap. A repository zero
+// explicitly restores unlimited findings instead of inheriting the global cap.
+func ResolveCICommentMaxFindings(repoCfg *RepoConfig, globalCfg *Config) int {
+	if repoCfg != nil && repoCfg.CI.CommentMaxFindings != nil {
+		return *repoCfg.CI.CommentMaxFindings
+	}
+	if globalCfg != nil {
+		return globalCfg.CI.CommentMaxFindings
+	}
+	return 0
+}
+
+// ResolveCICommentWhenClean resolves the display-clean publication policy.
+func ResolveCICommentWhenClean(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(true, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.CommentWhenClean },
+		func(c *CIConfig) *bool { return c.CommentWhenClean })
+}
+
+// validateCICommentMaxFindings is shared by explicit validation and global
+// daemon-section loading, saving, and watcher reloads.
+func validateCICommentMaxFindings(value int) error {
+	if value < 0 {
+		return fmt.Errorf("ci.comment_max_findings must be non-negative")
+	}
+	return nil
+}
+
+// ResolveCICommentMinConfidence resolves the publication floor; repo zero resets it.
+func ResolveCICommentMinConfidence(repoCfg *RepoConfig, globalCfg *Config) float64 {
+	if repoCfg != nil && repoCfg.CI.CommentMinConfidence != nil {
+		return *repoCfg.CI.CommentMinConfidence
+	}
+	if globalCfg != nil && globalCfg.CI.CommentMinConfidence != nil {
+		return *globalCfg.CI.CommentMinConfidence
+	}
+	return 0
+}
+
+func validateCICommentMinConfidence(value *float64) error {
+	if value != nil && (math.IsNaN(*value) || *value < 0 || *value > 1) {
+		return fmt.Errorf("ci.comment_min_confidence must be finite and between 0 and 1")
+	}
+	return nil
+}
+
+// ResolveCICommentShowAll resolves the comment display override.
+func ResolveCICommentShowAll(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.CommentShowAll },
+		func(c *CIConfig) *bool { return &c.CommentShowAll })
 }

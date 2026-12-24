@@ -38,6 +38,8 @@ static_assets=(
   "logo.svg"
   "og-image.png"
   "og-image.svg"
+  "og-image-square.png"
+  "og-image-square.svg"
 )
 
 generated_assets=(
@@ -62,10 +64,6 @@ has_expected_assets() {
   for asset in "$@"; do
     [[ -f "$target/$asset" ]] || return 1
   done
-}
-
-in_git_worktree() {
-  git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 
 resolve_asset_ref() {
@@ -103,15 +101,6 @@ hydrate_branch() {
   local target="$2"
   shift 2
 
-  if ! in_git_worktree; then
-    if has_expected_assets "$target" "$@"; then
-      return 0
-    fi
-
-    printf 'docs assets not hydrated: no git worktree found and expected assets are missing\n' >&2
-    return 1
-  fi
-
   local asset_ref
   if ! asset_ref="$(resolve_asset_ref "$branch")"; then
     printf 'docs assets not hydrated: %s branch unavailable\n' "$branch" >&2
@@ -120,7 +109,8 @@ hydrate_branch() {
 
   rm -rf "$target"
   mkdir -p "$target"
-  git -C "$repo_root" archive "$asset_ref" | tar -xf - -C "$target"
+  # Tar may finish before the producer writes all trailing archive padding.
+  git -C "$repo_root" archive "$asset_ref" | { tar -xf - -C "$target" && cat > /dev/null; }
 
   if ! has_expected_assets "$target" "$@"; then
     printf 'docs assets not hydrated: %s is missing expected assets\n' "$branch" >&2

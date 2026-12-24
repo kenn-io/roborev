@@ -1,10 +1,22 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
+last_edited: 2026-10-16
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
 keeping SQLite as the local primary database.
+
+Native [request signing](request-signing.md) protects restricted HTTP history
+reads. It does not transport this PostgreSQL protocol or replicate another
+machine's local history over HTTP.
+
+Before upgrading from a version older than 0.72.0, follow the
+[upgrade steps](/docs/installation/#upgrading-to-0720) for all machines sharing
+the mirror. See
+[stored prompts and retention](/docs/configuration/#stored-prompts-and-retention)
+for how the schema change preserves prompts and associates each review with the
+attempt that produced it.
 
 ## Purpose
 
@@ -35,8 +47,12 @@ machine_name = "laptop"   # Friendly name for this machine
 - **UUID-based deduplication**: Each job, review, and response has a globally
     unique UUID. Local review numeric IDs may differ between machines, but UUIDs
     ensure PostgreSQL stores only one copy of each item.
-- **Local-first**: SQLite remains the source of truth. CLI commands query SQLite
-    only.
+- **Local-first**: SQLite remains the source of truth. CLI commands use the
+    generated daemon API; the daemon owns SQLite access.
+- **Text compatibility**: Invalid UTF-8 and NUL bytes in review text, including
+    strings nested in structured review JSON, and in commit authors and subjects
+    are replaced in the PostgreSQL copy. Pushing reviews and commits leaves the
+    source SQLite data unchanged.
 - **Graceful degradation**: If PostgreSQL is unreachable, everything continues
     to work. Sync resumes when connectivity returns.
 - **Schema isolation**: Tables are created in a dedicated `roborev` schema,
@@ -47,15 +63,41 @@ machine_name = "laptop"   # Friendly name for this machine
 ## Commands
 
 ```bash
-roborev sync status    # Show sync configuration and pending items
+roborev sync status    # Show daemon sync health and pending items
 roborev sync now       # Trigger immediate sync
 ```
+
+If the daemon is pushing a backlog, `roborev sync now` takes over after the
+current batch, pushes up to 500 items of each kind, and pulls. If more work
+waits, it prints "Sync incomplete" above the totals and exits successfully. Run
+`roborev sync now` again or wait for background sync.
+
+If PostgreSQL refuses a job or comment for a reason other than its own data,
+`sync now` still pulls teammates' work, then fails with the reason. When a
+comment batch rolls back because PostgreSQL rejects one response, roborev
+retries responses individually so valid comments still sync. Items refused for
+their own data remain in the pending-push counts in `sync status` and retry on
+the next sync. Duplicate automatic design reviews created on different machines
+are stored alongside the local copy instead of stalling pulls.
+
+If the daemon's stream ends before it reports completion, `sync now` returns an
+error. Retry `roborev sync now`, or run `roborev sync status` to check the
+connection and pending pushes.
+
+`sync status` and `roborev status` show the worker's last finished ping,
+refreshed in the background when read and at most every 10 seconds. The first
+read after a quiet period shows the previous ping. When sync cannot connect,
+`sync status` prints the reason (such as a newer mirror schema, TLS mismatch,
+authentication or permission error, or an unreachable or timed-out server)
+without exposing the host, user, password, or database.
 
 ## What Gets Synced
 
 - Completed jobs (done, failed, canceled)
 - Reviews with closed/open state
 - Responses/notes
+- Review-search vectors, when `[search.embeddings]` is configured. See
+    [shared vectors](/docs/search/#shared-vectors-across-synced-machines).
 
 Jobs in `queued` or `running` states remain local-only until they complete.
 
@@ -81,10 +123,11 @@ postgres_url = "postgres://roborev:${file:/run/secrets/roborev-postgres-password
 
 Store the raw password in the file; roborev trims leading and trailing
 whitespace and percent-encodes URL-reserved characters before substituting it
-into the URL. Ensure the account running the daemon can read the file, and
-restrict the file's permissions to that account. If the file is missing or
-unreadable, configuration validation warns about it and the reference expands to
-an empty value, causing the PostgreSQL connection to fail.
+into the URL. The file must be a
+[private secret file](../configuration.md#secret-files): for example `chmod 600`
+in a folder that group and others cannot write. If the file is missing, empty,
+or refused, configuration validation warns about it and roborev does not
+connect.
 
 File references and environment variables can be used together in the same URL.
 Restart the daemon after editing `postgres_url`. Updating only the contents of a
@@ -114,5 +157,5 @@ synced but the target database doesn't have it.
 
 ## See Also
 
-- [Configuration](/configuration/) - Global configuration options
-- [Repository Management](/guides/repository-management/) - Managing repos
+- [Configuration](/docs/configuration/) - Global configuration options
+- [Repository Management](/docs/guides/repository-management/) - Managing repos

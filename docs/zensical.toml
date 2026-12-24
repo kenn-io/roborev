@@ -1,6 +1,6 @@
 [project]
 site_name = "roborev"
-site_url = "https://roborev.io"
+site_url = "https://roborev.io/docs/"
 site_description = "Continuous code review for coding agents"
 site_author = "Kenn Software LLC"
 copyright = 'Copyright &copy; 2026 <a href="https://kenn.io">Kenn Software LLC</a>. MIT License.'
@@ -14,13 +14,17 @@ use_directory_urls = true
 nav = [
   {"Quick Start" = "quickstart.md"},
   {"Installation" = "installation.md"},
+  {"Agent-Assisted Setup" = "agent-setup.md"},
   {"Changelog" = "changelog.md"},
   {"Automation" = [
     {"Post-Commit Reviews" = "automation/post-commit-reviews.md"},
+    {"Supplied Review Prompts" = "automation/supplied-review-prompts.md"},
+    {"Manual Panel Synthesis" = "automation/manual-panel-synthesis.md"},
     {"Agent Hook"          = "agent-hook.md"},
     {"Review Event Hooks"  = "guides/hooks.md"},
   ]},
   {"CLI Commands" = "commands.md"},
+  {"Review History Search" = "search.md"},
   {"Terminal UI" = "integrations/tui.md"},
   {"Browser UI" = "web-ui.md"},
   {"Configuration" = "configuration.md"},
@@ -42,11 +46,14 @@ nav = [
     {"Custom Tasks & Agentic Mode" = "advanced/custom-tasks.md"},
     {"Agent Client Protocol (ACP)" = "advanced/acp.md"},
     {"PostgreSQL Sync" = "advanced/postgres-sync.md"},
+    {"Native Request Signing" = "advanced/request-signing.md"},
     {"Streaming & Daemon API" = "advanced/streaming.md"},
   ]},
   {"Integrations" = [
     {"Kata" = "integrations/kata.md"},
+    {"Superpowers and Kata" = "integrations/goal-review.md"},
     {"Claude Chic" = "integrations/claudechic.md"},
+    {"MCP Server" = "integrations/mcp.md"},
   ]},
   {"Troubleshooting" = "guides/troubleshooting.md"},
   {"Development" = "development.md"},

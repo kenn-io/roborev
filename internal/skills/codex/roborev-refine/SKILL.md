@@ -18,7 +18,7 @@ CLI. Do not simply shell out to `roborev refine`.
 ## Usage
 
 ```
-$roborev-refine [--since <commit>] [--branch <name>] [--max-iterations <n>]
+$roborev-refine [--since <commit>] [--branch <name>] [--max-iterations <n>] [--stop-on-stall]
 ```
 
 ## Explicit invocation only
@@ -31,6 +31,7 @@ behavior and must not run roborev.
 - `--since <commit>`: refine commits after this commit (exclusive); required on the default branch
 - `--branch <name>`: validate that the current branch matches before refining
 - `--max-iterations <n>`: maximum fix-review cycles (default: 10)
+- `--stop-on-stall`: stop at either stall advisory, leaving the new review open
 
 This skill intentionally focuses on the current branch flow. It does not expose
 `roborev refine --all-branches` or `roborev refine --list`.
@@ -56,11 +57,11 @@ finishes and you present the result to the user.
 
 These instructions are guidelines, not a rigid script. Use the conversation
 context. Skip steps that are already satisfied. Defer to project-level
-CLAUDE.md instructions when they conflict with these steps.
+AGENTS.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `$roborev-refine [--since <commit>] [--branch <name>] [--max-iterations <n>]`:
+When the user invokes `$roborev-refine [--since <commit>] [--branch <name>] [--max-iterations <n>] [--stop-on-stall]`:
 
 ### 1. Validate inputs and refine context
 
@@ -84,15 +85,15 @@ Choose the review command that matches the requested scope:
 read -r since <<'ROBOREV_REF'
 <commit>
 ROBOREV_REF
-resolved_since=$(git rev-parse --verify -- "$since^{commit}") || exit 1
+resolved_since=$(git rev-parse --verify --end-of-options "$since^{commit}") || exit 1
 git merge-base --is-ancestor "$resolved_since" HEAD || exit 1
-roborev review --since "$since" --wait
+roborev review --from-skill --since "$since" --wait
 ```
 
 or, if `--since` was not provided:
 
 ```bash
-roborev review --branch --wait
+roborev review --from-skill --branch --wait
 ```
 
 `--since` is the closest manual equivalent to `roborev refine --since`.
@@ -112,7 +113,7 @@ pass/fail decision on the parent's verdict, and comment on and close that parent
 — never an individual member job. A re-review re-runs the same panel.
 
 If the command output contains an error (daemon not running, repo not
-initialized, review errored), report it. Suggest `roborev status` to check the
+initialized, review errored), report it. Suggest `roborev daemon status` to check the
 daemon or `roborev init` if the repo is not initialized.
 
 If the review **passed**, inform the user and stop. No fixes needed.
@@ -123,6 +124,9 @@ If the review **failed**, begin the iterative loop. For each iteration
 (up to `--max-iterations`):
 
 #### 3a. Fix the findings
+
+If a panel failed with no findings, stop without commenting or closing it.
+Tell the user to press `r` on the panel in `roborev tui` to rerun it.
 
 Parse findings from the review output. Collect every finding with its severity,
 file path, and line number. Then:
@@ -149,16 +153,16 @@ before proceeding.
 
 #### 3c. Commit, then record comment and close review
 
-Commit first per the project's conventions (see CLAUDE.md). Only after the
+Commit first per the project's conventions (see AGENTS.md). Only after the
 commit succeeds, record a summary comment on the review and close it:
 
 ```bash
-roborev comment --commenter roborev-refine --job <job_id> -m "$(cat <<'ROBOREV_COMMENT'
+roborev job comment --from-skill --commenter roborev-refine --job <job_id> -m "$(cat <<'ROBOREV_COMMENT'
 <summary of changes>
 ROBOREV_COMMENT
 )"
 # Only if the comment above succeeded:
-roborev close <job_id>
+roborev job close --from-skill <job_id>
 ```
 
 For a panel review, `<job_id>` is the synthesis parent; closing it closes the
@@ -175,7 +179,7 @@ included in re-review prompts. Keep it concise.
 #### 3d. Re-review
 
 After committing, run an explicit full-scope re-review that matches the
-original refine scope. Do not treat a passing `roborev wait` result for the new
+original refine scope. Do not treat a passing `roborev job wait` result for the new
 commit as sufficient to stop — the full branch or commit-range review must pass
 before you report success.
 
@@ -183,13 +187,13 @@ If a post-commit hook is installed, the commit may have enqueued a
 commit-scoped review. Check for it so you can clean it up:
 
 ```bash
-roborev wait
+roborev job wait --from-skill
 ```
 
-If `roborev wait` finds a job, remember its job ID (from the output) as the
+If `roborev job wait` finds a job, remember its job ID (from the output) as the
 hook review job. If it reports "No job found", continue without one.
 
-**Note:** `roborev wait` resolves HEAD to a single SHA, so it only finds
+**Note:** `roborev job wait` resolves HEAD to a single SHA, so it only finds
 commit-scoped hook reviews. Branch-mode hook reviews (stored under range refs)
 are not discoverable this way — they will be superseded by the explicit review
 below.
@@ -200,15 +204,15 @@ Now run the explicit full-scope review. If refining with `--since`:
 read -r since <<'ROBOREV_REF'
 <commit>
 ROBOREV_REF
-resolved_since=$(git rev-parse --verify -- "$since^{commit}") || exit 1
+resolved_since=$(git rev-parse --verify --end-of-options "$since^{commit}") || exit 1
 git merge-base --is-ancestor "$resolved_since" HEAD || exit 1
-roborev review --since "$since" --wait
+roborev review --from-skill --since "$since" --wait
 ```
 
 If refining without `--since`:
 
 ```bash
-roborev review --branch --wait
+roborev review --from-skill --branch --wait
 ```
 
 **Retrieving the job ID:** extract it from the
@@ -218,8 +222,47 @@ If you found a hook review job earlier, close it now so refine does not leave
 stale commit-level reviews open:
 
 ```bash
-roborev close <hook_job_id>
+roborev job close --from-skill <hook_job_id>
 ```
+
+Track repeated finding files at this full-scope re-review step. The initial
+review is baseline zero. Count one round only after a new fix commit and its
+completed failing full-scope review; do not also count the optional hook review
+or a retry without a new commit. Read
+`roborev job show --from-skill --job <job_id> --json` and use all stored severities
+from valid `structured_output` findings. Recognize only repo-relative paths
+(optionally `:line` or
+`:start-end`) that match tracked files at the reviewed endpoint; ignore
+unlocated/unsupported findings and never extract locations from Markdown.
+Reject absolute paths, traversal, URLs, prose, and malformed line suffixes;
+line numbers must be positive decimals with ordered ranges.
+
+Track two independent streaks from the original review's baseline. If the new
+nonempty file set is a subset of the preceding set, increment the file streak;
+otherwise reset it to zero. Always replace the preceding set. Empty/unsupported
+locations reset only the file streak.
+
+Also count stored High plus Medium findings in valid structured output, even
+when locations are empty/null. If that positive total is no smaller than the
+preceding positive total, increment the severity streak; otherwise reset it to
+zero. Always replace that total. Low and Critical findings do not count toward
+this metric; it does not measure overall severity progress. Never infer counts
+from Markdown. Invalid/legacy/unable-to-review documents clear both baselines.
+Passing or closed reviews, no-change fixes, errors running or waiting for a
+re-review, and new/unrelated chains reset both streaks. A hook review that has
+not appeared yet preserves the pending fix. Count each fix SHA once, including
+recovered reviews; optional hook review does not add another round.
+
+When either streak reaches exactly three completed fix/re-review rounds, print
+one advisory describing the triggered signal(s) and naming sorted located files
+when available. After the file list (or signal reason when no files are known),
+say: "Change the plan, or split the change into smaller reviewable pieces."
+These signals are heuristics, not proof of non-convergence. Save the advisory
+on the newly failed review with commenter `roborev-refine`, using the safe
+heredoc pattern above. Warn if the comment fails. Advise even on the final
+permitted iteration. Continue by default; each signal fires once per streak,
+so a later independent signal can advise again. With `--stop-on-stall`, stop
+before another fix and leave this review open, even if saving the comment failed.
 
 - If the explicit full-scope review **passed**: inform the user and stop. The
   branch or requested commit range is clean.
@@ -241,14 +284,14 @@ User: `$roborev-refine`
 
 Agent:
 1. Validates that the current branch is not the default branch
-2. Runs `roborev review --branch --wait`
+2. Runs `roborev review --from-skill --branch --wait`
 3. Review returns verdict Fail with 2 findings
 4. Fixes both findings in code
 5. Runs `go test ./...` — passes
 6. Commits changes
 7. Records comment and closes the old review
-8. Runs `roborev wait` — if hook review found, remembers job ID to close later
-9. Runs `roborev review --branch --wait`
+8. Runs `roborev job wait --from-skill` — if hook review found, remembers job ID to close later
+9. Runs `roborev review --from-skill --branch --wait`
 10. Closes hook review job if one was found
 11. Full branch review returns Pass
 12. Tells user: "Branch review passed after 1 fix iteration. All findings resolved."
@@ -259,10 +302,10 @@ User: `$roborev-refine --since abc123 --max-iterations 3`
 
 Agent:
 1. Validates `abc123` resolves and is an ancestor of `HEAD`
-2. Runs `roborev review --since abc123 --wait`
+2. Runs `roborev review --from-skill --since abc123 --wait`
 3. Review returns verdict Fail
 4. Fixes findings, tests, commits, comments, closes
-5. Checks for hook review via `roborev wait` — if a commit-scoped hook review is found, remembers it to close after the next explicit `roborev review --since abc123 --wait`
+5. Checks for hook review via `roborev job wait --from-skill` — if a commit-scoped hook review is found, remembers it to close after the next explicit `roborev review --from-skill --since abc123 --wait`
 6. Continues until the full requested range passes or 3 iterations are exhausted
 
 ## See also

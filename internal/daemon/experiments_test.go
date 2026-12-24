@@ -1,9 +1,8 @@
 package daemon
 
 import (
-	"context"
+	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -26,20 +25,19 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 			Config: map[string]any{
 				"reuse_review_session": true,
 				"review_min_severity":  "high",
+				"review":               map[string]any{"binary_evidence": true},
 			},
 		},
 	}
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/experiment",
 		Agent:    "test",
-	})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 
 	var job storage.ReviewJob
@@ -54,17 +52,24 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, job.Branch, stored.Branch)
 	assert.Equal(t, job.Experiments, stored.Experiments)
+	assignment, err := db.GetExperimentAssignmentInputForJobUUID(*stored.UUID)
+	require.NoError(t, err)
+	require.NotNil(t, assignment)
+	var plan experimentJobPlan
+	require.NoError(t, json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan))
+	assert.JSONEq(t, stored.PanelMemberConfigJSON, plan.PanelMemberConfigJSON)
+	var settings config.ReviewSettings
+	require.NoError(t, json.Unmarshal([]byte(stored.PanelMemberConfigJSON), &settings))
+	assert.True(t, settings.BinaryEvidence)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "change review")
-	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "HEAD",
 		Branch:      "feature/experiment",
 		Agent:       "test",
 		MinSeverity: "low",
-	})
-	recorder = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	testutil.DecodeJSON(t, recorder, &job)
 	assert.Equal(t, "low", job.MinSeverity)
@@ -104,7 +109,7 @@ func TestEnqueuePanelPersistsOneExperimentForWholeRun(t *testing.T) {
 	}
 
 	var assignmentCount int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM experiment_assignments WHERE review_unit_uuid = ?`,
 		response.PanelRunUUID,
 	).Scan(&assignmentCount))
@@ -128,16 +133,18 @@ func TestFrozenExperimentPlanSelectsPanelMember(t *testing.T) {
 		Agent: "test", JobType: storage.JobTypeSynthesis,
 		PanelName: "review", PanelRole: storage.PanelRoleSynthesis,
 	}
+	plan, err := experimentPlanForPanel(members, synthesis)
+	require.NoError(t, err)
 	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{
 		ID: "panel-clear-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: config.ExperimentArmExperimental,
 		SubjectHash: "subject-hash",
-	}, experimentPlanForPanel(members, synthesis))
+	}, plan)
 	require.NoError(t, err)
 
 	job := &storage.ReviewJob{
 		Agent:        "current-attempt-agent",
-		PanelRunUUID: "run", PanelRole: storage.PanelRoleMember,
+		PanelRunUUID: testUUIDPtr("run"), PanelRole: storage.PanelRoleMember,
 		PanelName: "review", PanelMemberName: "second", PanelMemberIndex: 1,
 		MinSeverity: "critical", BackupAgent: "claude-code", BackupModel: "stale",
 	}
@@ -284,6 +291,8 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	enabled := true
 	ratio := 1.0
 	cfg := server.configWatcher.Config()
+	// Pair review_model with the job's agent so the experiment model applies.
+	cfg.ReviewAgent = "test"
 	cfg.Experiments = map[string]config.ExperimentDefinition{
 		"frozen-plan-v1": {
 			Enabled: &enabled, Ratio: &ratio,
@@ -321,7 +330,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
 	assert.Equal(t, "claude-code", claimed.Agent)
-	require.NoError(t, db.CompleteJob(job.ID, claimed.Agent, "prompt", "No issues found."))
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, claimed.Agent, "prompt", "No issues found."))
 
 	cfg.ReviewModel = "changed-model"
 	cfg.ReviewReasoning = "low"
@@ -329,9 +338,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg.ReviewBackupAgent = ""
 	cfg.ReviewBackupModel = ""
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	rerun, err := db.GetJobByID(job.ID)
@@ -368,13 +375,13 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	})
 	claimed, err := db.ClaimJob("experiment-worker")
 	require.NoError(t, err)
-	require.Equal(t, first.PanelRunUUID, claimed.PanelRunUUID)
+	require.Equal(t, &first.PanelRunUUID, claimed.PanelRunUUID)
 	require.Equal(t, "bug", claimed.PanelMemberName)
-	require.NoError(t, db.CompleteJob(
+	require.NoError(t, testutil.CompleteReviewFixture(db,
 		claimed.ID, "test", "prompt", "No issues found.",
 	))
 	const sessionID = "session-panel-1"
-	_, err = db.Exec(`UPDATE review_jobs SET session_id = ? WHERE id = ?`, sessionID, claimed.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, sessionID, claimed.ID)
 	require.NoError(t, err)
 
 	repo.WriteFile(".roborev.toml", strings.Replace(
@@ -426,7 +433,7 @@ func TestCIPollerUsesStoredRepoAndSourceBranchExperimentIdentity(t *testing.T) {
 	base := repo.HeadSHA()
 	head := repo.CommitFile("review.go", "package review\n", "add CI review")
 	poller.mergeBaseFn = func(_, _, _ string) (string, error) { return base, nil }
-	err := poller.processPR(context.Background(), "acme/api", ghPR{
+	err := poller.processPR(t.Context(), "acme/api", ghPR{
 		Number:      41,
 		HeadRefOid:  head,
 		HeadRefName: "feature/ci-experiment",
@@ -479,7 +486,7 @@ func TestCIPollerExperimentFreezesSynthesisSeverity(t *testing.T) {
 	base := repo.HeadSHA()
 	head := repo.CommitFile("review.go", "package review\n", "add CI review")
 	poller.mergeBaseFn = func(_, _, _ string) (string, error) { return base, nil }
-	err := poller.processPR(context.Background(), "acme/api", ghPR{
+	err := poller.processPR(t.Context(), "acme/api", ghPR{
 		Number:      42,
 		HeadRefOid:  head,
 		HeadRefName: "feature/ci-severity",
@@ -516,10 +523,10 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	})
 	claimed, err := db.ClaimJob("experiment-worker")
 	require.NoError(t, err)
-	require.Equal(t, first.PanelRunUUID, claimed.PanelRunUUID)
-	require.NoError(t, db.CompleteJob(claimed.ID, "test", "prompt", "No issues found."))
-	_, err = db.Exec(`UPDATE review_jobs SET session_id = ?, source_machine_id = ? WHERE id = ?`,
-		"foreign-session", "foreign-machine", claimed.ID)
+	require.Equal(t, &first.PanelRunUUID, claimed.PanelRunUUID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "No issues found."))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, source_machine_id = ? WHERE id = ?`,
+		"foreign-session", testUUID("foreign-machine"), claimed.ID)
 	require.NoError(t, err)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")
@@ -532,5 +539,78 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	for _, member := range members {
 		assert.Empty(t, member.SessionID)
 		assert.Empty(t, member.ResumeSourceJobUUID)
+	}
+}
+
+func TestSynthesisExperimentPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		jobConfig  synthesisJobConfig
+		agent      string
+		backup     string
+		iterations int
+	}{
+		{
+			name: "ACP deterministic",
+			jobConfig: synthesisJobConfig{
+				ciACPExecutionConfig: ciACPExecutionConfig{ACP: config.ACPAgentConfigs{
+					"primary": {Command: "primary-acp", Args: []string{"--review"}, Model: "primary-model"},
+					"backup":  {Command: "backup-acp", ReadOnlyMode: "plan", Model: "backup-model"},
+				}},
+				Instructions: "Combine reviews",
+				Check:        &ciCheckConfig{Rewrite: true, Model: "checker"},
+			},
+			agent: "acp.primary", backup: "acp.backup", iterations: 100,
+		},
+		{
+			name: "pull request",
+			jobConfig: synthesisJobConfig{
+				Instructions: "Combine reviews",
+				Check:        &ciCheckConfig{Rewrite: true, Model: "checker", PullRequest: "first PR body"},
+			},
+			iterations: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobConfig := tc.jobConfig
+			snapshot, err := jobConfig.encode()
+			require.NoError(t, err)
+			opts := storage.EnqueueOpts{
+				JobType: storage.JobTypeSynthesis, PanelRole: storage.PanelRoleSynthesis,
+				Agent: tc.agent, BackupAgent: tc.backup, PanelMemberConfigJSON: snapshot,
+			}
+			firstPlan, err := experimentPlanForPanel(nil, opts)
+			require.NoError(t, err)
+			firstHash, err := config.FingerprintExperimentConfig(firstPlan)
+			require.NoError(t, err)
+
+			if jobConfig.Check.PullRequest != "" {
+				jobConfig.Check.PullRequest = "second PR body"
+				opts.PanelMemberConfigJSON, err = jobConfig.encode()
+				require.NoError(t, err)
+			}
+			for i := range tc.iterations {
+				plan, err := experimentPlanForPanel(nil, opts)
+				require.NoError(t, err)
+				hash, err := config.FingerprintExperimentConfig(plan)
+				require.NoError(t, err)
+				require.Equal(t, firstHash, hash, "repeated plan %d", i)
+
+				rerun := opts
+				require.NoError(t, applyExperimentJobPlan(&rerun, firstPlan.Synthesis))
+				if jobConfig.Check.PullRequest != "" {
+					got, err := synthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON})
+					require.NoError(t, err)
+					require.NotNil(t, got.Check)
+					assert.Equal(t, jobConfig, got)
+				} else {
+					rerunPlan, err := experimentPlanForPanel(nil, rerun)
+					require.NoError(t, err)
+					rerunHash, err := config.FingerprintExperimentConfig(rerunPlan)
+					require.NoError(t, err)
+					require.Equal(t, firstHash, rerunHash, "rerun plan %d", i)
+				}
+			}
+		})
 	}
 }

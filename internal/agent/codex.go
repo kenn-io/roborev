@@ -2,15 +2,19 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
-	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 // CodexAgent runs code reviews using the Codex CLI
@@ -23,20 +27,25 @@ type CodexAgent struct {
 	SuppressSkillInstructions bool           // Whether to suppress Codex skill instructions
 	IgnoreUserConfig          bool           // Whether to pass --ignore-user-config
 	ConfigOverrides           []string       // Extra `-c key=value` overrides injected from roborev config
+	omitThreadSource          bool           // True when this Codex CLI rejects --thread-source
+	userAuthOverrides         []string       // Sign-in keys forwarded from the ignored user config
+	sandbox                   *CodexSandbox
 }
 
 const (
 	codexDangerousFlag         = "--dangerously-bypass-approvals-and-sandbox"
 	codexAutoApproveFlag       = "--full-auto"
 	codexIgnoreUserConfigFlag  = "--ignore-user-config"
+	codexThreadSourceFlag      = "--thread-source"
+	codexThreadSourceRoborev   = "roborev"
 	codexDisableSkillsConfig   = "skills.include_instructions=false"
 	codexReadOnlySandboxConfig = `sandbox_mode="read-only"`
-)
-
-var (
-	codexDangerousSupport        sync.Map
-	codexAutoApproveSupport      sync.Map
-	codexIgnoreUserConfigSupport sync.Map
+	// codexDisableHooksConfig turns off Codex lifecycle hooks from the user's
+	// ~/.codex/hooks.json and the reviewed repo's .codex/hooks.json. A Stop
+	// hook that blocks until the agent writes a file can never be satisfied in
+	// a read-only review: Codex starts another turn each time it is blocked, so
+	// the review repeats its result until the job times out.
+	codexDisableHooksConfig = "features.hooks=false"
 )
 
 // errNoCodexJSON indicates no valid codex --json events were parsed.
@@ -53,48 +62,27 @@ func NewCodexAgent(command string) *CodexAgent {
 	return &CodexAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *CodexAgent) clone(opts ...agentCloneOption) *CodexAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &CodexAgent{
-		Command:                   cfg.Command,
-		Model:                     cfg.Model,
-		Reasoning:                 cfg.Reasoning,
-		Agentic:                   cfg.Agentic,
-		SessionID:                 cfg.SessionID,
-		SuppressSkillInstructions: a.SuppressSkillInstructions,
-		IgnoreUserConfig:          a.IgnoreUserConfig,
-		ConfigOverrides:           a.ConfigOverrides,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the specified reasoning level
 func (a *CodexAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *CodexAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *CodexAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *CodexAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *CodexAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return cloneAgent(a, func(c *CodexAgent) { c.Model = model })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *CodexAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *CodexAgent) { c.SessionID = sessionID })
+}
+
+func (a *CodexAgent) WithCommand(command string) Agent {
+	return cloneAgent(a, func(c *CodexAgent) { c.Command = command })
 }
 
 // WithCodexSkillsDisabled returns a copy of agent with Codex skill instructions
@@ -163,22 +151,22 @@ func (a *CodexAgent) CommandName() string {
 
 func (a *CodexAgent) CommandLine() string {
 	agenticMode := a.Agentic || AllowUnsafeAgents()
+	return a.commandLine(agenticMode, CodexSandboxDisabled())
+}
+
+// PlanningCommandLine returns Codex's representative read-only planning command.
+func (a *CodexAgent) PlanningCommandLine() string {
+	return a.commandLine(false, false)
+}
+
+func (a *CodexAgent) commandLine(agenticMode, sandboxBroken bool) string {
 	args := a.commandArgs(codexArgOptions{
 		agenticMode:   agenticMode,
 		autoApprove:   !agenticMode,
-		sandboxBroken: CodexSandboxDisabled(),
+		sandboxBroken: sandboxBroken,
 		preview:       true,
-	})
+	}, runtime.GOOS)
 	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *CodexAgent) buildArgs(
-	repoPath string,
-	agenticMode, autoApprove, sandboxBroken bool,
-) []string {
-	return a.buildArgsWithSchema(
-		repoPath, agenticMode, autoApprove, sandboxBroken, "",
-	)
 }
 
 func (a *CodexAgent) buildArgsWithSchema(
@@ -192,7 +180,7 @@ func (a *CodexAgent) buildArgsWithSchema(
 		autoApprove:   autoApprove,
 		sandboxBroken: sandboxBroken,
 		schemaPath:    schemaPath,
-	})
+	}, runtime.GOOS)
 }
 
 type codexArgOptions struct {
@@ -204,19 +192,46 @@ type codexArgOptions struct {
 	schemaPath    string
 }
 
-func (a *CodexAgent) commandArgs(opts codexArgOptions) []string {
+func (a *CodexAgent) commandArgs(opts codexArgOptions, goos string) []string {
+	// Hooks are for interactive and agentic sessions. Decide before the nono
+	// sandbox forces agentic mode, so sandboxed reviews also skip them.
+	disableHooks := !opts.agenticMode
+	if a.sandbox != nil {
+		opts.agenticMode, opts.autoApprove = true, false
+	}
+	ignoreUserConfig := a.IgnoreUserConfig && a.sandbox == nil
 	args := []string{"exec"}
 	if a.SessionID != "" {
 		args = append(args, "resume")
 	}
 	args = append(args, "--json")
-	if a.IgnoreUserConfig {
+	if !a.omitThreadSource {
+		args = append(args, codexThreadSourceFlag, codexThreadSourceRoborev)
+	}
+	if ignoreUserConfig {
 		args = append(args, codexIgnoreUserConfigFlag)
+	}
+	if goos == "windows" && ignoreUserConfig && opts.autoApprove && !opts.agenticMode && !opts.sandboxBroken {
+		// Ignoring user config also drops the native Windows sandbox selection.
+		// Supply a default before user overrides so an explicit unelevated
+		// setting still wins. The read-only policy is set separately below.
+		args = append(args, "-c", `windows.sandbox="elevated"`)
+	}
+	if ignoreUserConfig {
+		// Ignoring user config also drops where the Codex login is stored.
+		// Like the Windows default, these go before user overrides so an
+		// explicit [agent.codex.config] setting still wins.
+		for _, override := range a.userAuthOverrides {
+			args = append(args, "-c", override)
+		}
 	}
 	// User-provided overrides go before roborev's own -c flags so roborev's
 	// safety settings (skills, sandbox, reasoning) win on any key conflict.
 	for _, override := range a.ConfigOverrides {
 		args = append(args, "-c", override)
+	}
+	if a.sandbox != nil {
+		args = append(args, "-c", `web_search="disabled"`, "-c", `model_provider="roborev-route"`)
 	}
 	if opts.agenticMode {
 		args = append(args, codexDangerousFlag)
@@ -241,6 +256,9 @@ func (a *CodexAgent) commandArgs(opts codexArgOptions) []string {
 	if a.SuppressSkillInstructions {
 		args = append(args, "-c", codexDisableSkillsConfig)
 	}
+	if disableHooks {
+		args = append(args, "-c", codexDisableHooksConfig)
+	}
 	if effort := a.codexReasoningEffort(); effort != "" {
 		args = append(args, "-c", fmt.Sprintf(`model_reasoning_effort="%s"`, effort))
 	}
@@ -258,51 +276,41 @@ func (a *CodexAgent) commandArgs(opts codexArgOptions) []string {
 	return args
 }
 
+// codexUserAuthWarnings holds the config problems already logged, so a broken
+// Codex config warns once instead of on every review.
+var codexUserAuthWarnings sync.Map
+
+func warnCodexUserAuthOnce(msg string) {
+	if _, seen := codexUserAuthWarnings.LoadOrStore(msg, struct{}{}); !seen {
+		log.Print(msg)
+	}
+}
+
+// codexUserAuthOverrides returns the sign-in settings from the Codex user
+// config that --ignore-user-config would otherwise drop. A config that cannot
+// be read is logged and skipped so the review still runs with Codex defaults.
+func codexUserAuthOverrides() []string {
+	codexHome, err := config.CodexHomeDir()
+	if err != nil {
+		warnCodexUserAuthOnce(fmt.Sprintf("codex: cannot locate Codex config to forward sign-in settings: %v", err))
+		return nil
+	}
+	overrides, err := config.CodexUserAuthOverrideArgs(codexHome)
+	if err != nil {
+		warnCodexUserAuthOnce(fmt.Sprintf("codex: cannot read sign-in settings from Codex config: %v", err))
+		return nil
+	}
+	return overrides
+}
+
 func codexSupportsDangerousFlag(ctx context.Context, command string, ignoreUserConfig bool) (bool, error) {
-	cacheKey := codexSupportCacheKey(command, ignoreUserConfig)
-	if cached, ok := codexDangerousSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), codexDangerousFlag)
-	if err != nil && !supported {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		return false, fmt.Errorf("check %s exec --help: %w: %s", command, err, output)
-	}
-	codexDangerousSupport.Store(cacheKey, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, codexExecHelpArgs(ignoreUserConfig), codexDangerousFlag)
 }
 
 // codexSupportsNonInteractive checks that codex supports --sandbox,
 // needed for non-agentic review mode (--sandbox read-only).
 func codexSupportsNonInteractive(ctx context.Context, command string, ignoreUserConfig bool) (bool, error) {
-	cacheKey := codexSupportCacheKey(command, ignoreUserConfig)
-	if cached, ok := codexAutoApproveSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-	cmd := exec.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--sandbox")
-	if err != nil && !supported {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		return false, fmt.Errorf("check %s exec --help: %w: %s", command, err, output)
-	}
-	codexAutoApproveSupport.Store(cacheKey, supported)
-	return supported, nil
-}
-
-func codexSupportCacheKey(command string, ignoreUserConfig bool) string {
-	if !ignoreUserConfig {
-		return command
-	}
-	return command + "\x00" + codexIgnoreUserConfigFlag
+	return probeHelpFlag(ctx, command, codexExecHelpArgs(ignoreUserConfig), "--sandbox")
 }
 
 func codexExecHelpArgs(ignoreUserConfig bool) []string {
@@ -320,23 +328,20 @@ func codexExecHelpArgs(ignoreUserConfig bool) []string {
 // produce false positives if the flag is listed globally but rejected
 // in the exec subcommand.
 func codexSupportsIgnoreUserConfig(ctx context.Context, command string) (bool, error) {
-	if cached, ok := codexIgnoreUserConfigSupport.Load(command); ok {
-		return cached.(bool), nil
-	}
+	return probeHelpFlagStrict(ctx, command, []string{"exec", codexIgnoreUserConfigFlag, "--help"}, codexIgnoreUserConfigFlag)
+}
 
-	cmd := exec.CommandContext(ctx, command, "exec", codexIgnoreUserConfigFlag, "--help")
-	configureCapabilityProbe(cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		codexIgnoreUserConfigSupport.Store(command, false)
-		return false, nil
+// codexSupportsThreadSource reports whether `codex exec` accepts
+// --thread-source at the exec position. Older CLIs reject the flag.
+func codexSupportsThreadSource(
+	ctx context.Context, command string, ignoreUserConfig bool,
+) (bool, error) {
+	args := []string{"exec"}
+	if ignoreUserConfig {
+		args = append(args, codexIgnoreUserConfigFlag)
 	}
-	supported := strings.Contains(string(output), codexIgnoreUserConfigFlag)
-	codexIgnoreUserConfigSupport.Store(command, supported)
-	return supported, nil
+	args = append(args, codexThreadSourceFlag, codexThreadSourceRoborev, "--help")
+	return probeHelpFlagStrict(ctx, command, args, codexThreadSourceFlag)
 }
 
 func (a *CodexAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
@@ -348,22 +353,69 @@ func (a *CodexAgent) review(
 	repoPath, commitSHA, prompt, schemaPath string,
 	output io.Writer,
 ) (string, error) {
-	// Use agentic mode if either per-job setting or global setting enables it
-	agenticMode := a.Agentic || AllowUnsafeAgents()
+	sandboxBroken := CodexSandboxDisabled()
+	if planningReadOnly(ctx) && a.sandbox != nil {
+		return "", fmt.Errorf("planning requires the Codex read-only sandbox; agentic sandbox is configured")
+	}
+	if a.sandbox != nil && a.SessionID != "" {
+		return "", fmt.Errorf("sandboxed Codex cannot resume a session with a fresh CODEX_HOME")
+	}
+	if planningReadOnly(ctx) && sandboxBroken {
+		return "", fmt.Errorf("planning requires the Codex read-only sandbox; sandbox is disabled")
+	}
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
 	runAgent := a
-	if a.IgnoreUserConfig {
+	if a.sandbox != nil {
+		// The wrapped command starts in a private directory.
+		if !filepath.IsAbs(a.Command) || !filepath.IsAbs(repoPath) || !filepath.IsAbs(a.sandbox.Job.WorkDir) {
+			return "", fmt.Errorf("sandbox Codex command, repo, and work dir must be absolute")
+		}
+	}
+	// Codex loads .codex/config.toml from a project its user config trusts,
+	// and a linked worktree inherits the trust of its main repository. That
+	// file can start MCP servers, so an untrusted checkout must not get the
+	// user config's trust list.
+	untrusted := a.sandbox == nil && untrustedCheckout(ctx)
+	if untrusted && !runAgent.IgnoreUserConfig {
+		clone := *runAgent
+		clone.IgnoreUserConfig = true
+		runAgent = &clone
+	}
+	if a.sandbox == nil && runAgent.IgnoreUserConfig {
 		supported, err := codexSupportsIgnoreUserConfig(ctx, a.Command)
 		if err != nil {
 			return "", err
 		}
+		if !supported && untrusted {
+			return "", fmt.Errorf("codex does not support %s, which reviews of an untrusted checkout require; upgrade codex", codexIgnoreUserConfigFlag)
+		}
 		if !supported {
-			clone := *a
+			clone := *runAgent
 			clone.IgnoreUserConfig = false
+			runAgent = &clone
+		} else if overrides := codexUserAuthOverrides(); len(overrides) > 0 {
+			clone := *runAgent
+			clone.userAuthOverrides = overrides
 			runAgent = &clone
 		}
 	}
 
-	if agenticMode {
+	// Sandboxed Codex skips host-side capability probes.
+	if a.sandbox == nil {
+		threadSourceOK, err := codexSupportsThreadSource(
+			ctx, runAgent.Command, runAgent.IgnoreUserConfig,
+		)
+		if err != nil {
+			return "", err
+		}
+		if !threadSourceOK {
+			clone := *runAgent
+			clone.omitThreadSource = true
+			runAgent = &clone
+		}
+	}
+
+	if agenticMode && a.sandbox == nil {
 		supported, err := codexSupportsDangerousFlag(ctx, a.Command, runAgent.IgnoreUserConfig)
 		if err != nil {
 			return "", MarkUnavailable(err)
@@ -373,10 +425,9 @@ func (a *CodexAgent) review(
 		}
 	}
 
-	// Non-agentic review mode uses --sandbox read-only for
-	// non-interactive sandboxed execution.
+	// Non-agentic reviews use Codex's read-only sandbox.
 	autoApprove := false
-	if !agenticMode {
+	if !agenticMode && a.sandbox == nil {
 		supported, err := codexSupportsNonInteractive(ctx, a.Command, runAgent.IgnoreUserConfig)
 		if err != nil {
 			return "", MarkUnavailable(err)
@@ -389,25 +440,43 @@ func (a *CodexAgent) review(
 
 	// Use codex exec with --json for JSONL streaming output
 	// The prompt is piped via stdin using "-" to avoid command line length limits on Windows
-	sandboxBroken := CodexSandboxDisabled()
 	if sandboxBroken && autoApprove {
-		log.Printf("codex: sandbox disabled via config, using %s", codexAutoApproveFlag)
+		log.Printf("codex: sandbox disabled via config, using %s", codexDangerousFlag)
 	}
 	args := runAgent.buildArgsWithSchema(
 		repoPath, agenticMode, autoApprove, sandboxBroken, schemaPath,
 	)
+	command := a.Command
+	var env []string
+	var cancel func() error
+	if a.sandbox != nil {
+		job, cleanup, err := a.sandbox.prepare(repoPath)
+		if err != nil {
+			return "", err
+		}
+		defer cleanup()
+		wrapped, wrappedEnv, cleanup, err := job.Command(ctx, append([]string{"/bin/sh", "-c", `exec "$0" "$@" -c "model_providers.roborev-route.base_url=\"$CODEX_BASE_URL\""`, command}, args...))
+		if err != nil {
+			return "", err
+		}
+		defer cleanup()
+		command, args, env = wrapped[0], wrapped[1:], wrappedEnv
+		cancel = func() error { cleanup(); return nil }
+	}
 	stdoutDiagnostics := newCodexDiagnosticCapture()
 
 	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
 		Name:         "codex",
-		Command:      a.Command,
+		Command:      command,
 		Args:         args,
+		Env:          env,
+		Cancel:       cancel,
 		Dir:          repoPath,
 		Stdin:        strings.NewReader(prompt),
 		Output:       output,
 		StreamStderr: true,
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
-			return a.parseStreamJSON(io.TeeReader(r, stdoutDiagnostics), sw)
+			return a.parseStreamJSON(io.TeeReader(r, stdoutDiagnostics), sw, schemaPath != "")
 		},
 	})
 	runResult.Stdout = stdoutDiagnostics.String()
@@ -445,7 +514,6 @@ const codexDiagnosticClassificationChunk = 4096
 type codexDiagnosticCapture struct {
 	rendered       strings.Builder
 	tail           string
-	truncated      bool
 	classification LimitClassification
 }
 
@@ -455,17 +523,7 @@ func newCodexDiagnosticCapture() *codexDiagnosticCapture {
 
 func (c *codexDiagnosticCapture) Write(p []byte) (int, error) {
 	written := len(p)
-	captured := 0
-	if remaining := cliWaitErrorOutputLimit - c.rendered.Len(); remaining > 0 {
-		if len(p) < remaining {
-			remaining = len(p)
-		}
-		_, _ = c.rendered.Write(p[:remaining])
-		captured = remaining
-	}
-	if written > captured {
-		c.truncated = true
-	}
+	_, _ = c.rendered.Write(p)
 
 	for len(p) > 0 {
 		chunkLen := min(len(p), codexDiagnosticClassificationChunk)
@@ -491,9 +549,6 @@ func (c *codexDiagnosticCapture) classifyChunk(chunk string) {
 }
 
 func (c *codexDiagnosticCapture) String() string {
-	if c.truncated {
-		return c.rendered.String() + "..."
-	}
 	return c.rendered.String()
 }
 
@@ -527,8 +582,10 @@ func preferLimitClassification(current, candidate LimitClassification) LimitClas
 	priority := func(kind LimitKind) int {
 		switch kind {
 		case LimitKindQuota:
-			return 3
+			return 4
 		case LimitKindSession:
+			return 3
+		case LimitKindPermanent:
 			return 2
 		case LimitKindTransient:
 			return 1
@@ -562,10 +619,10 @@ func formatCodexNoJSONError(runResult streamingCLIResult) error {
 
 func codexNoJSONDiagnostics(runResult streamingCLIResult) string {
 	var detail strings.Builder
-	if stderr := truncateCLIWaitErrorOutput(runResult.Stderr); stderr != "" {
+	if stderr := runResult.Stderr; stderr != "" {
 		fmt.Fprintf(&detail, "\nstderr: %s", stderr)
 	}
-	if stdout := truncateCLIWaitErrorOutput(runResult.Stdout); stdout != "" {
+	if stdout := runResult.Stdout; stdout != "" {
 		fmt.Fprintf(&detail, "\nstdout: %s", stdout)
 	}
 	return detail.String()
@@ -574,10 +631,10 @@ func codexNoJSONDiagnostics(runResult streamingCLIResult) string {
 func (a *CodexAgent) ReviewWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
-	schemaFile, err := os.CreateTemp("", "roborev-codex-review-schema-*.json")
+) (jsontext.Value, error) {
+	schemaFile, err := os.CreateTemp(a.schemaDir(), "roborev-codex-review-schema-*.json")
 	if err != nil {
 		return nil, fmt.Errorf("create codex review schema: %w", err)
 	}
@@ -597,10 +654,10 @@ func (a *CodexAgent) ReviewWithSchema(
 		return nil, err
 	}
 	trimmed := strings.TrimSpace(result)
-	if !json.Valid([]byte(trimmed)) || !strings.HasPrefix(trimmed, "{") {
+	if !jsontext.Value(trimmed).IsValid() || !strings.HasPrefix(trimmed, "{") {
 		return nil, fmt.Errorf("codex structured review output is not a JSON object")
 	}
-	return json.RawMessage(trimmed), nil
+	return jsontext.Value(trimmed), nil
 }
 
 var _ StructuredReviewAgent = (*CodexAgent)(nil)
@@ -643,35 +700,51 @@ func isCodexToolEvent(ev codexEvent) bool {
 }
 
 func codexFailureEventError(ev codexEvent) error {
+	var fallback string
 	switch ev.Type {
 	case "turn.failed":
-		if ev.Error.Message != "" {
-			return fmt.Errorf("%w: %s", errCodexStreamFailed, ev.Error.Message)
-		}
-		if ev.Message != "" {
-			return fmt.Errorf("%w: %s", errCodexStreamFailed, ev.Message)
-		}
-		return fmt.Errorf("%w: turn failed", errCodexStreamFailed)
+		fallback = "turn failed"
 	case "error":
-		if ev.Error.Message != "" {
-			return fmt.Errorf("%w: %s", errCodexStreamFailed, ev.Error.Message)
-		}
-		if ev.Message != "" {
-			return fmt.Errorf("%w: %s", errCodexStreamFailed, ev.Message)
-		}
-		return fmt.Errorf("%w: stream error", errCodexStreamFailed)
+		fallback = "stream error"
 	default:
 		return nil
 	}
+	msg := ev.Error.Message
+	if msg == "" {
+		msg = ev.Message
+	}
+	if msg == "" {
+		return fmt.Errorf("%w: %s", errCodexStreamFailed, fallback)
+	}
+	return fmt.Errorf("%w: %s%s", errCodexStreamFailed, msg, codexMissingAuthHint(msg))
+}
+
+// codexMissingAuthMarker is the wording of the 401 Codex receives when it
+// sends no credentials at all, for example because the login is stored in the
+// OS keyring but Codex is looking for ~/.codex/auth.json.
+const codexMissingAuthMarker = "missing bearer or basic authentication"
+
+func codexMissingAuthHint(msg string) string {
+	if !strings.Contains(strings.ToLower(msg), codexMissingAuthMarker) {
+		return ""
+	}
+	return " (Codex found no login for this review: check `codex login status`" +
+		" in the daemon's environment. If the login is stored in the OS" +
+		` keyring, set cli_auth_credentials_store = "keyring" in` +
+		" $CODEX_HOME/config.toml or under [agent.codex.config])"
 }
 
 // parseStreamJSON parses codex's --json JSONL output and extracts review text.
 // Codex emits events like thread.started, turn.started, item.completed (with agent_message),
 // and turn.completed. The agent_message items contain the actual review text.
-func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (string, error) {
+// With finalMessageOnly, only the last agent_message after the last tool event
+// counts: --output-schema constrains Codex's final response, and earlier
+// messages are free-form.
+func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *syncWriter, finalMessageOnly bool) (string, error) {
 	var validEventsParsed bool
 	agentMessages := newTrailingReviewText()
 	var streamFailure error
+	var turnFailed bool
 
 	err := scanStreamJSONLines(r, sw, func(line string) error {
 		var ev codexEvent
@@ -679,8 +752,20 @@ func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (string, error
 			if isCodexEventType(ev.Type) {
 				validEventsParsed = true
 
-				if streamFailure == nil {
+				if streamFailure == nil ||
+					(ev.Type == "turn.failed" && (ev.Error.Message != "" || ev.Message != "")) {
 					streamFailure = codexFailureEventError(ev)
+				}
+				switch ev.Type {
+				case "turn.failed":
+					turnFailed = true
+				case "turn.completed":
+					// Codex reports reconnect attempts as error events and
+					// keeps the turn running. Only turn.failed is terminal,
+					// so a completed turn has recovered from earlier errors.
+					if !turnFailed {
+						streamFailure = nil
+					}
 				}
 
 				if isCodexToolEvent(ev) {
@@ -712,6 +797,10 @@ func (a *CodexAgent) parseStreamJSON(r io.Reader, sw *syncWriter) (string, error
 		return "", streamFailure
 	}
 
+	if finalMessageOnly {
+		return agentMessages.Last(), nil
+	}
+
 	if result := agentMessages.Join("\n"); result != "" {
 		return result, nil
 	}
@@ -730,3 +819,116 @@ func init() {
 // shell/file tool entirely. Allowing codex to classify untrusted commit
 // text would let a prompt-injected commit read local secrets and
 // exfiltrate them via the JSON `reason` field.
+
+// ProbeCodexLogin checks the resolved Codex configuration without starting a review.
+// An inconclusive probe clears only the preflight result, never a failed run.
+func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
+	a, err := GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
+	if err != nil {
+		SetProbedSignOut("codex", "", false)
+		return
+	}
+	codex, ok := a.(*CodexAgent)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
+	defer cancel()
+	ignored := config.ResolveIgnoreCodexReviewUserConfig("", cfg)
+	if ignored {
+		ignored, err = codexSupportsIgnoreUserConfig(ctx, codex.Command)
+		if err != nil {
+			SetProbedSignOut("codex", "", false)
+			return
+		}
+	}
+	result, ok := codexLoginProbe(ctx, codex, false)
+	if ignored && (!ok || result.providerUser) {
+		result, ok = codexLoginProbe(ctx, codex, true)
+	}
+	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
+	recordCodexProbe(codex, ok, missing)
+}
+
+func recordCodexProbe(codex *CodexAgent, ok, missing bool) {
+	if ok && !missing {
+		ClearSignInNeeded("codex")
+	} else {
+		SetProbedSignOut("codex", Executable(codex), missing)
+	}
+}
+
+type codexLoginResult struct {
+	requiresAuth, accountNull, providerUser, baseURLUser bool
+	baseURL                                              string
+}
+
+func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (codexLoginResult, bool) {
+	var args []string
+	if resetProvider {
+		args = append(args, "-c", `model_provider="openai"`)
+	}
+	in, reader, stop, err := startCodexAppServerProbe(ctx, a, args)
+	if err != nil {
+		return codexLoginResult{}, false
+	}
+	defer stop()
+	_, err = io.WriteString(in, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"roborev\",\"version\":\"1\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n{\"id\":3,\"method\":\"config/read\",\"params\":{\"includeLayers\":false}}\n")
+	if err != nil {
+		return codexLoginResult{}, false
+	}
+	var result codexLoginResult
+	seenAccount, seenConfig := false, false
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return result, false
+		}
+		var msg struct {
+			ID     int            `json:"id"`
+			Result jsontext.Value `json:"result"`
+			Error  jsontext.Value `json:"error"`
+		}
+		if json.Unmarshal(line, &msg) != nil || len(msg.Error) > 0 {
+			if msg.ID == 2 || msg.ID == 3 {
+				return result, false
+			}
+			continue
+		}
+		switch msg.ID {
+		case 2:
+			var account struct {
+				Requires *bool          `json:"requiresOpenaiAuth"`
+				Account  jsontext.Value `json:"account"`
+			}
+			if json.Unmarshal(msg.Result, &account) != nil || account.Requires == nil || len(account.Account) == 0 {
+				return result, false
+			}
+			result.requiresAuth, result.accountNull = *account.Requires, string(account.Account) == "null"
+			seenAccount = true
+		case 3:
+			var cfg struct {
+				Config struct {
+					BaseURL *string `json:"openai_base_url"`
+				} `json:"config"`
+				Origins map[string]struct {
+					Name struct {
+						Type string `json:"type"`
+					} `json:"name"`
+				} `json:"origins"`
+			}
+			if json.Unmarshal(msg.Result, &cfg) != nil || cfg.Origins == nil {
+				return result, false
+			}
+			if cfg.Config.BaseURL != nil {
+				result.baseURL = *cfg.Config.BaseURL
+			}
+			result.baseURLUser = cfg.Origins["openai_base_url"].Name.Type == "user"
+			result.providerUser = cfg.Origins["model_provider"].Name.Type == "user"
+			seenConfig = true
+		}
+		if seenAccount && seenConfig {
+			return result, true
+		}
+	}
+}

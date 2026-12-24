@@ -1,14 +1,13 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,11 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-const piJSONSchemaInstallCommand = "pi install npm:@nqbao/pi-json-schema"
+const (
+	piJSONSchemaInstallCommand      = "pi install npm:@nqbao/pi-json-schema"
+	piReadOnlyTools                 = "read,grep,find,ls"
+	piStructuredReviewReadOnlyTools = piReadOnlyTools + ",json_output"
+)
 
 // PiAgent runs code reviews using the pi CLI
 type PiAgent struct {
@@ -42,62 +45,47 @@ func NewPiAgent(command string) *PiAgent {
 	}
 }
 
-func (a *PiAgent) clone(opts ...agentCloneOption) *PiAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &PiAgent{
-		Command:             cfg.Command,
-		Model:               cfg.Model,
-		Provider:            a.Provider,
-		Reasoning:           cfg.Reasoning,
-		Agentic:             cfg.Agentic,
-		SessionID:           cfg.SessionID,
-		JSONSchemaExtension: a.JSONSchemaExtension,
-		LaunchArgs:          slices.Clone(a.LaunchArgs),
+func (a *PiAgent) clone(mut func(*PiAgent)) *PiAgent {
+	c := *a
+	c.LaunchArgs = slices.Clone(a.LaunchArgs)
+	if mut != nil {
+		mut(&c)
 	}
+	return &c
 }
 
 func (a *PiAgent) Name() string {
 	return "pi"
 }
 
-// WithReasoning returns a copy of the agent configured with the specified reasoning level.
 func (a *PiAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return a.clone(func(c *PiAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *PiAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return a.clone(func(c *PiAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *PiAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return a.clone(func(c *PiAgent) { c.Model = model })
 }
 
-// WithProvider returns a copy of the agent configured to use the specified provider.
 func (a *PiAgent) WithProvider(provider string) Agent {
 	if provider == "" {
 		return a
 	}
-	cloned := a.clone()
-	cloned.Provider = provider
-	return cloned
+	return a.clone(func(c *PiAgent) { c.Provider = provider })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *PiAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return a.clone(func(c *PiAgent) { c.SessionID = sessionID })
+}
+
+func (a *PiAgent) WithCommand(command string) Agent {
+	return a.clone(func(c *PiAgent) { c.Command = command })
 }
 
 func (a *PiAgent) CommandName() string {
@@ -105,13 +93,22 @@ func (a *PiAgent) CommandName() string {
 }
 
 func (a *PiAgent) CommandLine() string {
-	args := a.buildArgs("")
+	args := a.buildArgs("", a.Agentic || AllowUnsafeAgents())
 	return a.Command + " " + strings.Join(args, " ")
 }
 
-func (a *PiAgent) buildArgs(sessionPath string) []string {
+// PlanningCommandLine returns Pi's representative read-only planning command.
+func (a *PiAgent) PlanningCommandLine() string {
+	args := append(a.buildArgs("", false), "--no-extensions")
+	return a.Command + " " + strings.Join(args, " ")
+}
+
+func (a *PiAgent) buildArgs(sessionPath string, agenticMode bool) []string {
 	args := slices.Clone(a.LaunchArgs)
 	args = append(args, "-p", "--mode", "json")
+	if !agenticMode {
+		args = append(args, "--tools", piReadOnlyTools)
+	}
 	if sessionPath != "" {
 		args = append(args, "--session", sessionPath)
 	}
@@ -125,6 +122,49 @@ func (a *PiAgent) buildArgs(sessionPath string) []string {
 		args = append(args, "--thinking", level)
 	}
 	return args
+}
+
+// structuredReviewArgs builds a structured review invocation. schemaInstalled
+// says the user's pi settings already load the schema extension, so passing it
+// again with --extension would load a second copy and pi would exit with a
+// flag conflict.
+func (a *PiAgent) structuredReviewArgs(
+	promptPath, outputPath string,
+	schema jsontext.Value,
+	agenticMode bool,
+	sessionPath string,
+	schemaInstalled bool,
+) []string {
+	args := slices.Clone(a.LaunchArgs)
+	args = append(args, "--mode", "json")
+	if sessionPath != "" {
+		args = append(args, "--session", sessionPath)
+	}
+	if !schemaInstalled {
+		args = append(args, "--extension", a.jsonSchemaExtension())
+	}
+	args = append(args,
+		"--json-schema", string(schema),
+		"--json-output", outputPath,
+		"--json-fallback", "none",
+		"-p",
+	)
+	if !agenticMode {
+		args = append(args, "--tools", piStructuredReviewReadOnlyTools)
+	}
+	if a.Provider != "" {
+		args = append(args, "--provider", a.Provider)
+	}
+	if a.Model != "" {
+		args = append(args, "--model", a.Model)
+	}
+	if level := a.thinkingLevel(); level != "" {
+		args = append(args, "--thinking", level)
+	}
+	return append(args,
+		"@"+promptPath,
+		"Follow the attached instructions and write the result with the structured JSON output tool.",
+	)
 }
 
 func (a *PiAgent) thinkingLevel() string {
@@ -142,9 +182,10 @@ func (a *PiAgent) thinkingLevel() string {
 	}
 }
 
-func (a *PiAgent) classifyArgs(promptPath, outputPath string, schema json.RawMessage) []string {
+func (a *PiAgent) classifyArgs(promptPath, outputPath string, schema jsontext.Value) []string {
 	args := slices.Clone(a.LaunchArgs)
 	args = append(args,
+		"--mode", "json",
 		"--no-session",
 		"--no-extensions",
 		"--no-builtin-tools",
@@ -173,6 +214,52 @@ func (a *PiAgent) classifyArgs(promptPath, outputPath string, schema json.RawMes
 	)
 }
 
+// piUntrustedCheckoutArgs returns the flags an untrusted checkout needs.
+// Pi loads extensions, MCP servers and packages from a trusted project's .pi
+// directory, and a user setting or saved trust entry can trust it. Pi also
+// reads the project's sessionDir before it checks trust, so a run that saves
+// a new session names Pi's default session directory explicitly. Pi releases
+// without --no-approve load project files unconditionally, so they cannot
+// review an untrusted checkout. newSession is false when the run resumes a
+// session file or saves none.
+func (a *PiAgent) piUntrustedCheckoutArgs(ctx context.Context, repoPath string, newSession bool) ([]string, error) {
+	if !untrustedCheckout(ctx) {
+		return nil, nil
+	}
+	if !piSupportsNoApprove(ctx, a.Command) {
+		return nil, fmt.Errorf("pi does not support --no-approve, which reviews of an untrusted checkout require; upgrade pi")
+	}
+	args := []string{"--no-approve"}
+	if newSession {
+		dir, err := piDefaultSessionDir(repoPath)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--session-dir", dir)
+	}
+	return args, nil
+}
+
+// piDefaultSessionDir returns the directory Pi saves a session for cwd in
+// when no setting overrides it, so resolvePiSessionPath still finds it.
+func piDefaultSessionDir(cwd string) (string, error) {
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("resolve pi session directory: %w", err)
+	}
+	// Pi drops one leading separator, then replaces separators and colons.
+	if abs != "" && (abs[0] == '/' || abs[0] == '\\') {
+		abs = abs[1:]
+	}
+	safe := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(abs)
+	return filepath.Join(piDataDir(), "sessions", "--"+safe+"--"), nil
+}
+
+func piSupportsNoApprove(ctx context.Context, command string) bool {
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
+	return err == nil && exitedZero && strings.Contains(out, "--no-approve")
+}
+
 func (a *PiAgent) jsonSchemaExtension() string {
 	if ext := strings.TrimSpace(a.JSONSchemaExtension); ext != "" {
 		return ext
@@ -188,136 +275,118 @@ func (a *PiAgent) jsonSchemaExtension() string {
 func (a *PiAgent) ClassifyWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
-	tmpDir, err := os.MkdirTemp("", "roborev-pi-classify-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp classify dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	promptPath := filepath.Join(tmpDir, "prompt.md")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return nil, fmt.Errorf("write classify prompt: %w", err)
-	}
-	outputPath := filepath.Join(tmpDir, "result.json")
-
-	args := a.classifyArgs(promptPath, outputPath, schema)
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(cmd)
-
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
-		}
-		stderr := strings.TrimSpace(stderrBuf.String())
-		if piMissingJSONSchemaExtension(stderr) {
-			return nil, fmt.Errorf(
-				"pi classifier failed: %w\nstderr: %s\n\nPi JSON Schema extension is required for classify_agent = \"pi\". Install it with: %s",
-				err, stderr, piJSONSchemaInstallCommand)
-		}
-		return nil, fmt.Errorf("pi classifier failed: %w\nstderr: %s", err, stderr)
-	}
-
-	result, err := os.ReadFile(outputPath)
-	if err != nil {
-		return nil, fmt.Errorf("read pi classifier output: %w", err)
-	}
-	result = bytes.TrimSpace(result)
-	if !json.Valid(result) {
-		return nil, fmt.Errorf("pi classifier output is not valid JSON: %q", string(result))
-	}
-	return json.RawMessage(result), nil
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, true, out)
 }
 
 func (a *PiAgent) ReviewWithSchema(
 	ctx context.Context,
 	repoPath, gitRef, prompt string,
-	schema json.RawMessage,
+	schema jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
-	tmpDir, err := os.MkdirTemp("", "roborev-pi-review-*")
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, false, out)
+}
+
+func (a *PiAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	schema jsontext.Value,
+	classify bool,
+	out io.Writer,
+) (jsontext.Value, error) {
+	tmpPrefix, label, installHint := "roborev-pi-review-*", "structured review", "Pi JSON Schema extension is required. Install it with: "
+	if classify {
+		tmpPrefix, label, installHint = "roborev-pi-classify-*", "classifier", `Pi JSON Schema extension is required for classify_agent = "pi". Install it with: `
+	}
+	tmpDir, err := os.MkdirTemp("", tmpPrefix)
 	if err != nil {
-		return nil, fmt.Errorf("create temp structured review dir: %w", err)
+		return nil, fmt.Errorf("create temp %s dir: %w", label, err)
 	}
 	defer os.RemoveAll(tmpDir)
+
 	promptPath := filepath.Join(tmpDir, "prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return nil, fmt.Errorf("write structured review prompt: %w", err)
+		return nil, fmt.Errorf("write %s prompt: %w", label, err)
 	}
 	outputPath := filepath.Join(tmpDir, "result.json")
-	args := slices.Clone(a.LaunchArgs)
-	args = append(args,
-		"--no-session",
-		"--extension", a.jsonSchemaExtension(),
-		"--json-schema", string(schema),
-		"--json-output", outputPath,
-		"--json-fallback", "none",
-		"-p",
-	)
-	if a.Provider != "" {
-		args = append(args, "--provider", a.Provider)
-	}
-	if a.Model != "" {
-		args = append(args, "--model", a.Model)
-	}
-	if level := a.thinkingLevel(); level != "" {
-		args = append(args, "--thinking", level)
-	}
-	args = append(args,
-		"@"+promptPath,
-		"Review the repository according to the attached instructions and write the result with the structured JSON output tool.",
-	)
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(cmd)
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
+	var args []string
+	if classify {
+		args = a.classifyArgs(promptPath, outputPath, schema)
+		// Classification already runs with --no-session.
+		untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, false)
+		if err != nil {
+			return nil, err
 		}
-		stderr := strings.TrimSpace(stderrBuf.String())
+		args = append(args, untrustedArgs...)
+	} else {
+		sessionPath := resolvePiSessionPath(a.SessionID)
+		if a.SessionID != "" && sessionPath == "" {
+			return nil, fmt.Errorf("pi session not found; cannot resume requested session")
+		}
+		agenticMode := effectiveAgentic(ctx, a.Agentic)
+		// Planning and a --no-extensions launch argument disable discovered
+		// extensions, so either way the schema extension is loaded explicitly,
+		// even when the user installed it.
+		readOnly := planningReadOnly(ctx)
+		untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, sessionPath == "")
+		if err != nil {
+			return nil, err
+		}
+		// Pi ignores an untrusted checkout's settings, so its package list does
+		// not install the schema extension.
+		settingsRepo := repoPath
+		if untrustedCheckout(ctx) {
+			settingsRepo = ""
+		}
+		schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
+			piSettingsInstallPackage(settingsRepo, a.jsonSchemaExtension())
+		args = a.structuredReviewArgs(promptPath, outputPath, schema, agenticMode, sessionPath, schemaInstalled)
+		if readOnly {
+			// Disable discovered extensions; the explicit schema extension remains enabled.
+			args = append(args, "--no-extensions")
+		}
+		args = append(args, untrustedArgs...)
+	}
+
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       out,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return nil, res.CtxErr
+		}
+		stderr := strings.TrimSpace(res.Stderr)
 		if piMissingJSONSchemaExtension(stderr) {
 			return nil, fmt.Errorf(
-				"pi structured review failed: %w\nstderr: %s\n\nPi JSON Schema extension is required. Install it with: %s",
-				err, stderr, piJSONSchemaInstallCommand,
+				"pi %s failed: %w\nstderr: %s\n\n%s%s",
+				label, res.RunErr, stderr, installHint, piJSONSchemaInstallCommand,
 			)
 		}
-		return nil, fmt.Errorf(
-			"pi structured review failed: %w\nstderr: %s", err, stderr,
-		)
+		return nil, fmt.Errorf("pi %s failed: %w\nstderr: %s", label, res.RunErr, stderr)
 	}
+
 	result, err := os.ReadFile(outputPath)
 	if err != nil {
-		return nil, fmt.Errorf("read pi structured review output: %w", err)
+		return nil, piMissingOutputError([]byte(res.Stdout), label, err)
 	}
 	result = bytes.TrimSpace(result)
-	if !json.Valid(result) || len(result) == 0 || result[0] != '{' {
+	if classify {
+		if !jsontext.Value(result).IsValid() {
+			return nil, fmt.Errorf("pi classifier output is not valid JSON: %q", string(result))
+		}
+	} else if !jsontext.Value(result).IsValid() || len(result) == 0 || result[0] != '{' {
 		return nil, fmt.Errorf("pi structured review output is not a JSON object")
 	}
-	return json.RawMessage(result), nil
+	return jsontext.Value(result), nil
 }
 
 func piMissingJSONSchemaExtension(stderr string) bool {
@@ -339,23 +408,26 @@ func (a *PiAgent) Review(
 ) (string, error) {
 	// Write prompt to a temporary file to avoid command line length limits
 	// and to properly handle special characters.
-	tmpDir := os.TempDir()
-	tmpFile, err := os.CreateTemp(tmpDir, "roborev-pi-prompt-*.md")
+	promptPath, cleanup, err := createPromptFile("pi", prompt)
 	if err != nil {
-		return "", fmt.Errorf("create temp prompt file: %w", err)
+		return "", err
 	}
-	defer os.Remove(tmpFile.Name())
-
-	if _, err := tmpFile.WriteString(prompt); err != nil {
-		tmpFile.Close()
-		return "", fmt.Errorf("write prompt to temp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("close temp prompt file: %w", err)
-	}
+	defer cleanup()
 
 	sessionPath := resolvePiSessionPath(a.SessionID)
-	args := a.buildArgs(sessionPath)
+	if a.SessionID != "" && sessionPath == "" {
+		return "", fmt.Errorf("pi session not found; cannot resume requested session")
+	}
+	agenticMode := effectiveAgentic(ctx, a.Agentic)
+	args := a.buildArgs(sessionPath, agenticMode)
+	if planningReadOnly(ctx) {
+		args = append(args, "--no-extensions")
+	}
+	untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, sessionPath == "")
+	if err != nil {
+		return "", err
+	}
+	args = append(args, untrustedArgs...)
 
 	// Add the prompt file as an input argument (prefixed with @)
 	// Pi treats @files as context/input.
@@ -368,52 +440,109 @@ func (a *PiAgent) Review(
 	// But if the prompt is huge, we can't pass it as an argument.
 	// If we pass @file, pi loads the file.
 	// We might need to add a small trigger message like "Follow the instructions in the attached file."
-	args = append(args, "@"+tmpFile.Name(), "Please follow the instructions in the attached file to review the code.")
+	args = append(args, "@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(cmd)
-
-	// Capture stdout for the result
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
-
-	// Stream stdout to output writer if provided
-	if output != nil {
-		sw := newSyncWriter(output)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := cmd.Run(); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return "", ctxErr
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       output,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return "", res.CtxErr
 		}
-		return "", fmt.Errorf("pi failed: %w\nstderr: %s", err, stderrBuf.String())
+		return "", fmt.Errorf("pi failed: %w\nstderr: %s", res.RunErr, res.Stderr)
 	}
 
-	result := stdoutBuf.String()
+	result := res.Stdout
 	if result == "" {
-		if stderrBuf.Len() > 0 {
-			return stderrBuf.String(), nil
+		if res.Stderr != "" {
+			return res.Stderr, nil
 		}
 		return "No review output generated", nil
 	}
 
-	parsed, parseErr := parsePiJSON(strings.NewReader(result))
+	stream, parseErr := parsePiJSON(strings.NewReader(result))
 	if parseErr != nil {
 		return "", parseErr
 	}
+	if err := stream.err(); err != nil {
+		return "", fmt.Errorf("pi failed: %w", err)
+	}
+	parsed := stream.Text
 	if parsed == "" {
-		if stderrBuf.Len() > 0 {
-			return stderrBuf.String(), nil
+		if res.Stderr != "" {
+			return res.Stderr, nil
 		}
 		return "No review output generated", nil
 	}
 	return parsed, nil
+}
+
+// piNpmPackageName returns the package name of an "npm:" pi package source,
+// without its version, or "" for any other kind of source.
+func piNpmPackageName(source string) string {
+	name, ok := strings.CutPrefix(strings.TrimSpace(source), "npm:")
+	if !ok {
+		return ""
+	}
+	// A scoped name starts with "@", so only a later "@" starts the version.
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		name = name[:i]
+	}
+	return name
+}
+
+// piDisablesExtensions reports whether args turn off pi's extension
+// discovery. Explicit --extension paths still load when it is off.
+func piDisablesExtensions(args []string) bool {
+	return slices.Contains(args, "--no-extensions") || slices.Contains(args, "-ne")
+}
+
+// piSettingsInstallPackage reports whether the user's global pi settings, or
+// the repository's own, install the npm package that source names, at any
+// version. pi loads installed packages itself, and two copies of an extension
+// conflict over the flags they register.
+func piSettingsInstallPackage(repoPath, source string) bool {
+	name := piNpmPackageName(source)
+	if name == "" {
+		return false
+	}
+	paths := []string{filepath.Join(piDataDir(), "settings.json")}
+	if repoPath != "" {
+		paths = append(paths, filepath.Join(repoPath, ".pi", "settings.json"))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			Packages []jsontext.Value `json:"packages"`
+		}
+		if json.Unmarshal(data, &settings) != nil {
+			continue
+		}
+		for _, raw := range settings.Packages {
+			var installed string
+			if json.Unmarshal(raw, &installed) != nil {
+				var entry struct {
+					Source string `json:"source"`
+				}
+				if json.Unmarshal(raw, &entry) != nil {
+					continue
+				}
+				installed = entry.Source
+			}
+			if piNpmPackageName(installed) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func piDataDir() string {
@@ -435,51 +564,78 @@ func resolvePiSessionPath(sessionID string) string {
 	return matches[0]
 }
 
-// maxPiTokenSize is the maximum single-line size parsePiJSON
-// will tolerate. 4 MB accommodates large assistant messages
-// emitted as a single JSON line.
-const maxPiTokenSize = 4 * 1024 * 1024
+// piStream is what a Pi --mode json event stream reports.
+type piStream struct {
+	Text string // latest assistant text
+	// Error is the provider error on the final assistant message. Pi exits 0
+	// after a provider rejects a request, so this is the only failure signal.
+	Error string
+}
 
-func parsePiJSON(r io.Reader) (string, error) {
-	br := bufio.NewScanner(r)
-	br.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxPiTokenSize)
-	var latest string
-	for br.Scan() {
-		line := strings.TrimSpace(br.Text())
-		if line == "" {
-			continue
-		}
+// err returns the provider error that ended the stream, if any.
+func (s piStream) err() error {
+	if s.Error == "" {
+		return nil
+	}
+	return fmt.Errorf("pi provider error: %s", s.Error)
+}
 
-		var ev struct {
-			Type    string `json:"type"`
-			Message struct {
-				Role    string `json:"role"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text,omitempty"`
-				} `json:"content"`
-			} `json:"message"`
-		}
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			continue
-		}
-		if ev.Message.Role != "assistant" {
-			continue
-		}
-		var parts []string
-		for _, item := range ev.Message.Content {
-			if item.Type == "text" && item.Text != "" {
-				parts = append(parts, item.Text)
+func parsePiJSON(r io.Reader) (piStream, error) {
+	var stream piStream
+	if err := scanStreamJSONLines(r, nil, stream.observe); err != nil {
+		return stream, fmt.Errorf("read pi stream: %w", err)
+	}
+	return stream, nil
+}
+
+func (s *piStream) observe(line string) error {
+	var ev struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text,omitempty"`
+			} `json:"content"`
+			StopReason   string `json:"stopReason"`
+			ErrorMessage string `json:"errorMessage"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		return nil
+	}
+	if ev.Message.Role != "assistant" {
+		return nil
+	}
+	if ev.Type == "message_end" {
+		// A later message, such as a successful retry, clears the error.
+		s.Error = ""
+		if ev.Message.StopReason == "error" {
+			s.Error = strings.TrimSpace(ev.Message.ErrorMessage)
+			if s.Error == "" {
+				s.Error = "request failed without an error message"
 			}
 		}
-		if len(parts) > 0 {
-			latest = strings.Join(parts, "\n")
+	}
+	var parts []string
+	for _, item := range ev.Message.Content {
+		if item.Type == "text" && item.Text != "" {
+			parts = append(parts, item.Text)
 		}
 	}
-	if err := br.Err(); err != nil {
-		return latest, fmt.Errorf("read pi stream: %w", err)
+	if len(parts) > 0 {
+		s.Text = strings.Join(parts, "\n")
 	}
-	return latest, nil
+	return nil
+}
+
+// piMissingOutputError explains why a Pi run that exited 0 wrote no
+// structured output. A provider error in the event stream is the usual cause.
+func piMissingOutputError(stdout []byte, label string, readErr error) error {
+	if stream, _ := parsePiJSON(bytes.NewReader(stdout)); stream.err() != nil {
+		return fmt.Errorf("pi %s failed: %w", label, stream.err())
+	}
+	return fmt.Errorf("read pi %s output: %w", label, readErr)
 }
 
 func init() {

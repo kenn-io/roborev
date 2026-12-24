@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,16 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func requireGit(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-}
-
 func TestValidateRefineContext(t *testing.T) {
-	requireGit(t)
-
 	createStandardRepo := func(t *testing.T) (*testutil.TestRepo, string) {
 		repo := testutil.InitTestRepo(t)
 		baseSHA := repo.RevParse("HEAD")

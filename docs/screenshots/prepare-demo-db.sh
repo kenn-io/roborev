@@ -3,6 +3,9 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+DEMO_PYTHON="3.14"
 SOURCE_DB="${ROBOREV_DOCS_SOURCE_DB:-${ROBOREV_DATA_DIR:-$HOME/.roborev}/reviews.db}"
 DEMO_DIR="${TMPDIR:-/tmp}/roborev-demo-data"
 DEST_DB="$DEMO_DIR/reviews.db"
@@ -13,8 +16,9 @@ if [[ ! -f "$SOURCE_DB" ]]; then
   exit 1
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "Error: python3 is required to sanitize and copy screenshot data" >&2
+if ! command -v mise >/dev/null 2>&1; then
+  echo "Error: mise is required to run the uv version pinned in $REPO_ROOT/mise.lock" >&2
+  echo "Install it from https://mise.jdx.dev/getting-started.html" >&2
   exit 1
 fi
 
@@ -26,7 +30,16 @@ echo "Destination: $DEST_DB"
 echo ""
 
 export SOURCE_DB DEST_DB
-python3 <<'PY'
+# Run the sanitizer with the uv pinned in the repo's mise.lock and a uv-managed
+# Python, not whatever python3 is first on PATH. mise exec does not install
+# missing tools, so install first. mise -C changes the working directory, so
+# uv --directory restores it for relative paths in the environment.
+mise -C "$REPO_ROOT" install --quiet uv
+mise -C "$REPO_ROOT" exec -- uv run \
+  --directory "$PWD" --no-project --no-config \
+  --managed-python --python "$DEMO_PYTHON" \
+  python - <<'PY'
+import json
 import os
 import pathlib
 import re
@@ -40,12 +53,13 @@ review_statuses = ("done",)
 limit = int(os.environ.get("ROBOREV_DOCS_REVIEW_LIMIT", "1000"))
 source_db = os.environ["SOURCE_DB"]
 dest_db = os.environ["DEST_DB"]
-home = str(pathlib.Path.home())
-home_name = pathlib.Path.home().name
+home_path = pathlib.Path(os.environ.get("ROBOREV_DOCS_HOME") or pathlib.Path.home())
+home = str(home_path)
+home_name = home_path.name
 private_terms_path = pathlib.Path(
     os.environ.get(
         "KENN_PRIVATE_TERMS_FILE",
-        pathlib.Path.home() / ".config" / "kenn" / "private-terms.txt",
+        home_path / ".config" / "kenn" / "private-terms.txt",
     )
 )
 private_terms = []
@@ -173,6 +187,8 @@ all_repo_rows = src.execute("SELECT * FROM repos").fetchall()
 if not all_repo_rows:
     raise SystemExit("source database has no repos")
 repo_rows = []
+repo_alias = {}
+matched_repo_rows = []
 for name in allowed_repos:
     expected = canonical_repos[name]
     matches = [
@@ -180,14 +196,18 @@ for name in allowed_repos:
         for row in all_repo_rows
         if row["name"] == name and repo_matches_canonical(row, expected)
     ]
-    if len(matches) != 1:
-        detail = "missing" if len(matches) == 0 else f"ambiguous ({len(matches)} matches)"
-        raise SystemExit(f"public docs repo {name!r} is {detail}; expected canonical {expected}")
-    repo_rows.append(matches[0])
+    if not matches:
+        raise SystemExit(f"public docs repo {name!r} is missing; expected canonical {expected}")
+    # Each checkout and linked worktree of a repository has its own row with the
+    # same name and identity. Merge them into one demo repo.
+    primary = min(matches, key=lambda row: row["id"])
+    repo_rows.append(primary)
+    matched_repo_rows.extend(matches)
+    for row in matches:
+        repo_alias[row["id"]] = primary["id"]
 
-repo_by_id = {row["id"]: row for row in repo_rows}
-repo_ids = tuple(repo_by_id)
-repo_roots = {row["root_path"]: f"/repos/{row['name']}" for row in repo_rows}
+repo_ids = tuple(repo_alias)
+repo_roots = {row["root_path"]: f"/repos/{row['name']}" for row in matched_repo_rows}
 
 
 def sanitize_text(value):
@@ -232,6 +252,28 @@ def sanitize_text(value):
     return sanitized
 
 
+def map_json_strings(node, fn):
+    if isinstance(node, str):
+        return fn(node)
+    if isinstance(node, list):
+        return [map_json_strings(item, fn) for item in node]
+    if isinstance(node, dict):
+        return {key: map_json_strings(item, fn) for key, item in node.items()}
+    return node
+
+
+def sanitize_json(value):
+    # Sanitize decoded strings so path patterns cannot consume the escapes
+    # that keep the stored document valid JSON.
+    return json.dumps(map_json_strings(json.loads(value), sanitize_text), ensure_ascii=False)
+
+
+def json_text(value):
+    strings = []
+    map_json_strings(json.loads(value), strings.append)
+    return "\n".join(strings)
+
+
 def insert_row(table, row, overrides=None):
     overrides = overrides or {}
     cols = table_columns(dst, table)
@@ -244,7 +286,10 @@ def insert_row(table, row, overrides=None):
             value = row[col]
         else:
             value = None
-        values.append(sanitize_text(value))
+        if col == "structured_output" and value:
+            values.append(sanitize_json(value))
+        else:
+            values.append(sanitize_text(value))
     dst.execute(
         f"INSERT INTO {ident(table)} ({', '.join(ident(col) for col in cols)}) VALUES ({qmarks(len(cols))})",
         values,
@@ -261,15 +306,7 @@ def row_value(row, key, default=""):
 
 
 def review_is_failing(row):
-    verdict = row["review_verdict_bool"]
-    if verdict is not None:
-        return int(verdict) == 0
-    output = row["review_output"] or ""
-    if re.search(r"\bP/F:\s*F\b", output, re.IGNORECASE):
-        return True
-    if re.search(r"^\s*(?:[-*]\s*)?(?:Critical|High|Medium|Low)\s*[:\-\u2013\u2014]", output, re.IGNORECASE | re.MULTILINE):
-        return True
-    return False
+    return int(row["review_verdict_bool"]) == 0
 
 
 status_clause = qmarks(len(review_statuses))
@@ -278,7 +315,6 @@ candidate_rows = src.execute(
     SELECT
       j.*,
       c.subject AS commit_subject,
-      rv.output AS review_output,
       rv.verdict_bool AS review_verdict_bool
     FROM review_jobs j
     JOIN commits c ON c.id = j.commit_id
@@ -286,7 +322,8 @@ candidate_rows = src.execute(
     WHERE j.repo_id IN ({qmarks(len(repo_ids))})
       AND j.status IN ({status_clause})
       AND j.commit_id IS NOT NULL
-      AND COALESCE(rv.output, '') <> ''
+      AND COALESCE(rv.structured_output, '') <> ''
+      AND rv.verdict_bool IS NOT NULL
       AND COALESCE(NULLIF(j.job_type, ''), 'review') = 'review'
       AND COALESCE(j.dirty_files, '') IN ('', '[]', 'null')
     ORDER BY datetime(COALESCE(j.finished_at, j.started_at, j.enqueued_at)) DESC, j.id DESC
@@ -294,7 +331,7 @@ candidate_rows = src.execute(
     repo_ids + review_statuses,
 ).fetchall()
 if not candidate_rows:
-    raise SystemExit("no completed reviewed jobs found for public docs repos")
+    raise SystemExit("no completed structured reviews found for public docs repos")
 
 failing = [row for row in candidate_rows if review_is_failing(row)]
 passing = [row for row in candidate_rows if not review_is_failing(row)]
@@ -331,11 +368,19 @@ for row in repo_rows:
         },
     )
 
+# Merged checkouts can each record the same commit; keep one row per SHA.
+commit_id_map = {}
+commit_by_key = {}
 if commit_ids:
     for row in src.execute(
-        f"SELECT * FROM commits WHERE id IN ({qmarks(len(commit_ids))})", commit_ids
+        f"SELECT * FROM commits WHERE id IN ({qmarks(len(commit_ids))}) ORDER BY id",
+        commit_ids,
     ):
-        insert_row("commits", row)
+        key = (repo_alias[row["repo_id"]], row["sha"])
+        if key not in commit_by_key:
+            commit_by_key[key] = row["id"]
+            insert_row("commits", row, {"repo_id": key[0]})
+        commit_id_map[row["id"]] = commit_by_key[key]
 
 for row in selected_jobs:
     insert_row(
@@ -343,6 +388,8 @@ for row in selected_jobs:
         row,
         {
             "id": job_id_map[row["id"]],
+            "repo_id": repo_alias[row["repo_id"]],
+            "commit_id": commit_id_map[row["commit_id"]],
             "dirty_files": "[]",
             "error": None,
             "source_machine_id": None,
@@ -403,6 +450,9 @@ def validate_sanitized():
             ):
                 row_number += 1
                 text = str(row[col])
+                if col == "structured_output":
+                    # Check decoded strings; JSON escapes are not values.
+                    text = json_text(text)
                 if any(pattern.search(text) for pattern in private_patterns):
                     failures.append(f"{table}.{col} row {row_number}")
                     if len(failures) >= 20:
@@ -425,7 +475,7 @@ copied_failures = sum(1 for row in selected_jobs if review_is_failing(row))
 copied_passes = len(selected_jobs) - copied_failures
 print("Demo database created successfully")
 print(f"Repos: {len(repo_rows)}")
-print(f"Commits: {len(commit_ids)}")
+print(f"Commits: {len(commit_by_key)}")
 print(f"Review Jobs: {len(selected_jobs)}")
 print(f"Failing Reviews: {copied_failures}")
 print(f"Passing Reviews: {copied_passes}")

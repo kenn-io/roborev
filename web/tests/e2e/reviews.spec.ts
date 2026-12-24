@@ -1,8 +1,41 @@
+import { randomUUID } from "node:crypto";
+
 import { expect, test } from "@playwright/test";
 
-import { jobRow, openReview, openReviews, selectStatus } from "./support";
+import {
+  jobIds,
+  jobRow,
+  olderJobsMarker,
+  openReview,
+  openReviews,
+  scrollJobsToEnd,
+  selectStatus,
+} from "./support";
 
 test.describe.serial("native review workspace", () => {
+  test("keeps a review comment through navigation and reload", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const comment = page.getByPlaceholder("Add a comment...");
+    await comment.fill("A review draft");
+    await jobRow(page, 52).click();
+    await expect(comment).toHaveValue("");
+    await comment.fill("Another review draft");
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
+    for (const tab of ["Log", "Prompt"]) {
+      await page.getByRole("button", { name: tab, exact: true }).click();
+      await page.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(comment).toHaveValue("A review draft");
+    }
+    await page.getByRole("button", { name: "Close review details" }).click();
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
+    await page.reload();
+    await expect(comment).toHaveValue("A review draft");
+  });
+
   test("renders application navigation as compact product chrome", async ({
     page,
   }) => {
@@ -54,16 +87,100 @@ test.describe.serial("native review workspace", () => {
     expect(table.overflowY).toBe("auto");
   });
 
-  test("loads the seeded daemon and paginates real jobs", async ({ page }) => {
+  test("loads older pages when the job table scrolls to its end", async ({
+    page,
+  }) => {
+    const pageRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        url.pathname === "/api/jobs" &&
+        (url.searchParams.has("cursor") || url.searchParams.has("before"))
+      ) {
+        pageRequests.push(url.search);
+      }
+    });
     await openReviews(page);
 
     await expect(page.locator(".job-row")).toHaveCount(50);
     await expect(page.getByText("project-alpha").first()).toBeVisible();
     await expect(page.getByText("project-beta").first()).toBeVisible();
-    await expect(page.locator(".load-more-btn")).toBeVisible();
+    expect(pageRequests).toEqual([]);
 
-    await page.locator(".load-more-btn").click();
+    await scrollJobsToEnd(page);
     await expect(page.locator(".job-row")).toHaveCount(54);
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+
+    await scrollJobsToEnd(page);
+    await expect(page.locator(".job-row")).toHaveCount(54);
+    expect(pageRequests).toHaveLength(1);
+  });
+
+  test("fills a tall job table without scrolling", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 3000 });
+    await openReviews(page);
+
+    await expect(page.locator(".job-row")).toHaveCount(54);
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+  });
+
+  test("loads older pages while the job table is scrolled right", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openReviews(page);
+    await expect(page.locator(".job-row")).toHaveCount(50);
+
+    const region = page.getByRole("region", { name: "Review jobs" });
+    const scrolledPastWidth = await region.evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+      return element.scrollLeft > element.clientWidth;
+    });
+    expect(scrolledPastWidth).toBe(true);
+
+    await scrollJobsToEnd(page);
+    await expect(page.locator(".job-row")).toHaveCount(54);
+  });
+
+  test("retries an older page that failed to load", async ({ page }) => {
+    let failPages = true;
+    await page.route("**/api/jobs?**", async (route) => {
+      const url = new URL(route.request().url());
+      const paging =
+        url.searchParams.has("cursor") || url.searchParams.has("before");
+      if (paging && failPages) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "temporarily unavailable" }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await openReviews(page);
+
+    await scrollJobsToEnd(page);
+    const failure = page.getByRole("alert").filter({
+      hasText: "Could not load more jobs.",
+    });
+    await expect(failure).toBeVisible();
+    await expect(page.locator(".job-row")).toHaveCount(50);
+
+    failPages = false;
+    await failure.getByRole("button", { name: "Retry" }).click();
+    await expect(page.locator(".job-row")).toHaveCount(54);
+    await expect(failure).toHaveCount(0);
+  });
+
+  test("renders closed state for seeded review rows", async ({ page }) => {
+    await openReviews(page);
+    await scrollJobsToEnd(page);
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+
+    await expect(jobRow(page, 42).locator(".col-closed")).toHaveText("yes");
+    await expect(jobRow(page, 51).locator(".col-closed")).toHaveText("no");
+    await expect(jobRow(page, 50).locator(".col-closed")).toHaveText("--");
   });
 
   test("opens a review without downloading the full job history", async ({
@@ -107,26 +224,81 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".count-done")).toContainText("0 done");
 
     await selectStatus(page, "All statuses");
-    const idHeader = page.locator("th", { hasText: "ID" });
-    await expect(idHeader).toHaveAttribute("aria-disabled", "true");
-    await page.locator(".load-more-btn").click();
-    await expect(page.locator(".load-more-btn")).toBeHidden();
-    await expect(idHeader).not.toHaveAttribute("aria-disabled", "true");
-    const firstBefore = Number(
-      (await page.locator(".col-id .mono").first().textContent())?.trim(),
+    const idHeader = page.getByRole("columnheader", { name: "ID" });
+    await idHeader.getByRole("button").click();
+    await expect(idHeader).toHaveAttribute("aria-sort", "descending");
+    await idHeader.getByRole("button").click();
+    await expect(idHeader).toHaveAttribute("aria-sort", "ascending");
+    await expect(jobIds(page)).toHaveText(
+      Array.from({ length: 50 }, (_, index) => String(index + 1)),
     );
-    await idHeader.click();
-    await idHeader.click();
-    const firstAfter = Number(
-      (await page.locator(".col-id .mono").first().textContent())?.trim(),
+
+    const pageRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === "/api/jobs" && url.searchParams.has("cursor");
+    });
+    await scrollJobsToEnd(page);
+    const pageQuery = new URL((await pageRequest).url()).searchParams;
+    expect(pageQuery.get("sort")).toBe("id");
+    expect(pageQuery.get("direction")).toBe("asc");
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+    // Jobs 54 and 55 are panel members and list under their panel row.
+    await expect(jobIds(page)).toHaveText([
+      ...Array.from({ length: 53 }, (_, index) => String(index + 1)),
+      "56",
+    ]);
+
+    const closedHeader = page.getByRole("columnheader", {
+      name: "Closed",
+      exact: true,
+    });
+    await closedHeader.getByRole("button").click();
+    await expect(closedHeader).toHaveAttribute("aria-sort", "ascending");
+    await expect(idHeader).not.toHaveAttribute("aria-sort");
+  });
+
+  test("shows the start of a new sort order after scrolling down", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await scrollJobsToEnd(page);
+    await expect(page.locator(".job-row")).toHaveCount(54);
+    await scrollJobsToEnd(page);
+
+    const pageRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/jobs" && url.searchParams.has("cursor")) {
+        pageRequests.push(url.search);
+      }
+    });
+    const idHeader = page.getByRole("columnheader", { name: "ID" });
+    await idHeader.getByRole("button").click();
+
+    await expect(idHeader).toHaveAttribute("aria-sort", "descending");
+    await expect(jobIds(page).first()).toHaveText("56");
+    await expect(jobRow(page, 56)).toBeInViewport();
+    await expect(page.locator(".job-row")).toHaveCount(50);
+    // Intersection observers report during rendering, so two frames give a
+    // sentinel left in view the chance to request another page.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
     );
-    expect(firstAfter).toBeLessThan(firstBefore);
+    await expect(page.locator(".job-row")).toHaveCount(50);
+    expect(pageRequests).toEqual([]);
   });
 
   test("filters by project, ref, and closed state", async ({ page }) => {
     await openReviews(page);
 
     await page.locator(".picker-button").click();
+    await page.keyboard.type("beta");
+    await expect(
+      page.getByRole("searchbox", { name: "Filter repos" }),
+    ).toHaveValue("beta");
     await page.locator(".repo-item", { hasText: "project-beta" }).click();
     await expect(page.locator(".job-row").first()).toBeVisible();
     await expect(
@@ -139,6 +311,7 @@ test.describe.serial("native review workspace", () => {
     await search.fill("0000000000000000000000000000000000000034");
     await expect(page.locator(".job-row")).toHaveCount(1);
     await expect(jobRow(page, 52)).toBeVisible();
+    await expect(jobRow(page, 52).locator(".col-closed")).toHaveText("no");
 
     await search.fill("");
     await expect(jobRow(page, 42)).toBeVisible();
@@ -166,7 +339,7 @@ test.describe.serial("native review workspace", () => {
       .fill("no-such-fixture-ref");
 
     await expect(
-      page.getByText("No jobs found", { exact: true }),
+      page.getByText("No reviews match", { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("searchbox", { name: "Search by ref" }),
@@ -175,6 +348,12 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".count-running")).toContainText("0 running");
     await expect(page.locator(".count-done")).toContainText("0 done");
     await expect(page.locator(".count-failed")).toContainText("0 failed");
+
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(
+      page.getByRole("searchbox", { name: "Search by ref" }),
+    ).toHaveValue("");
+    await expect(page.locator(".job-row").first()).toBeVisible();
   });
 
   test("opens a deep-linked rich review with comments", async ({ page }) => {
@@ -188,7 +367,7 @@ test.describe.serial("native review workspace", () => {
     ).toBeVisible();
     await expect(page.locator(".review-content pre.shiki")).toBeVisible();
     await expect(
-      page.locator(".review-content .kit-mermaid-viewer svg.flowchart"),
+      page.locator(".review-content .kit-mermaid-viewer__pan svg.flowchart"),
     ).toBeVisible();
     await expect(page.locator(".response-item")).toHaveCount(2);
   });
@@ -210,7 +389,7 @@ test.describe.serial("native review workspace", () => {
       page.getByText("No issues found after consolidated review."),
     ).toBeVisible();
     await expect(
-      page.locator(".col-type", { hasText: "compact" }),
+      page.locator(".col-review-type", { hasText: "compact" }),
     ).toBeVisible();
 
     await openReview(page, 52);
@@ -292,10 +471,13 @@ test.describe.serial("native review workspace", () => {
 
     await page.reload();
     await expect(
-      page.getByText("Roborev daemon not reachable", { exact: true }),
+      page.getByText("Can't reach Roborev", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
     ).toBeVisible();
     unavailable = false;
-    await page.getByRole("button", { name: "Retry" }).click();
+    await page.getByRole("button", { name: "Try again" }).click();
     await expect(
       page.getByRole("region", { name: "Review jobs" }),
     ).toBeVisible();
@@ -316,14 +498,14 @@ test.describe.serial("native review workspace", () => {
     );
 
     await selectStatus(page, "Failed");
-    await expect(page.locator(".error-bar")).toContainText(
-      "Failed to load jobs",
-    );
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
+    ).toBeVisible();
     await expect(jobRow(page, 52)).toBeVisible();
 
     await page.unroute("**/api/jobs?**");
     await selectStatus(page, "All statuses");
-    await expect(page.locator(".error-bar")).toHaveCount(0);
+    await expect(page.getByText("Error code: 503")).toHaveCount(0);
     await expect(jobRow(page, 52)).toBeVisible();
   });
 
@@ -358,13 +540,21 @@ test.describe.serial("native review workspace", () => {
       }));
     expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
     expect(overflow.overflowX).toBe("auto");
+    await page.locator(".table-wrapper").evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+    });
+    await expect(
+      page.getByRole("columnheader", { name: "Closed", exact: true }),
+    ).toBeVisible();
+    await expect(jobRow(page, 50).locator(".col-closed")).toHaveText("--");
   });
 
   test("posts a comment through the daemon mutation contract", async ({
     page,
   }) => {
-    await openReview(page, 52);
-    const comment = "Browser parity comment";
+    // Leave the seeded comments on job 52 intact when the group is replayed.
+    await openReview(page, 51);
+    const comment = `Browser parity comment ${randomUUID()}`;
 
     await page.locator(".comment-textarea").fill(comment);
     await page.locator(".submit-btn").click();
@@ -374,13 +564,16 @@ test.describe.serial("native review workspace", () => {
     ).toHaveCount(1);
     const response = await page.evaluate(async () => {
       const session = sessionStorage.getItem("roborev.web.session");
-      const result = await fetch("/api/comments?job_id=52", {
+      const result = await fetch("/api/comments?job_id=51", {
         headers: { "X-Roborev-Web-Session": session ?? "" },
       });
       return { status: result.status, body: await result.text() };
     });
     expect(response.status).toBe(200);
     expect(response.body).toContain(comment);
+
+    await openReview(page, 52);
+    await expect(page.locator(".response-item")).toHaveCount(2);
   });
 
   test("closes a review and reflects the authoritative result", async ({
@@ -391,10 +584,12 @@ test.describe.serial("native review workspace", () => {
 
     await actions.getByRole("button", { name: "Close Review" }).click();
     await expect(actions.getByRole("button", { name: "Reopen" })).toBeVisible();
+    await expect(jobRow(page, 51).locator(".col-closed")).toHaveText("yes");
     await actions.getByRole("button", { name: "Reopen" }).click();
     await expect(
       actions.getByRole("button", { name: "Close Review" }),
     ).toBeVisible();
+    await expect(jobRow(page, 51).locator(".col-closed")).toHaveText("no");
   });
 
   test("shows only actions supported by a token session", async ({ page }) => {
@@ -425,7 +620,9 @@ test.describe.serial("native review workspace", () => {
     },
   );
 
-  test("expands panel members fetched from the daemon", async ({ page }) => {
+  test("expands panel members and shows reasoning without commands in a token session", async ({
+    page,
+  }) => {
     await openReviews(page);
     const parent = jobRow(page, 56);
     await expect(parent).toBeVisible();
@@ -439,28 +636,112 @@ test.describe.serial("native review workspace", () => {
     await expect(
       page.locator(".member-name", { hasText: "security" }),
     ).toBeVisible();
+    await expect(jobRow(page, 54).locator(".col-closed")).toHaveText("--");
+
+    await jobRow(page, 54).click();
+    const drawer = page.getByRole("region", { name: "Review details" });
+    await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
+    await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+    await expect(drawer.locator(".prompt-frame")).toBeVisible();
+    const anyCommand = drawer.getByRole("button", { name: /^Copy command/ });
+    await expect(anyCommand).toHaveCount(0);
+
+    await jobRow(page, 55).click();
+    await expect(anyCommand).toHaveCount(0);
+    await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
   });
+
+  test(
+    "shows and copies recorded commands in a local session",
+    { tag: "@local-session" },
+    async ({ page, context }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await openReview(page, 54);
+      const drawer = page.getByRole("region", { name: "Review details" });
+      const command =
+        "codex exec --model fixture-large -c model_reasoning_effort=high";
+      await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
+      const commandBox = drawer.getByRole("button", {
+        name: `Copy command: ${command}`,
+      });
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await commandBox.click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(command);
+      await openReview(page, 55);
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await expect(
+        drawer.getByRole("button", { name: /^Copy command/ }),
+      ).toHaveCount(0);
+      await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
+    },
+  );
 
   test("preserves transplanted keyboard navigation and help", async ({
     page,
   }) => {
+    let releaseRequests = 0;
+    await page.route("**/api/releases", async (route) => {
+      releaseRequests += 1;
+      await route.fulfill({
+        json: {
+          releases: [],
+          fetched_at: "2026-09-01T12:00:00Z",
+          stale: false,
+        },
+      });
+    });
     await openReviews(page);
 
     await page.keyboard.press("?");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
+    ).toHaveCount(0);
+
+    // The sheet's search box takes focus and accepts ? as a key to look up.
+    await page.keyboard.press("?");
+    const shortcutSearch = page.getByRole("searchbox", {
+      name: "Search shortcuts",
+    });
+    await expect(shortcutSearch).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(shortcutSearch).toHaveValue("?");
+    // Escape empties the box, then closes the sheet.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);
 
     await page.keyboard.press("j");
     const highlighted = page.locator(".job-row.highlighted");
     await expect(highlighted).toHaveCount(1);
     const id = (
-      await highlighted.locator(".col-id .mono").textContent()
+      await highlighted.locator(".col-id .job-id").textContent()
     )?.trim();
+
+    await page.getByRole("button", { name: "Release notes" }).click();
+    await expect(
+      page.getByText("Roborev release notes", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("No published releases found.")).toBeVisible();
+    expect(releaseRequests).toBe(1);
+    await page.keyboard.press("j");
+    await expect(highlighted.locator(".col-id .job-id")).toHaveText(id ?? "");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Release notes" }).click();
+    await expect(page.getByText("No published releases found.")).toBeVisible();
+    expect(releaseRequests).toBe(2);
+    await page.keyboard.press("Escape");
+
+    // Closing the dialog returns focus to its button; move it off so Enter opens the job.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/reviews/${id}$`));
     await page.keyboard.press("Escape");

@@ -4,25 +4,55 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"sync"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
-	"go.kenn.io/roborev/internal/storage"
 )
 
-// exitError signals a specific exit code with no further error output.
-// Always construct via silentExit so cobra's "Error: ..." line is suppressed
-// for this command — the caller has already printed any user-facing message.
-// If cause is set, Error()/Unwrap() expose it so programmatic callers can
-// still inspect the underlying failure; cobra's printing is still silenced
-// via the SilenceErrors flag that silentExit sets.
+var clientConfigWarnings sync.Map
+
+// cliWarningOut follows lifecycle diagnostics when JSON errors are buffered.
+var cliWarningOut io.Writer
+
+// cliWarningWriter returns cliWarningOut when set, otherwise fallback.
+func cliWarningWriter(fallback io.Writer) io.Writer {
+	if cliWarningOut != nil {
+		return cliWarningOut
+	}
+	return fallback
+}
+
+func loadClientConfig() (*config.Config, error) {
+	cfg, err := config.LoadGlobal()
+	if err == nil {
+		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
+		for _, warning := range cfg.DaemonConfigWarnings() {
+			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
+			if _, loaded := clientConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {
+				fmt.Fprint(cliWarningWriter(os.Stderr), message)
+			}
+		}
+	}
+	return cfg, withHint(err, "fix "+config.GlobalConfigPath()+" and try again")
+}
+
+// exitError carries a process status and optional CLI recovery metadata.
+// A cause-less result or an explicitly silent result has already been displayed.
 type exitError struct {
-	code  int
-	cause error
+	code   int
+	cause  error
+	hint   string
+	kind   string
+	silent bool
+	noHelp bool
 }
 
 func (e *exitError) Error() string {
@@ -41,7 +71,7 @@ func (e *exitError) Unwrap() error { return e.cause }
 // not from goroutines that share cmd.
 func silentExit(cmd *cobra.Command, code int) error {
 	cmd.SilenceErrors = true
-	return &exitError{code: code}
+	return &exitError{code: code, silent: true}
 }
 
 // silenceIfExit silences cobra's error output for cmd when err is an
@@ -49,20 +79,17 @@ func silentExit(cmd *cobra.Command, code int) error {
 // points whose error may have originated in concurrent code that could
 // not safely mutate cmd itself.
 func silenceIfExit(cmd *cobra.Command, err error) error {
-	if _, ok := errors.AsType[*exitError](err); ok {
+	if exit, ok := errors.AsType[*exitError](err); ok && (exit.cause == nil || exit.silent) {
 		cmd.SilenceErrors = true
 	}
 	return err
 }
 
-// usageErr re-enables the usage block for cmd and returns err. Use inside
-// RunE for validation that's semantically part of the invocation contract
-// (mutually exclusive flags, missing required values, bad enum values).
-// PersistentPreRunE on the root silences usage for runtime errors; this
-// flips it back for the specific case of "the user invoked me wrong."
+// usageErr marks missing arguments and conflicting options as invocation errors.
+// Typed validation failures keep their own status when passed through this helper.
 func usageErr(cmd *cobra.Command, err error) error {
-	cmd.SilenceUsage = false
-	return err
+	cmd.SilenceUsage = true
+	return commandError(cmd, err, 2, "usage")
 }
 
 // quietExit prepares a --quiet command's error for return. It silences
@@ -89,23 +116,6 @@ func shortRef(ref string) string {
 	return git.ShortRef(ref)
 }
 
-// shortJobRef returns a display-friendly ref for a job, handling special job types.
-// Task jobs (no CommitID, no DiffContent) display their GitRef directly (run, analyze, or custom label).
-// Regular review jobs display their GitRef shortened.
-func shortJobRef(job storage.ReviewJob) string {
-	// Task jobs are identified by: no CommitID, no DiffContent
-	// (Note: Prompt field is set for ALL jobs after worker starts, so can't use that)
-	if job.CommitID == nil && job.DiffContent == nil {
-		// Map legacy "prompt" to "run" for display consistency
-		if job.GitRef == "prompt" {
-			return "run"
-		}
-		// Return GitRef directly as the display label (run, analyze, or custom)
-		return job.GitRef
-	}
-	return shortRef(job.GitRef)
-}
-
 // resolveReasoningWithFast returns the effective reasoning value, applying
 // the --fast shorthand only when --reasoning wasn't explicitly set.
 func resolveReasoningWithFast(reasoning string, fast bool, reasoningExplicitlySet bool) string {
@@ -118,13 +128,18 @@ func resolveReasoningWithFast(reasoning string, fast bool, reasoningExplicitlySe
 // autoInstallHooks upgrades outdated hooks and installs
 // companion hooks (e.g. post-rewrite and pre-push when post-commit
 // exists). It does NOT install hooks from scratch so that
-// explicit uninstall-hook is respected.
+// explicit uninstall-hook is respected. Like daemon startup repair, automatic
+// maintenance must leave working-tree and external shared hooks alone.
 func autoInstallHooks(ctx context.Context, repoPath string) {
+	insideGitDir, err := githook.HooksInsideGitDir(ctx, repoPath)
+	if err != nil || !insideGitDir {
+		return
+	}
 	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
 	if err != nil {
 		return
 	}
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {

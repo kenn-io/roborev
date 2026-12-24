@@ -11,7 +11,7 @@ Request a code review for a commit and present the results.
 ## Usage
 
 ```
-/roborev-review [commit] [--type security|design] [--panel <name>|none]
+/roborev-review [commit] [--type <type>] [--panel <name>|none]
 ```
 
 ## Explicit invocation only
@@ -44,7 +44,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review [commit] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review [commit] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
@@ -59,7 +59,7 @@ Construct the review command:
 If no commit is specified:
 
 ```
-roborev review --wait [--type <type>] [--panel <name>|none]
+roborev review --from-skill --wait [--type <type>] [--panel <name>|none]
 ```
 
 If a commit is specified:
@@ -68,23 +68,23 @@ If a commit is specified:
 read -r commit <<'ROBOREV_REF'
 <commit>
 ROBOREV_REF
-git rev-parse --verify -- "$commit^{commit}" || exit 1
-roborev review "$commit" --wait [--type <type>] [--panel <name>|none]
+git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
+roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 ### 3. Run the review in the background
 
 Launch a background task that runs the command. This lets the user continue working while the review runs.
 
-Use the `Task` tool with `run_in_background: true` and `subagent_type: "Bash"`:
+Run the command directly with the `Bash` tool, using `run_in_background: true` and `timeout: 7200000` (two hours, in milliseconds). Do not delegate it to a subagent:
 
 If no commit is specified:
 
 ```
-roborev review --wait [--type <type>] [--panel <name>|none]
+roborev review --from-skill --wait [--type <type>] [--panel <name>|none]
 ```
 
 If a commit is specified:
@@ -93,17 +93,19 @@ If a commit is specified:
 read -r commit <<'ROBOREV_REF'
 <commit>
 ROBOREV_REF
-git rev-parse --verify -- "$commit^{commit}" || exit 1
-roborev review "$commit" --wait [--type <type>] [--panel <name>|none]
+git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
+roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
 Tell the user that the review has been submitted and they can continue working. You will present the results when the review completes.
 
 ### 4. Present the results
 
-When the background task completes, read the output.
+When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
+
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
@@ -117,7 +119,7 @@ reviews, the review fans out to a panel of reviewers. In that case the
 `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
-never an individual reviewer. `roborev show` prints a one-line reviewers summary
+never an individual reviewer. `roborev job show` prints a one-line reviewers summary
 (e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
 forces a single-agent review, and automatic post-commit hook reviews stay
 single-agent regardless of `default_panel`.
@@ -139,7 +141,7 @@ If the review passed, confirm the result and do not offer `/roborev-fix`.
 User: `/roborev-review`
 
 Agent:
-1. Launches background task: `roborev review --wait`
+1. Launches background task: `roborev review --from-skill --wait`
 2. Tells user: "Review submitted for HEAD. I'll present the results when it completes."
 3. When complete, presents the verdict and findings grouped by severity
 4. If findings exist: "Would you like me to fix these findings? Run `/roborev-fix 1042`"
@@ -151,7 +153,7 @@ User: `/roborev-review abc123 --type security`
 
 Agent:
 1. Validates `abc123` resolves to a valid commit
-2. Launches background task: `roborev review abc123 --wait --type security`
+2. Launches background task: `roborev review --from-skill abc123 --wait --type security`
 3. Tells user: "Security review submitted for abc123. I'll present the results when it completes."
 4. When complete, presents the verdict and findings
 5. If findings exist: "Would you like me to fix these findings? Run `/roborev-fix 1043`"

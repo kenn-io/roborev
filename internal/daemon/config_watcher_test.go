@@ -9,9 +9,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/stacktest"
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+// StaticConfig is a ConfigGetter that always returns the same config.
+type StaticConfig struct{ cfg *config.Config }
+
+func NewStaticConfig(cfg *config.Config) *StaticConfig { return &StaticConfig{cfg: cfg} }
+
+func (sc *StaticConfig) Config() *config.Config { return sc.cfg }
 
 // configWatcherHarness encapsulates the watcher, broadcaster, temp paths, and event channel.
 type configWatcherHarness struct {
@@ -35,24 +43,16 @@ func newConfigWatcherHarness(t *testing.T, initialConfig string) *configWatcherH
 	writeTestFile(t, path, initialConfig)
 
 	cfg, err := config.LoadGlobalFrom(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to load config: %v", err)
-	}
+	require.NoError(t, err, "Failed to load config")
 
 	bc := NewBroadcaster()
 	_, ch := bc.Subscribe("")
 	cw := NewConfigWatcher(path, cfg, bc, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
-	if err := cw.Start(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to start watcher: %v", err)
-	}
+	require.NoError(t, cw.Start(ctx))
 	t.Cleanup(cw.Stop)
 
 	return &configWatcherHarness{
@@ -92,6 +92,7 @@ func (h *configWatcherHarness) waitForReload(t *testing.T) {
 				return
 			}
 		case <-timeout:
+			stacktest.Dump(t)
 			require.Condition(t, func() bool {
 				return false
 			}, "Timeout waiting for config.reloaded event")
@@ -101,11 +102,7 @@ func (h *configWatcherHarness) waitForReload(t *testing.T) {
 
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write %s: %v", filepath.Base(path), err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 func requireNever(t *testing.T, condition func() bool, duration, interval time.Duration) {
@@ -119,66 +116,8 @@ func requireNever(t *testing.T, condition func() bool, duration, interval time.D
 		case <-timeout:
 			return
 		case <-ticker.C:
-			if condition() {
-				require.Condition(t, func() bool {
-					return false
-				}, "condition evaluated to true within %v", duration)
-			}
+			require.False(t, condition(), "condition evaluated to true within %v", duration)
 		}
-	}
-}
-
-func TestStaticConfig(t *testing.T) {
-	cfg := &config.Config{
-		DefaultAgent: "test-agent",
-		MaxWorkers:   5,
-	}
-
-	sc := NewStaticConfig(cfg)
-
-	// Should always return the same config
-	if sc.Config() != cfg {
-		assert.Condition(t, func() bool {
-			return false
-		}, "StaticConfig.Config() should return the same config object")
-	}
-
-	// Call multiple times to verify consistency
-	for range 3 {
-		if sc.Config().DefaultAgent != "test-agent" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "StaticConfig.Config().DefaultAgent = %q, want %q", sc.Config().DefaultAgent, "test-agent")
-		}
-	}
-}
-
-func TestNewConfigWatcher(t *testing.T) {
-	cfg := &config.Config{
-		DefaultAgent: "initial-agent",
-		MaxWorkers:   3,
-	}
-	broadcaster := NewBroadcaster()
-
-	cw := NewConfigWatcher("/path/to/config.toml", cfg, broadcaster, nil)
-
-	if cw.Config() != cfg {
-		assert.Condition(t, func() bool {
-			return false
-		}, "NewConfigWatcher should store the initial config")
-	}
-
-	if cw.configPath != "/path/to/config.toml" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "configPath = %q, want %q", cw.configPath, "/path/to/config.toml")
-	}
-
-	// LastReloadedAt should be zero initially
-	if !cw.LastReloadedAt().IsZero() {
-		assert.Condition(t, func() bool {
-			return false
-		}, "LastReloadedAt should be zero initially")
 	}
 }
 
@@ -188,11 +127,7 @@ func TestConfigWatcher_NoConfigPath(t *testing.T) {
 	ctx := t.Context()
 
 	err := cw.Start(ctx)
-	if err != nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Start with empty configPath should not error, got: %v", err)
-	}
+	require.NoError(t, err, "Start with empty configPath should not error")
 
 	// Stop should not panic
 	cw.Stop()
@@ -217,16 +152,8 @@ default_agent = "gemini"
 max_workers = 4
 `,
 			validate: func(t *testing.T, c *config.Config) {
-				if c.DefaultAgent != "gemini" {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got agent %q, want %q", c.DefaultAgent, "gemini")
-				}
-				if c.MaxWorkers != 4 {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got max workers %d, want 4", c.MaxWorkers)
-				}
+				assert.Equal(t, "gemini", c.DefaultAgent)
+				assert.Equal(t, 4, c.MaxWorkers)
 			},
 		},
 		{
@@ -242,21 +169,9 @@ review_context_count = 7
 job_timeout_minutes = 30
 `,
 			validate: func(t *testing.T, c *config.Config) {
-				if c.ReviewContextCount != 7 {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got context count %d, want 7", c.ReviewContextCount)
-				}
-				if c.JobTimeoutMinutes != 30 {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got timeout %d, want 30", c.JobTimeoutMinutes)
-				}
-				if c.DefaultAgent != "claude-code" {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got agent %q, want %q", c.DefaultAgent, "claude-code")
-				}
+				assert.Equal(t, 7, c.ReviewContextCount)
+				assert.Equal(t, 30, c.JobTimeoutMinutes)
+				assert.Equal(t, "claude-code", c.DefaultAgent)
 			},
 		},
 	}
@@ -266,27 +181,19 @@ job_timeout_minutes = 30
 			h := newConfigWatcherHarness(t, tt.initialConfig)
 
 			// Verify initial state
-			if !h.Watcher.LastReloadedAt().IsZero() {
-				assert.Condition(t, func() bool {
-					return false
-				}, "LastReloadedAt should be zero initially, got %v", h.Watcher.LastReloadedAt())
-			}
+			assert.True(t, h.Watcher.LastReloadedAt().IsZero(), "LastReloadedAt should be zero initially, got %v", h.Watcher.LastReloadedAt())
 
+			before := time.Now()
 			h.updateConfigAndWait(t, tt.updateConfig)
+			after := time.Now()
 
 			tt.validate(t, h.Watcher.Config())
 
-			// Verify LastReloadedAt was updated and is recent
-			if h.Watcher.LastReloadedAt().IsZero() {
-				assert.Condition(t, func() bool {
-					return false
-				}, "LastReloadedAt should not be zero after reload")
-			}
-			if time.Since(h.Watcher.LastReloadedAt()) > 5*time.Second {
-				assert.Condition(t, func() bool {
-					return false
-				}, "LastReloadedAt should be recent (within 5s), got %v", h.Watcher.LastReloadedAt())
-			}
+			// Verify LastReloadedAt was recorded during the reload.
+			reloadedAt := h.Watcher.LastReloadedAt()
+			assert.False(t, reloadedAt.IsZero(), "LastReloadedAt should not be zero after reload")
+			assert.False(t, reloadedAt.Before(before), "LastReloadedAt %v should not predate reload start %v", reloadedAt, before)
+			assert.False(t, reloadedAt.After(after), "LastReloadedAt %v should not postdate reload completion %v", reloadedAt, after)
 		})
 	}
 }
@@ -304,21 +211,13 @@ func TestConfigWatcher_InvalidConfigDoesNotCrash(t *testing.T) {
 	}, 300*time.Millisecond, 50*time.Millisecond)
 
 	// Config should still be the original value
-	if h.Watcher.Config().DefaultAgent != "codex" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Config should not change on invalid TOML, DefaultAgent = %q", h.Watcher.Config().DefaultAgent)
-	}
+	assert.Equal(t, "codex", h.Watcher.Config().DefaultAgent, "Config should not change on invalid TOML, DefaultAgent = %q", h.Watcher.Config().DefaultAgent)
 
 	// Watcher should still be working - fix the config
 	h.updateConfigAndWait(t, `default_agent = "gemini"`)
 
 	// Now config should be updated
-	if h.Watcher.Config().DefaultAgent != "gemini" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After fix, DefaultAgent = %q, want %q", h.Watcher.Config().DefaultAgent, "gemini")
-	}
+	assert.Equal(t, "gemini", h.Watcher.Config().DefaultAgent, "After fix, DefaultAgent = %q, want %q", h.Watcher.Config().DefaultAgent, "gemini")
 }
 
 func TestConfigWatcherPreservesRestartRequiredWebConfig(t *testing.T) {
@@ -334,15 +233,73 @@ public_origin = "https://review-ui.example.com"
 auth_token = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU"
 `)
 
-	assert.Equal(t, "127.0.0.1:7400", h.Watcher.Config().Web.Listen)
-	assert.Equal(t, "https://reviews.example.com", h.Watcher.Config().Web.PublicOrigin)
-	assert.Equal(t, testBrowserAuthToken, h.Watcher.Config().Web.AuthToken)
+	web := h.Watcher.Config().Web
+	assert.Equal(t, "127.0.0.1:7400", web.Listen)
+	assert.Equal(t, "https://reviews.example.com", web.PublicOrigin)
+	assert.Equal(t, testBrowserAuthToken, web.AuthToken)
 }
 
-func TestConfigGetter_Interface(t *testing.T) {
-	// Verify both StaticConfig and ConfigWatcher implement ConfigGetter
-	var _ ConfigGetter = (*StaticConfig)(nil)
-	var _ ConfigGetter = (*ConfigWatcher)(nil)
+func TestConfigWatcherPreservesRestartRequiredMCPConfig(t *testing.T) {
+	h := newConfigWatcherHarness(t, `[mcp]
+enabled = true
+`)
+
+	h.updateConfigAndWait(t, `[mcp]
+enabled = false
+`)
+
+	assert.True(t, h.Watcher.Config().MCP.Enabled, "the mounted MCP endpoint cannot change until restart")
+}
+
+func TestConfigWatcherPreservesRestartRequiredEmbeddingSearchConfig(t *testing.T) {
+	h := newConfigWatcherHarness(t, `[search.embeddings]
+base_url = "https://api.example.test/v1"
+model = "embed-old"
+dims = 1024
+`)
+
+	h.updateConfigAndWait(t, `[search.embeddings]
+base_url = "https://api.example.test/v1"
+model = "embed-new"
+dims = 768
+`)
+
+	require.NotNil(t, h.Watcher.Config().Search.Embeddings)
+	assert.Equal(t, "embed-old", h.Watcher.Config().Search.Embeddings.Model)
+	assert.Equal(t, 1024, h.Watcher.Config().Search.Embeddings.Dims)
+}
+
+func TestConfigWatcher_StopDrainsReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeTestFile(t, path, "[ci]\nenabled = true\n")
+	cw := NewConfigWatcher(path, config.DefaultConfig(), NewBroadcaster(), nil)
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	calls := 0
+	cw.OnReload(func(*config.Config) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-cw.stopCh
+			close(finished)
+		}
+	})
+	done := make(chan error, 1)
+	go func() { done <- cw.reloadConfig() }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("reload returned before callback: %v", err)
+	}
+	cw.Stop()
+	select {
+	case <-finished:
+	default:
+		t.Error("Stop returned while a reload callback was running")
+	}
+	require.NoError(t, <-done)
+	_ = cw.reloadConfig()
+	assert.Equal(t, 1, calls)
 }
 
 func TestConfigWatcher_DoubleStopSafe(t *testing.T) {
@@ -372,23 +329,15 @@ func TestConfigWatcher_StartAfterStopErrors(t *testing.T) {
 	broadcaster := NewBroadcaster()
 	cw := NewConfigWatcher(configPath, cfg, broadcaster, nil)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Start and stop
-	if err := cw.Start(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "First Start failed: %v", err)
-	}
+	require.NoError(t, cw.Start(ctx))
 	cw.Stop()
 
 	// Start after Stop should error (not restart-safe)
 	err := cw.Start(ctx)
-	if err == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected error when calling Start after Stop")
-	}
+	assert.Error(t, err)
 }
 
 func TestConfigWatcher_ReloadCounter(t *testing.T) {
@@ -396,27 +345,57 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 	h := newConfigWatcherHarness(t, `default_agent = "codex"`)
 
 	// Initial counter should be 0
-	if h.Watcher.ReloadCounter() != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Initial ReloadCounter = %d, want 0", h.Watcher.ReloadCounter())
-	}
+	assert.Equal(t, uint64(0), h.Watcher.ReloadCounter(), "Initial ReloadCounter = %d, want 0", h.Watcher.ReloadCounter())
 
 	// First reload
 	h.updateConfigAndWait(t, `default_agent = "gemini"`)
-	if h.Watcher.ReloadCounter() != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After first reload, ReloadCounter = %d, want 1", h.Watcher.ReloadCounter())
-	}
+	assert.Equal(t, uint64(1), h.Watcher.ReloadCounter(), "After first reload, ReloadCounter = %d, want 1", h.Watcher.ReloadCounter())
 
 	// Second reload
 	h.updateConfigAndWait(t, `default_agent = "claude-code"`)
-	if h.Watcher.ReloadCounter() != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
+	assert.Equal(t, uint64(2), h.Watcher.ReloadCounter(), "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
+}
+
+func TestConfigWatcher_ReloadsSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"existing", "missing", "replaced"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			testReloadSymlinkTarget(t, state)
+		})
 	}
+}
+
+func testReloadSymlinkTarget(t *testing.T, state string) {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	switch state {
+	case "existing":
+		writeTestFile(t, target, `default_agent = "test"`)
+	case "replaced":
+		writeTestFile(t, target, `default_agent = "claude"`)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	cw := setupUnstartedWatcher(t, path)
+	require.NoError(t, cw.Start(t.Context()))
+	t.Cleanup(cw.Stop)
+
+	if state == "replaced" {
+		info, err := os.Stat(target)
+		require.NoError(t, err)
+		tmp := target + ".tmp"
+		writeTestFile(t, tmp, `default_agent = "gemini"`)
+		require.NoError(t, os.Chtimes(tmp, info.ModTime(), info.ModTime()))
+		require.NoError(t, os.Rename(tmp, target))
+	} else {
+		writeTestFile(t, target, `default_agent = "gemini"`)
+	}
+	require.Eventually(t, func() bool {
+		return cw.Config().DefaultAgent == "gemini"
+	}, reloadTimeout, 10*time.Millisecond)
 }
 
 func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
@@ -426,18 +405,47 @@ func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
 	// Simulate atomic save: write to temp file then rename
 	tmpFile := filepath.Join(h.dir, "config.toml.tmp")
 	writeTestFile(t, tmpFile, `default_agent = "gemini"`)
-	if err := os.Rename(tmpFile, h.ConfigPath); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to rename: %v", err)
-	}
+	require.NoError(t, os.Rename(tmpFile, h.ConfigPath))
 
 	h.waitForReload(t)
 
 	// Verify config was updated
-	if h.Watcher.Config().DefaultAgent != "gemini" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After atomic save, DefaultAgent = %q, want %q", h.Watcher.Config().DefaultAgent, "gemini")
-	}
+	assert.Equal(t, "gemini", h.Watcher.Config().DefaultAgent, "After atomic save, DefaultAgent = %q, want %q", h.Watcher.Config().DefaultAgent, "gemini")
+}
+
+func TestConfigWatcherRejectsUnreadableWebTokenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	old := config.DefaultConfig()
+	old.HookTimeoutSeconds = 17
+	watcher := NewConfigWatcher(path, old, NewBroadcaster(), nil)
+	require.NoError(t, os.WriteFile(path, []byte("hook_timeout_seconds = 29\n[web]\nauth_token_file = 'missing-token'\n"), 0o600))
+	require.Error(t, watcher.reloadConfig())
+	assert.Same(t, old, watcher.Config())
+	assert.Zero(t, watcher.ReloadCounter())
+}
+
+func TestConfigWatcherRejectsNegativeCICommentCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	old := config.DefaultConfig()
+	old.CI.CommentMaxFindings = 2
+	watcher := NewConfigWatcher(path, old, NewBroadcaster(), nil)
+	require.NoError(t, os.WriteFile(path, []byte("[ci]\ncomment_max_findings = -1\n"), 0o600))
+	watcher.reloadConfig()
+	assert.Same(t, old, watcher.Config(), "invalid cap must preserve active configuration")
+	assert.Equal(t, 2, watcher.Config().CI.CommentMaxFindings)
+	assert.Zero(t, watcher.ReloadCounter())
+	require.NoError(t, os.WriteFile(path, []byte("[ci]\ncomment_max_findings = 0\n"), 0o600))
+	watcher.reloadConfig()
+	assert.Equal(t, 0, watcher.Config().CI.CommentMaxFindings)
+	assert.Equal(t, uint64(1), watcher.ReloadCounter(), "an explicit unlimited cap remains a valid reload")
+}
+
+func TestConfigWatcherRejectsInvalidSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	old := config.DefaultConfig()
+	watcher := NewConfigWatcher(path, old, NewBroadcaster(), nil)
+	writeTestFile(t, path, "[schedule]\nmax_files = -1\n")
+	watcher.reloadConfig()
+	assert.Same(t, old, watcher.Config())
+	assert.Zero(t, watcher.ReloadCounter())
 }

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +19,11 @@ import (
 // writeJSON encodes data as JSON to the response writer.
 func writeJSON(w http.ResponseWriter, data any) {
 	json.NewEncoder(w).Encode(data)
+}
+
+// writeJobs writes the daemon's job list response.
+func writeJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
+	writeJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
 }
 
 // newMockHandler creates a handler that asserts method and path, then writes a response.
@@ -80,7 +84,7 @@ func mockSequenceHandler(t *testing.T, steps ...MockStep) http.HandlerFunc {
 			assert.Equal(t, v, got)
 		}
 
-		writeJSON(w, map[string]any{"jobs": step.Jobs})
+		writeJobs(w, step.Jobs)
 	}
 }
 
@@ -117,72 +121,6 @@ func TestGetCommentsForJob(t *testing.T) {
 	})
 }
 
-func TestWaitForReview(t *testing.T) {
-	t.Run("returns review when job completes", func(t *testing.T) {
-		mux := http.NewServeMux()
-		mux.Handle("/api/jobs", newMockHandler(t, "GET", "/api/jobs",
-			map[string]any{"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}}, 0))
-		mux.Handle("/api/review", newMockHandler(t, "GET", "/api/review",
-			storage.Review{ID: 1, JobID: 1, Output: "Review complete"}, 0))
-
-		daemonFromHandler(t, mux)
-
-		review, err := waitForReview(1)
-		require.NoError(t, err)
-
-		assert.Equal(t, "Review complete", review.Output)
-	})
-
-	t.Run("polls until job transitions from queued to done", func(t *testing.T) {
-		pollCount := 0
-		mux := http.NewServeMux()
-		mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			pollCount++
-			status := storage.JobStatusQueued
-			if pollCount >= 3 {
-				status = storage.JobStatusDone
-			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{ID: 1, Status: status}},
-			})
-		})
-		mux.Handle("/api/review", newMockHandler(t, "GET", "/api/review",
-			storage.Review{ID: 1, JobID: 1, Output: "Review after polling"}, 0))
-
-		daemonFromHandler(t, mux)
-
-		review, err := waitForReviewWithInterval(1, 1*time.Millisecond)
-		require.NoError(t, err)
-
-		assert.Equal(t, "Review after polling", review.Output)
-		assert.GreaterOrEqual(t, pollCount, 3)
-	})
-
-	t.Run("returns error on job failure", func(t *testing.T) {
-		resp := map[string]any{
-			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusFailed, Error: "agent crashed"}},
-		}
-		daemonFromHandler(t, newMockHandler(t, "GET", "/api/jobs", resp, 0))
-
-		_, err := waitForReview(1)
-		require.Error(t, err)
-
-		assert.Contains(t, err.Error(), "agent crashed")
-	})
-
-	t.Run("returns error on job canceled", func(t *testing.T) {
-		resp := map[string]any{
-			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusCanceled}},
-		}
-		daemonFromHandler(t, newMockHandler(t, "GET", "/api/jobs", resp, 0))
-
-		_, err := waitForReview(1)
-		require.Error(t, err)
-
-		assert.Contains(t, err.Error(), "canceled")
-	})
-}
-
 // normalizeTestPath resolves symlinks and returns the absolute path
 func normalizeTestPath(t *testing.T, path string) string {
 	t.Helper()
@@ -213,7 +151,26 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{{ID: 2, GitRef: "def456", RepoPath: repoDir}},
-						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "1"},
+						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"},
+					},
+				}
+			},
+			expectedID:  2,
+			expectFound: true,
+		},
+		{
+			name:      "skips newer fix and task jobs that share the commit ref",
+			commitSHA: "def456",
+			setupTest: func(t *testing.T) (string, []MockStep) {
+				repoDir := normalizeTestPath(t, t.TempDir())
+				return repoDir, []MockStep{
+					{
+						Jobs: []storage.ReviewJob{
+							{ID: 4, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal},
+							{ID: 3, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeFix},
+							{ID: 2, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview},
+						},
+						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"},
 					},
 				}
 			},
@@ -228,7 +185,7 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "notfound", "repo": repoDir, "limit": "1"},
+						ExpectedQuery: map[string]string{"git_ref": "notfound", "repo": repoDir, "limit": "0"},
 					},
 					{
 						Jobs:          []storage.ReviewJob{},
@@ -246,7 +203,7 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoDir, "limit": "1"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoDir, "limit": "0"},
 					},
 					{
 						Jobs: []storage.ReviewJob{
@@ -265,13 +222,11 @@ func TestFindJobForCommit(t *testing.T) {
 			setupTest: func(t *testing.T) (string, []MockStep) {
 				tmpDir := normalizeTestPath(t, t.TempDir())
 				repoPath := filepath.Join(tmpDir, "repo")
-				if err := os.MkdirAll(repoPath, 0o755); err != nil {
-					require.NoError(t, err)
-				}
+				require.NoError(t, os.MkdirAll(repoPath, 0o755))
 				return repoPath, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoPath, "limit": "1"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoPath, "limit": "0"},
 					},
 					{
 						Jobs: []storage.ReviewJob{
@@ -315,7 +270,7 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoDir, "limit": "1"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "repo": repoDir, "limit": "0"},
 					},
 					{
 						Jobs: []storage.ReviewJob{
@@ -345,9 +300,12 @@ func TestFindJobForCommit(t *testing.T) {
 				handler = mockSequenceHandler(t, steps...)
 			}
 
-			daemonFromHandler(t, handler)
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
+				handler(w, r)
+			}))
 
-			job, err := findJobForCommit(repoDir, tt.commitSHA)
+			job, err := findJobForCommit(t.Context(), repoDir, tt.commitSHA)
 
 			if tt.expectError != "" {
 				require.Error(t, err)

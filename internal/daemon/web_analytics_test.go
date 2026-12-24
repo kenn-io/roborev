@@ -19,7 +19,7 @@ func TestWebAnalyticsNormalizesFilters(t *testing.T) {
 	repo, jobs := seedRepoWithJobs(t, db, filepath.Join(tempDir, "project-a"), 1, "project-a")
 	job := jobs[0]
 	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
-	_, err := db.Exec(`UPDATE review_jobs SET status='done', source='post_commit', agent='agent-a', model='model-a',
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done', source='post_commit', agent='agent-a', model='model-a',
 		enqueued_at=?, started_at=?, finished_at=?, agent_invoked=1,
 		token_usage='{"cost_usd":0.5,"has_cost":true}' WHERE id=?`,
 		base.Format(time.RFC3339), base.Add(time.Minute).Format(time.RFC3339),
@@ -78,12 +78,14 @@ func TestWebAnalyticsRejectsInvalidBoundsAndBucket(t *testing.T) {
 		response := serveHuma(t, server, http.MethodGet, "/api/ui/analytics?"+query, nil)
 		assert.Equal(t, http.StatusBadRequest, response.Code, query)
 	}
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/analytics?split=repository", nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, response.Code, "split is schema-validated")
 }
 
-func TestWebAnalyticsRejectsExcessiveTimeBuckets(t *testing.T) {
+func TestWebAnalyticsAcceptsLongHourlyRange(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	since := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	until := since.Add((storage.MaxAnalyticsTimeBuckets + 1) * time.Hour)
+	until := since.Add(1001 * time.Hour)
 	query := url.Values{
 		"since":  {since.Format(time.RFC3339)},
 		"until":  {until.Format(time.RFC3339)},
@@ -92,7 +94,18 @@ func TestWebAnalyticsRejectsExcessiveTimeBuckets(t *testing.T) {
 
 	response := serveHuma(t, server, http.MethodGet,
 		"/api/ui/analytics?"+query.Encode(), nil)
-	assert.Equal(t, http.StatusBadRequest, response.Code)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var snapshot storage.AnalyticsSnapshot
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
+	require.Len(t, snapshot.TimeSeries, 1001)
+	assert := assert.New(t)
+	assert.Equal(storage.AnalyticsSchemaVersion, snapshot.SchemaVersion)
+	assert.Equal(since, snapshot.TimeSeries[0].Start)
+	assert.Equal(since.Add(time.Hour), snapshot.TimeSeries[0].End)
+	assert.Equal(since.Add(1000*time.Hour), snapshot.TimeSeries[1000].Start)
+	assert.Equal(until, snapshot.TimeSeries[1000].End)
+	assert.Equal(storage.AnalyticsSummary{}, snapshot.TimeSeries[0].AnalyticsSummary)
+	assert.Equal(storage.AnalyticsSummary{}, snapshot.TimeSeries[1000].AnalyticsSummary)
 }
 
 func TestWebAnalyticsExplicitUntilWithoutSinceIsAllTime(t *testing.T) {
@@ -109,7 +122,7 @@ func TestWebAnalyticsExplicitUntilWithoutSinceIsAllTime(t *testing.T) {
 
 func TestWebAnalyticsReportsStorageFailureForValidBucket(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	_, err := db.Exec(`DROP TABLE review_jobs`)
+	_, err := db.ExecContext(t.Context(), `DROP TABLE review_jobs`)
 	require.NoError(t, err)
 
 	response := serveHuma(t, server, http.MethodGet,

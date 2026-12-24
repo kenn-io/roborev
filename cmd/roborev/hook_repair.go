@@ -12,12 +12,13 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/githook"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 type repairHookOptions struct {
 	current    bool
 	registered bool
+	gitDirOnly bool
 	binary     string
 	out        io.Writer
 }
@@ -27,6 +28,7 @@ func installHookRepairCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "repair",
+		Args:  cobra.NoArgs,
 		Short: "Repair existing roborev-managed git hooks",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !opts.registered {
@@ -38,6 +40,10 @@ func installHookRepairCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&opts.registered, "registered", false, "repair hooks in all registered repositories")
 	cmd.Flags().StringVar(&opts.binary, "binary", "", "roborev binary path to bake into git hooks")
+	// Used by automatic post-update repair; explicit repair keeps its opt-in
+	// ability to modify user-managed hooks outside Git metadata.
+	cmd.Flags().BoolVar(&opts.gitDirOnly, "git-dir-only", false, "repair only hooks inside Git metadata directories")
+	_ = cmd.Flags().MarkHidden("git-dir-only")
 
 	return cmd
 }
@@ -68,6 +74,12 @@ func repairHooks(ctx context.Context, opts repairHookOptions) error {
 	var reconciled int
 	var warnings []error
 	for _, root := range roots {
+		if opts.gitDirOnly {
+			insideGitDir, err := githook.HooksInsideGitDir(ctx, root)
+			if err != nil || !insideGitDir {
+				continue
+			}
+		}
 		found, err := githook.RepairRepoHooks(ctx, root, resolution.Path)
 		if err != nil {
 			warnings = append(warnings, fmt.Errorf("%s: %w", root, err))
@@ -75,6 +87,9 @@ func repairHooks(ctx context.Context, opts repairHookOptions) error {
 		}
 		if found {
 			reconciled++
+			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
+				fmt.Fprintf(out, "%s: %s\n", root, warning)
+			}
 		}
 	}
 
@@ -114,7 +129,7 @@ func hookRepairRoots(ctx context.Context, opts repairHookOptions) ([]string, err
 	}
 
 	if opts.registered {
-		registered, err := registeredHookRepos()
+		registered, err := registeredHookRepos(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -126,28 +141,16 @@ func hookRepairRoots(ctx context.Context, opts repairHookOptions) ([]string, err
 	return roots, nil
 }
 
-func registeredHookRepos() ([]string, error) {
-	dbPath := storage.DefaultDBPath()
-	if _, err := os.Stat(dbPath); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("stat repo database: %w", err)
+func registeredHookRepos(ctx context.Context) ([]string, error) {
+	if err := ensureDaemon(); err != nil {
+		return nil, err
 	}
-
-	db, err := storage.Open(dbPath)
+	repos, err := getDaemonEndpoint().APIClient(0).ListRepos(ctx, &generated.ListReposRequestOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("open repo database: %w", err)
+		return nil, fmt.Errorf("list registered repositories: %w", err)
 	}
-	defer db.Close()
-
-	repos, err := db.ListRepos()
-	if err != nil {
-		return nil, fmt.Errorf("list repos: %w", err)
-	}
-
-	roots := make([]string, 0, len(repos))
-	for _, repo := range repos {
+	roots := make([]string, 0, len(repos.Repos))
+	for _, repo := range repos.Repos {
 		roots = append(roots, repo.RootPath)
 	}
 	return roots, nil

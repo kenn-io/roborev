@@ -1,13 +1,15 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { BottomDock, Button, FitStages, IconButton } from "@kenn-io/kit-ui";
   import BanIcon from "@lucide/svelte/icons/ban";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
-  import CopyIcon from "@lucide/svelte/icons/copy";
   import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
+  import { reportCoreAction } from "../../utils/app-opened";
+  import { getSelectedJob } from "../../stores/composition.svelte";
   import { getReviewStores } from "../../stores/context";
-  import StatusBadge from "./StatusBadge.svelte";
-  import VerdictBadge from "./VerdictBadge.svelte";
+  import StatusBadge from "@kenn-io/roborev-ui/status-badge";
+  import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
   import ReviewContent from "./ReviewContent.svelte";
   import ResponseList from "./ResponseList.svelte";
   import LogViewer from "./LogViewer.svelte";
@@ -18,12 +20,14 @@
     isPanelParent,
     isTerminalStatus,
     panelReviewHeader,
+    shortRef,
   } from "../../utils/roborev-panel";
   import {
     parseTokenUsage,
     tokenUsageDetail,
     tokenUsageStats,
   } from "../../utils/roborev-usage";
+  import { reviewTypeLabel } from "../../utils/roborev-review-type";
 
   interface Props {
     activeTab?: "review" | "log" | "prompt";
@@ -36,25 +40,42 @@
   // Fall back to the review store's fetched job for
   // off-page deep links where the job isn't in the table.
   const selectedJob = $derived(
-    stores.roborevJobs
-      ?.getVisibleJobs()
-      .find((j) => j.id === stores.roborevJobs?.getSelectedJobId()) ??
-      stores.roborevReview?.getSelectedJob(),
+    getSelectedJob(stores, stores.roborevJobs?.getSelectedJobId()),
   );
 
   const isOpen = $derived(stores.roborevJobs?.getSelectedJobId() !== undefined);
 
+  const selectedId = $derived(stores.roborevJobs?.getSelectedJobId());
+  const readable = $derived(selectedJob?.readable ?? false);
+  let visibleJobId = $state<number>();
+  let activity = $state(0);
+  onMount(() => {
+    function returned(): void {
+      if (!document.hidden) activity++;
+    }
+    globalThis.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+    return () => {
+      globalThis.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+    };
+  });
+  $effect(() => {
+    void activity;
+    if (
+      !document.hidden &&
+      isOpen &&
+      activeTab === "review" &&
+      visibleJobId !== undefined &&
+      visibleJobId === selectedId &&
+      readable
+    ) {
+      reportCoreAction("review_viewed");
+    }
+  });
+
   function close(): void {
     stores.roborevJobs?.deselectJob();
-  }
-
-  function shortRef(ref: string): string {
-    if (ref.length > 10) return ref.slice(0, 8);
-    return ref;
-  }
-
-  function copyOutput(): void {
-    stores.roborevReview?.copyOutput();
   }
 
   function handleCloseReview(): void {
@@ -85,6 +106,20 @@
   );
 
   const hasReview = $derived(stores.roborevReview?.getReview() != null);
+
+  const loadFailure = $derived(stores.roborevReview?.getError());
+
+  // The daemon has neither a review nor a job under this ID.
+  const jobMissing = $derived(
+    (stores.roborevReview?.isReviewNotFound() ?? false) &&
+      stores.roborevReview?.getSelectedJob() == null &&
+      !loadFailure,
+  );
+
+  function retryReview(): void {
+    const jobId = stores.roborevReview?.getSelectedJobId();
+    if (jobId !== undefined) stores.roborevReview?.loadReview(jobId);
+  }
 
   const reviewIsClosed = $derived(stores.roborevReview?.isClosed() ?? false);
 
@@ -185,17 +220,23 @@
               / {selectedJob.model}
             {/if}
           </span>
-          {#if selectedJob.review_type}
-            <span class="review-type">
-              {selectedJob.review_type}
-            </span>
+          {#if selectedJob.reasoning}
+            <span class="review-type">Reasoning: {selectedJob.reasoning}</span>
           {/if}
+          <span class="review-type">
+            Review type: {reviewTypeLabel(
+              selectedJob.review_type,
+              selectedJob.panel_role,
+            )}
+          </span>
           {#if selectedJob.source === "auto_design"}
             <span class="review-type"> auto-design </span>
           {/if}
           {#if selectedJob.panel_member_name}
             <span class="review-type">
-              {selectedJob.panel_member_name}
+              {selectedJob.panel_member_name}{selectedJob.non_voting
+                ? " (non-voting)"
+                : ""}
             </span>
           {/if}
           <StatusBadge status={selectedJob.status} />
@@ -251,20 +292,34 @@
     </div>
   {/snippet}
 
-  {#if activeTab === "review"}
+  {#if jobMissing}
+    <div class="load-retry" role="alert">
+      <p>Job {selectedId} was not found on this daemon.</p>
+    </div>
+  {:else if activeTab === "review"}
     {#if selectedJob?.status === "skipped" && selectedJob.skip_reason}
       <div class="skip-reason">Skipped: {selectedJob.skip_reason}</div>
     {/if}
-    <ReviewContent />
-    <div class="responses-section">
-      <ResponseList />
-    </div>
+    <ReviewContent bind:visibleJobId />
+    {#if selectedJob}
+      <div class="responses-section">
+        <ResponseList />
+      </div>
+    {/if}
   {:else if activeTab === "log"}
     {#if selectedJob}
       <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />
+    {:else if loadFailure}
+      {@render loadRetry()}
     {/if}
   {:else if activeTab === "prompt"}
-    <PromptViewer />
+    {@const promptMissing = loadFailure && !stores.roborevReview?.getPrompt()}
+    {#if selectedJob?.command_line || !promptMissing}
+      <PromptViewer command={selectedJob?.command_line} />
+    {/if}
+    {#if promptMissing}
+      {@render loadRetry()}
+    {/if}
   {/if}
 
   {#snippet footer()}
@@ -296,12 +351,6 @@
             label="Cancel"
           />
         {/if}
-        <Button
-          size="sm"
-          onclick={copyOutput}
-          title="Copy review output"
-          label="Copy Output"
-        />
       </div>
     {/snippet}
     {#snippet iconActions()}
@@ -342,14 +391,6 @@
             <BanIcon size={14} aria-hidden="true" />
           </IconButton>
         {/if}
-        <IconButton
-          size="sm"
-          ariaLabel="Copy Output"
-          title="Copy review output"
-          onclick={copyOutput}
-        >
-          <CopyIcon size={14} aria-hidden="true" />
-        </IconButton>
       </div>
     {/snippet}
     <div class="review-dock-footer">
@@ -370,6 +411,13 @@
     </div>
   {/snippet}
 </BottomDock>
+
+{#snippet loadRetry()}
+  <div class="load-retry" role="alert">
+    <p>{loadFailure}</p>
+    <Button size="sm" onclick={retryReview} label="Retry" />
+  </div>
+{/snippet}
 
 <style>
   :global(.review-drawer) {
@@ -467,6 +515,22 @@
     padding: 8px 12px;
     font-size: var(--font-size-sm);
     color: var(--text-secondary);
+  }
+
+  /* Matches the review tab's error row: message and Retry share one line. */
+  .load-retry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2) var(--space-3);
+    padding: 24px;
+    font-size: var(--font-size-md);
+    color: var(--text-muted);
+  }
+
+  .load-retry p {
+    margin: 0;
   }
 
   .tab-bar {

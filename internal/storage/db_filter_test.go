@@ -3,17 +3,18 @@ package storage
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestJobCounts(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -31,7 +32,7 @@ func TestJobCounts(t *testing.T) {
 	claimed, _ := db.ClaimJob("w1")
 	if claimed != nil {
 		assert.Equal(t, claimed.ID, job.ID)
-		db.CompleteJob(claimed.ID, "codex", "p", "o")
+		completeReviewFixture(db, claimed.ID, "codex", "p", "o")
 	}
 
 	commit2 := createCommit(t, db, repo.ID, "fail1")
@@ -50,26 +51,26 @@ func TestJobCounts(t *testing.T) {
 	assert.Equal(t, 1, failed)
 }
 
-func TestCountStalledJobs(t *testing.T) {
+func TestListStalledJobIDs(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _, _ := createJobChain(t, db, "/tmp/test-repo", "recent1")
 	_, _ = db.ClaimJob("worker-1")
 
-	count, err := db.CountStalledJobs(30 * time.Minute)
-	require.NoError(t, err, "CountStalledJobs failed: %v")
+	ids, err := db.ListStalledJobIDs(30 * time.Minute)
+	require.NoError(t, err, "ListStalledJobIDs failed: %v")
 
-	assert.Equal(t, 0, count)
+	assert.Empty(t, ids)
 
 	commit2 := createCommit(t, db, repo.ID, "stalled1")
 	job2 := enqueueJob(t, db, repo.ID, commit2.ID, "stalled1")
 	backdateJobStart(t, db, job2.ID, 1*time.Hour)
 
-	count, err = db.CountStalledJobs(30 * time.Minute)
-	require.NoError(t, err, "CountStalledJobs failed: %v")
+	ids, err = db.ListStalledJobIDs(30 * time.Minute)
+	require.NoError(t, err, "ListStalledJobIDs failed: %v")
 
-	assert.Equal(t, 1, count)
+	assert.Equal(t, []int64{job2.ID}, ids)
 
 	commit3 := createCommit(t, db, repo.ID, "stalled2")
 	job3 := enqueueJob(t, db, repo.ID, commit3.ID, "stalled2")
@@ -77,20 +78,20 @@ func TestCountStalledJobs(t *testing.T) {
 	tzMinus7 := time.FixedZone("UTC-7", -7*60*60)
 	backdateJobStartWithOffset(t, db, job3.ID, 1*time.Hour, tzMinus7)
 
-	count, err = db.CountStalledJobs(30 * time.Minute)
-	require.NoError(t, err, "CountStalledJobs failed: %v")
+	ids, err = db.ListStalledJobIDs(30 * time.Minute)
+	require.NoError(t, err, "ListStalledJobIDs failed: %v")
 
-	assert.Equal(t, 2, count)
+	assert.Equal(t, []int64{job2.ID, job3.ID}, ids)
 
-	count, err = db.CountStalledJobs(2 * time.Hour)
-	require.NoError(t, err, "CountStalledJobs failed: %v")
+	ids, err = db.ListStalledJobIDs(2 * time.Hour)
+	require.NoError(t, err, "ListStalledJobIDs failed: %v")
 
-	assert.Equal(t, 0, count)
+	assert.Empty(t, ids)
 }
 
 func TestListReposWithReviewCounts(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, totalCount, err := db.ListReposWithReviewCounts()
@@ -137,7 +138,7 @@ func TestListReposWithReviewCounts(t *testing.T) {
 	t.Run("counts include all job statuses", func(t *testing.T) {
 		claimed, _ := db.ClaimJob("worker-1")
 		if claimed != nil {
-			db.CompleteJob(claimed.ID, "codex", "prompt", "output")
+			completeReviewFixture(db, claimed.ID, "codex", "prompt", "output")
 		}
 
 		claimed2, _ := db.ClaimJob("worker-1")
@@ -160,6 +161,7 @@ func TestListReposWithReviewCounts(t *testing.T) {
 }
 
 func TestListJobsWithRepoFilter(t *testing.T) {
+	t.Parallel()
 	// seedTwoRepos is shared setup: creates repo1 (3 jobs) and repo2 (2 jobs).
 	type twoRepos struct {
 		db    *DB
@@ -236,7 +238,7 @@ func TestListJobsWithRepoFilter(t *testing.T) {
 				s := seedTwoRepos(t)
 				// Complete one job in repo1 so we can filter by status=done.
 				claimed := claimJob(t, s.db, "worker-1")
-				err := s.db.CompleteJob(claimed.ID, "codex", "prompt", "output")
+				err := completeReviewFixture(s.db, claimed.ID, "codex", "prompt", "output")
 				require.NoError(t, err, "CompleteJob failed")
 				return s.db, "done", s.repo1.RootPath, 50, 0
 			},
@@ -305,8 +307,8 @@ func TestListJobsWithRepoFilter(t *testing.T) {
 }
 
 func TestListJobsHydratesOutputPrefix(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/output-prefix-list")
 	const outputPrefix = "## refactor Analysis\n\n**Files:**\n- main.go\n\n---\n\n"
@@ -326,9 +328,9 @@ func TestListJobsHydratesOutputPrefix(t *testing.T) {
 }
 
 func TestListJobsWithRepoPaths(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1, _ := seedJobs(t, db, "/tmp/repo1", 3)
 	repo2, _ := seedJobs(t, db, "/tmp/repo2", 2)
@@ -362,7 +364,7 @@ func TestListJobsWithRepoPaths(t *testing.T) {
 	// oldest job (claimed first) so exactly one done job exists.
 	claimed := claimJob(t, db, "worker-1")
 	require.Equal(t, "repo1", claimed.RepoName)
-	require.NoError(t, db.CompleteJob(claimed.ID, "codex", "prompt", "output"))
+	require.NoError(t, completeReviewFixture(db, claimed.ID, "codex", "prompt", "output"))
 
 	inScope, err := db.CountJobStats("", "",
 		WithRepoPaths([]string{repo1.RootPath, repo2.RootPath}))
@@ -372,11 +374,17 @@ func TestListJobsWithRepoPaths(t *testing.T) {
 	outOfScope, err := db.CountJobStats("", "", WithRepoPaths([]string{repo3.RootPath}))
 	require.NoError(t, err)
 	assert.Equal(0, outOfScope.Done, "repo1's done job excluded when only repo3 is in scope")
+
+	// An explicitly empty ID set must exclude even a matching closed review.
+	require.NoError(t, db.MarkReviewClosedByJobID(claimed.ID, true))
+	jobs, err = db.ListJobs("", "", 2, 0, WithClosed(true), WithoutPrompt(), WithRepoIDs(nil))
+	require.NoError(t, err)
+	assert.Empty(jobs)
 }
 
 func TestListJobsWithGitRefFilter(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-gitref")
 
@@ -424,9 +432,76 @@ func TestListJobsWithGitRefFilter(t *testing.T) {
 	})
 }
 
-func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
+func TestListJobsWithSearch(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+
+	repo := createRepo(t, db, "/tmp/repo-search")
+	ids := map[string]int64{}
+	for _, ref := range []string{"abc1234", "abd5678", "4200aaa", "1111111..def9999", "a_c%"} {
+		commit := createCommit(t, db, repo.ID, ref)
+		ids[ref] = enqueueJob(t, db, repo.ID, commit.ID, ref).ID
+	}
+	branchCommit := createCommit(t, db, repo.ID, "9999999")
+	branchJob, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, CommitID: branchCommit.ID, GitRef: "9999999",
+		Branch: "feature/Parser-fix", Agent: "codex",
+	})
+	require.NoError(t, err)
+
+	// A panel run for PR 42 and a pre-panel CI review for PR 7.
+	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
+	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
+	created, panelMembers, synth, err := db.CreateCIPanelRun("o/r", 42, "cafe000", members, synthesis)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Len(t, panelMembers, 1)
+	require.NoError(t, db.RecordCIReview("o/r", 7, "abd5678", ids["abd5678"]))
+
+	search := func(t *testing.T, query string, opts ...ListJobsOption) []int64 {
+		t.Helper()
+		jobs, err := db.ListJobs("", "", 50, 0, append(opts, WithSearch(query))...)
+		require.NoError(t, err)
+		return jobIDs(jobs)
+	}
+
+	tests := []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{name: "ref prefix", query: "abc", want: []int64{ids["abc1234"]}},
+		{name: "shared prefix", query: "ab", want: []int64{ids["abd5678"], ids["abc1234"]}},
+		{name: "range head prefix", query: "def99", want: []int64{ids["1111111..def9999"]}},
+		{name: "like wildcards are literal", query: "a_c", want: []int64{ids["a_c%"]}},
+		{name: "panel PR with hash", query: "#42", want: []int64{synth.ID}},
+		{name: "panel PR spelled out", query: "PR 42", want: []int64{synth.ID}},
+		{name: "number matches PR and ref prefix", query: "42", want: []int64{synth.ID, ids["4200aaa"]}},
+		{name: "legacy CI review PR", query: "#7", want: []int64{ids["abd5678"]}},
+		{name: "branch substring ignores case", query: "parser", want: []int64{branchJob.ID}},
+		{name: "full branch name", query: "feature/Parser-fix", want: []int64{branchJob.ID}},
+		{name: "no match", query: "zzz", want: []int64{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, search(t, tc.query, WithExcludePanelRole(PanelRoleMember)))
+		})
+	}
+
+	t.Run("stats use the same search", func(t *testing.T) {
+		stats, err := db.CountJobStats("", "", WithSearch("#42"), WithExcludePanelRole(PanelRoleMember))
+		require.NoError(t, err)
+		assert.Equal(t, 1, stats.Queued)
+	})
+
+	t.Run("panel PR includes panel members", func(t *testing.T) {
+		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID}, search(t, "#42"))
+	})
+}
+
+func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
 
 	repo, err := db.GetOrCreateRepo("/tmp/repo-branch-addr")
 	require.NoError(t, err, "GetOrCreateRepo failed: %v")
@@ -441,7 +516,7 @@ func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
 		require.NoError(t, err, "EnqueueJob failed: %v")
 
 		db.ClaimJob("w")
-		db.CompleteJob(job.ID, "codex", "", fmt.Sprintf("output %d", i))
+		completeReviewFixture(db, job.ID, "codex", "", fmt.Sprintf("output %d", i))
 
 		if i == 0 {
 			db.MarkReviewClosedByJobID(job.ID, true)
@@ -477,23 +552,153 @@ func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
 	})
 }
 
-func TestWithBranchOrEmpty(t *testing.T) {
+func TestListJobsWithClosedFalseExcludesJobsWithoutReviews(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+
+	repo := createRepo(t, db, "/tmp/repo-closed-filter")
+	openCommit := createCommit(t, db, repo.ID, "open")
+	openJob := enqueueJob(t, db, repo.ID, openCommit.ID, "open")
+	claimedOpen, err := db.ClaimJob("worker-open")
+	require.NoError(t, err)
+	require.NotNil(t, claimedOpen)
+	require.Equal(t, openJob.ID, claimedOpen.ID)
+	require.NoError(t, completeReviewFixture(db, claimedOpen.ID, "codex", "", "open review"))
+
+	failedCommit := createCommit(t, db, repo.ID, "failed")
+	failedJob := enqueueJob(t, db, repo.ID, failedCommit.ID, "failed")
+	claimedFailed, err := db.ClaimJob("worker-failed")
+	require.NoError(t, err)
+	require.NotNil(t, claimedFailed)
+	require.Equal(t, failedJob.ID, claimedFailed.ID)
+	failed, err := db.FailJob(claimedFailed.ID, "", "agent failed")
+	require.NoError(t, err)
+	require.True(t, failed)
+
+	canceledCommit := createCommit(t, db, repo.ID, "canceled")
+	canceledJob := enqueueJob(t, db, repo.ID, canceledCommit.ID, "canceled")
+	require.NoError(t, db.CancelJob(canceledJob.ID))
+
+	// A skipped job ran no agent, so it has no review to resolve.
+	skippedCommit := createCommit(t, db, repo.ID, "skipped")
+	skippedJob := enqueueJob(t, db, repo.ID, skippedCommit.ID, "skipped")
+	claimedSkipped, err := db.ClaimJob("worker-skipped")
+	require.NoError(t, err)
+	require.NotNil(t, claimedSkipped)
+	require.Equal(t, skippedJob.ID, claimedSkipped.ID)
+	skipped, err := db.SkipJob(t.Context(), claimedSkipped.ID, "worker-skipped", "nothing to review")
+	require.NoError(t, err)
+	require.True(t, skipped)
+
+	t.Run("list", func(t *testing.T) {
+		jobs, err := db.ListJobs("", "", 50, 0, WithClosed(false))
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		assert.Equal(t, openJob.ID, jobs[0].ID)
+	})
+
+	t.Run("stats", func(t *testing.T) {
+		stats, err := db.CountJobStats("", "", WithClosed(false))
+		require.NoError(t, err)
+		assert.Equal(t, JobStats{Done: 1, Open: 1}, stats)
+	})
+
+	t.Run("explicit status wins", func(t *testing.T) {
+		for _, tc := range []struct {
+			status JobStatus
+			wantID int64
+		}{
+			{JobStatusFailed, failedJob.ID},
+			{JobStatusCanceled, canceledJob.ID},
+			{JobStatusSkipped, skippedJob.ID},
+		} {
+			jobs, err := db.ListJobs(string(tc.status), "", 50, 0, WithClosed(false))
+			require.NoError(t, err)
+			require.Len(t, jobs, 1, tc.status)
+			assert.Equal(t, tc.wantID, jobs[0].ID, tc.status)
+		}
+	})
+}
+
+func TestCountJobStatsCloseAndReopen(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+
+	repo := createRepo(t, db, "/tmp/repo-closed-filter")
+	openCommit := createCommit(t, db, repo.ID, "open")
+	openJob := enqueueJob(t, db, repo.ID, openCommit.ID, "open")
+	claimedOpen, err := db.ClaimJob("worker-open")
+	require.NoError(t, err)
+	require.NotNil(t, claimedOpen)
+	require.Equal(t, openJob.ID, claimedOpen.ID)
+	require.NoError(t, completeReviewFixture(db, claimedOpen.ID, "codex", "", "open review"))
+
+	failedCommit := createCommit(t, db, repo.ID, "failed")
+	failedJob := enqueueJob(t, db, repo.ID, failedCommit.ID, "failed")
+	claimedFailed, err := db.ClaimJob("worker-failed")
+	require.NoError(t, err)
+	require.NotNil(t, claimedFailed)
+	require.Equal(t, failedJob.ID, claimedFailed.ID)
+	failed, err := db.FailJob(claimedFailed.ID, "", "agent failed")
+	require.NoError(t, err)
+	require.True(t, failed)
+
+	canceledCommit := createCommit(t, db, repo.ID, "canceled")
+	canceledJob := enqueueJob(t, db, repo.ID, canceledCommit.ID, "canceled")
+	require.NoError(t, db.CancelJob(canceledJob.ID))
+
+	for _, closed := range []bool{true, false} {
+		require.NoError(t, db.MarkReviewClosedByJobID(openJob.ID, closed))
+		want := JobStats{Done: 1, Failed: 1, Canceled: 1}
+		if closed {
+			want.Closed = 1
+		} else {
+			want.Open = 1
+		}
+		stats, err := db.CountJobStats("", "")
+		require.NoError(t, err)
+		assert.Equal(t, want, stats)
+		wantFiltered := JobStats{}
+		if closed {
+			wantFiltered = JobStats{Done: 1, Closed: 1}
+		}
+		stats, err = db.CountJobStats("", "", WithClosed(true))
+		require.NoError(t, err)
+		assert.Equal(t, wantFiltered, stats)
+	}
+}
+
+func TestWithBranchOrEmpty(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
 
 	repo, err := db.GetOrCreateRepo("/tmp/repo-branch-empty")
 	require.NoError(t, err, "GetOrCreateRepo failed: %v")
 
-	for i, br := range []string{"main", "feature", ""} {
+	for i, br := range []string{"main", "feature", "", "(none)", "NULL"} {
 		sha := fmt.Sprintf("sha-be-%d", i)
 		commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
 		require.NoError(t, err, "GetOrCreateCommit failed: %v")
 
-		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Branch: br, Agent: "codex"})
+		storedBranch := br
+		if br == "(none)" || br == "NULL" {
+			storedBranch = ""
+		}
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Branch: storedBranch, Agent: "codex"})
 		require.NoError(t, err, "EnqueueJob failed: %v")
 
+		if br == "NULL" {
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = NULL WHERE id = ?`, job.ID)
+			require.NoError(t, err)
+		}
+		if br == "(none)" {
+			updated, err := db.UpdateJobBranch(job.ID, br)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), updated)
+		}
+
 		db.ClaimJob("w")
-		db.CompleteJob(job.ID, "codex", "", fmt.Sprintf("output %d", i))
+		completeReviewFixture(db, job.ID, "codex", "", fmt.Sprintf("output %d", i))
 	}
 
 	t.Run("WithBranch strict excludes branchless", func(t *testing.T) {
@@ -503,24 +708,35 @@ func TestWithBranchOrEmpty(t *testing.T) {
 		assert.Len(t, jobs, 1)
 	})
 
-	t.Run("WithBranchOrEmpty includes branchless", func(t *testing.T) {
+	t.Run("WithBranchOrEmpty includes branchless but excludes (none)", func(t *testing.T) {
+		// agenthook's failedReviewCountsForHead trusts nonempty branch labels
+		// as already scoped, so including (none) would count its failed reviews
+		// toward every named branch.
 		jobs, err := db.ListJobs("", "", 50, 0, WithBranchOrEmpty("main"))
 		require.NoError(t, err, "ListJobs failed: %v")
 
-		assert.Len(t, jobs, 2)
+		require.Len(t, jobs, 3)
+		assert.ElementsMatch(t, []string{"main", "", ""}, []string{jobs[0].Branch, jobs[1].Branch, jobs[2].Branch})
 	})
 
-	t.Run("WithEmptyBranch returns only branchless jobs", func(t *testing.T) {
+	t.Run("WithEmptyBranch matches the picker's (none) bucket", func(t *testing.T) {
 		jobs, err := db.ListJobs("", "", 50, 0, WithEmptyBranch())
 		require.NoError(t, err)
-		require.Len(t, jobs, 1)
-		assert.Empty(t, jobs[0].Branch)
+		require.Len(t, jobs, 3)
+		assert.ElementsMatch(t, []string{"", "(none)", ""}, []string{jobs[0].Branch, jobs[1].Branch, jobs[2].Branch})
+		branches, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
+		require.NoError(t, err)
+		counts := make(map[string]int)
+		for _, branch := range branches.Branches {
+			counts[branch.Name] = branch.Count
+		}
+		assert.Equal(t, len(jobs), counts["(none)"])
 	})
 }
 
 func TestListJobsAndGetJobByIDReturnAgentic(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoPath := filepath.Join(t.TempDir(), "agentic-test-repo")
 	repo, err := db.GetOrCreateRepo(repoPath)
@@ -589,8 +805,8 @@ func TestListJobsAndGetJobByIDReturnAgentic(t *testing.T) {
 }
 
 func TestListReposWithReviewCountsByBranch(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -654,8 +870,8 @@ func TestListReposWithReviewCountsByBranch(t *testing.T) {
 }
 
 func TestListBranchesWithCounts(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -678,7 +894,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	setJobBranch(t, db, job3.ID, "feature")
 
 	t.Run("list all branches", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -687,7 +903,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by single repo", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 2)
@@ -695,7 +911,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by multiple repos", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath, repo2.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath, repo2.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -704,7 +920,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 
 	t.Run("no nulls when all have branches", func(t *testing.T) {
 		setJobBranch(t, db, job5.ID, "develop")
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Equal(t, 0, result.NullsRemaining)
@@ -712,8 +928,8 @@ func TestListBranchesWithCounts(t *testing.T) {
 }
 
 func TestListJobsVerdictForBranchRangeReview(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "range-verdict-repo"))
 
@@ -723,7 +939,7 @@ func TestListJobsVerdictForBranchRangeReview(t *testing.T) {
 	_, err = db.ClaimJob("worker-0")
 	require.NoError(t, err, "ClaimJob failed: %v")
 
-	err = db.CompleteJob(job.ID, "codex", "review prompt", "- Medium — Bug in line 42\nSummary: found issues.")
+	err = completeReviewFixture(db, job.ID, "codex", "review prompt", "- Medium — Bug in line 42\nSummary: found issues.")
 	require.NoError(t, err, "CompleteJob failed: %v")
 
 	jobs, err := db.ListJobs("", "", 50, 0)
@@ -742,8 +958,8 @@ func TestListJobsVerdictForBranchRangeReview(t *testing.T) {
 }
 
 func TestListJobsUsesStoredVerdictBoolWhenPresent(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "stored-verdict-list-repo"))
 
@@ -753,10 +969,10 @@ func TestListJobsUsesStoredVerdictBoolWhenPresent(t *testing.T) {
 	_, err = db.ClaimJob("worker-0")
 	require.NoError(t, err, "ClaimJob failed: %v")
 
-	err = db.CompleteJob(job.ID, "codex", "review prompt", "No issues found.\n## Verdict: PASS")
+	err = completeReviewFixture(db, job.ID, "codex", "review prompt", "No issues found.\n## Verdict: PASS")
 	require.NoError(t, err, "CompleteJob failed: %v")
 
-	_, err = db.Exec(`UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, job.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, job.ID)
 	require.NoError(t, err, "force stored verdict_bool failed: %v")
 
 	jobs, err := db.ListJobs("", "", 50, 0)
@@ -768,8 +984,8 @@ func TestListJobsUsesStoredVerdictBoolWhenPresent(t *testing.T) {
 }
 
 func TestListJobsWithJobTypeFilter(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, commit, reviewJob := createJobChain(t, db, "/tmp/repo-jobtype", "jt-sha")
 
@@ -815,8 +1031,8 @@ func TestListJobsWithJobTypeFilter(t *testing.T) {
 }
 
 func TestListJobsWithHideClassifyJobs(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Plain queued review — should always be visible.
 	repo, _, _ := createJobChain(t, db, "/tmp/repo-hide-classify", "review-sha")
@@ -827,7 +1043,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	// distinct commit.
 	classifyCommit := createCommit(t, db, repo.ID, "classify-sha")
 	var classifyID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, started_at, enqueued_at, updated_at)
 		VALUES (?, ?, 'classify-sha', 'running', 'classify', 'design', 'auto_design', 'w1', datetime('now'), datetime('now'), datetime('now'))
@@ -838,7 +1054,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	// review needed).
 	skippedCommit := createCommit(t, db, repo.ID, "skipped-sha")
 	var skippedID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, skip_reason, enqueued_at, finished_at, updated_at)
 		VALUES (?, ?, 'skipped-sha', 'skipped', 'review', 'design', 'auto_design', 'trivial diff', datetime('now'), datetime('now'), datetime('now'))
@@ -851,7 +1067,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	// such rows alone.
 	otherSkippedCommit := createCommit(t, db, repo.ID, "other-skipped-sha")
 	var otherSkippedID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, skip_reason, enqueued_at, finished_at, updated_at)
 		VALUES (?, ?, 'other-skipped-sha', 'skipped', 'review', '', '', 'unrelated reason', datetime('now'), datetime('now'), datetime('now'))
@@ -864,7 +1080,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	// rows from results.
 	nullSkippedCommit := createCommit(t, db, repo.ID, "null-skipped-sha")
 	var nullSkippedID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, job_type, review_type, skip_reason, enqueued_at, finished_at, updated_at)
 		VALUES (?, ?, 'null-skipped-sha', 'skipped', 'review', '', 'unrelated reason', datetime('now'), datetime('now'), datetime('now'))
@@ -876,7 +1092,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	// for unrelated routing; the filter must leave such rows alone.
 	otherClassifyCommit := createCommit(t, db, repo.ID, "other-classify-sha")
 	var otherClassifyID int64
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, started_at, enqueued_at, updated_at)
 		VALUES (?, ?, 'other-classify-sha', 'running', 'classify', 'review', '', 'w2', datetime('now'), datetime('now'), datetime('now'))
@@ -922,6 +1138,7 @@ func TestListJobsWithHideClassifyJobs(t *testing.T) {
 }
 
 func TestEscapeLike(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		want  string
@@ -941,8 +1158,8 @@ func TestEscapeLike(t *testing.T) {
 }
 
 func TestPrefixFilterWithSpecialChars(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	workspace := filepath.Join(base, "workspace")
@@ -986,9 +1203,7 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 
 	for range 3 {
 		claimed := claimJob(t, db, "w1")
-		if err := db.CompleteJob(claimed.ID, "codex", "p", "o"); err != nil {
-			require.NoError(t, err, "CompleteJob failed: %v")
-		}
+		require.NoError(t, completeReviewFixture(db, claimed.ID, "codex", "p", "o"), "CompleteJob failed")
 	}
 
 	t.Run("CountJobStats with special-char prefix", func(t *testing.T) {
@@ -1021,7 +1236,7 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 		cA := createCommit(t, db, rA.ID, "win-a")
 		enqueueJob(t, db, rA.ID, cA.ID, "win-a")
 		claimed := claimJob(t, db, "w2")
-		require.NoError(t, db.CompleteJob(claimed.ID, "codex", "p", "o"))
+		require.NoError(t, completeReviewFixture(db, claimed.ID, "codex", "p", "o"))
 
 		jobs, err := db.ListJobs(
 			"", "", 50, 0, WithRepoPrefix(`C:\Users\dev\workspace`),
@@ -1045,8 +1260,8 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 }
 
 func TestRootPrefixMatchesAllRepos(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	basePrefix := filepath.ToSlash(base)
@@ -1083,8 +1298,8 @@ func TestRootPrefixMatchesAllRepos(t *testing.T) {
 }
 
 func TestListReposWithCombinedPrefixAndBranch(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	ws := filepath.Join(base, "ws")
@@ -1146,8 +1361,8 @@ func TestListReposWithCombinedPrefixAndBranch(t *testing.T) {
 }
 
 func TestListJobsWithBeforeCursor(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, jobs := seedJobs(t, db, "/tmp/cursor-repo", 5)
 
@@ -1214,7 +1429,8 @@ func TestListJobsWithBeforeCursor(t *testing.T) {
 	})
 }
 
-func TestListJobsFirstPageUsesPositionIndex(t *testing.T) {
+func TestListJobsSortsReadTheirIndexes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		open func(*testing.T) *DB
@@ -1223,7 +1439,6 @@ func TestListJobsFirstPageUsesPositionIndex(t *testing.T) {
 			name: "fresh schema",
 			open: func(t *testing.T) *DB {
 				db := openTestDB(t)
-				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				return db
 			},
 		},
@@ -1239,47 +1454,153 @@ func TestListJobsFirstPageUsesPositionIndex(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := test.open(t)
-			rows, err := db.Query(`
-				EXPLAIN QUERY PLAN
-				SELECT j.id, r.name, c.subject, rv.closed
-				FROM review_jobs j
-				JOIN repos r ON r.id = j.repo_id
-				LEFT JOIN commits c ON c.id = j.commit_id
-				LEFT JOIN reviews rv ON rv.job_id = j.id
-				WHERE NOT (
-					COALESCE(j.source, '') = 'auto_design'
-					AND (j.job_type = ? OR j.status = ?)
-				)
-				AND COALESCE(j.panel_role, '') != ?
-				ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
-				LIMIT 51
-			`, JobTypeClassify, string(JobStatusSkipped), PanelRoleMember)
-			require.NoError(t, err)
-			defer rows.Close()
-
-			var details []string
-			for rows.Next() {
-				var id, parent, unused int
-				var detail string
-				require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-				details = append(details, detail)
+			// The web table's first page, a page resumed from a cursor, and a
+			// status sort, which reads idx_review_jobs_status in order.
+			for _, page := range []struct {
+				name   string
+				index  string
+				status string
+				extra  []ListJobsOption
+			}{
+				{"first page", "idx_review_jobs_enqueued_position", "", nil},
+				{"TUI branch filter", "idx_review_jobs_branch_position", "", []ListJobsOption{WithBranch("main"), WithExcludeJobType("fix"), WithFindingCounts()}},
+				{"closed filter", "idx_review_jobs_closed_position", "", []ListJobsOption{WithClosed(true)}},
+				{"done first page", "idx_review_jobs_enqueued_position", "done", nil},
+				{"done ascending", "idx_review_jobs_enqueued_position", "done", []ListJobsOption{WithSort(JobSort{Column: JobSortEnqueuedAt, Ascending: true})}},
+				{"failed first page", "idx_review_jobs_status", "failed", nil},
+				{"cursor page", "idx_review_jobs_enqueued_position", "", []ListJobsOption{WithSortAfter(JobSortPosition{
+					Keys: []any{"2026-01-01 00:00:00"}, JobID: 10,
+				})}},
+				{"status sort", "idx_review_jobs_status", "", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
+				{"verdict sort", "idx_review_jobs_sort_verdict", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict})}},
+				{"closed sort", "idx_review_jobs_sort_closed", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortClosed})}},
+				{"cost sort", "idx_review_jobs_sort_cost", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortCost})}},
+				{"findings sort", "idx_review_jobs_sort_findings", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings})}},
+				{"elapsed sort", "idx_review_jobs_sort_elapsed", "", []ListJobsOption{WithSort(JobSort{Column: JobSortElapsed, AsOf: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})}},
+				{"done status sort", "idx_review_jobs_status (status=?)", "done", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
+			} {
+				t.Run(page.name, func(t *testing.T) {
+					opts := append([]ListJobsOption{
+						WithoutPrompt(), WithHideClassifyJobs(), WithExcludePanelRole(PanelRoleMember),
+					}, page.extra...)
+					query, args, _, err := listJobsQuery(page.status, "", 51, 0, collectListJobsOptions(opts...))
+					require.NoError(t, err)
+					plan := queryPlan(t, db, query, args...)
+					assert.Regexp(t, "USING INDEX "+regexp.QuoteMeta(page.index)+`(?:\s|$)`, plan)
+					if page.name == "elapsed sort" {
+						assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_sort_elapsed_from")
+					}
+					if page.status != "failed" && page.name != "elapsed sort" {
+						assert.NotContains(t, plan, "USE TEMP B-TREE FOR ORDER BY")
+					}
+				})
 			}
-			require.NoError(t, rows.Err())
-			plan := strings.Join(details, "\n")
-			assert.Contains(t, plan, "USING INDEX idx_review_jobs_enqueued_position")
-			assert.NotContains(t, plan, "USE TEMP B-TREE FOR ORDER BY")
+		})
+	}
+}
+
+func TestListJobsSparseClosedIDPages(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	seedJobs(t, db, "/synthetic/repo", 20)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET status = 'done';
+		INSERT INTO reviews (job_id, agent, output, closed)
+		SELECT id, 'test', '', id <= 3 FROM review_jobs
+	`)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name      string
+		ascending bool
+		first     []int64
+		resumed   []int64
+	}{
+		{"descending", false, []int64{3, 2}, []int64{1}},
+		{"ascending", true, []int64{1, 2}, []int64{3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			opts := []ListJobsOption{WithClosed(true), WithSort(JobSort{Column: JobSortID, Ascending: tc.ascending})}
+			for _, want := range [][]int64{tc.first, tc.resumed} {
+				query, args, _, err := listJobsQuery("", "", 2, 0, collectListJobsOptions(opts...))
+				require.NoError(t, err)
+				plan := queryPlan(t, db, query, args...)
+				assert.Contains(plan, "SEARCH rv USING INDEX idx_reviews_closed (closed=?)")
+				assert.Contains(plan, "SEARCH j USING INTEGER PRIMARY KEY (rowid=?)")
+
+				page, err := db.ListJobs("", "", 2, 0, opts...)
+				require.NoError(t, err)
+				assert.Equal(want, jobIDs(page))
+				require.NotEmpty(t, page)
+				cursor := page[len(page)-1]
+				opts = append(opts, WithSortAfter(JobSortPosition{Keys: cursor.SortKey, JobID: cursor.ID}))
+			}
+		})
+	}
+}
+
+func TestListJobsClosedPages(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo, _ := seedJobs(t, db, "/tmp/closed-page/repo", 76)
+	seedJobs(t, db, "/tmp/other-closed-page-repo", 4)
+	seedJobs(t, db, "/tmp/excluded-closed-page-repo", 4)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET status = 'done', branch = CASE WHEN id >= 77 THEN '' ELSE 'main' END,
+			enqueued_at = datetime('2026-01-01', '+' || id || ' minutes');
+		INSERT INTO reviews (job_id, agent, output, structured_output, closed, verdict_bool)
+		SELECT id, 'test', '', CASE WHEN id >= 77 THEN ? ELSE ? END, 0, id >= 77 FROM review_jobs
+	`, string(reviewFixtureJSON("PASS")), string(reviewFixtureJSON("- Medium: synthetic defect")))
+	require.NoError(t, err)
+
+	for _, test := range []struct {
+		name    string
+		limit   int
+		closed  string
+		repo    string
+		first   []int64
+		resumed []int64
+		opts    []ListJobsOption
+	}{
+		{"empty", 2, "0", "", []int64{}, []int64{}, nil},
+		{"sparse newest", 2, "job_id BETWEEN 78 AND 80", "", []int64{80, 79}, []int64{78}, nil},
+		{"oldest", 2, "job_id <= 40", "", []int64{40, 39}, []int64{38, 37}, nil},
+		{"repo filtered mix", 2, "job_id <= 41 OR job_id >= 77", repo.RootPath, []int64{41, 40}, []int64{39, 38}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert := assert.New(t)
+			_, err := db.ExecContext(t.Context(), `UPDATE reviews SET closed = (`+test.closed+`)`)
+			require.NoError(t, err)
+
+			opts := append([]ListJobsOption{WithClosed(true), WithoutPrompt()}, test.opts...)
+			page, err := db.ListJobs("", test.repo, test.limit, 0, opts...)
+			require.NoError(t, err)
+			assert.Equal(test.first, jobIDs(page))
+			if len(page) == 0 {
+				return
+			}
+			cursor := page[len(page)-1]
+			for _, resume := range []ListJobsOption{
+				WithBeforeCursor(cursor.ID),
+				WithSortAfter(JobSortPosition{Keys: cursor.SortKey, JobID: cursor.ID}),
+			} {
+				page, err = db.ListJobs("", test.repo, test.limit, 0, append(opts, resume)...)
+				require.NoError(t, err)
+				assert.Equal(test.resumed, jobIDs(page))
+			}
 		})
 	}
 }
 
 func TestListJobsPaginatesRerunsByEnqueueTime(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/rerun-cursor-repo", 3)
 	base := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
 
 	for index, job := range jobs {
-		_, err := db.Exec(
+		_, err := db.ExecContext(t.Context(),
 			`UPDATE review_jobs SET status = 'done', enqueued_at = ? WHERE id = ?`,
 			base.Add(time.Duration(index)*time.Hour).Format(time.RFC3339), job.ID,
 		)
@@ -1300,9 +1621,9 @@ func TestListJobsPaginatesRerunsByEnqueueTime(t *testing.T) {
 }
 
 func TestListJobsWithoutPrompt(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	repo, err := db.GetOrCreateRepo("/tmp/without-prompt-repo")
 	require.NoError(t, err)
 
@@ -1315,7 +1636,7 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 	})
 	require.NoError(t, err)
 	claimJob(t, db, "worker-1")
-	require.NoError(t, db.CompleteJob(doneJob.ID, "test", "done prompt", "No issues found."))
+	require.NoError(t, completeReviewFixture(db, doneJob.ID, "test", "done prompt", "No issues found."))
 
 	// Second job: claimed → running, prompt must survive the metadata listing
 	// (the TUI prompt view reads it straight from the queue rows).
@@ -1357,9 +1678,9 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 	assert.Equal("done-ref", byID[doneJob.ID].GitRef, "other fields still hydrated")
 }
 
-func TestListJobsParsesVerdictWhenVerdictBoolNull(t *testing.T) {
+func TestListJobsDoesNotParseMarkdownWhenVerdictBoolNull(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "null-verdict-list-repo"))
 
@@ -1369,18 +1690,161 @@ func TestListJobsParsesVerdictWhenVerdictBoolNull(t *testing.T) {
 	_, err = db.ClaimJob("worker-0")
 	require.NoError(t, err, "ClaimJob failed: %v")
 
-	err = db.CompleteJob(job.ID, "codex", "review prompt", "- Medium — Bug in line 42\nSummary: found issues.")
+	err = completeReviewFixture(db, job.ID, "codex", "review prompt", "- Medium — Bug in line 42\nSummary: found issues.")
 	require.NoError(t, err, "CompleteJob failed: %v")
 
 	// Legacy rows (e.g. synced from an older machine) can lack verdict_bool;
 	// the listing must still fall back to parsing the output text.
-	_, err = db.Exec(`UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID)
 	require.NoError(t, err, "clear verdict_bool failed: %v")
 
 	jobs, err := db.ListJobs("", "", 50, 0)
 	require.NoError(t, err, "ListJobs failed: %v")
 
 	require.Len(t, jobs, 1)
-	require.NotNil(t, jobs[0].Verdict)
-	assert.Equal(t, "F", *jobs[0].Verdict)
+	assert.Nil(t, jobs[0].Verdict)
+}
+
+func TestListJobsClosedFlagUpkeep(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []struct {
+		name string
+		open func(*testing.T) *DB
+	}{
+		{"fresh schema", func(t *testing.T) *DB {
+			db := openTestDB(t)
+			return db
+		}},
+		{"migrated legacy schema", func(t *testing.T) *DB {
+			return prepareMigratedDB(t, "closed-upkeep-legacy.db", legacyReviewJobSchema, legacyReviewJobSeed)
+		}},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			db := schema.open(t)
+			_, jobs := seedJobs(t, db, "/tmp/closed-upkeep", 1)
+			job := jobs[0]
+			setStatus(t, db, job.ID, JobStatusDone)
+			for _, operation := range []struct {
+				name  string
+				apply func() error
+				want  int
+			}{
+				{"sync closed review", func() error {
+					return db.UpsertPulledReview(PulledReview{
+						UUID: uuid.New(), JobUUID: *job.UUID, Agent: "test", Closed: true, StructuredOutput: reviewFixtureJSON("PASS"),
+						JobEnqueuedAt: storedJobEnqueuedAt(t, db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, db, job.ID),
+						CreatedAt: time.Now(), UpdatedAt: time.Now(), UpdatedByMachineID: uuid.New(),
+					})
+				}, 1},
+				{"reopen", func() error { return db.MarkReviewClosedByJobID(job.ID, false) }, 0},
+				{"close", func() error { return db.MarkReviewClosedByJobID(job.ID, true) }, 1},
+				{"rerun", func() error { return db.ReenqueueJob(job.ID, ReenqueueOpts{}) }, 0},
+			} {
+				t.Run(operation.name, func(t *testing.T) {
+					require.NoError(t, operation.apply())
+					var flag int
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT review_closed FROM review_jobs WHERE id = ?`, job.ID).Scan(&flag))
+					assert.Equal(t, operation.want, flag)
+				})
+			}
+		})
+	}
+}
+
+func TestListJobsClosedPagePlans(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo, _ := seedJobs(t, db, "/synthetic/repo", 2)
+	otherRepo, _ := seedJobs(t, db, "/synthetic/rare", 2)
+	panelRun := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET status = 'done', git_ref = 'selected',
+			finished_at = '2026-02-01 00:00:00', panel_run_uuid = ? WHERE id = 1;
+		INSERT INTO reviews(job_id, agent, output, structured_output, closed, verdict_bool)
+		VALUES (1, 'test', '', ?, 1, 0);
+	`, panelRun, string(reviewFixtureJSON("- Medium: synthetic defect")))
+	require.NoError(t, err)
+	for _, filter := range []struct {
+		name, status, repo, index string
+		opts                      []ListJobsOption
+		allowSort                 bool
+	}{
+		{name: "done closed", status: "done", index: "idx_review_jobs_closed_position"},
+		{name: "queued closed", status: "queued", index: "idx_review_jobs_status", allowSort: true},
+		{name: "repo prefix closed", opts: []ListJobsOption{WithRepoPrefix("/synthetic")}, index: "idx_review_jobs_closed_position"},
+		{name: "unset branch closed", opts: []ListJobsOption{WithEmptyBranch()}, index: "idx_review_jobs_closed_position"},
+		{name: "branch including empty closed", opts: []ListJobsOption{WithBranchOrEmpty("main")}, index: "idx_review_jobs_closed_position"},
+		{name: "repo closed", repo: "/synthetic/rare", index: "idx_review_jobs_repo_enqueued"},
+		{name: "branch closed", opts: []ListJobsOption{WithBranch("rare")}, index: "idx_review_jobs_branch_position"},
+		{name: "repo branch closed", repo: "/synthetic/rare", opts: []ListJobsOption{WithBranch("rare")}, index: "idx_review_jobs_repo_enqueued"},
+		{name: "multiple repo paths", opts: []ListJobsOption{WithRepoPaths([]string{repo.RootPath, otherRepo.RootPath})}, index: "idx_review_jobs_closed_position"},
+		{name: "multiple repo IDs", opts: []ListJobsOption{WithRepoIDs([]int64{repo.ID, otherRepo.ID})}, index: "idx_review_jobs_closed_position"},
+		{name: "single repo path", opts: []ListJobsOption{WithRepoPaths([]string{repo.RootPath})}, index: "idx_review_jobs_repo_enqueued"},
+		{name: "single repo ID", opts: []ListJobsOption{WithRepoIDs([]int64{repo.ID})}, index: "idx_review_jobs_repo_enqueued"},
+		{name: "ref", index: "idx_review_jobs_git_ref", opts: []ListJobsOption{WithGitRef("selected")}, allowSort: true},
+		{name: "panel", index: "idx_review_jobs_panel", opts: []ListJobsOption{WithPanelRun(panelRun)}, allowSort: true},
+	} {
+		t.Run(filter.name, func(t *testing.T) {
+			opts := append([]ListJobsOption{WithClosed(true), WithoutPrompt()}, filter.opts...)
+			for _, position := range []*JobSortPosition{
+				nil,
+				{Keys: []any{"2026-01-01 00:00:00"}, JobID: 3},
+			} {
+				pageOpts := opts
+				if position != nil {
+					pageOpts = append(pageOpts, WithSortAfter(*position))
+				}
+				query, args, _, err := listJobsQuery(filter.status, filter.repo, 2, 0, collectListJobsOptions(pageOpts...))
+				require.NoError(t, err)
+				plan := queryPlan(t, db, query, args...)
+				assert.Contains(t, plan, "USING INDEX "+filter.index)
+				if filter.index != "idx_review_jobs_closed_position" {
+					assert.Contains(t, plan, "SEARCH j USING INDEX")
+				}
+				if !filter.allowSort {
+					assert.NotContains(t, plan, "USE TEMP B-TREE FOR ORDER BY")
+				}
+			}
+		})
+	}
+}
+
+func TestListJobsWithGitRefsOrRanges(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/git-refs-or-ranges-repo")
+	enqueue := func(ref string) *ReviewJob {
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		return job
+	}
+	ids := func(opts ...ListJobsOption) []int64 {
+		jobs, err := db.ListJobs("", repo.RootPath, 0, 0, opts...)
+		require.NoError(t, err)
+		var out []int64
+		for _, job := range jobs {
+			out = append(out, job.ID)
+		}
+		return out
+	}
+
+	owned := enqueue("aaa")
+	enqueue("bbb")
+	twoDot := enqueue("base..aaa")
+	threeDot := enqueue("aaa...other")
+	canceled := enqueue("aaa")
+	require.NoError(t, db.CancelJob(canceled.ID))
+
+	assert.ElementsMatch(t,
+		[]int64{owned.ID, twoDot.ID, threeDot.ID, canceled.ID},
+		ids(WithGitRefsOrRanges("aaa")),
+		"listed SHAs in any status and every range, and no other single commit")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges()),
+		"no refs matches range refs only")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges("")),
+		"an empty ref is skipped")
 }

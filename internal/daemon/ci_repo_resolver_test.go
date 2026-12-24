@@ -2,16 +2,22 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	googlegithub "github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	ghpkg "go.kenn.io/roborev/internal/github"
 )
 
 func TestRepoResolver_Matching(t *testing.T) {
@@ -28,6 +34,7 @@ func TestRepoResolver_Matching(t *testing.T) {
 		listReposFn func(context.Context, string, string) ([]string, error)
 		canonicalFn func(context.Context, string, string) (string, error)
 		ci          *config.CIConfig
+		wantErr     error
 		wantRepos   []string                   // expected repos (sorted); nil means don't check
 		checkExtra  func(*testing.T, []string) // optional extra assertions
 	}{
@@ -226,7 +233,8 @@ func TestRepoResolver_Matching(t *testing.T) {
 			},
 		},
 		{
-			name: "API failure falls back to exact entries",
+			name:    "API failure falls back to exact entries",
+			wantErr: errRepoDiscoveryIncomplete,
 			listReposFn: func(_ context.Context, _ string, _ string) ([]string, error) {
 				return nil, fmt.Errorf("network error")
 			},
@@ -241,8 +249,8 @@ func TestRepoResolver_Matching(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &RepoResolver{listReposFn: tt.listReposFn, canonicalRepoFn: tt.canonicalFn}
 
-			repos, err := r.Resolve(context.Background(), tt.ci, nil)
-			require.NoError(t, err)
+			repos, err := r.Resolve(t.Context(), tt.ci, nil)
+			require.ErrorIs(t, err, tt.wantErr)
 
 			if tt.wantRepos != nil {
 				assert.Equal(t, tt.wantRepos, repos)
@@ -271,7 +279,7 @@ func TestRepoResolver_TokenFnCalled(t *testing.T) {
 		return "test-token"
 	}
 
-	_, err := r.Resolve(context.Background(), ci, tokenFn)
+	_, err := r.Resolve(t.Context(), ci, tokenFn)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"acme"}, tokenOwners, "expected tokenFn called with [acme]")
 }
@@ -289,7 +297,7 @@ func TestRepoResolver_CacheHit(t *testing.T) {
 		Repos: []string{"acme/*"},
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	repos1, err := r.Resolve(ctx, ci, nil)
 	require.NoError(t, err)
@@ -310,7 +318,7 @@ func TestRepoResolver_CacheInvalidationOnConfigChange(t *testing.T) {
 		},
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := r.Resolve(ctx, &config.CIConfig{Repos: []string{"acme/*"}}, nil)
 	require.NoError(t, err)
@@ -322,34 +330,48 @@ func TestRepoResolver_CacheInvalidationOnConfigChange(t *testing.T) {
 }
 
 func TestRepoResolver_CacheInvalidationOnTTLExpiry(t *testing.T) {
-	var calls int
-	r := &RepoResolver{
-		listReposFn: func(_ context.Context, _ string, _ string) ([]string, error) {
-			calls++
-			return []string{"acme/api"}, nil
-		},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		r := &RepoResolver{
+			listReposFn: func(_ context.Context, _ string, _ string) ([]string, error) {
+				calls++
+				return []string{"acme/api"}, nil
+			},
+		}
 
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
-	}
+		ci := &config.CIConfig{
+			Repos: []string{"acme/*"},
+		}
 
-	ctx := context.Background()
-	_, err := r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
+		ctx := t.Context()
+		_, err := r.Resolve(ctx, ci, nil)
+		require.NoError(t, err)
 
-	_, err = r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 1, calls, "expected cache hit within TTL floor")
+		time.Sleep(4*time.Minute + 59*time.Second)
+		_, err = r.Resolve(ctx, ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls, "expected cache hit within default 5m TTL")
 
-	// Force cache miss by backdating cachedAt past the TTL
-	r.mu.Lock()
-	r.cachedAt = time.Now().Add(-2 * time.Hour)
-	r.mu.Unlock()
+		time.Sleep(time.Second)
+		_, err = r.Resolve(ctx, ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls, "expected cache miss after default 5m TTL expiry")
 
-	_, err = r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 2, calls, "expected cache miss after TTL expiry")
+		// Custom repo_refresh_interval takes effect without invalidating fresh entries.
+		ciCustom := &config.CIConfig{
+			Repos:               []string{"acme/*"},
+			RepoRefreshInterval: "1m",
+		}
+		time.Sleep(59 * time.Second)
+		_, err = r.Resolve(ctx, ciCustom, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls, "expected cache hit within custom 1m TTL")
+
+		time.Sleep(time.Second)
+		_, err = r.Resolve(ctx, ciCustom, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 3, calls, "expected cache miss after custom 1m TTL expiry")
+	})
 }
 
 func TestRepoResolver_CacheInvalidationOnMaxReposChange(t *testing.T) {
@@ -365,7 +387,7 @@ func TestRepoResolver_CacheInvalidationOnMaxReposChange(t *testing.T) {
 		},
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	repos1, err := r.Resolve(ctx, &config.CIConfig{Repos: []string{"acme/*"}, MaxRepos: 5}, nil)
 	require.NoError(t, err)
@@ -379,30 +401,251 @@ func TestRepoResolver_CacheInvalidationOnMaxReposChange(t *testing.T) {
 }
 
 func TestRepoResolver_APIFailureFallback(t *testing.T) {
-	var calls int
+	t.Run("default 5m refresh backs off failures to 1h cap", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			assert := assert.New(t)
+			calls := make(map[string]int)
+			tokens := 0
+			failing := true
+			r := &RepoResolver{
+				canonicalRepoFn: func(_ context.Context, repo, token string) (string, error) {
+					assert.Equal("synthetic-token", token)
+					calls[repo]++
+					if repo == "other/missing" && failing {
+						return "", fmt.Errorf("repository unavailable")
+					}
+					if repo == "other/missing" {
+						return "other/recovered", nil
+					}
+					return repo, nil
+				},
+				listReposFn: func(_ context.Context, owner, token string) ([]string, error) {
+					assert.Equal("acme", owner)
+					assert.Equal("synthetic-token", token)
+					calls[owner]++
+					return []string{"acme/web"}, nil
+				},
+			}
+			tokenFn := func(string) string { tokens++; return "synthetic-token" }
+			ci := &config.CIConfig{Repos: []string{"acme/api", "acme/docs", "acme/tools", "other/missing", "acme/*"}}
+			want := []string{"acme/api", "acme/docs", "acme/tools", "acme/web", "other/missing"}
+			repos, err := r.Resolve(t.Context(), ci, tokenFn)
+			require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+			assert.Equal(want, repos)
+			assert.Equal(5, tokens)
+
+			// Default 5m refresh: healthy units refresh whenever >=5m elapsed since their
+			// last refresh (min 0, 5, 14, 34), while the failing unit backs off
+			// 5m (min 5) -> 10m (min 15) -> 20m (min 35).
+			start := time.Now()
+			for _, step := range []struct {
+				minute       int
+				failedCalls  int
+				healthyCalls int
+			}{
+				{4, 1, 1}, {5, 2, 2}, {14, 2, 3}, {15, 3, 3}, {34, 3, 4}, {35, 4, 4},
+			} {
+				time.Sleep(time.Duration(step.minute)*time.Minute - time.Since(start))
+				repos, err = r.Resolve(t.Context(), ci, tokenFn)
+				require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+				assert.Equal(want, repos)
+				assert.Equal(map[string]int{"acme/api": step.healthyCalls, "acme/docs": step.healthyCalls, "acme/tools": step.healthyCalls, "other/missing": step.failedCalls, "acme": step.healthyCalls}, calls)
+				assert.Equal(step.healthyCalls*4+step.failedCalls, tokens, "token resolution only accompanies discovery calls")
+			}
+
+			failing = false
+			time.Sleep(time.Hour)
+			repos, err = r.Resolve(t.Context(), ci, tokenFn)
+			require.NoError(t, err)
+			assert.Equal([]string{"acme/api", "acme/docs", "acme/tools", "acme/web", "other/recovered"}, repos)
+
+			failing = true
+			time.Sleep(5 * time.Minute)
+			repos, err = r.Resolve(t.Context(), ci, tokenFn)
+			require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+			assert.Equal([]string{"acme/api", "acme/docs", "acme/tools", "acme/web", "other/recovered"}, repos)
+
+			before := calls["other/missing"]
+			time.Sleep(5 * time.Minute)
+			_, err = r.Resolve(t.Context(), ci, tokenFn)
+			require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+			assert.Equal(before+1, calls["other/missing"], "recovery resets backoff to initial delay")
+		})
+	})
+
+	t.Run("hourly refresh retries failures sooner starting at 15m", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			assert := assert.New(t)
+			calls := make(map[string]int)
+			tokens := 0
+			r := &RepoResolver{
+				canonicalRepoFn: func(_ context.Context, repo, token string) (string, error) {
+					assert.Equal("synthetic-token", token)
+					calls[repo]++
+					if repo == "other/missing" {
+						return "", fmt.Errorf("repository unavailable")
+					}
+					return repo, nil
+				},
+				listReposFn: func(_ context.Context, owner, token string) ([]string, error) {
+					assert.Equal("acme", owner)
+					assert.Equal("synthetic-token", token)
+					calls[owner]++
+					return []string{"acme/web"}, nil
+				},
+			}
+			tokenFn := func(string) string { tokens++; return "synthetic-token" }
+			ci := &config.CIConfig{
+				Repos:               []string{"acme/api", "other/missing", "acme/*"},
+				RepoRefreshInterval: "1h",
+			}
+			_, err := r.Resolve(t.Context(), ci, tokenFn)
+			require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+			start := time.Now()
+			for _, step := range []struct {
+				minute       int
+				failedCalls  int
+				healthyCalls int
+			}{
+				{14, 1, 1}, {15, 2, 1}, {44, 2, 1}, {45, 3, 1}, {104, 3, 2}, {105, 4, 2},
+			} {
+				time.Sleep(time.Duration(step.minute)*time.Minute - time.Since(start))
+				_, err = r.Resolve(t.Context(), ci, tokenFn)
+				require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+				assert.Equal(map[string]int{"acme/api": step.healthyCalls, "other/missing": step.failedCalls, "acme": step.healthyCalls}, calls)
+				assert.Equal(step.healthyCalls*2+step.failedCalls, tokens)
+			}
+		})
+	})
+}
+
+func TestRepoResolver_ConditionalETagRevalidation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		type seenReq struct {
+			path        string
+			ifNoneMatch string
+		}
+		var (
+			requests     []seenReq
+			acmeETag     = `"acme-v1"`
+			acmeBody     = `[{"full_name":"acme/api"}]`
+			canonicalTag = `"repo-v1"`
+		)
+		transport := diagnosticTransport(func(r *http.Request) (*http.Response, error) {
+			inm := r.Header.Get("If-None-Match")
+			requests = append(requests, seenReq{path: r.URL.Path, ifNoneMatch: inm})
+			resp := &http.Response{
+				Request: r,
+				Header:  make(http.Header),
+			}
+			switch r.URL.Path {
+			case "/orgs/acme/repos":
+				if inm == acmeETag {
+					resp.StatusCode = http.StatusNotModified
+					resp.Body = io.NopCloser(strings.NewReader(""))
+					return resp, nil
+				}
+				resp.StatusCode = http.StatusOK
+				resp.Header.Set("ETag", acmeETag)
+				resp.Header.Set("Content-Type", "application/json")
+				resp.Body = io.NopCloser(strings.NewReader(acmeBody))
+				return resp, nil
+			case "/orgs/beta/repos":
+				if inm == `"beta-v1"` {
+					resp.StatusCode = http.StatusNotModified
+					resp.Body = io.NopCloser(strings.NewReader(""))
+					return resp, nil
+				}
+				resp.StatusCode = http.StatusOK
+				resp.Header.Set("ETag", `"beta-v1"`)
+				resp.Header.Set("Content-Type", "application/json")
+				resp.Body = io.NopCloser(strings.NewReader(`[{"full_name":"beta/svc"}]`))
+				return resp, nil
+			case "/repos/gamma/app":
+				if inm == canonicalTag {
+					resp.StatusCode = http.StatusNotModified
+					resp.Body = io.NopCloser(strings.NewReader(""))
+					return resp, nil
+				}
+				resp.StatusCode = http.StatusOK
+				resp.Header.Set("ETag", canonicalTag)
+				resp.Header.Set("Content-Type", "application/json")
+				resp.Body = io.NopCloser(strings.NewReader(`{"full_name":"gamma/app"}`))
+				return resp, nil
+			default:
+				resp.StatusCode = http.StatusNotFound
+				resp.Body = io.NopCloser(strings.NewReader(`{}`))
+				return resp, nil
+			}
+		})
+
+		r := &RepoResolver{
+			httpClientFactory: func() *http.Client {
+				return ghpkg.NewConditionalHTTPClientWithTransport(transport)
+			},
+		}
+		r.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
+			owner, _, _ := strings.Cut(ghRepo, "/")
+			return ghCanonicalRepo(ctx, ghRepo, token, r.baseURL, r.httpClientForOwner(owner))
+		}
+
+		ci := &config.CIConfig{
+			Repos:               []string{"acme/*", "beta/*", "gamma/app"},
+			RepoRefreshInterval: "1m",
+		}
+
+		// Initial discovery populates ETag caches per owner.
+		repos, err := r.Resolve(t.Context(), ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"acme/api", "beta/svc", "gamma/app"}, repos)
+
+		// Second discovery after TTL revalidates via If-None-Match and handles 304.
+		requests = nil
+		time.Sleep(time.Minute)
+		repos, err = r.Resolve(t.Context(), ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"acme/api", "beta/svc", "gamma/app"}, repos)
+		assert.ElementsMatch(t, []seenReq{
+			{path: "/orgs/acme/repos", ifNoneMatch: `"acme-v1"`},
+			{path: "/orgs/beta/repos", ifNoneMatch: `"beta-v1"`},
+			{path: "/repos/gamma/app", ifNoneMatch: `"repo-v1"`},
+		}, requests)
+
+		// New repository added under acme: ETag changes and new repo is discovered on next refresh.
+		acmeETag = `"acme-v2"`
+		acmeBody = `[{"full_name":"acme/api"},{"full_name":"acme/new-service"}]`
+		requests = nil
+		time.Sleep(time.Minute)
+		repos, err = r.Resolve(t.Context(), ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"acme/api", "acme/new-service", "beta/svc", "gamma/app"}, repos)
+		assert.ElementsMatch(t, []seenReq{
+			{path: "/orgs/acme/repos", ifNoneMatch: `"acme-v1"`},
+			{path: "/orgs/beta/repos", ifNoneMatch: `"beta-v1"`},
+			{path: "/repos/gamma/app", ifNoneMatch: `"repo-v1"`},
+		}, requests)
+	})
+}
+
+func TestRepoResolver_InstallationChange(t *testing.T) {
+	calls := make(map[string]int)
 	r := &RepoResolver{
-		listReposFn: func(_ context.Context, _ string, _ string) ([]string, error) {
-			calls++
-			return nil, fmt.Errorf("network error")
+		canonicalRepoFn: func(_ context.Context, repo, _ string) (string, error) {
+			calls[repo]++
+			return "", fmt.Errorf("repository unavailable")
+		},
+		listReposFn: func(_ context.Context, owner, _ string) ([]string, error) {
+			calls[owner]++
+			return nil, fmt.Errorf("owner unavailable")
 		},
 	}
-
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*", "acme/explicit-repo"},
-	}
-
-	ctx := context.Background()
-
-	repos, err := r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"acme/explicit-repo"}, repos, "expected only explicit repo on API failure")
-	require.Equal(t, 1, calls)
-
-	// Degraded results must NOT be cached — next call should retry the API
-	repos2, err := r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 2, calls, "expected degraded result to NOT be cached")
-	assert.Equal(t, []string{"acme/explicit-repo"}, repos2)
+	ci := &config.CIConfig{Repos: []string{"acme/api", "acme/*", "other/*"}}
+	_, err := r.Resolve(t.Context(), ci, nil)
+	require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+	ci.GitHubAppInstallations = map[string]int64{"acme": 42}
+	_, err = r.Resolve(t.Context(), ci, nil)
+	require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+	assert.Equal(t, map[string]int{"acme/api": 2, "acme": 2, "other": 2}, calls)
 }
 
 func TestRepoResolver_EmptyResultsCached(t *testing.T) {
@@ -419,7 +662,7 @@ func TestRepoResolver_EmptyResultsCached(t *testing.T) {
 		ExcludeRepos: []string{},
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	repos1, err := r.Resolve(ctx, ci, nil)
 	require.NoError(t, err)
@@ -433,72 +676,76 @@ func TestRepoResolver_EmptyResultsCached(t *testing.T) {
 }
 
 func TestRepoResolver_DegradedFallsBackToStaleCache(t *testing.T) {
-	callCount := 0
-	r := &RepoResolver{
-		listReposFn: func(_ context.Context, _ string, _ string) ([]string, error) {
-			callCount++
-			if callCount == 1 {
+	synctest.Test(t, func(t *testing.T) {
+		readErr := discoveryHTTP503Error(t)
+		calls := make(map[string]int)
+		r := &RepoResolver{listReposFn: func(_ context.Context, owner, _ string) ([]string, error) {
+			calls[owner]++
+			if owner == "acme" {
+				if calls[owner] > 1 {
+					return nil, readErr
+				}
 				return []string{"acme/api", "acme/web"}, nil
 			}
-			return nil, fmt.Errorf("transient API error")
-		},
-	}
-
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
-	}
-	ctx := context.Background()
-
-	repos1, err := r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	require.Len(t, repos1, 2)
-
-	// Force TTL expiry so next call re-expands
-	r.mu.Lock()
-	r.cachedAt = time.Now().Add(-2 * time.Hour)
-	r.mu.Unlock()
-
-	// Second call fails API but should return stale cache
-	repos2, err := r.Resolve(ctx, ci, nil)
-	require.NoError(t, err)
-	assert.Len(t, repos2, 2, "expected stale cache (2 repos) on degraded")
+			if calls[owner] == 1 {
+				return []string{"other/old"}, nil
+			}
+			return []string{"other/new"}, nil
+		}}
+		ci := &config.CIConfig{Repos: []string{"acme/*", "other/*"}}
+		repos, err := r.Resolve(t.Context(), ci, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"acme/api", "acme/web", "other/old"}, repos)
+		time.Sleep(time.Hour)
+		repos, err = r.Resolve(t.Context(), ci, nil)
+		require.ErrorIs(t, err, errRepoDiscoveryIncomplete)
+		assert.Equal(t, []string{"acme/api", "acme/web", "other/new"}, repos)
+		assert.Equal(t, map[string]int{"acme": 2, "other": 2}, calls)
+		responseError, ok := errors.AsType[*googlegithub.ErrorResponse](err)
+		require.True(t, ok)
+		assert.Equal(t, 503, responseError.Response.StatusCode)
+		assert.Equal(t, "list organization repositories: HTTP 503", ghpkg.ReadErrorSummary(err))
+	})
 }
 
-func TestRepoResolver_CancelledContextReturnsError(t *testing.T) {
-	r := &RepoResolver{
-		listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
-			return nil, ctx.Err()
+func TestRepoResolver_ContextErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		makeCtx func(t *testing.T) context.Context
+		wantErr error
+	}{
+		{
+			name: "canceled",
+			makeCtx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				return ctx
+			},
+			wantErr: context.Canceled,
+		},
+		{
+			name: "deadline exceeded",
+			makeCtx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithTimeout(t.Context(), 0)
+				t.Cleanup(cancel)
+				return ctx
+			},
+			wantErr: context.DeadlineExceeded,
 		},
 	}
 
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &RepoResolver{
+				listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
+					return nil, ctx.Err()
+				},
+			}
+			ci := &config.CIConfig{Repos: []string{"acme/*"}}
+			_, err := r.Resolve(tt.makeCtx(t), ci, nil)
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := r.Resolve(ctx, ci, nil)
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
-func TestRepoResolver_DeadlineExceededReturnsError(t *testing.T) {
-	r := &RepoResolver{
-		listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
-			return nil, ctx.Err()
-		},
-	}
-
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 0)
-	defer cancel()
-	time.Sleep(time.Millisecond)
-
-	_, err := r.Resolve(ctx, ci, nil)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestExactReposOnly(t *testing.T) {

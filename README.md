@@ -1,20 +1,35 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://roborev.io/assets/static/logo-with-text-dark-bg.svg">
-  <img alt="roborev" src="https://roborev.io/assets/static/logo-with-text-light.svg">
-</picture>
+---
+last_edited: 2026-11-08
+---
 
-[![Go](https://img.shields.io/badge/Go-1.27.0+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Docs](https://img.shields.io/badge/Docs-roborev.io-blue)](https://roborev.io)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://roborev.io/docs/assets/static/logo-with-text-dark-bg.svg">
+    <img alt="roborev" src="https://roborev.io/docs/assets/static/logo-with-text-light.svg">
+  </picture>
+</p>
 
-**[Documentation](https://roborev.io)** | **[Quick Start](https://roborev.io/quickstart/)** | **[Installation](https://roborev.io/installation/)**
+<p align="center">
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5+"></a>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://roborev.io"><img src="https://img.shields.io/badge/Docs-roborev.io-blue" alt="Docs"></a>
+</p>
 
-Continuous code review for AI coding agents. roborev runs in the
-background, reviews every commit as agents write code, and surfaces
-issues in seconds -- before they compound. Pull code reviews into
-your agentic loop while context is fresh.
+<p align="center">
+  <a href="https://roborev.io/docs/">Documentation</a> ·
+  <a href="https://roborev.io/docs/quickstart/">Quick Start</a> ·
+  <a href="https://roborev.io/docs/installation/">Installation</a>
+</p>
 
-![Roborev browser application](https://roborev.io/assets/generated/web-ui.png)
+**Continuous code review for AI coding agents.**
+
+roborev runs in the background, reviews every commit as agents write code,
+and surfaces issues in seconds -- before they compound. Pull code reviews
+into your agentic loop while context is fresh.
+
+<p align="center">
+  <img src="https://roborev.io/docs/assets/generated/web-ui.png" alt="Roborev browser application">
+</p>
 
 ## How It Works
 
@@ -24,7 +39,7 @@ your agentic loop while context is fresh.
 
 ### Automation, two layers
 
-![How roborev works](https://roborev.io/assets/static/how-it-works.svg)
+![How roborev works](https://roborev.io/docs/assets/static/how-it-works.svg)
 
 - **Post-commit reviews** - a git hook reviews every commit in the background (any agent).
 - **Agent hook** - watches supported coding-agent sessions and brings open
@@ -32,14 +47,21 @@ your agentic loop while context is fresh.
 
 ```bash
 roborev init                  # layer 1: per-commit reviews
-roborev agent-hook install    # layer 2: wire agents and bundled skills
-roborev agent-hook install --agent all  # or wire every supported profile
 ```
+
+```bash
+roborev agent setup           # layer 2: wire Claude Code and Codex
+```
+
+For other supported agents, run `roborev agent hook install --agent all`.
 
 Before you ship, run the `/roborev-refine` skill: it re-reviews and fixes your
 whole branch until every review passes, catching bugs before the PR.
 
 New here? Run `roborev quickstart` and point your agent at it.
+
+Add `--mcp` to `roborev agent setup` to register MCP. If Codex asks you to
+review hooks, run `/hooks` in Codex, then `roborev agent setup --check`.
 
 ## Quick Start
 
@@ -52,38 +74,47 @@ roborev ui            # Open reviews in the native browser UI
 ```
 
 If roborev is managed by a version manager, `roborev init` and
-`roborev agent-hook install` try to install hooks with the stable shim/symlink.
+`roborev agent hook install` try to install hooks with the stable shim/symlink.
 You can also choose the exact binary path with
 `roborev init --binary ~/.local/share/mise/shims/roborev`, or
-`roborev agent-hook install --binary ~/.local/share/mise/shims/roborev`.
+`roborev agent hook install --binary ~/.local/share/mise/shims/roborev`.
 
-![roborev review](https://roborev.io/assets/generated/tui-review.svg)
+![roborev review](https://roborev.io/docs/assets/generated/tui-review.svg)
 
-## Features
+## What you can do
 
 - **Background Reviews** - Every commit is reviewed automatically via
   git hooks. No remote review workflow required.
 - **Auto-Fix** - `roborev fix` feeds review findings to an agent that
   applies fixes and commits. `roborev refine` iterates until reviews pass.
 - **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Hermes, and Qwen bring open findings back into the
-  active agent session.
+  Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode bring
+  open findings back into the active agent session.
+- **Custom Reviews** - Write your own rubrics and run them as review panels,
+  for code or for documents such as legal drafts. `/roborev-setup-review`
+  interviews you and writes the setup. Reviewers can read PDFs that a commit
+  adds or changes, and strict review types get only read tools plus the MCP
+  tools you grant.
 - **Code Analysis** - Built-in analysis types (duplication, complexity,
   refactoring, test fixtures, dead code, security) that agents can fix
   automatically.
 - **Multi-Agent** - Works with Codex, Claude Code, Gemini, Copilot,
-  OpenCode, Cursor, Kiro, Kilo, Droid, and Pi.
+  OpenCode, Cursor, Kiro, Kilo, Droid, Pi, Muse Code, and omp.
 - **Runs Locally** - No hosted service or additional infrastructure.
   Reviews are orchestrated on your machine using the coding agents
   you already have configured.
 - **Interactive TUI** - Real-time review queue with vim-style navigation.
   Large terminals show the queue and selected review in a split-screen layout.
 - **Native Browser UI** - Browse, filter, inspect, comment on, close, cancel,
-  and rerun reviews from the application embedded in the local daemon, then
-  explore cost, latency, reliability, and outcomes in Analytics.
-- **Review Verification** - `roborev compact` verifies findings against
+  and rerun reviews from the application embedded in the local daemon, explore
+  cost, latency, reliability, and outcomes in Analytics, and configure agents,
+  review instructions, limits, and repositories in Settings.
+- **Review Verification** - `roborev job compact` verifies findings against
   current code, filters false positives, and consolidates related issues
   into a single review.
+- **Review History Search** - Search completed reviews across repositories by
+  keyword or meaning. Lexical search stays local and needs no embedding
+  provider; semantic and hybrid modes are optional.
 - **Extensible Hooks** - Run shell commands on review events. Built-in
   [beads](https://github.com/steveyegge/beads) and [kata](https://github.com/kenn-io/kata)
   integrations create trackable issues from review failures automatically.
@@ -99,14 +130,17 @@ command line non-interactively with `roborev fix`.
 changes and commits. The new commit gets reviewed automatically,
 closing the loop.
 
-`roborev agent-hook install` auto-detects installed Claude Code, Codex, Copilot
-CLI, Cursor, Factory Droid, Gemini CLI, Hermes, Qwen, and Grok Build harnesses
+`roborev agent hook install` auto-detects installed Claude Code, Codex, Copilot
+CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode
+harnesses
 and adds optional hooks after configured turn, commit, or failed-review
-thresholds are met. Reminders name exact review IDs, invoke the bundled
-`roborev-fix` skill, and never run `roborev fix --open`. Hook installation
-updates bundled skills for Claude Code, Codex, Factory Droid, and Grok Build.
-Other profiles receive no CLI fallback. Hermes delivers queued post-tool
-reminders at `Stop`; Cursor records the same events but emits no control
+thresholds are met.
+Reminders name exact review IDs and invoke the bundled `roborev-fix` skill.
+<!-- release-commands: expected-failure -->
+Never run `roborev fix --open`.
+
+Hook installation updates bundled skills for every supported profile. Hermes delivers queued
+post-tool reminders at `Stop`; Cursor records the same events but emits no control
 response.
 Installed hooks post events to the regular roborev daemon. That daemon evaluates
 the reminders and persists session counters and delivered review IDs in
@@ -117,10 +151,27 @@ For fully automated iteration (advanced feature), use `refine`:
 
 ```bash
 roborev refine                  # Fix, re-review, repeat until passing
+roborev refine --plan            # Plan each fix before editing
+roborev refine --plan-only       # Inspect plans for existing failed reviews
+roborev refine --skip-trivial-rereview # Do not wait on docs/test-only fix re-reviews
 ```
 
 `refine` runs in an isolated worktree and loops: fix findings, wait for
 re-review, fix again, until all reviews pass or `--max-iterations` is hit.
+
+## Rebutting a Finding
+
+Use a stored reviewer session to re-evaluate one finding with your explanation:
+
+```bash
+roborev job comment 42 --rebuttal --finding "Missing null check in handler." \
+  -m "The caller rejects null input before invoking the handler."
+```
+
+The assessment is saved as a comment. Add `--close` to close the whole review
+once it is recorded. See
+[Responding to Reviews](https://roborev.io/guides/responding-to-reviews/) for
+supported agents and recovery.
 
 ## Code Analysis
 
@@ -128,9 +179,9 @@ Run targeted analysis across your codebase and optionally auto-fix:
 
 ```bash
 roborev analyze duplication ./...           # Find duplication
-roborev analyze refactor --fix *.go         # Suggest and apply refactors
+roborev analyze refactor --fix "*.go"       # Suggest and apply refactors
 roborev analyze complexity --wait main.go   # Analyze and show results
-roborev analyze test-fixtures *_test.go     # Find test helper opportunities
+roborev analyze test-fixtures "*_test.go"   # Find test helper opportunities
 roborev analyze security ./...              # Find security risks in existing code
 ```
 
@@ -152,20 +203,32 @@ reasoning = "fast"
 
 ## Installation
 
-**Shell Script (macOS / Linux):**
+**macOS ([Homebrew](https://formulae.brew.sh/formula/roborev)):**
+```bash
+brew install roborev
+```
+
+Homebrew manages updates with `brew upgrade roborev`.
+
+**Linux (install script):**
 ```bash
 curl -fsSL https://roborev.io/install.sh | bash
 ```
 
-**Homebrew (macOS / Linux):**
-```bash
-brew install kenn-io/tap/roborev
-```
+Linux users can also install a [DEB or RPM package](https://roborev.io/docs/installation/#linux-packages-deb-and-rpm).
 
 **Windows (PowerShell):**
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
 ```
+
+**Python ([PyPI](https://pypi.org/project/roborev/)):**
+```bash
+uv tool install roborev   # or: pip install roborev
+```
+
+Prebuilt wheels for macOS, Linux, and Windows include the CLI, terminal UI, and
+embedded browser application.
 
 **With Go:**
 ```bash
@@ -178,18 +241,19 @@ or build with `make install` for the embedded browser application.
 
 ## Developer Setup
 
-This repo uses [`prek`](https://prek.j178.dev/) for local pre-commit checks.
-The hooks are local system hooks. They run a fast Git-test isolation guard,
-`make lint-ci` for non-mutating Go lint, and `make markdown-ci` for non-mutating
-Zensical Markdown formatting checks. These hooks use `always_run = true`, so
-they run on every commit. The Renovate config validator runs when
-`renovate.json` changes.
+This repo uses [`prek`](https://prek.j178.dev/) for local Git hooks. Commits
+run only the Renovate config validator and jactionlint, and only when
+`renovate.json` or a workflow file changes. The whole-repo checks run on push:
+a Git-test isolation guard, `make lint-ci` for non-mutating Go lint,
+`make markdown-ci` for Zensical Markdown formatting, and the web check and test
+scripts when web files change. If you installed the hooks before, rerun
+`prek install` to add the pre-push hook.
 
 ```bash
 brew install prek uv  # or use your preferred install method
 mise use --global npm:renovate@latest
-prek install          # install the local git hook
-prek run --all-files  # run the configured checks manually
+prek install          # install the pre-commit and pre-push hooks
+prek run --all-files --hook-stage pre-push  # run the push checks manually
 ```
 
 Use `make lint` when you explicitly want golangci-lint to apply fixes. Use
@@ -204,27 +268,33 @@ leaving Markdown tables unchanged. Use `make check-renovate-config` to validate
 | `roborev init` | Initialize roborev in current repo |
 | `roborev tui` | Interactive terminal UI |
 | `roborev daemon status` | Show daemon, browser UI, and queue status |
-| `roborev status` | Backward-compatible status alias |
 | `roborev review <sha>` | Queue a commit for review |
 | `roborev review --branch` | Review all commits on current branch |
 | `roborev review --dirty` | Review uncommitted changes |
 | `roborev fix` | Fix open reviews (or specify job IDs) |
 | `roborev refine` | Auto-fix loop: fix, re-review, repeat |
 | `roborev analyze <type>` | Run code analysis with optional auto-fix |
-| `roborev agent-hook install` | Install hooks for detected coding agents |
-| `roborev agent-hook install --agent all` | Install all nine supported integrations |
-| `roborev snooze` | Silence Agent Hook reminders in the current worktree and branch |
-| `roborev snooze off` | Resume Agent Hook reminders in the current worktree and branch |
-| `roborev compact` | Verify and consolidate open review findings |
-| `roborev show [sha]` | Display review for commit |
+| `roborev agent hook install` | Install hooks for detected coding agents |
+| `roborev agent hook install --agent all` | Install all twelve supported integrations |
+| `roborev agent hook snooze` | Silence Agent Hook reminders in the current worktree and branch |
+| `roborev agent hook snooze off` | Resume Agent Hook reminders in the current worktree and branch |
+| `roborev job compact` | Verify and consolidate open review findings |
+| `roborev job show [sha]` | Display review for commit |
+| `roborev job search <query>...` | Search completed review history across repositories |
 | `roborev export reviews` | Export completed reviews as JSON |
 | `roborev export ci-metrics` | Export finalized CI panel metrics as JSON |
 | `roborev export ci-costs` | Export job-level CI costs as JSON |
 | `roborev run "<task>"` | Execute a task with an AI agent |
-| `roborev close <id>` | Close a review |
-| `roborev skills install` | Install agent skills for Claude/Codex/Droid/Grok |
+| `roborev job close <id>` | Close a review |
+| `roborev agent skills install` | Install bundled skills for supported agent profiles |
 
-See [full command reference](https://roborev.io/commands/) for all options.
+See [full command reference](https://roborev.io/docs/commands/) for all options.
+
+Review history search is global by default and supports repository, branch,
+time, verdict, and open/closed filters. Lexical search works with no provider
+configuration or network call. See the
+[search guide](https://roborev.io/docs/search/) for semantic and hybrid setup,
+freshness, privacy, and recovery behavior.
 
 ### Exporting review history
 
@@ -238,27 +308,37 @@ roborev export reviews --closed-only --repo github.com/org/repo --limit 1000
 roborev export reviews --cursor "$NEXT_CURSOR" --until 2026-07-01
 ```
 
-The default `content` profile includes raw review output as stored. That output
-may contain sensitive repository details, so handle exported files carefully.
+The default `content` profile includes each review twice: `document` is the
+stored JSON review document with the summary, verdict, and findings, and
+`content` is the Markdown rendering of it. Review text may contain sensitive
+repository details, so handle exported files carefully.
 Use `--profile metadata` when you only need identifiers, timestamps, verdicts,
 cost metadata, and related review metadata.
 
 Exports include a stable `database_id` for the local review database and, when
 at least one review is emitted, an opaque `next_cursor`. Pass
 `--cursor <next_cursor>` to resume after the previous page; `--cursor` cannot
-be combined with `--since`. If a cursor belongs to a previous database
-generation, `roborev export reviews` exits with code `3`; discard the cursor
-and retry with a window backfill. Other cursor rejections also require
-discarding the cursor before backfilling.
+be combined with `--since`. If a cursor belongs to another database, or its
+review was rerun or removed, `roborev export reviews` exits with code `3`;
+discard the cursor and backfill with `--since`. A malformed or unsupported
+cursor exits with code `1`.
+
+Each exported review reports `closed` and `updated_at`. Closing or reopening a
+review does not move it past a `completed_at` cursor, so combine the cursor pull
+with `roborev export reviews --updated-since <time>` to pick up later close and
+reopen changes. See the
+[export reference](https://roborev.io/docs/commands/#exporting-reviews).
 
 Use `roborev export ci-metrics` to emit finalized CI panel runs — terminal
-outcome (`review_posted`, `no_review_posted`, `giveup_posted`, `abandoned`,
-or `unknown` for panels finalized before outcomes were recorded),
-first-attempt and posting timestamps, attempt count, and each panel's
-member/synthesis jobs — for external review turnaround tracking. It follows
-the same cursor contract as `roborev export reviews`, ordered by
-`posted_at`, and exits with code `3` when a cursor's `database_id` no
-longer matches so callers can discard the cursor and backfill.
+outcome (`review_posted`, `review_suppressed`, `no_review_posted`,
+`giveup_posted`, `abandoned`, or `unknown` for panels finalized before outcomes
+were recorded), first-attempt and posting timestamps, attempt count, and each
+panel's member/synthesis jobs — for external review turnaround tracking.
+`giveup_posted` is a historical outcome; exhausted retries now finish with
+`no_review_posted` and an error status without a PR comment. The export follows
+the same cursor contract as `roborev export reviews`, ordered by `posted_at`,
+and exits with code `3` when a cursor belongs to another database or its panel
+was removed or changed, so callers can discard the cursor and backfill.
 
 Pass `--legacy` to export the frozen pre-panel CI era instead (rows with
 outcome `legacy_review`, one per reviewed PR head, from before panel runs
@@ -274,7 +354,7 @@ Jobs whose agent ran but whose model cannot be priced remain present with
 Cost rows are ordered by `(finished_at, job_id)` for stable pagination. A fresh
 export over an overlapping window returns the current price for every matching
 job, so idempotent consumers can pick up pricing recorded after an earlier
-export. The export follows the same database-reset and opaque-cursor contract
+export. The export follows the same opaque-cursor contract and exit codes
 as the other exports. `--legacy` selects the structurally identified pre-panel
 CI era for a one-time historical backfill; regular and legacy cost cursors
 cannot be mixed.
@@ -303,7 +383,15 @@ default.
 
 `snapshot_dir` must be repo-relative. `roborev init` ensures it is ignored in `.gitignore`; snapshot creation also adds a local `.git/info/exclude` fallback for existing checkouts whose ignore setup is stale.
 
-See [configuration guide](https://roborev.io/configuration/) for all options.
+See [configuration guide](https://roborev.io/docs/configuration/) for all options.
+
+When launchd or systemd runs the daemon, set `daemon_managed = true` in
+`~/.roborev/config.toml` (or `ROBOREV_NO_AUTOSTART=1`). Commands then never
+start a detached daemon that would inherit the caller's environment. If no
+daemon is running they start `daemon_service_unit` (a launchd label on macOS,
+a systemd user unit on Linux) through the service manager, wait up to 10
+seconds, and fail. Git hooks don't wait: the commit goes through unqueued.
+`roborev update` behaves as with `--no-restart`.
 
 ### Kata task context
 
@@ -322,6 +410,7 @@ max_chars = 50000  # cap on kata context bytes in the prompt
 [[hooks]]
 event = "review.*"
 type = "kata"
+# findings = "comments"      # or "summary": publish one comment per finding (requires [integrations.kata])
 # branches = ["main"]        # only file katas for reviews on these branches; default all
 # project  = "myproj"        # defaults to the .kata.toml binding
 # labels   = ["from-review"]
@@ -337,17 +426,26 @@ limits it to reviews on matching branches; unset fires on all branches. The
 matched branch is the commit's branch for local reviews and the PR base
 (target) branch for CI pull-request reviews — so `branches = ["main"]` means
 commits on `main` locally but PRs *targeting* `main` in CI, and a fork's head
-branch name cannot satisfy a protected-branch filter. The `kata` CLI must be
-on `PATH`; when it is absent or the repo is unbound, prompt context is
-silently skipped. Any other failure — a broken `.kata.toml`, a failing `kata`
-invocation — is logged by both the prompt builder and the configured `kata`
-hook, so a configured integration never goes dark unnoticed.
+branch name cannot satisfy a protected-branch filter. By default the `kata`
+CLI must be on `PATH`; it is not needed for hooks and context when
+`[integrations.kata]` connects roborev to Kata's API. When the CLI is absent or
+the repo is unbound, prompt context is silently skipped. Other failures are
+logged by the prompt builder and the configured hook. With
+`[integrations.kata]` enabled, set `findings = "comments"` (or `"summary"`) to
+publish one Kata comment per structured finding. See the
+[Kata integration guide](docs/integrations/kata.md#explicit-api-connection)
+for details.
 
 ### Environment Variables
 
 | Variable | Description |
 |----------|-------------|
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
+| `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see above) |
+| `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
+| `EDITOR` | Editor used by `roborev job comment` when no message is supplied |
+| `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |
+| `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands |
 | `ROBOREV_COLOR_MODE` | TUI color theme: `auto` (default), `dark`, `light`, `none` |
 | `ROBOREV_SYNC_CURSOR_LOOKBACK` | PostgreSQL sync cursor overlap duration (default `5m`) |
 | `ROBOREV_AGENT_HOOK_TURN_THRESHOLD` | Override agent-hook Stop threshold |
@@ -373,6 +471,8 @@ hook, so a configured integration never goes dark unnoticed.
 | Kilo | `npm install -g @kilocode/cli` |
 | Droid | [factory.ai](https://factory.ai/) |
 | Pi | [pi.dev](https://pi.dev/) |
+| Muse Code | [Meta installation guide](https://dev.meta.ai/docs/overview) |
+| omp | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) |
 
 roborev auto-detects installed agents.
 
@@ -427,25 +527,14 @@ instead. For native (non-proxy) mode, configure `ANTHROPIC_API_KEY` via
 roborev's config (it is re-injected from roborev's stored key, not inherited
 from the operator's shell).
 
-## Telemetry
-
-roborev sends limited anonymous telemetry to PostHog when the daemon starts
-and once every 24 hours while the daemon remains running: `daemon_started`
-and `daemon_active` with repo count, review count, sync enabled, CI
-enabled, and auto-design enabled, plus `application=roborev`, version, OS/arch,
-`$process_person_profile=false`, `$geoip_disable=true`, and an anonymous install
-ID.
-It does not send repo names, paths, remotes, prompts, review output, provider
-tokens, usernames, or IP geolocation. Set `ROBOREV_TELEMETRY_ENABLED=0` to
-disable it. `TELEMETRY_ENABLED=0` is also honored. Telemetry is always disabled
-inside Go test processes, regardless of environment variables.
-
 ## Security Model
 
 roborev delegates code review and fix tasks to AI coding agents that
 have shell access. Review agents may execute read-only git and shell
 commands to inspect diffs; fix agents run in isolated worktrees with
-full tool access.
+full tool access. A custom review type with a strict tool policy runs
+Claude Code in a locked-down session with only read tools and the MCP
+tools the operator allows.
 
 **roborev is designed for use with trusted codebases.** The review
 prompt includes diff content and commit messages from the repository.
@@ -459,16 +548,16 @@ unintended commands.
 
 Full documentation available at **[roborev.io](https://roborev.io)**:
 
-- [Quick Start](https://roborev.io/quickstart/)
-- [Installation](https://roborev.io/installation/)
-- [Commands Reference](https://roborev.io/commands/)
-- [Configuration](https://roborev.io/configuration/)
-- [Auto-Fixing with Refine](https://roborev.io/guides/auto-fixing/)
-- [Code Analysis and Assisted Refactoring](https://roborev.io/guides/assisted-refactoring/)
-- [Hooks](https://roborev.io/guides/hooks/)
-- [Agent Hook](docs/agent-hook.md)
-- [Agent Skills](https://roborev.io/guides/agent-skills/)
-- [PostgreSQL Sync](https://roborev.io/guides/postgres-sync/)
+- [Quick Start](https://roborev.io/docs/quickstart/)
+- [Installation](https://roborev.io/docs/installation/)
+- [Commands Reference](https://roborev.io/docs/commands/)
+- [Configuration](https://roborev.io/docs/configuration/)
+- [Auto-Fixing with Refine](https://roborev.io/docs/guides/auto-fixing/)
+- [Code Analysis and Assisted Refactoring](https://roborev.io/docs/guides/assisted-refactoring/)
+- [Hooks](https://roborev.io/docs/guides/hooks/)
+- [Agent Hook](https://roborev.io/docs/agent-hook/)
+- [Agent Skills](https://roborev.io/docs/guides/agent-skills/)
+- [PostgreSQL Sync](https://roborev.io/docs/advanced/postgres-sync/)
 
 For local development in this repo, install hooks with `prek install` or run
 `make install-hooks` as a thin wrapper around `prek install`.

@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"strings"
@@ -18,10 +18,11 @@ import (
 type fakeSchemaAgent struct {
 	name        string
 	commandLine string
-	result      json.RawMessage
+	result      jsontext.Value
 	err         error
 	logOutput   string
-	classifyFn  func(context.Context) (json.RawMessage, error)
+	lastPrompt  string
+	classifyFn  func(context.Context) (jsontext.Value, error)
 }
 
 func (f *fakeSchemaAgent) Name() string {
@@ -46,10 +47,11 @@ func (f *fakeSchemaAgent) CommandLine() string {
 
 func (f *fakeSchemaAgent) ClassifyWithSchema(
 	ctx context.Context,
-	_, _, _ string,
-	_ json.RawMessage,
+	_, _, promptText string,
+	_ jsontext.Value,
 	out io.Writer,
-) (json.RawMessage, error) {
+) (jsontext.Value, error) {
+	f.lastPrompt = promptText
 	if f.classifyFn != nil {
 		return f.classifyFn(ctx)
 	}
@@ -61,24 +63,43 @@ func (f *fakeSchemaAgent) ClassifyWithSchema(
 	return f.result, f.err
 }
 
-func TestClassifierAdapter_Yes(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review": true, "reason": "new package"}`),
-	}, 20*1024, nil)
-	yes, reason, err := ad.Decide(context.Background(), autotype.Input{})
-	require.NoError(t, err)
-	assert.True(t, yes)
-	assert.Equal(t, "new package", reason)
-}
-
-func TestClassifierAdapter_No(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review": false, "reason": "local fix"}`),
-	}, 20*1024, nil)
-	yes, reason, err := ad.Decide(context.Background(), autotype.Input{})
-	require.NoError(t, err)
-	assert.False(t, yes)
-	assert.Equal(t, "local fix", reason)
+func TestClassifierAdapterDecide(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		result     string
+		err        error
+		wantYes    bool
+		wantReason string
+		wantErr    string
+	}{
+		{name: "yes", result: `{"design_review": true, "reason": "new package"}`, wantYes: true, wantReason: "new package"},
+		{name: "no", result: `{"design_review": false, "reason": "local fix"}`, wantReason: "local fix"},
+		{name: "agent error", err: errors.New("boom"), wantErr: "boom"},
+		{name: "invalid JSON", result: `not json`, wantErr: "invalid"},
+		{
+			name:       "reason is truncated",
+			result:     `{"design_review":false,"reason":"` + strings.Repeat("a", 1000) + `"}`,
+			wantReason: strings.Repeat("a", classifyReasonMaxLen),
+		},
+		{
+			// BEL is dropped and the newline folds to a space.
+			name:       "reason loses control characters",
+			result:     `{"design_review":false,"reason":"hello\u0007world\nlocal"}`,
+			wantReason: "helloworld local",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ad := newClassifierAdapter(&fakeSchemaAgent{result: []byte(tc.result), err: tc.err}, 20*1024, nil)
+			yes, reason, err := ad.Decide(t.Context(), autotype.Input{})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantYes, yes)
+			assert.Equal(t, tc.wantReason, reason)
+		})
+	}
 }
 
 func TestClassifierAdapter_ForwardsProgressOutput(t *testing.T) {
@@ -88,24 +109,12 @@ func TestClassifierAdapter_ForwardsProgressOutput(t *testing.T) {
 		logOutput: "classifier progress\n",
 	}, 20*1024, &out)
 
-	yes, reason, err := ad.Decide(context.Background(), autotype.Input{})
+	yes, reason, err := ad.Decide(t.Context(), autotype.Input{})
 
 	require.NoError(t, err)
 	assert.False(t, yes)
 	assert.Equal(t, "local fix", reason)
 	assert.Equal(t, "classifier progress\n", out.String())
-}
-
-func TestClassifierAdapter_AgentError(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{err: errors.New("boom")}, 20*1024, nil)
-	_, _, err := ad.Decide(context.Background(), autotype.Input{})
-	assert.ErrorContains(t, err, "boom")
-}
-
-func TestClassifierAdapter_InvalidJSON(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{result: []byte(`not json`)}, 20*1024, nil)
-	_, _, err := ad.Decide(context.Background(), autotype.Input{})
-	assert.ErrorContains(t, err, "invalid")
 }
 
 func TestClassifierAdapter_MarksInvocationOnlyAfterPromptBuild(t *testing.T) {
@@ -117,14 +126,14 @@ func TestClassifierAdapter_MarksInvocationOnlyAfterPromptBuild(t *testing.T) {
 		invoked = true
 	})
 
-	_, _, err := ad.Decide(context.Background(), autotype.Input{})
+	_, _, err := ad.Decide(t.Context(), autotype.Input{})
 	require.Error(t, err)
 	assert.False(t, invoked)
 
 	ad = newClassifierAdapter(fake, 20*1024, nil).withBeforeInvoke(func() {
 		invoked = true
 	})
-	_, _, err = ad.Decide(context.Background(), autotype.Input{})
+	_, _, err = ad.Decide(t.Context(), autotype.Input{})
 	require.NoError(t, err)
 	assert.True(t, invoked)
 }
@@ -179,40 +188,20 @@ func TestDecodeClassifyResult(t *testing.T) {
 	})
 }
 
-func TestClassifierAdapter_SanitizesReason_Length(t *testing.T) {
-	long := strings.Repeat("a", 1000)
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review":false,"reason":"` + long + `"}`),
-	}, 20*1024, nil)
-	_, reason, err := ad.Decide(context.Background(), autotype.Input{})
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(reason), classifyReasonMaxLen)
-}
-
-func TestClassifierAdapter_SanitizesReason_StripsControlChars(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review":false,"reason":"hello\u0007world\nlocal"}`),
-	}, 20*1024, nil)
-	_, reason, err := ad.Decide(context.Background(), autotype.Input{})
-	require.NoError(t, err)
-	// BEL control char dropped; \n folded to space.
-	assert.NotContains(t, reason, "\x07")
-	assert.NotContains(t, reason, "\n")
-	assert.Contains(t, reason, "hello")
-	assert.Contains(t, reason, "world")
-}
-
 func TestClassifierAdapter_RespectsMaxBytes(t *testing.T) {
 	// MaxBytes must be large enough to hold the system prompt (~1.5KB
 	// after the prompt-injection hardening); 4KB is well above that
 	// while still smaller than the 6KB Diff below, so truncation is
 	// exercised.
-	ad := newClassifierAdapter(&fakeSchemaAgent{
+	fake := &fakeSchemaAgent{
 		result: []byte(`{"design_review": false, "reason": "ok"}`),
-	}, 4096, nil)
-	_, _, err := ad.Decide(context.Background(), autotype.Input{
+	}
+	ad := newClassifierAdapter(fake, 4096, nil)
+	_, _, err := ad.Decide(t.Context(), autotype.Input{
 		Diff:    strings.Repeat("+line\n", 1000),
 		Message: "feat: something",
 	})
 	require.NoError(t, err)
+	assert.LessOrEqual(t, len(fake.lastPrompt), 4096)
+	assert.Contains(t, fake.lastPrompt, "truncated")
 }

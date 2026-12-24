@@ -1,4 +1,4 @@
-FROM oven/bun:1.3.14-alpine AS web-builder
+FROM oven/bun:1.4.4-alpine AS web-builder
 
 RUN apk add --no-cache git
 
@@ -13,9 +13,14 @@ COPY web web
 COPY packages packages
 RUN bun run web:build
 
-FROM golang:1.27.0-alpine AS builder
+# Match the bookworm runtime stage: internal/proctrack uses purego, which links
+# the binary against the builder's libc loader even with CGO_ENABLED=0.
+FROM golang:1.27.5-bookworm AS builder
 
 WORKDIR /src
+
+# "|" falls back to the source repo on any proxy error, including HTTP/2 stream resets mid-download.
+ENV GOPROXY="https://proxy.golang.org|direct"
 
 # Copy go mod files first for caching
 COPY go.mod go.sum ./
@@ -29,7 +34,7 @@ RUN CGO_ENABLED=0 go build \
     -ldflags="-X go.kenn.io/roborev/internal/version.Version=${VERSION}" \
     -o /roborev ./cmd/roborev
 
-FROM node:22-bookworm
+FROM node:22.23.4-bookworm
 
 # Install dependencies for freeze + tmux screenshots
 RUN apt-get update && \
@@ -51,9 +56,14 @@ COPY docs/screenshots/package.json docs/screenshots/package-lock.json ./
 RUN npm ci && npx playwright install --with-deps chromium
 COPY docs/screenshots/ ./
 
-# Create config pointing to local daemon
-RUN mkdir -p /root/.roborev && \
-    echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml
+# Create config pointing to local daemon, plus the parent directory that
+# screenshot-all.sh copies the source repo into. docker cp keeps the host
+# owner, and git refuses a checkout owned by another user, so trust the copy.
+# Otherwise the daemon finds no usable checkout and the browser shows
+# "No review agent".
+RUN mkdir -p /root/.roborev /repos && \
+    echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml && \
+    git config --system --add safe.directory /repos/roborev
 
 # Mock xclip for clipboard operations (atotto/clipboard uses this on Linux)
 RUN printf '#!/bin/sh\ncat > /dev/null\n' > /usr/local/bin/xclip && \

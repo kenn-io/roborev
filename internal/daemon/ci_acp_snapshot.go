@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 
@@ -63,6 +63,9 @@ func resolveConfiguredJobAgent(
 	cfg *config.Config,
 	backups ...string,
 ) (agent.Agent, error) {
+	if hasSuppliedReviewSettings(job) {
+		return agent.GetPreferredOrBackupWithConfigFromConfig(nil, job.Agent, cfg, backups...)
+	}
 	repoCfg, snapshotted, err := ciACPRepoConfig(job)
 	if err != nil {
 		return nil, err
@@ -73,7 +76,7 @@ func resolveConfiguredJobAgent(
 		)
 	}
 	return agent.GetPreferredOrBackupWithConfig(
-		job.RepoPath, job.Agent, cfg, backups...,
+		GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
 	)
 }
 

@@ -1,17 +1,35 @@
 package storage
 
 import (
-	"context"
 	"database/sql"
-	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCIPanelHistoryLookupsUseIndex(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	for _, tc := range []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{"unposted", getUnpostedPanelsForPRQuery, []any{"acme/api", 7}},
+		{"head", getCIPanelByPRSHAQuery, []any{"acme/api", 7, "head"}},
+		{"posted", hasPostedCIReviewQuery, []any{"acme/api", 7, "head", PanelOutcomeReviewPosted, PanelOutcomeReviewSuppressed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := queryPlan(t, db, tc.query, tc.args...)
+			assert.Contains(t, plan, "idx_ci_panels_pr_head")
+		})
+	}
+}
 
 // boolCount returns how many elements of s equal v. Used by the race test to
 // assert that exactly one concurrent CreateCIPanelRun caller wins.
@@ -29,7 +47,7 @@ func boolCount(s []bool, v bool) int {
 func countRepoJobs(t *testing.T, db *DB, repoID int64) int {
 	t.Helper()
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM review_jobs WHERE repo_id = ?`, repoID).Scan(&n)
+	err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs WHERE repo_id = ?`, repoID).Scan(&n)
 	require.NoError(t, err, "count review_jobs")
 	return n
 }
@@ -38,7 +56,7 @@ func countRepoJobs(t *testing.T, db *DB, repoID int64) int {
 func countCIPanels(t *testing.T, db *DB, githubRepo string, prNumber int) int {
 	t.Helper()
 	var n int
-	err := db.QueryRow(
+	err := db.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM ci_pr_panels WHERE github_repo = ? AND pr_number = ?`,
 		githubRepo, prNumber).Scan(&n)
 	require.NoError(t, err, "count ci_pr_panels")
@@ -48,9 +66,9 @@ func countCIPanels(t *testing.T, db *DB, githubRepo string, prNumber int) int {
 // insertTestCIPanel inserts a ci_pr_panels row via raw SQL and returns its id.
 // Production creation is owned by CreateCIPanelRun (task A3); this helper only
 // seeds rows so the read queries can be exercised in isolation.
-func insertTestCIPanel(t *testing.T, db *DB, githubRepo string, prNumber int, headSHA, panelRunUUID string, synthesisJobID int64) int64 {
+func insertTestCIPanel(t *testing.T, db *DB, githubRepo string, prNumber int, headSHA string, panelRunUUID uuid.UUID, synthesisJobID int64) int64 {
 	t.Helper()
-	res, err := db.Exec(
+	res, err := db.ExecContext(t.Context(),
 		`INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id) VALUES (?,?,?,?,?)`,
 		githubRepo, prNumber, headSHA, panelRunUUID, synthesisJobID)
 	require.NoError(t, err, "insert ci_pr_panels row")
@@ -63,8 +81,8 @@ func insertTestCIPanel(t *testing.T, db *DB, githubRepo string, prNumber int, he
 // tests) and returns its id.
 func seedPanelRow(t *testing.T, db *DB, githubRepo string, pr int, headSHA string) int64 {
 	t.Helper()
-	res, err := db.Exec(`INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, created_at)
-		VALUES (?, ?, ?, ?, datetime('now'))`, githubRepo, pr, headSHA, "run-"+headSHA)
+	res, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, created_at)
+		VALUES (?, ?, ?, ?, datetime('now'))`, githubRepo, pr, headSHA, testUUID("run-"+headSHA))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -72,8 +90,8 @@ func seedPanelRow(t *testing.T, db *DB, githubRepo string, pr int, headSHA strin
 }
 
 func TestClaimPanelForPosting(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 7, "h")
 	staleWindow := 5 * time.Minute
 
@@ -89,19 +107,73 @@ func TestClaimPanelForPosting(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got3, "re-claimable after release")
 
-	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", ""))
 	got4, err := db.ClaimPanelForPosting(id, staleWindow)
 	require.NoError(t, err)
 	assert.False(t, got4, "posted row never claims again")
+}
+
+func TestFinalStatusAcknowledgmentKeepsPublicationClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		skip    bool
+	}{
+		{"final status", PanelOutcomeReviewPosted, false},
+		{"skip review", PanelOutcomeReviewPosted, true},
+		{"skip failure", PanelOutcomeNoReviewPosted, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			db := openTestDB(t)
+			id := seedPanelRow(t, db, "acme/api", 7, "head-a")
+			require.NoError(t, db.MarkPanelPosted(id, tc.outcome, "error", "Review failed"))
+
+			func() {
+				if !tc.skip {
+					claimed, err := db.ClaimPanelFinalStatus(id, PanelPostingStaleWindow)
+					require.NoError(t, err)
+					require.True(t, claimed)
+				} else {
+					claimed, err := db.ClaimPanelForSkip("acme/api", 7, "head-a", nil)
+					require.NoError(t, err)
+					require.Equal(t, id, claimed)
+				}
+				defer func() { require.NoError(t, db.ReleasePanelPostClaim(id)) }()
+				if tc.skip {
+					require.NoError(t, db.DeleteReviewAttempt("acme/api", 7, "head-a"))
+				}
+				require.NoError(t, db.MarkCIPanelFinalStatusSent(id))
+
+				// Try to start another publisher after acknowledgment but before
+				// deferred cleanup. It must not acquire a lease cleanup could erase.
+				competingSkip := make(chan error, 1)
+				go func() {
+					_, err := db.ClaimPanelForSkip("acme/api", 7, "head-a", nil)
+					competingSkip <- err
+				}()
+				assert.ErrorIs(<-competingSkip, ErrCIPanelActive)
+			}()
+
+			claimed, err := db.ClaimPanelForSkip("acme/api", 7, "head-a", nil)
+			require.NoError(t, err, "the next publisher can claim after cleanup")
+			assert.Equal(id, claimed)
+			pending, err := db.GetCIPanelFinalStatuses("acme/api")
+			require.NoError(t, err)
+			assert.Empty(pending, "acknowledgment still clears the delivery intent")
+		})
+	}
 }
 
 // TestClaimPanelForPostingStaleReclaim proves the stale-window reclaim works,
 // which directly guards timestamp-format correctness: backdating the claim to be
 // older than staleWindow makes it reclaimable, while a fresh claim does not.
 func TestClaimPanelForPostingStaleReclaim(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 8, "stale")
 	staleWindow := 5 * time.Minute
 
@@ -116,7 +188,7 @@ func TestClaimPanelForPostingStaleReclaim(t *testing.T) {
 
 	// Force the claim to be older than the stale window: a crashed poster's
 	// lease becomes reclaimable.
-	_, err = db.Exec("UPDATE ci_pr_panels SET posting_claimed_at = datetime('now','-10 minutes') WHERE id = ?", id)
+	_, err = db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET posting_claimed_at = datetime('now','-10 minutes') WHERE id = ?", id)
 	require.NoError(t, err)
 	gotStale, err := db.ClaimPanelForPosting(id, staleWindow)
 	require.NoError(t, err)
@@ -126,8 +198,8 @@ func TestClaimPanelForPostingStaleReclaim(t *testing.T) {
 // TestClaimPanelForPostingRace covers F3: N concurrent posters for one panel row
 // produce exactly one winner, guaranteeing a single PR comment per run.
 func TestClaimPanelForPostingRace(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 9, "race")
 
 	const n = 8
@@ -152,20 +224,18 @@ func TestClaimPanelForPostingRace(t *testing.T) {
 	assert.Equal(t, 1, boolCount(results, true), "exactly one poster wins")
 }
 
-// TestGetPendingPanelPRsAndDelete covers F13: GetPendingPanelPRs returns only
-// the distinct (github_repo, pr_number) pairs with un-posted panel runs for the
-// queried repo, and DeleteCIPanel removes a single mapping row. The query is
-// DISTINCT with no ORDER BY, so results are compared order-independently.
-func TestGetPendingPanelPRsAndDelete(t *testing.T) {
+// GetPendingPanelPRs returns distinct PRs with unposted panels for one repo.
+// Results have no guaranteed order.
+func TestGetPendingPanelPRs(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// PR 1 posted (excluded), PR 2 + PR 3 pending (included). A row under a
 	// different repo proves the github_repo filter excludes it.
 	postedID := seedPanelRow(t, db, "o/r", 1, "sha1")
-	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted))
-	pendingID2 := seedPanelRow(t, db, "o/r", 2, "sha2")
+	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted, "", ""))
+	seedPanelRow(t, db, "o/r", 2, "sha2")
 	seedPanelRow(t, db, "o/r", 3, "sha3")
 	seedPanelRow(t, db, "x/y", 9, "sha9")
 
@@ -179,31 +249,20 @@ func TestGetPendingPanelPRsAndDelete(t *testing.T) {
 	}
 	sort.Ints(got)
 	assert.Equal([]int{2, 3}, got, "only pending PRs for o/r")
-
-	// Deleting a pending row removes its PR from the pending set.
-	require.NoError(t, db.DeleteCIPanel(pendingID2))
-	refs, err = db.GetPendingPanelPRs("o/r")
-	require.NoError(t, err)
-	got = got[:0]
-	for _, r := range refs {
-		got = append(got, r.PRNumber)
-	}
-	assert.NotContains(got, 2, "deleted PR no longer pending")
-	assert.Equal([]int{3}, got, "only PR 3 remains pending")
 }
 
 // TestGetActivePanelsForPR covers supersede + closed-PR cleanup support: the
 // query returns only the un-posted (posted_at IS NULL) rows for the given
 // (github_repo, pr_number), excluding posted rows and rows for other PRs/repos.
 func TestGetActivePanelsForPR(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// Two rows for PR 7: one posted (excluded), one pending (included). Rows for
 	// a different PR and a different repo prove the filters.
 	postedID := seedPanelRow(t, db, "o/r", 7, "posted")
-	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted, "", ""))
 	seedPanelRow(t, db, "o/r", 7, "pending")
 	seedPanelRow(t, db, "o/r", 8, "other-pr")
 	seedPanelRow(t, db, "x/y", 7, "other-repo")
@@ -212,7 +271,7 @@ func TestGetActivePanelsForPR(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1, "only the pending row for o/r#7")
 	assert.Equal("pending", rows[0].HeadSHA)
-	assert.Equal("run-pending", rows[0].PanelRunUUID)
+	assert.Equal(testUUID("run-pending"), rows[0].PanelRunUUID)
 }
 
 // TestGetTimedOutPanels covers the timeout sweep selection: only un-posted runs
@@ -221,9 +280,9 @@ func TestGetActivePanelsForPR(t *testing.T) {
 // time. A recent running member, an old posted run, and an old queued member are
 // all excluded.
 func TestGetTimedOutPanels(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panel-timeouts")
 	seedRun := func(pr int, head string, startedAt string) (*CIPanel, *ReviewJob) {
@@ -237,7 +296,7 @@ func TestGetTimedOutPanels(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, created)
 		require.Len(t, memberJobs, 1)
-		_, err = db.Exec(`UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`,
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`,
 			startedAt, memberJobs[0].ID)
 		require.NoError(t, err)
 		panel, err := db.GetCIPanelByPRSHA("o/r", pr, head)
@@ -249,9 +308,9 @@ func TestGetTimedOutPanels(t *testing.T) {
 	recentUnposted, _ := seedRun(2, "recent-unposted", time.Now().Format(time.RFC3339))
 	oldPosted, _ := seedRun(3, "old-posted", time.Now().Add(-1*time.Hour).Format(time.RFC3339))
 	queuedOld, queuedMember := seedRun(4, "queued-old", time.Now().Add(-1*time.Hour).Format(time.RFC3339))
-	_, err := db.Exec(`UPDATE review_jobs SET status = 'queued', started_at = NULL WHERE id = ?`, queuedMember.ID)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued', started_at = NULL WHERE id = ?`, queuedMember.ID)
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(oldPosted.ID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(oldPosted.ID, PanelOutcomeReviewPosted, "", ""))
 	_ = recentUnposted
 	_ = queuedOld
 
@@ -263,9 +322,9 @@ func TestGetTimedOutPanels(t *testing.T) {
 }
 
 func TestResetStaleJobsPreservesCIPanelCreatedAtAndClearsTimeoutRuntime(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panel-restart")
 	members := []EnqueueOpts{{
@@ -278,7 +337,7 @@ func TestResetStaleJobsPreservesCIPanelCreatedAtAndClearsTimeoutRuntime(t *testi
 	require.True(t, created)
 	require.Len(t, memberJobs, 1)
 
-	_, err = db.Exec("UPDATE ci_pr_panels SET created_at = datetime('now','-1 hour') WHERE github_repo = 'o/r' AND pr_number = 12")
+	_, err = db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET created_at = datetime('now','-1 hour') WHERE github_repo = 'o/r' AND pr_number = 12")
 	require.NoError(t, err)
 	createdBefore, err := db.LatestPanelTimeForPR("o/r", 12)
 	require.NoError(t, err)
@@ -288,7 +347,7 @@ func TestResetStaleJobsPreservesCIPanelCreatedAtAndClearsTimeoutRuntime(t *testi
 	require.NotNil(t, claimed)
 	assert.Equal(memberJobs[0].ID, claimed.ID)
 	assert.Equal(JobStatusRunning, claimed.Status)
-	_, err = db.Exec("UPDATE review_jobs SET started_at = datetime('now','-1 hour') WHERE id = ?", memberJobs[0].ID)
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET started_at = datetime('now','-1 hour') WHERE id = ?", memberJobs[0].ID)
 	require.NoError(t, err)
 
 	rows, err := db.GetTimedOutPanels("o/r", 5*time.Minute)
@@ -310,62 +369,33 @@ func TestResetStaleJobsPreservesCIPanelCreatedAtAndClearsTimeoutRuntime(t *testi
 	assert.Empty(rows, "restart recovery clears running-member timeout clock")
 }
 
-// TestDeleteCIPanelByRun covers F13: deleting by panel_run_uuid removes the
-// mapping row. seedPanelRow sets panel_run_uuid to "run-"+headSHA.
-func TestDeleteCIPanelByRun(t *testing.T) {
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-
-	seedPanelRow(t, db, "o/r", 4, "runsha")
-
-	require.NoError(t, db.DeleteCIPanelByRun("run-runsha"))
-
-	_, err := db.GetCIPanelByPRSHA("o/r", 4, "runsha")
-	require.ErrorIs(t, err, sql.ErrNoRows, "row gone after delete by run uuid")
-}
-
-func TestDeleteCIPanelByRunDoesNotClaimUnmappedPanel(t *testing.T) {
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID: repo.ID, GitRef: "manual", Agent: "test",
-		PanelRunUUID: "manual-run", PanelRole: PanelRoleMember,
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, db.DeleteCIPanelByRun("manual-run"))
-	var source sql.NullString
-	require.NoError(t, db.QueryRow(`SELECT source FROM review_jobs WHERE id = ?`, job.ID).Scan(&source))
-	assert.False(t, source.Valid, "an unmapped user panel must remain non-CI")
-}
-
 func TestGetCIPanelByPRSHAAndSynthesisJobID(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-lookup")
 
 	// Seed a real panel run so synthesis_job_id references a real job.
+	runUUID := testUUID("run-1")
 	members := []EnqueueOpts{{
 		RepoID: repo.ID, GitRef: "b..h", Agent: "test",
-		PanelRunUUID: "run-1", PanelMemberIndex: 0,
+		PanelRunUUID: &runUUID, PanelMemberIndex: 0,
 	}}
 	synthesis := EnqueueOpts{
-		RepoID: repo.ID, GitRef: "b..h", Agent: "test", PanelRunUUID: "run-1",
+		RepoID: repo.ID, GitRef: "b..h", Agent: "test", PanelRunUUID: &runUUID,
 	}
 	_, synthJob, err := db.EnqueuePanelRun(members, synthesis)
 	require.NoError(t, err)
 	require.NotNil(t, synthJob)
 
-	insertTestCIPanel(t, db, "o/r", 7, "headsha", "run-1", synthJob.ID)
+	insertTestCIPanel(t, db, "o/r", 7, "headsha", runUUID, synthJob.ID)
 
 	// Lookup by (github_repo, pr_number, head_sha).
 	byPR, err := db.GetCIPanelByPRSHA("o/r", 7, "headsha")
 	require.NoError(t, err)
 	require.NotNil(t, byPR)
-	assert.Equal("run-1", byPR.PanelRunUUID)
+	assert.Equal(runUUID, byPR.PanelRunUUID)
 	assert.Equal("o/r", byPR.GithubRepo)
 	assert.Equal(7, byPR.PRNumber)
 	assert.Equal("headsha", byPR.HeadSHA)
@@ -377,12 +407,12 @@ func TestGetCIPanelByPRSHAAndSynthesisJobID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, byJob)
 	assert.Equal("headsha", byJob.HeadSHA)
-	assert.Equal("run-1", byJob.PanelRunUUID)
+	assert.Equal(runUUID, byJob.PanelRunUUID)
 }
 
 func TestGetCIPanelByPRSHANotFound(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	got, err := db.GetCIPanelByPRSHA("o/r", 999, "missing")
 	require.ErrorIs(t, err, sql.ErrNoRows)
@@ -390,8 +420,8 @@ func TestGetCIPanelByPRSHANotFound(t *testing.T) {
 }
 
 func TestGetCIPanelBySynthesisJobIDNotFound(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	got, err := db.GetCIPanelBySynthesisJobID(123456)
 	require.ErrorIs(t, err, sql.ErrNoRows)
@@ -402,9 +432,9 @@ func TestGetCIPanelBySynthesisJobIDNotFound(t *testing.T) {
 // recent run's created_at across SHAs, the zero time when no run exists, and
 // honors the github_repo + pr_number filter.
 func TestLatestPanelTimeForPR(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// No runs yet: zero time, no error.
 	got, err := db.LatestPanelTimeForPR("o/r", 7)
@@ -416,9 +446,9 @@ func TestLatestPanelTimeForPR(t *testing.T) {
 	newer := seedPanelRow(t, db, "o/r", 7, "new")
 	seedPanelRow(t, db, "o/r", 8, "other-pr")
 	seedPanelRow(t, db, "x/y", 7, "other-repo")
-	_, err = db.Exec("UPDATE ci_pr_panels SET created_at = datetime('now','-10 minutes') WHERE id = ?", older)
+	_, err = db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET created_at = datetime('now','-10 minutes') WHERE id = ?", older)
 	require.NoError(t, err)
-	_, err = db.Exec("UPDATE ci_pr_panels SET created_at = datetime('now','-1 minutes') WHERE id = ?", newer)
+	_, err = db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET created_at = datetime('now','-1 minutes') WHERE id = ?", newer)
 	require.NoError(t, err)
 
 	got, err = db.LatestPanelTimeForPR("o/r", 7)
@@ -430,16 +460,16 @@ func TestLatestPanelTimeForPR(t *testing.T) {
 }
 
 func TestLatestPanelTimeForPRHandlesMixedTimestampFormats(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	older := seedPanelRow(t, db, "o/r", 7, "old-rfc3339")
 	newer := seedPanelRow(t, db, "o/r", 7, "new-sqlite")
-	_, err := db.Exec("UPDATE ci_pr_panels SET created_at = ? WHERE id = ?",
+	_, err := db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET created_at = ? WHERE id = ?",
 		"2026-06-01T18:16:42Z", older)
 	require.NoError(t, err)
-	_, err = db.Exec("UPDATE ci_pr_panels SET created_at = ? WHERE id = ?",
+	_, err = db.ExecContext(t.Context(), "UPDATE ci_pr_panels SET created_at = ? WHERE id = ?",
 		"2026-06-01 18:51:02", newer)
 	require.NoError(t, err)
 
@@ -472,9 +502,9 @@ func seedPanelRunForRepo(t *testing.T, db *DB, repoID int64, githubRepo string, 
 // and the github_repo filter scopes the result. The failed-unposted case proves
 // raw-fallback runs (synthesis crashed, no review) still get a recovery pass.
 func TestGetUnpostedTerminalPanels(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/ci-panels-recover")
 
 	// (a) synthesis done, posted_at NULL -> INCLUDED.
@@ -486,7 +516,7 @@ func TestGetUnpostedTerminalPanels(t *testing.T) {
 	// (c) synthesis failed, posted_at SET -> EXCLUDED (already posted).
 	cPanel, cSynth := seedPanelRunForRepo(t, db, repo.ID, "o/r", 3, "failed-posted")
 	setStatus(t, db, cSynth.ID, JobStatusFailed)
-	require.NoError(t, db.MarkPanelPosted(cPanel.ID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(cPanel.ID, PanelOutcomeReviewPosted, "", ""))
 	// (d) synthesis failed, posted_at NULL -> INCLUDED (raw-fallback must post).
 	dPanel, dSynth := seedPanelRunForRepo(t, db, repo.ID, "o/r", 4, "failed-unposted")
 	setStatus(t, db, dSynth.ID, JobStatusFailed)
@@ -497,7 +527,7 @@ func TestGetUnpostedTerminalPanels(t *testing.T) {
 	rows, err := db.GetUnpostedTerminalPanels("o/r")
 	require.NoError(t, err)
 
-	got := make(map[string]bool, len(rows))
+	got := make(map[uuid.UUID]bool, len(rows))
 	for _, r := range rows {
 		got[r.PanelRunUUID] = true
 	}
@@ -511,9 +541,9 @@ func TestGetUnpostedTerminalPanels(t *testing.T) {
 // every member and the synthesis job, the mapping records that uuid, and
 // synthesis_job_id is backfilled to the synthesis job's id.
 func TestCreateCIPanelRunHappyPath(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-create")
 	members := []EnqueueOpts{
@@ -537,18 +567,20 @@ func TestCreateCIPanelRunHappyPath(t *testing.T) {
 
 	// F9: every job shares the mapping's run uuid.
 	for i, m := range mems {
-		assert.Equal(panel.PanelRunUUID, m.PanelRunUUID, "member %d run uuid", i)
+		require.NotNil(t, m.PanelRunUUID)
+		assert.Equal(panel.PanelRunUUID, *m.PanelRunUUID, "member %d run uuid", i)
 		assert.Equal(PanelRoleMember, m.PanelRole, "member %d role", i)
 	}
-	assert.Equal(panel.PanelRunUUID, syn.PanelRunUUID, "synthesis run uuid")
+	require.NotNil(t, syn.PanelRunUUID)
+	assert.Equal(panel.PanelRunUUID, *syn.PanelRunUUID, "synthesis run uuid")
 	assert.Equal(PanelRoleSynthesis, syn.PanelRole, "synthesis role")
 	assert.True(syn.ClaimBlocked, "synthesis gated until members finish")
 }
 
 func TestCreateCIPanelRunReclaimsRetiredSameHead(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-retired-reclaim")
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "b..h", Agent: "test", PanelMemberIndex: 0}}
@@ -559,7 +591,7 @@ func TestCreateCIPanelRunReclaimsRetiredSameHead(t *testing.T) {
 	require.True(t, created, "first create")
 	firstPanel, err := db.GetCIPanelByPRSHA("o/r", 6, "headsha")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelRetired(firstPanel.ID))
+	require.NoError(t, db.MarkPanelRetired(firstPanel.ID, PanelRetireReasonCanceled))
 
 	created, mems, syn, err := db.CreateCIPanelRun("o/r", 6, "headsha", members, synthesis)
 	require.NoError(t, err)
@@ -569,17 +601,17 @@ func TestCreateCIPanelRunReclaimsRetiredSameHead(t *testing.T) {
 	secondPanel, err := db.GetActiveCIPanelByPRSHA("o/r", 6, "headsha")
 	require.NoError(t, err)
 	assert.NotEqual(firstPanel.PanelRunUUID, secondPanel.PanelRunUUID)
-	assert.Equal(1, countCIPanels(t, db, "o/r", 6), "retired mapping is reclaimed")
+	assert.Equal(2, countCIPanels(t, db, "o/r", 6), "retired mapping retains review history")
 }
 
 func TestMarkPanelRetiredDoesNotRetirePostedPanel(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	id := seedPanelRow(t, db, "o/r", 6, "posted-head")
-	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted))
-	require.NoError(t, db.MarkPanelRetired(id))
+	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, db.MarkPanelRetired(id, PanelRetireReasonCanceled))
 
 	panel, err := db.GetActiveCIPanelByPRSHA("o/r", 6, "posted-head")
 	require.NoError(t, err)
@@ -590,9 +622,9 @@ func TestMarkPanelRetiredDoesNotRetirePostedPanel(t *testing.T) {
 // TestCreateCIPanelRunRace covers F2: two concurrent creators for the same
 // (repo, pr, sha) produce exactly one winner, and the loser creates no jobs.
 func TestCreateCIPanelRunRace(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-race")
 	makeRun := func() (bool, error) {
@@ -632,11 +664,11 @@ func TestCreateCIPanelRunRace(t *testing.T) {
 }
 
 func TestCIPanelTerminalMetricsRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id := seedPanelRow(t, db, "o/r", 42, "headsha42")
-	_, err := db.Exec(`UPDATE ci_pr_panels
+	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels
 		SET outcome = ?, first_attempt_at = '2026-07-01T00:00:00Z', attempt_count = 3
 		WHERE id = ?`, PanelOutcomeReviewPosted, id)
 	require.NoError(t, err)
@@ -652,8 +684,8 @@ func TestCIPanelTerminalMetricsRoundTrip(t *testing.T) {
 }
 
 func TestCIPanelTerminalMetricsNullForLegacyRows(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	seedPanelRow(t, db, "o/r", 43, "headsha43")
 	p, err := db.GetCIPanelByPRSHA("o/r", 43, "headsha43")
@@ -670,9 +702,9 @@ func TestCIPanelTerminalMetricsNullForLegacyRows(t *testing.T) {
 // pool's later connections have it OFF, so an FK-based trigger is a false pass.
 // failingExecer is pragma-independent — it forces the synthesis insert to fail.
 func TestCreateCIPanelRunAtomicity(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-atomic")
 	members := []EnqueueOpts{
@@ -681,7 +713,7 @@ func TestCreateCIPanelRunAtomicity(t *testing.T) {
 	}
 	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test"}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	// Resolve the machine id before opening the write transaction: GetMachineID
 	// writes on a pooled connection, which would deadlock against the dedicated
 	// BEGIN IMMEDIATE lock until the busy timeout fires.
@@ -694,12 +726,11 @@ func TestCreateCIPanelRunAtomicity(t *testing.T) {
 	_, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE")
 	require.NoError(t, err)
 
-	// Call sequence: call 1 = preserve retired-row ownership, call 2 = retired-row
-	// cleanup, call 3 = INSERT OR IGNORE mapping, call 4 = reserve attempt row,
-	// calls 5..len+4 = member inserts, call len+5 = synthesis insert. Failing on
+	// Call sequence: call 1 = INSERT OR IGNORE mapping, call 2 = reserve attempt,
+	// calls 3..len+2 = member inserts, call len+3 = synthesis insert. Failing on
 	// the synthesis insert proves the mapping row, the reserved attempt row, AND
 	// every member job row roll back together.
-	failing := &failingExecer{inner: conn, failAt: len(members) + 5}
+	failing := &failingExecer{inner: conn, failAt: len(members) + 3}
 	_, _, _, err = db.createCIPanelRunTx(ctx, failing, "o/r", 11, "atomicsha", members, synthesis, machineID, time.Now())
 	require.Error(t, err)
 	require.ErrorContains(t, err, "insert panel synthesis")
@@ -718,8 +749,8 @@ func TestCreateCIPanelRunAtomicity(t *testing.T) {
 }
 
 func TestMarkPanelPostedSnapshotsAttemptMetrics(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 7, "headsha7", now)
@@ -727,7 +758,7 @@ func TestMarkPanelPostedSnapshotsAttemptMetrics(t *testing.T) {
 	require.True(t, created)
 
 	id := seedPanelRow(t, db, "o/r", 7, "headsha7")
-	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", ""))
 
 	// MarkPanelPosted finalizes the attempt row and the panel row in the same
 	// transaction; the attempt must be terminal before it is ever deleted.
@@ -752,11 +783,11 @@ func TestMarkPanelPostedSnapshotsAttemptMetrics(t *testing.T) {
 }
 
 func TestMarkPanelPostedWithoutAttemptRow(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id := seedPanelRow(t, db, "o/r", 8, "headsha8")
-	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeAbandoned))
+	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeAbandoned, "", ""))
 
 	p, err := db.GetCIPanelByPRSHA("o/r", 8, "headsha8")
 	require.NoError(t, err)
@@ -773,8 +804,8 @@ func TestMarkPanelPostedWithoutAttemptRow(t *testing.T) {
 // first_attempt_at/attempt_count/posted_at, and the attempt row set 'done' by
 // the first call must stay 'done' rather than being touched again.
 func TestMarkPanelPostedTwiceErrorsAndPreservesFirstResult(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 9, "headsha9", now)
@@ -782,12 +813,12 @@ func TestMarkPanelPostedTwiceErrorsAndPreservesFirstResult(t *testing.T) {
 	require.True(t, created)
 
 	id := seedPanelRow(t, db, "o/r", 9, "headsha9")
-	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", ""))
 
 	first, err := db.GetCIPanelByPRSHA("o/r", 9, "headsha9")
 	require.NoError(t, err)
 
-	err = db.MarkPanelPosted(id, PanelOutcomeAbandoned)
+	err = db.MarkPanelPosted(id, PanelOutcomeAbandoned, "", "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "not finalizable")
 
@@ -817,8 +848,8 @@ func TestMarkPanelPostedTwiceErrorsAndPreservesFirstResult(t *testing.T) {
 // must not mark the attempt row done, since the panel run was abandoned by
 // the retire, not completed.
 func TestMarkPanelPostedRetiredPanelErrors(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 10, "headsha10", now)
@@ -826,9 +857,9 @@ func TestMarkPanelPostedRetiredPanelErrors(t *testing.T) {
 	require.True(t, created)
 
 	id := seedPanelRow(t, db, "o/r", 10, "headsha10")
-	require.NoError(t, db.MarkPanelRetired(id))
+	require.NoError(t, db.MarkPanelRetired(id, PanelRetireReasonCanceled))
 
-	err = db.MarkPanelPosted(id, PanelOutcomeReviewPosted)
+	err = db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "not finalizable")
 
@@ -847,16 +878,16 @@ func TestMarkPanelPostedRetiredPanelErrors(t *testing.T) {
 // still-active runs at other HEADs are flagged; same-HEAD, posted, retired,
 // other-PR, and other-repo rows are untouched.
 func TestMarkPanelsAllowStalePost(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	activeID := seedPanelRow(t, db, "o/r", 7, "old-head")
 	sameHeadID := seedPanelRow(t, db, "o/r", 7, "new-head")
 	postedID := seedPanelRow(t, db, "o/r", 7, "posted-head")
-	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted))
+	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted, "", ""))
 	retiredID := seedPanelRow(t, db, "o/r", 7, "retired-head")
-	require.NoError(t, db.MarkPanelRetired(retiredID))
+	require.NoError(t, db.MarkPanelRetired(retiredID, PanelRetireReasonCanceled))
 	otherPRID := seedPanelRow(t, db, "o/r", 8, "old-head")
 	otherRepoID := seedPanelRow(t, db, "x/y", 7, "old-head")
 
@@ -866,7 +897,7 @@ func TestMarkPanelsAllowStalePost(t *testing.T) {
 
 	flagged := func(id int64) bool {
 		var v bool
-		require.NoError(t, db.QueryRow(
+		require.NoError(t, db.QueryRowContext(t.Context(),
 			`SELECT allow_stale_post FROM ci_pr_panels WHERE id = ?`, id).Scan(&v))
 		return v
 	}
@@ -885,12 +916,12 @@ func TestMarkPanelsAllowStalePost(t *testing.T) {
 // TestMarkPanelRetiredIfStalePostDisallowed covers the atomic
 // retire-unless-flagged CAS used by the stale-head posting guard.
 func TestMarkPanelRetiredIfStalePostDisallowed(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	unflaggedID := seedPanelRow(t, db, "o/r", 7, "unflagged")
-	retired, err := db.MarkPanelRetiredIfStalePostDisallowed(unflaggedID)
+	retired, err := db.MarkPanelRetiredIfStalePostDisallowed(unflaggedID, PanelRetireReasonStaleHead)
 	require.NoError(t, err)
 	assert.True(retired, "unflagged active row is retired")
 	row, err := db.GetCIPanelByPRSHA("o/r", 7, "unflagged")
@@ -900,20 +931,149 @@ func TestMarkPanelRetiredIfStalePostDisallowed(t *testing.T) {
 	flaggedID := seedPanelRow(t, db, "o/r", 7, "flagged")
 	_, err = db.MarkPanelsAllowStalePost("o/r", 7, "other-head")
 	require.NoError(t, err)
-	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(flaggedID)
+	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(flaggedID, PanelRetireReasonStaleHead)
 	require.NoError(t, err)
 	assert.False(retired, "flagged row is not retired")
 	row, err = db.GetCIPanelByPRSHA("o/r", 7, "flagged")
 	require.NoError(t, err)
 	assert.Nil(row.RetiredAt, "flagged row stays active")
 
-	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(unflaggedID)
+	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(unflaggedID, PanelRetireReasonStaleHead)
 	require.NoError(t, err)
 	assert.False(retired, "already-retired row is not retired again")
 
 	postedID := seedPanelRow(t, db, "o/r", 8, "posted")
-	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted))
-	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(postedID)
+	require.NoError(t, db.MarkPanelPosted(postedID, PanelOutcomeReviewPosted, "", ""))
+	retired, err = db.MarkPanelRetiredIfStalePostDisallowed(postedID, PanelRetireReasonStaleHead)
 	require.NoError(t, err)
 	assert.False(retired, "posted row is not retired")
+}
+
+func TestSplitPanelMemberJobKeepsSynthesisBlockedUntilHalvesFinish(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+
+	repo := createRepo(t, db, "/tmp/ci-panels-split")
+	members := []EnqueueOpts{{
+		RepoID: repo.ID, GitRef: "b..h", Branch: "feature", CIBaseBranch: "main",
+		Agent: "test", Model: "m1", ReviewType: "security", MinSeverity: "medium",
+		BackupAgent: "backup", PanelName: "ci", PanelMemberName: "sec", PanelMemberIndex: 0,
+		PanelMemberConfigJSON: `{"name":"sec"}`, Prompt: "whole-range prompt", PromptPrebuilt: true,
+		JobType: JobTypeRange,
+	}}
+	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test"}
+	created, _, synth, err := db.CreateCIPanelRun("o/r", 9, "h", members, synthesis)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	claimed, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+
+	_, _, err = db.SplitPanelMemberJob(t.Context(), claimed, "w2", []string{"part one", "part two"}, "split reason")
+	require.NoError(t, err, "a worker that does not own the job is refused without error")
+	unchanged, err := db.GetJobByID(claimed.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusRunning, unchanged.Status)
+
+	split, halves, err := db.SplitPanelMemberJob(t.Context(), claimed, "w1", []string{"part one", "part two"}, "split reason")
+	require.NoError(t, err)
+	require.True(t, split)
+	require.Len(t, halves, 2)
+
+	original, err := db.GetJobByID(claimed.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusSkipped, original.Status)
+	assert.Equal("split reason", original.SkipReason)
+
+	for i, part := range []string{"part one", "part two"} {
+		half, err := db.GetJobByID(halves[i].ID)
+		require.NoError(t, err)
+		assert.Equal("b..h", half.GitRef)
+		assert.Equal(part, half.Prompt)
+		assert.True(half.PromptPrebuilt, "a half runs its part of the prompt as-is")
+		assert.Equal(JobStatusQueued, half.Status)
+		assert.Equal(JobTypeRange, half.JobType)
+		assert.Equal(JobSourceCI, half.Source)
+		assert.Equal(PanelRoleMember, half.PanelRole)
+		assert.Equal(*claimed.PanelRunUUID, *half.PanelRunUUID)
+		assert.Equal("sec", half.PanelMemberName)
+		assert.Equal("security", half.ReviewType)
+		assert.Equal("medium", half.MinSeverity)
+		assert.Equal("m1", half.Model)
+		assert.Equal("backup", half.BackupAgent)
+		assert.Equal("feature", half.Branch)
+		assert.Equal("main", half.CIBaseBranch)
+	}
+
+	require.NoError(t, db.MaybeReleasePanelSynthesis(*claimed.PanelRunUUID))
+	blocked, err := db.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.True(blocked.ClaimBlocked, "synthesis waits for the halves")
+
+	for range halves {
+		half, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.NotNil(t, half)
+		_, err = db.FailJob(half.ID, "w1", "done elsewhere")
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.MaybeReleasePanelSynthesis(*claimed.PanelRunUUID))
+	released, err := db.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.False(released.ClaimBlocked, "synthesis runs once the halves are terminal")
+}
+
+func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		end  func(t *testing.T, db *DB, synthID int64)
+	}{
+		{name: "canceled synthesis", end: func(t *testing.T, db *DB, synthID int64) {
+			require.NoError(t, db.CancelJob(synthID))
+		}},
+		{name: "retired run with finished synthesis", end: func(t *testing.T, db *DB, synthID int64) {
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, synthID)
+			require.NoError(t, err)
+			panel, err := db.GetCIPanelByPRSHA("o/r", 10, "h")
+			require.NoError(t, err)
+			require.NoError(t, db.MarkPanelRetired(panel.ID, PanelRetireReasonSuperseded))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testSplitPanelMemberJobRefusesEndedRun(t, tt.end)
+		})
+	}
+}
+
+func testSplitPanelMemberJobRefusesEndedRun(t *testing.T, end func(t *testing.T, db *DB, synthID int64)) {
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+
+	repo := createRepo(t, db, "/tmp/ci-panels-split-canceled")
+	created, _, synth, err := db.CreateCIPanelRun("o/r", 10, "h",
+		[]EnqueueOpts{{RepoID: repo.ID, GitRef: "b..h", Agent: "test", JobType: JobTypeRange}},
+		EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test"})
+	require.NoError(t, err)
+	require.True(t, created)
+	member, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NotNil(t, member)
+	end(t, db, synth.ID)
+
+	split, parts, err := db.SplitPanelMemberJob(t.Context(), member, "w1", []string{"one", "two"}, "split reason")
+	require.ErrorIs(t, err, ErrPanelRunCanceled)
+	assert.False(split)
+	assert.Empty(parts)
+	still, err := db.GetJobByID(member.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusRunning, still.Status, "the member's attempt is left for the worker to end")
+	next, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	assert.Nil(next, "a canceled run gets no new members")
 }

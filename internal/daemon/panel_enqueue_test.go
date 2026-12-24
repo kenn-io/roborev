@@ -1,14 +1,10 @@
 package daemon
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,9 +47,7 @@ synthesis_agent = "test"
 func enqueuePanelViaHTTP(t *testing.T, server *Server, body EnqueueRequest) PanelEnqueueResponse {
 	t.Helper()
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -66,7 +60,7 @@ func enqueuePanelViaHTTP(t *testing.T, server *Server, body EnqueueRequest) Pane
 func autoDesignRowsForSHA(t *testing.T, db *storage.DB, repoID int64, sha string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		SELECT COUNT(*)
 		  FROM review_jobs j
 		  JOIN commits c ON c.id = j.commit_id
@@ -105,7 +99,7 @@ func TestEnqueuePanelFanout(t *testing.T) {
 	reviewTypes := make([]string, len(members))
 	for i, m := range members {
 		assert.Equal(i, m.PanelMemberIndex, "members ordered by index")
-		assert.Equal(resp.PanelRunUUID, m.PanelRunUUID)
+		assert.Equal(&resp.PanelRunUUID, m.PanelRunUUID)
 		assert.Equal(storage.PanelRoleMember, m.PanelRole)
 		reviewTypes[i] = m.ReviewType
 	}
@@ -116,7 +110,7 @@ func TestEnqueuePanelFanout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(storage.JobTypeSynthesis, synth.JobType)
 	assert.Equal(storage.PanelRoleSynthesis, synth.PanelRole)
-	assert.Equal(resp.PanelRunUUID, synth.PanelRunUUID)
+	assert.Equal(&resp.PanelRunUUID, synth.PanelRunUUID)
 	assert.True(synth.ClaimBlocked, "synthesis must be claim-blocked")
 	// Resolved fix reasoning (SynthesisSpec.Reasoning); the test config omits an
 	// explicit reasoning so it falls back to the standard fix default.
@@ -176,8 +170,8 @@ func TestEnqueuePanelRunBroadcastsAndLogsSynthesisJob(t *testing.T) {
 
 func TestEnqueuePanelPreservesAutoDesignFollowUp(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	const autoDesignPanel = `
@@ -216,13 +210,13 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"default panel enqueue should preserve auto-design follow-up coverage")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	repo := testutil.NewGitRepo(t)
@@ -243,7 +237,57 @@ func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testi
 	require.NoError(t, err)
 	assert.Equal(0, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"explicit design panel member should satisfy design coverage without an auto_design duplicate")
-	assert.EqualValues(0, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+}
+
+// TestEnqueuePanelNonVotingDesignMemberKeepsAutoDesign verifies a non-voting
+// design member does not count as design coverage: the automatic design review
+// is still dispatched, so trialing a design reviewer never removes the
+// authoritative design findings from the panel.
+func TestEnqueuePanelNonVotingDesignMemberKeepsAutoDesign(t *testing.T) {
+	assert := assert.New(t)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
+	server, db, _ := newTestServer(t)
+
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", `
+[review]
+default_panel = "trial"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.subagents.design_trial]
+agent = "test"
+review_type = "design"
+non_voting = true
+
+[review.panels.trial]
+members = ["bug", "design_trial"]
+synthesis_agent = "test"
+
+[auto_design_review]
+enabled = true
+trigger_paths = ["migrations/**"]
+`)
+	repo.CommitFile("base.txt", "base", "base")
+	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
+
+	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		RepoPath: repo.Path(),
+		GitRef:   sha,
+		Agent:    "test",
+	})
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	storedRepo, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
+		"a non-voting design member must not satisfy design coverage")
 }
 
 // TestEnqueuePanelFreezesSHA verifies a symbolic git_ref is frozen to one
@@ -420,13 +464,11 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "nonexistent-xyz",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.NotEqual(http.StatusServiceUnavailable, w.Code)
@@ -442,121 +484,82 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	assert.Equal(storage.JobTypeSynthesis, synth.JobType)
 }
 
-func TestEnqueuePanelMemberUsesBackupModelWhenPreferredUnavailable(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const panelWithBackup = `
-review_backup_agent = "test"
-review_backup_model = "backup-model"
-
-[acp.unavailable-primary]
-command = "roborev-missing-panel-primary"
-
+// TestEnqueuePanelResolvesMemberExecution checks the agent and model stored on
+// a single panel member for each way a member's execution is resolved.
+func TestEnqueuePanelResolvesMemberExecution(t *testing.T) {
+	const backup = "review_backup_agent = \"test\"\nreview_backup_model = \"backup-model\"\n"
+	const goose = "review_model = \"foreign-workflow-model\"\n\n" +
+		"[acp.goose]\ncommand = \"goose-panel-acp\"\nmodel = \"goose-model\"\n"
+	for _, tc := range []struct {
+		name string
+		// global holds top-level settings; member holds the subagent's.
+		global, member       string
+		wantAgent, wantModel string
+	}{
+		{
+			name: "unavailable member fails over to the backup model",
+			global: backup + "\n[acp.unavailable-primary]\n" +
+				"command = \"roborev-missing-panel-primary\"\n",
+			member:    "agent = \"acp.unavailable-primary\"\nreview_type = \"default\"",
+			wantAgent: "test", wantModel: "backup-model",
+		},
+		{
+			name: "member model does not survive failover",
+			global: backup + "\n[acp.explicit-model-unavailable]\n" +
+				"command = \"roborev-missing-panel-explicit-model\"\n",
+			member: "agent = \"acp.explicit-model-unavailable\"\n" +
+				"model = \"primary-only-model\"\nreview_type = \"default\"",
+			wantAgent: "test", wantModel: "backup-model",
+		},
+		{
+			name:      "named ACP member replaces the inherited workflow model",
+			global:    goose,
+			member:    "agent = \"acp.goose\"\nreview_type = \"default\"",
+			wantAgent: "acp.goose", wantModel: "goose-model",
+		},
+		{
+			name:      "named ACP member keeps its own model",
+			global:    goose,
+			member:    "agent = \"acp.goose\"\nmodel = \"member-model\"\nreview_type = \"default\"",
+			wantAgent: "acp.goose", wantModel: "member-model",
+		},
+		{
+			name:      "lookahead member resolves from analyze config",
+			global:    "[analyze.lookahead]\nagent = \"test\"\nmodel = \"lookahead-model\"\n",
+			member:    "review_type = \"lookahead\"",
+			wantAgent: "test", wantModel: "lookahead-model",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			t.Cleanup(testutil.MockExecutable(t, "goose-panel-acp", 0))
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", tc.global+`
 [review]
 default_panel = "solo"
 
 [review.subagents.only]
-agent = "acp.unavailable-primary"
-review_type = "default"
+`+tc.member+`
 
 [review.panels.solo]
 members = ["only"]
 synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithBackup)
-	repo.CommitFile("a.txt", "a", "add a")
+`)
+			repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
+			resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+				RepoPath: repo.Path(),
+				GitRef:   "HEAD",
+				Agent:    "test",
+			})
 
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal("test", members[0].Agent)
-	assert.Equal("backup-model", members[0].Model)
-}
-
-func TestEnqueuePanelExplicitModelUsesBackupModelAfterFailover(t *testing.T) {
-	server, db, _ := newTestServer(t)
-
-	const panelWithBackup = `
-review_backup_agent = "test"
-review_backup_model = "backup-model"
-
-[acp.explicit-model-unavailable]
-command = "roborev-missing-panel-explicit-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.explicit-model-unavailable"
-model = "primary-only-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithBackup)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "test", members[0].Agent)
-	assert.Equal(t, "backup-model", members[0].Model)
-}
-
-func TestEnqueuePanelNamedACPMemberReplacesInheritedWorkflowModel(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	t.Cleanup(testutil.MockExecutable(t, "goose-panel-acp", 0))
-
-	const panelConfig = `
-review_model = "foreign-workflow-model"
-
-[acp.goose]
-command = "goose-panel-acp"
-model = "goose-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.goose"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelConfig)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "acp.goose", members[0].Agent)
-	assert.Equal(t, "goose-model", members[0].Model)
+			members, err := db.GetPanelMembers(resp.PanelRunUUID)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.wantAgent, members[0].Agent)
+			assert.Equal(t, tc.wantModel, members[0].Model)
+		})
+	}
 }
 
 func TestEnqueueStoresNamedACPAgentIdentities(t *testing.T) {
@@ -610,11 +613,9 @@ command = "goose-canonical-acp"
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "goose", Panel: config.PanelNone,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
 	jobs, err := db.ListJobs("", "", 0, 0)
@@ -657,119 +658,40 @@ members = ["only"]
 	assert.Equal(t, "goose-model", synth.Model)
 }
 
-func TestEnqueuePanelRejectsUnavailableNamedACPMember(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", `
-[acp.goose]
-command = "missing-goose-panel-acp"
-
+func TestEnqueuePanelRejectsUnavailableOrUnknownMember(t *testing.T) {
+	tests := []struct {
+		name, agent, extra string
+		status             int
+	}{
+		{"unavailable", "acp.goose", "[acp.goose]\ncommand = \"missing-goose-panel-acp\"\n", http.StatusServiceUnavailable},
+		{"unknown", "nonexistent-xyz", "", http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", tt.extra+`
 [review]
-default_panel = "unavailable"
-
+default_panel = "guard"
 [review.subagents.only]
-agent = "acp.goose"
+agent = "`+tt.agent+`"
 review_type = "default"
-
-[review.panels.unavailable]
+[review.panels.guard]
 members = ["only"]
 synthesis_agent = "test"
 `)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
-}
-
-func TestEnqueuePanelNamedACPMemberPreservesExplicitModel(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	t.Cleanup(testutil.MockExecutable(t, "goose-panel-explicit", 0))
-
-	const panelConfig = `
-review_model = "foreign-workflow-model"
-
-[acp.goose]
-command = "goose-panel-explicit"
-model = "goose-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.goose"
-model = "member-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelConfig)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "member-model", members[0].Model)
-}
-
-// TestEnqueuePanelLookaheadMemberUsesAnalyzeConfig verifies that a lookahead
-// panel member with no explicit agent resolves its agent/model from the generic
-// per-type [analyze.lookahead] config. The lookahead review type carries no
-// bespoke workflow fields, so this exercises the generic override path: if the
-// member's review type did not key into [analyze.lookahead], the agent/model
-// would fall back to the generic defaults instead.
-func TestEnqueuePanelLookaheadMemberUsesAnalyzeConfig(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const panelWithAnalyzeLookahead = `
-[analyze.lookahead]
-agent = "test"
-model = "lookahead-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-review_type = "lookahead"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithAnalyzeLookahead)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal("test", members[0].Agent,
-		"lookahead member should resolve its agent from [analyze.lookahead]")
-	assert.Equal("lookahead-model", members[0].Model,
-		"lookahead member should resolve its model from [analyze.lookahead]")
+			repo.CommitFile("a.txt", "a", "add a")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"}))
+			assert.Equal(t, tt.status, w.Code, w.Body.String())
+			if tt.status == http.StatusServiceUnavailable {
+				assert.Contains(t, w.Body.String(), `panel member \"only\":`)
+				assert.NotContains(t, w.Body.String(), "no review agent available")
+			}
+			jobs, err := db.ListJobs("", "", 0, 0)
+			require.NoError(t, err)
+			assert.Empty(t, jobs)
+		})
+	}
 }
 
 func TestEnqueuePanelOmittedMemberAgentAutoDetectDoesNotInheritRequestedModel(t *testing.T) {
@@ -779,14 +701,9 @@ func TestEnqueuePanelOmittedMemberAgentAutoDetectDoesNotInheritRequestedModel(t 
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
 
-	agent.Register(&agent.FakeAgent{NameStr: "panel-auto-detected"})
-	t.Cleanup(func() { agent.Unregister("panel-auto-detected") })
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "panel-auto-detected"})
 
-	gitPath, gitErr := exec.LookPath("git")
-	require.NoError(t, gitErr)
-	binDir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(binDir, "git")))
-	t.Setenv("PATH", binDir)
+	pathWithOnlyGit(t)
 
 	const panelWithOmittedAgent = `
 agent = "acp.unavailable-default"
@@ -861,6 +778,53 @@ synthesis_backup_model = "opus"
 	require.NotNil(t, synth)
 	assert.Equal("claude-code", synth.BackupAgent, "synthesis backup agent persisted")
 	assert.Equal("opus", synth.BackupModel, "synthesis backup model persisted")
+	assert.Empty(synth.PanelMemberConfigJSON, "a panel without synthesis instructions stores no synthesis config")
+}
+
+// TestEnqueuePanelSynthesisInstructionsPersisted verifies a panel's
+// synthesis_instructions are frozen on the synthesis job row, so the worker
+// and later reruns use the instructions the run was queued with.
+func TestEnqueuePanelSynthesisInstructionsPersisted(t *testing.T) {
+	server, db, _ := newTestServer(t)
+
+	const instructionsPanel = `
+[review]
+default_panel = "duo"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[review.panels.duo]
+members = ["bug", "security"]
+synthesis_agent = "test"
+synthesis_instructions = """
+Verify each finding against the code.
+Start each problem with "Label: just fix" or "Label: needs the user".
+"""
+`
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", instructionsPanel)
+	repo.CommitFile("a.txt", "a", "add a")
+
+	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+		RepoPath: repo.Path(),
+		GitRef:   "HEAD",
+		Agent:    "test",
+	})
+
+	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.NotNil(t, synth)
+	instructions, err := synthesisInstructions(synth)
+	require.NoError(t, err)
+	assert.Equal(t,
+		"Verify each finding against the code.\nStart each problem with \"Label: just fix\" or \"Label: needs the user\".",
+		instructions)
 }
 
 // TestEnqueueSingleMemberPanelSynthesisBackupPersisted verifies the single-member
@@ -897,6 +861,11 @@ synthesis_backup_model = "opus"
 		Agent:    "test",
 	})
 
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	assert.Equal("test", members[0].Agent, "member row carries the member's agent")
+
 	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
 	require.NoError(t, err)
 	require.NotNil(t, synth)
@@ -905,46 +874,6 @@ synthesis_backup_model = "opus"
 	assert.Equal("standard", synth.Reasoning, "single-member synthesis keeps execution reasoning")
 	assert.Equal("claude-code", synth.BackupAgent, "single-member must not clear backup agent")
 	assert.Equal("opus", synth.BackupModel, "single-member must not clear backup model")
-}
-
-// TestEnqueueSingleMemberSynthesisKeepsExecutionAgent verifies a one-member
-// panel keeps the configured synthesis agent on the parent row. Member display
-// identity remains available from the member rows.
-func TestEnqueueSingleMemberSynthesisKeepsExecutionAgent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const single = `
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "test"
-model = "member-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "codex"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", single)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-
-	synth, err := db.GetJobByID(resp.ID)
-	require.NoError(t, err)
-	assert.Equal("test", members[0].Agent, "member row carries the member's agent")
-	assert.Equal("codex", synth.Agent, "parent row carries the synthesis execution agent")
 }
 
 // TestEnqueuePanelUndefinedIsHardError verifies an undefined --panel is a 400
@@ -956,14 +885,12 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
 		Panel:    "nope",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
@@ -974,28 +901,35 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 
 // TestEnqueuePanelNoneForcesSingle verifies Panel="none" forces a single-agent
 // job even with a default_panel configured.
-func TestEnqueuePanelNoneForcesSingle(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
+func TestEnqueueSkipsConfiguredPanel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		req      EnqueueRequest
+		wantType string
+	}{
+		{"panel none forces single", EnqueueRequest{GitRef: "HEAD", Agent: "test", Panel: "none"}, storage.JobTypeReview},
+		{"stored prompt", EnqueueRequest{GitRef: "prompt", Agent: "test", JobType: storage.JobTypeTask, CustomPrompt: "Summarize the recent changes."}, storage.JobTypeTask},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, db, _ := newTestServer(t)
 
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelTOML)
-	repo.CommitFile("a.txt", "a", "add a")
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", panelTOML)
+			repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-		Panel:    "none",
-	})
+			tc.req.RepoPath = repo.Path()
+			job := enqueueViaHTTP(t, server, tc.req)
 
-	assert.Empty(job.PanelRunUUID, "none forces a single-agent job")
-	assert.Empty(job.PanelRole)
+			assert.Empty(job.PanelRunUUID, "job must not fan into a panel")
+			assert.Empty(job.PanelRole)
 
-	stored, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobTypeReview, stored.JobType)
-	assert.Empty(stored.PanelRunUUID)
+			stored, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(tc.wantType, stored.JobType)
+			assert.Empty(stored.PanelRunUUID)
+		})
+	}
 }
 
 // TestPostCommitStaysSingleAgent verifies an automatic source with a
@@ -1041,22 +975,10 @@ synthesis_agent = "test"
 	assert.Equal(storage.JobTypeReview, stored.JobType)
 }
 
-// TestPostCommitBodyCarriesSource verifies the post-commit hook marshals
-// source="post_commit" so routing sees the automatic provenance.
-func TestPostCommitBodyCarriesSource(t *testing.T) {
-	body, err := json.Marshal(EnqueueRequest{
-		RepoPath: "/repo",
-		GitRef:   "HEAD",
-		Source:   "post_commit",
-	})
-	require.NoError(t, err)
-	assert.Contains(t, string(body), `"source":"post_commit"`)
-}
-
 func TestPostCommitHookAutoDesignUsesHTTPSource(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	const hookOnlyAutoDesign = `
@@ -1085,77 +1007,61 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should see the post_commit source from HTTP enqueue")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
-// TestEnqueueStoredPromptSkipsPanel verifies a stored-prompt job (run/analyze/
-// compact) is never fanned into a review panel, even with default_panel set:
-// the panel synthesis worker assumes member code reviews, not prompt output.
-func TestEnqueueStoredPromptSkipsPanel(t *testing.T) {
+// TestEnqueuePanelNonVotingMemberGetsBanner verifies a non_voting subagent is
+// enqueued like any other member, is flagged non-voting on its job row, stores
+// no banner in output_prefix, and has its stored review opened by the advisory
+// banner when read back.
+func TestEnqueuePanelNonVotingMemberGetsBanner(t *testing.T) {
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
 
 	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelTOML)
+	repo.WriteFile(".roborev.toml", `
+[review]
+default_panel = "trial"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.subagents.observer]
+agent = "test"
+review_type = "security"
+non_voting = true
+
+[review.panels.trial]
+members = ["bug", "observer"]
+synthesis_agent = "test"
+`)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
-		RepoPath:     repo.Path(),
-		GitRef:       "prompt",
-		Agent:        "test",
-		JobType:      storage.JobTypeTask,
-		CustomPrompt: "Summarize the recent changes.",
-	})
-
-	assert.Empty(job.PanelRunUUID, "stored-prompt job must not fan into a panel")
-	assert.Empty(job.PanelRole)
-
-	stored, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobTypeTask, stored.JobType)
-	assert.Empty(stored.PanelRunUUID)
-}
-
-func TestEnqueuePostCommitPanelDuplicateSkips(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelTOML)
-	repo.CommitFile("a.txt", "a", "add a")
-	body := EnqueueRequest{
+	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
-		Source:   storage.JobSourcePostCommit,
-	}
-	subID, eventCh := server.broadcaster.Subscribe("")
-	defer server.broadcaster.Unsubscribe(subID)
+	})
 
-	first := enqueueRaw(t, server, body)
-	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	require.Len(t, eventCh, 1, "created panel should broadcast job.enqueued")
-	<-eventCh
-	beforeActivity := 0
-	for _, entry := range server.activityLog.Recent() {
-		if entry.Event == "job.enqueued" {
-			beforeActivity++
-		}
-	}
-
-	second := enqueueRaw(t, server, body)
-	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-	var skipped EnqueueSkippedResponse
-	testutil.DecodeJSON(t, second, &skipped)
-	assert.True(t, skipped.Skipped)
-
-	jobs, err := db.ListJobs("", "", 100, 0)
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
 	require.NoError(t, err)
-	assert.Len(t, jobs, 4)
-	assert.Empty(t, eventCh, "duplicate panel must not broadcast an event")
-	afterActivity := 0
-	for _, entry := range server.activityLog.Recent() {
-		if entry.Event == "job.enqueued" {
-			afterActivity++
-		}
-	}
-	assert.Equal(t, beforeActivity, afterActivity)
+	require.Len(t, members, 2)
+
+	assert.Equal("bug", members[0].PanelMemberName)
+	assert.False(members[0].NonVoting)
+	assert.Empty(members[0].OutputPrefix)
+
+	assert.Equal("observer", members[1].PanelMemberName)
+	assert.True(members[1].NonVoting)
+	assert.Empty(members[1].OutputPrefix, "the banner is composed at read time, never stored in the prefix")
+
+	// The banner is composed when the review is read, so it is never lost.
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, members[1].ID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, members[1].ID, "test", "", "- High: bug in a.go:1"))
+	review, err := db.GetReviewByJobID(members[1].ID)
+	require.NoError(t, err)
+	assert.True(strings.HasPrefix(review.Output, storage.NonVotingBanner), review.Output)
+	assert.Contains(review.Output, "bug in a.go:1")
 }

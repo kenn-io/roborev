@@ -16,6 +16,7 @@ describe("native router", () => {
     expect(parseRoute("/reviews/42")).toEqual({ page: "reviews", jobId: 42 });
     expect(parseRoute("/reviews/not-a-job")).toEqual({ page: "reviews" });
     expect(parseRoute("/analytics")).toEqual({ page: "analytics" });
+    expect(parseRoute("/settings")).toEqual({ page: "settings" });
     expect(parseRoute("/unknown")).toEqual({ page: "reviews" });
   });
 

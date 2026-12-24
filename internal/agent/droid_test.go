@@ -1,28 +1,28 @@
 package agent
 
 import (
-	"context"
-	"os"
-	"path/filepath"
+	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 func TestDroidBuildArgs(t *testing.T) {
 	tests := []struct {
 		name     string
 		agentic  bool
-		setup    func(*DroidAgent) *DroidAgent
+		setup    func(*cliAgent) *cliAgent
 		wantArgs []string
 		dontWant []string
 	}{
 		{
 			name:     "Non-agentic default",
 			agentic:  false,
-			wantArgs: []string{"--auto", "low"},
+			wantArgs: []string{"exec", "--tag", "roborev", "--auto", "low"},
 			dontWant: []string{"medium"},
 		},
 		{
@@ -32,17 +32,17 @@ func TestDroidBuildArgs(t *testing.T) {
 		},
 		{
 			name:     "Reasoning Thorough",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningThorough).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningThorough).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "high"},
 		},
 		{
 			name:     "Reasoning Fast",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningFast).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningFast).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "low"},
 		},
 		{
 			name:     "Reasoning Standard",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningStandard).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningStandard).(*cliAgent) },
 			dontWant: []string{"--reasoning-effort"},
 		},
 	}
@@ -54,7 +54,7 @@ func TestDroidBuildArgs(t *testing.T) {
 				a = tt.setup(a)
 			}
 
-			args := a.buildArgs(tt.agentic)
+			args := droidBuildArgs(a, tt.agentic, false)
 
 			for _, want := range tt.wantArgs {
 				assertContainsArg(t, args, want)
@@ -66,146 +66,191 @@ func TestDroidBuildArgs(t *testing.T) {
 	}
 }
 
-func TestDroidCommandLineUsesBuildArgs(t *testing.T) {
-	a := NewDroidAgent("droid").WithReasoning(ReasoningThorough).WithAgentic(true).(*DroidAgent)
+func TestDroidPlanningCommandLine(t *testing.T) {
+	withUnsafeAgents(t, true)
+	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*cliAgent)
 
-	want := strings.Join(a.buildArgs(true), " ")
-	assert.Equal(t, "droid "+want, a.CommandLine())
+	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
 }
 
-func TestDroidName(t *testing.T) {
-	a := NewDroidAgent("")
-	require.Equal(t, "droid", a.Name(), "expected name 'droid', got %s", a.Name())
-	require.Equal(t, "droid", a.CommandName(), "expected command name 'droid', got %s", a.CommandName())
-}
-
-func TestDroidWithAgentic(t *testing.T) {
-	a := NewDroidAgent("droid")
-	require.False(t, a.Agentic, "expected non-agentic by default")
-
-	a2 := a.WithAgentic(true).(*DroidAgent)
-	require.True(t, a2.Agentic, "expected agentic after WithAgentic(true)")
-	require.False(t, a.Agentic, "original should be unchanged")
-}
-
-func TestDroidReviewOutcomes(t *testing.T) {
+func TestDroidReview(t *testing.T) {
 	tests := []struct {
-		name        string
-		mockOpts    MockCLIOpts
-		wantError   bool
-		errContains string
-		wantResult  string
-		exactMatch  bool
+		name          string
+		unixOnly      bool
+		globalUnsafe  bool
+		model         string
+		prompt        string
+		mockOpts      MockCLIOpts
+		wantErr       string
+		wantResult    string
+		wantProgress  string
+		wantArgPair   []string
+		notWantArg    string
+		wantCmdSubstr string
+		checkStdin    bool
 	}{
 		{
 			name:       "Success",
 			mockOpts:   MockCLIOpts{StdoutLines: []string{"Review feedback from Droid"}},
 			wantResult: "Review feedback from Droid\n",
-			exactMatch: true,
 		},
 		{
-			name:        "Failure",
-			mockOpts:    MockCLIOpts{StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
-			wantError:   true,
-			errContains: "droid failed",
+			name:         "Failure",
+			mockOpts:     MockCLIOpts{StdoutLines: []string{"login required"}, StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
+			wantErr:      "droid failed",
+			wantProgress: "login required",
 		},
 		{
 			name:       "Empty Output",
 			mockOpts:   MockCLIOpts{},
 			wantResult: "No review output generated",
-			exactMatch: true,
+		},
+		{
+			name:         "Streams stderr progress",
+			unixOnly:     true,
+			mockOpts:     MockCLIOpts{StderrLines: []string{"Processing..."}, StdoutLines: []string{"Done"}},
+			wantResult:   "Done\n",
+			wantProgress: "Processing",
+		},
+		{
+			name:       "Pipes prompt via stdin",
+			unixOnly:   true,
+			prompt:     "Review this commit carefully",
+			mockOpts:   MockCLIOpts{CaptureArgs: true, CaptureStdin: true, StdoutLines: []string{"ok"}},
+			wantResult: "ok\n",
+			checkStdin: true,
+		},
+		{
+			name:         "Agentic mode from global",
+			globalUnsafe: true,
+			mockOpts:     MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"result"}},
+			wantResult:   "result\n",
+			wantArgPair:  []string{"--auto", "medium"},
+		},
+		{
+			name:          "Configured model",
+			unixOnly:      true,
+			model:         "custom:My-Model-0",
+			mockOpts:      MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}},
+			wantResult:    "ok\n",
+			wantArgPair:   []string{"-m", "custom:My-Model-0"},
+			wantCmdSubstr: "-m custom:My-Model-0",
+		},
+		{
+			name:       "No model omits -m",
+			unixOnly:   true,
+			mockOpts:   MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}},
+			wantResult: "ok\n",
+			notWantArg: "-m",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.unixOnly {
+				skipIfWindows(t)
+			}
+			if tt.globalUnsafe {
+				withUnsafeAgents(t, true)
+			}
 			mock := mockAgentCLI(t, tt.mockOpts)
-			a := NewDroidAgent(mock.CmdPath)
-
-			result, err := a.Review(context.Background(), t.TempDir(), "HEAD", "review this commit", nil)
-
-			if tt.wantError {
-				require.Error(t, err)
-
-				if !strings.Contains(err.Error(), tt.errContains) {
-					require.ErrorContains(t, err, tt.errContains, "expected error to contain %q, got %v", tt.errContains, err)
-				}
+			var a Agent = NewDroidAgent(mock.CmdPath)
+			if tt.model != "" {
+				a = a.WithModel(tt.model)
+			}
+			prompt := tt.prompt
+			if prompt == "" {
+				prompt = "review this commit"
+			}
+			var progress bytes.Buffer
+			result, err := a.Review(t.Context(), t.TempDir(), "HEAD", prompt, &progress)
+			if tt.wantProgress != "" {
+				assert.Contains(t, progress.String(), tt.wantProgress)
+			} else {
+				assert.Empty(t, progress.String())
+			}
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)
-
-			if tt.exactMatch {
-				require.Equal(t, tt.wantResult, result, "expected exact result %q, got %q", tt.wantResult, result)
-			} else if !strings.Contains(result, tt.wantResult) {
-				require.Contains(t, result, tt.wantResult, "expected result to contain %q, got %q", tt.wantResult, result)
+			assert.Equal(t, tt.wantResult, result)
+			if tt.wantCmdSubstr != "" {
+				assert.Contains(t, a.CommandLine(), tt.wantCmdSubstr)
+			}
+			if tt.mockOpts.CaptureArgs {
+				args := readMockArgs(t, mock.ArgsFile)
+				if len(tt.wantArgPair) > 0 {
+					assertArgsContainContiguous(t, args, tt.wantArgPair)
+				}
+				if tt.notWantArg != "" {
+					assertNotContainsArg(t, args, tt.notWantArg)
+				}
+			}
+			if tt.checkStdin {
+				assertFileContent(t, mock.StdinFile, prompt)
+				assertFileNotContains(t, mock.ArgsFile, prompt)
 			}
 		})
 	}
 }
 
-func TestDroidReviewWithProgress(t *testing.T) {
+func TestDroidCommandOverrideRunsConfiguredExecutable(t *testing.T) {
 	skipIfWindows(t)
-	tmpDir := t.TempDir()
-	progressFile := filepath.Join(tmpDir, "progress.txt")
 
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StderrLines: []string{"Processing..."},
-		StdoutLines: []string{"Done"},
-	})
-	a := NewDroidAgent(mock.CmdPath)
+	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}})
+	cfg := &config.Config{DroidCmd: mock.CmdPath}
 
-	f, err := os.Create(progressFile)
-	require.NoError(t, err, "create progress file: %v")
-
-	defer f.Close()
-
-	_, err = a.Review(context.Background(), tmpDir, "deadbeef", "review this commit", f)
+	a, err := GetAvailableWithConfig(t.TempDir(), "droid", cfg)
 	require.NoError(t, err)
+	require.Equal(t, "droid", a.Name())
+	assert.True(t, strings.HasPrefix(a.CommandLine(), mock.CmdPath+" exec "),
+		"command line %q should start with the droid_cmd executable", a.CommandLine())
 
-	progress, _ := os.ReadFile(progressFile)
-	if !strings.Contains(string(progress), "Processing") {
-		require.Contains(t, string(progress), "Processing", "expected progress output, got %q", string(progress))
+	_, err = a.Review(t.Context(), t.TempDir(), "HEAD", "review this commit", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "exec", readMockArgs(t, mock.ArgsFile)[0])
+}
+
+func TestDroidReviewFailureClassification(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr string
+		want   LimitKind
+	}{
+		{
+			// Provider wording from a real droid failure on an exhausted route.
+			name: "subscription allowance used up",
+			stderr: "Error during droid execution: 403 Your subscription allowance for this period " +
+				"is used up, and your plan does not allow spending wallet balance on top of it. " +
+				"It renews with your next billing period.",
+			want: LimitKindQuota,
+		},
+		{
+			// Droid reports this when the run ends with an error but no message.
+			name:   "opaque exec failure",
+			stderr: "Error during droid execution: Exec failed",
+			want:   LimitKindNone,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := mockAgentCLI(t, MockCLIOpts{StderrLines: []string{tt.stderr}, ExitCode: 1})
+			a := NewDroidAgent(mock.CmdPath)
+
+			_, err := a.Review(t.Context(), t.TempDir(), "HEAD", "review this commit", nil)
+			require.Error(t, err)
+
+			// The worker classifies the stored "agent: <err>" text.
+			cls := ClassifyLimit("droid", "agent: "+err.Error())
+			assert.Equal(t, tt.want, cls.Kind)
+			assert.Contains(t, cls.Message, tt.stderr)
+		})
 	}
 }
 
-func TestDroidReviewPipesPromptViaStdin(t *testing.T) {
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs:  true,
-		CaptureStdin: true,
-		StdoutLines:  []string{"ok"},
-	})
-
-	a := NewDroidAgent(mock.CmdPath)
-	prompt := "Review this commit carefully"
-	_, err := a.Review(
-		context.Background(), t.TempDir(), "HEAD", prompt, nil,
-	)
-	require.NoError(t, err, "Review failed: %v")
-
-	assertFileContent(t, mock.StdinFile, prompt)
-
-	assertFileNotContains(t, mock.ArgsFile, prompt)
-}
-
-func TestDroidReviewAgenticModeFromGlobal(t *testing.T) {
-	withUnsafeAgents(t, true)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs: true,
-		StdoutLines: []string{"result"},
-	})
-
-	a := NewDroidAgent(mock.CmdPath)
-	if _, err := a.Review(context.Background(), t.TempDir(), "deadbeef", "prompt", nil); err != nil {
-		require.NoError(t, err)
-	}
-
-	args, err := os.ReadFile(mock.ArgsFile)
-	require.NoError(t, err, "read args: %v")
-
-	if !strings.Contains(string(args), "medium") {
-		require.Contains(t, strings.TrimSpace(string(args)), "--auto", "expected '--auto medium' in args when global unsafe enabled, got %s", strings.TrimSpace(string(args)))
-	}
+func TestDroidAllowanceRuleIsDroidScoped(t *testing.T) {
+	msg := "403 Your subscription allowance for this period is used up"
+	assert.Equal(t, LimitKindQuota, ClassifyLimit("droid", msg).Kind)
+	assert.Equal(t, LimitKindNone, ClassifyLimit("codex", msg).Kind)
 }

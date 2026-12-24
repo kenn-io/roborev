@@ -11,10 +11,13 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
+	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -23,7 +26,6 @@ type acpTerminal struct {
 	cmd             *exec.Cmd
 	output          *bytes.Buffer
 	outputWriter    *boundedWriter
-	context         context.Context
 	cancel          context.CancelFunc
 	outputByteLimit int
 	truncated       bool
@@ -32,57 +34,54 @@ type acpTerminal struct {
 	exitStatus      *acp.TerminalExitStatus
 }
 
-// threadSafeWriter is a thread-safe io.Writer that protects a bytes.Buffer
-type threadSafeWriter struct {
-	buf   *bytes.Buffer
-	mutex *sync.Mutex
-}
-
-func (w *threadSafeWriter) Write(p []byte) (n int, err error) {
-	w.mutex.Lock()
-	defer w.mutex.Unlock()
-	return w.buf.Write(p)
-}
-
-// boundedWriter wraps a threadSafeWriter and enforces output size limits
-// while maintaining UTF-8 character boundaries
+// boundedWriter is a thread-safe writer that enforces output size limits
+// while maintaining UTF-8 character boundaries.
 type boundedWriter struct {
-	writer    *threadSafeWriter
+	mu        sync.Mutex
+	buf       *bytes.Buffer
 	maxSize   int
 	truncated bool
 }
 
 func (bw *boundedWriter) Write(p []byte) (n int, err error) {
-	bw.writer.mutex.Lock()
-	defer bw.writer.mutex.Unlock()
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
 
-	if bw.maxSize <= 0 {
+	if bw.maxSize == 0 {
 		if len(p) > 0 {
 			bw.truncated = true
 		}
 		return len(p), nil
 	}
 
-	if _, err := bw.writer.buf.Write(p); err != nil {
+	if _, err := bw.buf.Write(p); err != nil {
 		return 0, err
 	}
 
-	bw.trimToMaxSizeLocked()
+	if bw.maxSize > 0 {
+		bw.trimToMaxSizeLocked()
+	}
 	return len(p), nil
 }
 
 // acpClient implements the acp.Client interface to handle agent responses
 type acpClient struct {
+	ciReviewDir         string
 	agent               *ACPAgent
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
+	refusedTool         bool
+	resultNeedNL        bool   // true when a tool call followed the last agent text
+	resultMessageID     string // message ID of the last agent text, if the agent sent one
+	liveLogNeedNL       bool   // true when the last live-log write did not end a line
 	sessionID           string
 	repoRoot            string
 	terminals           map[string]*acpTerminal // Active terminals by ID
 	terminalsMutex      sync.Mutex              // Mutex for concurrent access to terminals map
 	nextTerminalID      int                     // Counter for generating terminal IDs
 	nextTerminalIDMutex sync.Mutex              // Mutex for concurrent access to terminal ID counter
+	procScope           *proctrack.Scope        // Attempt process scope; terminal commands are its roots
 }
 
 // validateSessionID validates that the session ID in the request matches the agent's session ID
@@ -148,17 +147,12 @@ func (c *acpClient) generateTerminalID() string {
 // truncateOutput ensures output stays within byte limits, truncating from the beginning
 // while maintaining character boundaries as required by ACP spec
 func truncateOutput(output *bytes.Buffer, limit int, outputMutex *sync.Mutex) (string, bool) {
-	// Validate limit to prevent panics
-	if limit < 0 {
-		limit = 0
-	}
-
 	outputMutex.Lock()
 	defer outputMutex.Unlock()
 
 	currentOutput := output.Bytes()
 
-	if len(currentOutput) <= limit {
+	if limit < 0 || len(currentOutput) <= limit {
 		return string(currentOutput), false
 	}
 
@@ -247,27 +241,27 @@ func (c *acpClient) resultString() string {
 }
 
 func (bw *boundedWriter) isTruncated() bool {
-	bw.writer.mutex.Lock()
-	defer bw.writer.mutex.Unlock()
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
 	return bw.truncated
 }
 
 func (bw *boundedWriter) trimToMaxSizeLocked() {
-	if bw.writer.buf.Len() <= bw.maxSize {
+	if bw.buf.Len() <= bw.maxSize {
 		return
 	}
 
 	bw.truncated = true
 
-	bytesView := bw.writer.buf.Bytes()
+	bytesView := bw.buf.Bytes()
 	start := len(bytesView) - bw.maxSize
 	for start < len(bytesView) && !utf8.RuneStart(bytesView[start]) {
 		start++
 	}
 
 	tail := append([]byte(nil), bytesView[start:]...)
-	bw.writer.buf.Reset()
-	_, _ = bw.writer.buf.Write(tail)
+	bw.buf.Reset()
+	_, _ = bw.buf.Write(tail)
 }
 
 func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
@@ -279,6 +273,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted in read-only mode")
 		}
 		return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted unless auto-approve mode is explicitly enabled")
@@ -313,7 +308,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 			return acp.CreateTerminalResponse{}, fmt.Errorf("failed to resolve repository root path: %w", err)
 		}
 
-		resolvedRepoRoot, err := filepath.EvalSymlinks(repoRootAbs)
+		resolvedRepoRoot, err := pathresolve.EvalSymlinks(repoRootAbs)
 		if err != nil {
 			return acp.CreateTerminalResponse{}, fmt.Errorf("failed to resolve repository root symlinks: %w", err)
 		}
@@ -327,7 +322,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 			}
 		}
 
-		resolvedCwd, err := filepath.EvalSymlinks(cwdAbs)
+		resolvedCwd, err := pathresolve.EvalSymlinks(cwdAbs)
 		if err != nil {
 			return acp.CreateTerminalResponse{}, fmt.Errorf("failed to resolve terminal cwd symlinks for path %q: %w", cwd, err)
 		}
@@ -344,9 +339,12 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	terminalCtx, cancelFunc := context.WithCancel(context.Background())
 
 	// Build the command with the terminal-specific context
-	cmd := exec.CommandContext(terminalCtx, params.Command, params.Args...)
+	cmd := procutil.CommandContext(terminalCtx, params.Command, params.Args...)
 	procutil.HideConsole(cmd)
 	cmd.Dir = cwd
+	// A detached process can hold the output pipe open after the command
+	// exits; stop copying from it a second later.
+	cmd.WaitDelay = time.Second
 
 	// The agent chooses this command line, so it is the most direct
 	// exfiltration channel there is: never hand it forge credentials
@@ -358,28 +356,22 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	for _, envVar := range params.Env {
 		env = append(env, fmt.Sprintf("%s=%s", envVar.Name, envVar.Value))
 	}
+	if c.ciReviewDir != "" {
+		env = ciReviewEnv(env, c.ciReviewDir, c.repoRoot)
+	}
 	cmd.Env = env
 
-	// Create output buffer with mutex for thread safety
 	output := &bytes.Buffer{}
-	outputMutex := &sync.Mutex{}
-
-	// Create thread-safe writers for stdout and stderr
-	threadSafeOutput := &threadSafeWriter{
-		buf:   output,
-		mutex: outputMutex,
-	}
 
 	// Create bounded writer to enforce output limits
-	outputLimit := 1024 * 1024 // Default 1MB limit
+	outputLimit := -1 // No limit unless requested by the agent
 	if params.OutputByteLimit != nil {
 		outputLimit = max(0, *params.OutputByteLimit) // Clamp negative values to 0
 	}
 
 	boundedOutput := &boundedWriter{
-		writer:    threadSafeOutput,
-		maxSize:   outputLimit,
-		truncated: false,
+		buf:     output,
+		maxSize: outputLimit,
 	}
 
 	// Set up output capture with bounded writers
@@ -393,7 +385,10 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	doneChan := make(chan struct{})
 
 	// Start the command
-	if err := cmd.Start(); err != nil {
+	// The terminal context deliberately outlives the RPC, so the attempt's
+	// process scope is carried over explicitly.
+	proc, err := proctrack.Start(proctrack.ContextWith(terminalCtx, c.procScope), cmd)
+	if err != nil {
 		// Clean up the context if command fails to start
 		cancelFunc()
 		close(doneChan)
@@ -406,7 +401,6 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 		cmd:             cmd,
 		output:          output,
 		outputWriter:    boundedOutput,
-		context:         terminalCtx,
 		cancel:          cancelFunc,
 		outputByteLimit: outputLimit,
 		truncated:       false,
@@ -417,7 +411,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	// Start a goroutine to wait for the command to finish.
 	// Terminal entries stay available until explicit ReleaseTerminal.
 	go func() {
-		_ = cmd.Wait()
+		_ = proc.Wait()
 		terminal.setExitStatus(getTerminalExitStatus(cmd.ProcessState))
 		// Signal that the command has completed.
 		close(doneChan)
@@ -461,7 +455,7 @@ func (c *acpClient) TerminalOutput(ctx context.Context, params acp.TerminalOutpu
 	}
 
 	// Apply output truncation if needed
-	output, truncated := truncateOutput(terminal.output, terminal.outputByteLimit, terminal.outputWriter.writer.mutex)
+	output, truncated := truncateOutput(terminal.output, terminal.outputByteLimit, &terminal.outputWriter.mu)
 	truncated = truncated || terminal.outputWriter.isTruncated()
 
 	// Return exit status only once command completion is fully observed.

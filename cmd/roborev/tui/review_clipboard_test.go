@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/atotto/clipboard"
+	osc52 "github.com/aymanbagabas/go-osc52/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 type mockClipboard struct {
@@ -27,14 +31,13 @@ func (m *mockClipboard) WriteText(text string) error {
 }
 
 func TestTUIYankCopyFromReviewView(t *testing.T) {
+	t.Parallel()
 	mock := &mockClipboard{}
 
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = mock
-	m.currentView = viewReview
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))
+	m := initTestModel(withClipboard(mock), withCurrentView(viewReview),
+		withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))))
 
-	m, cmd := pressKey(m, 'y')
+	_, cmd := pressKey(m, 'y')
 
 	assert.NotNil(t, cmd, "Expected a command to be returned")
 
@@ -49,30 +52,48 @@ func TestTUIYankCopyFromReviewView(t *testing.T) {
 }
 
 func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewReview
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
-	m.width = 80
-	m.height = 24
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		clipboard func(*bytes.Buffer) ClipboardWriter
+		wantSent  string
+		wantFlash string
+	}{
+		{
+			name:      "clipboard tool",
+			clipboard: func(*bytes.Buffer) ClipboardWriter { return &mockClipboard{} },
+			wantFlash: "Copied to clipboard",
+		},
+		{
+			name:      "terminal clipboard",
+			clipboard: func(buf *bytes.Buffer) ClipboardWriter { return &osc52Clipboard{output: buf} },
+			wantSent:  osc52.New("Review #1\n\nReview content").String(),
+			wantFlash: "Sent to terminal clipboard",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			var buf bytes.Buffer
+			m := initTestModel(withClipboard(tc.clipboard(&buf)), withCurrentView(viewReview), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))), withDimensions(80, 24))
 
-	m, _ = updateModel(t, m, clipboardResultMsg{err: nil, view: viewReview})
+			m, cmd := pressKey(m, 'y')
+			require.NotNil(t, cmd)
+			m, _ = updateModel(t, m, cmd())
 
-	assert.Equal(t, "Copied to clipboard", m.flashMessage)
-
-	assert.False(t, m.flashExpiresAt.IsZero())
-
-	assert.Equal(t, viewReview, m.flashView)
-
-	output := m.renderReviewView()
-	assert.Contains(t, output, "Copied to clipboard")
+			assert.Equal(tc.wantSent, buf.String())
+			assert.Equal(tc.wantFlash, m.flashMessage)
+			assert.False(m.flashExpiresAt.IsZero())
+			assert.Equal(viewReview, m.flashView)
+			assert.Contains(m.renderReviewView(), tc.wantFlash)
+		})
+	}
 }
 
 func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 24))
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRef("abc123"), withAgent("test"), withStatus(storage.JobStatusDone)),
 	}
@@ -91,32 +112,34 @@ func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
 	assert.Contains(output, "Copy failed: clipboard not available")
 }
 
-func TestTUIYankCopyShowsFriendlyMessageWhenNoClipboardTool(t *testing.T) {
+func TestTUIYankFromQueueSendsReviewToTerminalClipboard(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+	review := storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("queue copy"), ID: 1, JobID: 1, Agent: "test", Output: "queue copy",
+	}
+	_, m := mockServerModel(t, mockReviewHandler(review, nil))
+	var buf bytes.Buffer
+	m.clipboard = &osc52Clipboard{output: &buf}
 	m.currentView = viewQueue
 	m.width = 80
 	m.height = 24
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRef("abc123"), withAgent("test"), withStatus(storage.JobStatusDone)),
-	}
+	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
+	m.selectedIdx, m.selectedJobID = 0, 1
 
-	atottoErr := fmt.Errorf("No clipboard utilities available. Please install xsel, xclip, wl-clipboard or Termux:API add-on for termux-clipboard-get/set.")
-	m, _ = updateModel(t, m, clipboardResultMsg{err: atottoErr, view: viewQueue})
+	m, cmd := pressKey(m, 'y')
+	require.NotNil(t, cmd)
+	m, _ = updateModel(t, m, cmd())
 
-	assert.True(m.flashWarning)
-	assert.Equal("Copy failed: install xclip, wl-clipboard, or xsel", m.flashMessage)
-
-	output := m.renderQueueView()
-	assert.Contains(output, "Copy failed: install xclip, wl-clipboard, or xsel")
+	review.Job = &m.jobs[0]
+	assert.Equal(osc52.New(formatClipboardContent(&review, nil)).String(), buf.String())
+	assert.Equal("Sent to terminal clipboard", m.flashMessage)
+	assert.Contains(m.renderQueueView(), "Sent to terminal clipboard")
 }
 
 func TestTUIYankFlashViewNotAffectedByViewChange(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
+	t.Parallel()
+	m := initTestModel(withClipboard(&mockClipboard{}), withCurrentView(viewQueue), withDimensions(80, 24), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))))
 
 	m.currentView = viewReview
 
@@ -129,6 +152,7 @@ func TestTUIYankFlashViewNotAffectedByViewChange(t *testing.T) {
 }
 
 func TestTUIYankFromQueueRequiresCompletedJob(t *testing.T) {
+	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.jobs = []storage.ReviewJob{
@@ -145,91 +169,86 @@ func TestTUIYankFromQueueRequiresCompletedJob(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestTUIFetchReviewAndCopySuccess(t *testing.T) {
-	mock := &mockClipboard{}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{ID: 1, JobID: 123, Agent: "test", Output: "Review content for clipboard"},
-		nil,
-	))
-	m.clipboard = mock
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.NoError(t, result.err)
-
-	expectedContent := "Review #123\n\nReview content for clipboard"
-	assert.Equal(t, expectedContent, mock.lastText)
-}
-
-func TestTUIFetchReviewAndCopyIncludesComments(t *testing.T) {
-	mock := &mockClipboard{}
-
-	responses := []storage.Response{
+func TestTUIFetchReviewAndCopy(t *testing.T) {
+	t.Parallel()
+	review := func(output string) storage.Review {
+		return storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict(output), ID: 1, JobID: 123, Agent: "test", Output: output,
+		}
+	}
+	injected := makeJob(123, withRepoPath("/path/to/repo"), withRef("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"))
+	tests := []struct {
+		name         string
+		handler      http.HandlerFunc
+		clipboardErr error
+		job          *storage.ReviewJob
+		wantText     string
+		wantContains []string
+		wantErr      string
+	}{
 		{
-			ID:        1,
-			Responder: "dev",
-			Response:  "This is expected behavior",
-			CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
+			name:     "success",
+			handler:  mockReviewHandler(review("Review content for clipboard"), nil),
+			wantText: "Review #123\n\nReview content for clipboard",
+		},
+		{
+			name: "includes comments",
+			handler: mockReviewHandler(review("Found an issue"), []storage.Response{{
+				ID: 1, Responder: "dev", Response: "This is expected behavior",
+				CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
+			}}),
+			wantContains: []string{"Found an issue", "--- Comments ---", "[Mar 10 09:00] dev:", "This is expected behavior"},
+		},
+		{
+			name:     "job header injected",
+			handler:  mockReviewHandler(review("Review content"), nil),
+			job:      &injected,
+			wantText: "Review #123 /path/to/repo a1b2c3d\n\nReview content",
+		},
+		{
+			name:    "not found",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			wantErr: "no review found",
+		},
+		{
+			name:    "empty output",
+			handler: mockReviewHandler(review(""), nil),
+			wantErr: "review has no content",
+		},
+		{
+			name:         "clipboard failure",
+			handler:      mockReviewHandler(review("Review content"), nil),
+			clipboardErr: fmt.Errorf("clipboard unavailable: pbcopy not found"),
+			wantErr:      "clipboard unavailable",
 		},
 	}
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{ID: 1, JobID: 123, Agent: "test", Output: "Found an issue"},
-		responses,
-	))
-	m.clipboard = mock
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mock := &mockClipboard{err: tt.clipboardErr}
+			_, m := mockServerModel(t, tt.handler)
+			m.clipboard = mock
 
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-	require.NoError(t, result.err)
-
-	assert.Contains(t, mock.lastText, "Found an issue")
-	assert.Contains(t, mock.lastText, "--- Comments ---")
-	assert.Contains(t, mock.lastText, "[Mar 10 09:00] dev:")
-	assert.Contains(t, mock.lastText, "This is expected behavior")
-}
-
-func TestTUIFetchReviewAndCopy404(t *testing.T) {
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "no review found")
-}
-
-func TestTUIFetchReviewAndCopyEmptyOutput(t *testing.T) {
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{ID: 1, JobID: 123, Agent: "test", Output: ""},
-		nil,
-	))
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "review has no content")
+			result, ok := m.fetchReviewAndCopy(123, tt.job)().(clipboardResultMsg)
+			require.True(t, ok)
+			if tt.wantErr != "" {
+				require.Error(t, result.err)
+				assert.Contains(t, result.err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, result.err)
+			if tt.wantText != "" {
+				assert.Equal(t, tt.wantText, mock.lastText)
+			}
+			for _, want := range tt.wantContains {
+				assert.Contains(t, mock.lastText, want)
+			}
+		})
+	}
 }
 
 func TestTUIClipboardWriteFailurePropagates(t *testing.T) {
+	t.Parallel()
 	mock := &mockClipboard{err: fmt.Errorf("clipboard unavailable: xclip not found")}
 
 	m := initTestModel(
@@ -250,50 +269,8 @@ func TestTUIClipboardWriteFailurePropagates(t *testing.T) {
 	assert.Contains(t, result.err.Error(), "clipboard unavailable")
 }
 
-func TestTUIFetchReviewAndCopyClipboardFailure(t *testing.T) {
-	mock := &mockClipboard{err: fmt.Errorf("clipboard unavailable: pbcopy not found")}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{ID: 1, JobID: 123, Agent: "test", Output: "Review content"},
-		nil,
-	))
-	m.clipboard = mock
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "clipboard unavailable")
-}
-
-func TestTUIFetchReviewAndCopyJobInjection(t *testing.T) {
-	mock := &mockClipboard{}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{ID: 42, JobID: 123, Agent: "test", Output: "Review content"},
-		nil,
-	))
-	m.clipboard = mock
-
-	j := makeJob(123, withRepoPath("/path/to/repo"), withRef("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"))
-
-	cmd := m.fetchReviewAndCopy(123, &j)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.NoError(t, result.err)
-
-	expectedContent := "Review #123 /path/to/repo a1b2c3d\n\nReview content"
-	assert.Equal(t, expectedContent, mock.lastText)
-}
-
 func TestFormatClipboardContent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		review   *storage.Review
@@ -307,43 +284,48 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "empty output",
 			review: &storage.Review{
-				ID:     1,
-				Output: "",
+				VerdictBool: testutil.ReviewFixtureVerdict(""),
+				ID:          1,
+				Output:      "",
 			},
 			expected: "",
 		},
 		{
 			name: "review with JobID only (no job struct)",
 			review: &storage.Review{
-				ID:     99,
-				JobID:  42,
-				Output: "Content here",
+				VerdictBool: testutil.ReviewFixtureVerdict("Content here"),
+				ID:          99,
+				JobID:       42,
+				Output:      "Content here",
 			},
 			expected: "Review #42\n\nContent here",
 		},
 		{
 			name: "review with JobID 0 but review ID set (legacy fallback)",
 			review: &storage.Review{
-				ID:     77,
-				JobID:  0,
-				Output: "Content here",
+				VerdictBool: testutil.ReviewFixtureVerdict("Content here"),
+				ID:          77,
+				JobID:       0,
+				Output:      "Content here",
 			},
 			expected: "Review #77\n\nContent here",
 		},
 		{
 			name: "review with all IDs 0 and no job struct (no header)",
 			review: &storage.Review{
-				ID:     0,
-				JobID:  0,
-				Output: "Content here",
+				VerdictBool: testutil.ReviewFixtureVerdict("Content here"),
+				ID:          0,
+				JobID:       0,
+				Output:      "Content here",
 			},
 			expected: "Content here",
 		},
 		{
 			name: "review with job - full SHA truncated",
 			review: &storage.Review{
-				ID:     99,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          99,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       99,
 					RepoPath: "/Users/test/myrepo",
@@ -355,8 +337,9 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "long branch name not truncated",
 			review: &storage.Review{
-				ID:     101,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          101,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       101,
 					RepoPath: "/repo",
@@ -368,8 +351,9 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "review with job - range not truncated",
 			review: &storage.Review{
-				ID:     100,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          100,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       100,
 					RepoPath: "/path/to/repo",
@@ -381,8 +365,9 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "always uses job ID from Job struct",
 			review: &storage.Review{
-				ID:     999,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          999,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       555,
 					RepoPath: "/repo/path",
@@ -394,9 +379,10 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "Job present but Job.ID is 0 falls back to JobID with context",
 			review: &storage.Review{
-				ID:     999,
-				JobID:  123,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          999,
+				JobID:       123,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       0,
 					RepoPath: "/repo/path",
@@ -408,9 +394,10 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "Job present but Job.ID is 0 falls back to review.ID with context",
 			review: &storage.Review{
-				ID:     999,
-				JobID:  0,
-				Output: "Review content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+				ID:          999,
+				JobID:       0,
+				Output:      "Review content",
 				Job: &storage.ReviewJob{
 					ID:       0,
 					RepoPath: "/repo/path",
@@ -422,8 +409,9 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "short git ref not truncated",
 			review: &storage.Review{
-				ID:     10,
-				Output: "Content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Content"),
+				ID:          10,
+				Output:      "Content",
 				Job: &storage.ReviewJob{
 					ID:       10,
 					RepoPath: "/repo",
@@ -435,8 +423,9 @@ func TestFormatClipboardContent(t *testing.T) {
 		{
 			name: "uppercase SHA truncated",
 			review: &storage.Review{
-				ID:     102,
-				Output: "Content",
+				VerdictBool: testutil.ReviewFixtureVerdict("Content"),
+				ID:          102,
+				Output:      "Content",
 				Job: &storage.ReviewJob{
 					ID:       102,
 					RepoPath: "/repo",
@@ -456,10 +445,12 @@ func TestFormatClipboardContent(t *testing.T) {
 }
 
 func TestFormatClipboardContentWithResponses(t *testing.T) {
+	t.Parallel()
 	review := &storage.Review{
-		ID:     1,
-		JobID:  42,
-		Output: "Some findings here",
+		VerdictBool: testutil.ReviewFixtureVerdict("Some findings here"),
+		ID:          1,
+		JobID:       42,
+		Output:      "Some findings here",
 	}
 	responses := []storage.Response{
 		{
@@ -489,10 +480,12 @@ func TestFormatClipboardContentWithResponses(t *testing.T) {
 }
 
 func TestFormatClipboardContentNoResponses(t *testing.T) {
+	t.Parallel()
 	review := &storage.Review{
-		ID:     1,
-		JobID:  42,
-		Output: "Review content",
+		VerdictBool: testutil.ReviewFixtureVerdict("Review content"),
+		ID:          1,
+		JobID:       42,
+		Output:      "Review content",
 	}
 
 	withNil := formatClipboardContent(review, nil)
@@ -503,6 +496,7 @@ func TestFormatClipboardContentNoResponses(t *testing.T) {
 }
 
 func TestOSC52ClipboardWritesEscapeSequence(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	cb := &osc52Clipboard{output: &buf}
 
@@ -514,23 +508,28 @@ func TestOSC52ClipboardWritesEscapeSequence(t *testing.T) {
 	assert.Contains(t, output, "\x1b]52;")
 	// The base64-encoded content of "hello clipboard" is aGVsbG8gY2xpcGJvYXJk
 	assert.Contains(t, output, "aGVsbG8gY2xpcGJvYXJk")
-}
 
-func TestOSC52ClipboardEmptyText(t *testing.T) {
-	var buf bytes.Buffer
-	cb := &osc52Clipboard{output: &buf}
-
-	err := cb.WriteText("")
-	require.NoError(t, err)
-	// An empty string still produces a valid OSC52 sequence (clears clipboard)
+	// An empty string still produces a valid OSC52 sequence (clears clipboard).
+	buf.Reset()
+	require.NoError(t, cb.WriteText(""))
 	assert.Contains(t, buf.String(), "\x1b]52;")
 }
 
-func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) {
+// setClipboardUnsupported sets atotto's package-level flag for one test.
+// Callers must not run in parallel.
+func setClipboardUnsupported(t *testing.T, v bool) {
+	t.Helper()
+	old := clipboard.Unsupported
+	clipboard.Unsupported = v
+	t.Cleanup(func() { clipboard.Unsupported = old })
+}
+
+func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest // t.Setenv and clipboard.Unsupported are process-wide
 	tests := []struct {
-		name    string
-		envVars map[string]string
-		wantOSC bool
+		name        string
+		envVars     map[string]string
+		unsupported bool
+		wantOSC     bool
 	}{
 		{
 			name:    "SSH_TTY set",
@@ -548,7 +547,13 @@ func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) {
 			wantOSC: true,
 		},
 		{
-			name:    "no SSH env vars",
+			name:        "no clipboard tool",
+			envVars:     map[string]string{},
+			unsupported: true,
+			wantOSC:     true,
+		},
+		{
+			name:    "no SSH env vars, clipboard tool present",
 			envVars: map[string]string{},
 			wantOSC: false,
 		},
@@ -563,11 +568,14 @@ func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) {
 			for k, v := range tt.envVars {
 				t.Setenv(k, v)
 			}
+			setClipboardUnsupported(t, tt.unsupported)
 
-			cb := newClipboard()
-			_, isOSC52 := cb.(*osc52Clipboard)
-			assert.Equal(t, tt.wantOSC, isOSC52,
+			cb, isOSC52 := newClipboard().(*osc52Clipboard)
+			require.Equal(t, tt.wantOSC, isOSC52,
 				"expected osc52Clipboard=%v for env %v", tt.wantOSC, tt.envVars)
+			if isOSC52 {
+				assert.Same(t, os.Stdout, cb.output, "the terminal copy must go to the stream the TUI draws on")
+			}
 		})
 	}
 }

@@ -3,7 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,21 +14,30 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"uuid"
 
+	"github.com/cenkalti/backoff/v7"
+	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 const (
+	workerClaimingJobID          = -1
 	agentTimeoutErrorPrefix      = "agent timeout after"
 	tokenUsageIndexRetryWindow   = 3 * time.Second
 	tokenUsageIndexRetryInterval = 500 * time.Millisecond
@@ -36,21 +45,39 @@ const (
 
 type runningJobCancellation struct {
 	cancel                context.CancelFunc
+	deadline              time.Time
 	callerBroadcastsEvent bool
+	// memoryBreach reports the attempt's memory-limit breach while user
+	// cancellation and interrupt shutdown have not ended the attempt.
+	memoryBreach func() *proctrack.Breach
 }
 
 // WorkerPool manages a pool of review workers
 type WorkerPool struct {
-	db          *storage.DB
-	cfgGetter   ConfigGetter
-	broadcaster Broadcaster
-	errorLog    *ErrorLog
-	activityLog *ActivityLog
+	db                   *storage.DB
+	cfgGetter            ConfigGetter
+	ciGitEnv             func(string) []string
+	ciCheckUpstream      string
+	ciCheck              func(context.Context, *storage.ReviewJob, ciCheckConfig, structuredreview.Document, []string, io.Writer) (structuredreview.Document, error)
+	broadcaster          Broadcaster
+	errorLog             *ErrorLog
+	activityLog          *ActivityLog
+	budgetRouter         *BudgetRouter
+	captureSetupFinished func()
+	// archiveClient is replaced by tests; nil uses the Kata CLI.
+	archiveClient func(string) kata.RubricArchiver
 
-	numWorkers    int
+	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
+	// stopped so a resize never adds to wg after Stop has begun waiting on it.
+	workersMu     sync.Mutex
+	numWorkers    int              // target pool size; workers with id >= numWorkers retire
+	liveWorkers   map[int]struct{} // worker ids whose goroutines are running
+	claimCancels  map[int]context.CancelFunc
+	started       bool
+	stopped       bool
 	activeWorkers atomic.Int32
 	stopCh        chan struct{}
-	stopCtx       context.Context
+	stopCtx       context.Context //nolint:containedctx // pool lifetime; Stop cancels blocked claims
 	stopCancel    context.CancelFunc
 	readyCh       chan struct{} // closed after wg.Add in Start
 	startOnce     sync.Once
@@ -59,15 +86,17 @@ type WorkerPool struct {
 
 	// Track running jobs for cancellation
 	runningJobs    map[int64]runningJobCancellation
-	pendingCancels map[int64]bool // job ID -> whether the caller broadcasts the event
+	workerJobs     map[string]int64 // worker ID -> claimed job ID or workerClaimingJobID
+	pendingCancels map[int64]bool   // job ID -> whether the caller broadcasts the event
 	// updateInterruptTargets records attempts that must unwind without normal
 	// cancellation, retry, failover, hook, or panel-completion side effects.
 	// The daemon's update lease owns the lifetime of this set.
 	updateInterruptTargets map[int64]struct{}
 	failedUpdateRequeues   map[int64]string
 	runningJobsMu          sync.Mutex
-	// attemptTransitionsMu linearizes update-target registration with every
-	// attempt-scoped retry, failover, failure, or completion transition.
+	scheduledYieldMu       sync.Mutex
+	// attemptTransitionsMu linearizes update-target registration and HTTP
+	// cancellation ownership publication with attempt-scoped transitions.
 	attemptTransitionsMu sync.RWMutex
 
 	// Agent cooldowns for quota exhaustion
@@ -79,15 +108,19 @@ type WorkerPool struct {
 	// field directly after construction (test-only access).
 	classify agent.LimitClassifier
 
-	// tokenUsageFetcher looks up captured session usage. Nil uses the
-	// configured tokens.FetchForSessionWithConfig path; tests substitute a
-	// deterministic fetcher.
-	tokenUsageFetcher func(context.Context, string) (*tokens.Usage, error)
+	// tokenUsageFetcher looks up captured session usage and returns
+	// tokens.ErrSessionWithoutUsage for a session the provider has with no
+	// usage. Nil uses the configured tokens.LookupSessionUsage path; tests
+	// substitute a deterministic fetcher.
+	tokenUsageFetcher      func(context.Context, string) (*tokens.Usage, error)
+	tokenUsageBatchFetcher func(context.Context, []string) (map[string]tokens.SessionUsageResult, error)
 	// tokenUsageIndexRetryWindow and tokenUsageIndexRetryInterval bound the
 	// fresh-session indexing retry. Tests shorten both values.
 	tokenUsageIndexRetryWindow   time.Duration
 	tokenUsageIndexRetryInterval time.Duration
 	tokenCostRetryCh             chan int64
+	wakeMu                       sync.Mutex
+	wakeCh                       chan struct{} // closed and replaced by wake
 	tokenCostScanInterval        time.Duration
 	tokenCostRetryInterval       time.Duration
 	tokenCostPageSize            int
@@ -109,25 +142,29 @@ type WorkerPool struct {
 	retryBackoff time.Duration
 
 	// Test hooks for deterministic synchronization (nil in production)
-	testHookAfterSecondCheck    func() // Called after second runningJobs check, before second DB lookup
-	testHookCooldownLockUpgrade func() // Called between RUnlock and Lock in isAgentCoolingDown
+	testHookAfterSecondCheck    func()           // Called after second runningJobs check, before second DB lookup
+	testHookCooldownLockUpgrade func()           // Called between RUnlock and Lock in isAgentCoolingDown
+	goalReviewRunner            goalReviewRunner // Test-only schema adapter; nil in production.
 }
 
 // NewWorkerPool creates a new worker pool
 func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broadcaster Broadcaster, errorLog *ErrorLog, activityLog *ActivityLog) *WorkerPool {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &WorkerPool{
+	pool := &WorkerPool{
 		db:                           db,
 		cfgGetter:                    cfgGetter,
 		broadcaster:                  broadcaster,
 		errorLog:                     errorLog,
 		activityLog:                  activityLog,
 		numWorkers:                   numWorkers,
+		liveWorkers:                  make(map[int]struct{}),
+		claimCancels:                 make(map[int]context.CancelFunc),
 		stopCh:                       make(chan struct{}),
 		stopCtx:                      stopCtx,
 		stopCancel:                   stopCancel,
 		readyCh:                      make(chan struct{}),
 		runningJobs:                  make(map[int64]runningJobCancellation),
+		workerJobs:                   make(map[string]int64),
 		pendingCancels:               make(map[int64]bool),
 		updateInterruptTargets:       make(map[int64]struct{}),
 		failedUpdateRequeues:         make(map[int64]string),
@@ -138,6 +175,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenUsageIndexRetryWindow:   tokenUsageIndexRetryWindow,
 		tokenUsageIndexRetryInterval: tokenUsageIndexRetryInterval,
 		tokenCostRetryCh:             make(chan int64, tokenCostRetryBufferSize),
+		wakeCh:                       make(chan struct{}),
 		tokenCostScanInterval:        tokenCostScanInterval,
 		tokenCostRetryInterval:       tokenCostRetryInterval,
 		tokenCostPageSize:            tokenCostPageSize,
@@ -147,23 +185,142 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenUsageLogScanInterval:    tokenUsageLogScanInterval,
 		tokenUsageLogPageSize:        tokenUsageLogPageSize,
 	}
+	if db != nil && broadcaster != nil {
+		db.SetUsageStoredListener(func(jobID int64) {
+			// The write has committed and has no caller context to retain.
+			job, err := db.GetJobMetadataContext(context.Background(), jobID)
+			if err != nil {
+				log.Printf("read job metadata after usage update: %v", err)
+				return
+			}
+			event := eventForJob("review.updated", job, jobID)
+			event.SuppressHooks = true
+			event.StreamOnly = true
+			broadcaster.Broadcast(event)
+		})
+	}
+	pool.budgetRouter = NewBudgetRouter(db, pool.isAgentCoolingDown)
+	return pool
+}
+
+// pollQueue wakes idle workers when a job has become claimable without a
+// wake: a retry delay expired, a session or synthesis was released, a pause
+// or drain was cleared, or another path inserted a job directly. One probe
+// for the pool replaces a claim check per idle worker.
+func (wp *WorkerPool) pollQueue() {
+	claimable, err := wp.db.HasClaimableJob(wp.stopCtx)
+	if err != nil {
+		if wp.stopCtx.Err() == nil {
+			wp.noteClaimError("pool", err)
+		}
+		wp.balanceScheduledWork()
+		return
+	}
+	if claimable {
+		wp.wake()
+		return
+	}
+	wp.balanceScheduledWork()
+}
+
+// wake prompts every idle worker to check for newly claimable jobs.
+func (wp *WorkerPool) wake() {
+	wp.balanceScheduledWork()
+	wp.wakeMu.Lock()
+	defer wp.wakeMu.Unlock()
+	close(wp.wakeCh)
+	wp.wakeCh = make(chan struct{})
+}
+
+// wakeSignal returns a channel that the next wake closes. Workers fetch it
+// before trying to claim so a wake during the claim is not lost.
+func (wp *WorkerPool) wakeSignal() <-chan struct{} {
+	wp.wakeMu.Lock()
+	defer wp.wakeMu.Unlock()
+	return wp.wakeCh
 }
 
 // Start begins the worker pool. Safe to call multiple times;
 // only the first call spawns workers.
 func (wp *WorkerPool) Start() {
 	wp.startOnce.Do(func() {
+		wp.workersMu.Lock()
+		defer wp.workersMu.Unlock()
 		log.Printf(
 			"Starting worker pool with %d workers",
 			wp.numWorkers,
 		)
-		wp.wg.Add(wp.numWorkers + 1)
-		close(wp.readyCh)
+		wp.started = true
+		wp.wg.Add(1)
 		go wp.runTokenCostReconciler()
-		for i := 0; i < wp.numWorkers; i++ {
-			go wp.worker(i)
-		}
+		wp.wg.Go(func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-wp.stopCh:
+					return
+				case <-ticker.C:
+					wp.pollQueue()
+				}
+			}
+		})
+		wp.spawnWorkersLocked()
+		close(wp.readyCh)
 	})
+}
+
+// SetMaxWorkers resizes the pool. Growing starts the new workers at once.
+// Shrinking retires the highest-numbered workers: an idle worker exits right
+// away, and a busy one finishes its current job first.
+func (wp *WorkerPool) SetMaxWorkers(n int) {
+	n = max(n, 0)
+	wp.workersMu.Lock()
+	old := wp.numWorkers
+	if n == old {
+		wp.workersMu.Unlock()
+		return
+	}
+	wp.numWorkers = n
+	for id, cancel := range wp.claimCancels {
+		if id >= n {
+			cancel()
+		}
+	}
+	if wp.started && !wp.stopped {
+		wp.spawnWorkersLocked()
+	}
+	wp.workersMu.Unlock()
+	log.Printf("Worker pool resized from %d to %d workers", old, n)
+	// Idle workers above the new size are waiting for a wake; let them retire.
+	wp.wake()
+}
+
+// spawnWorkersLocked starts a goroutine for every worker id below the target
+// size that is not already running. The caller holds workersMu.
+func (wp *WorkerPool) spawnWorkersLocked() {
+	for id := range wp.numWorkers {
+		if _, ok := wp.liveWorkers[id]; ok {
+			continue
+		}
+		wp.liveWorkers[id] = struct{}{}
+		wp.wg.Go(func() { wp.worker(id) })
+	}
+}
+
+// beginClaim registers cancellation under the resize lock so shrinking can
+// interrupt pending claims and retries without canceling a running job.
+// A surplus worker retires instead of starting another claim.
+func (wp *WorkerPool) beginClaim(id int) (context.Context, context.CancelFunc) {
+	wp.workersMu.Lock()
+	defer wp.workersMu.Unlock()
+	if id >= wp.numWorkers {
+		delete(wp.liveWorkers, id)
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(wp.stopCtx)
+	wp.claimCancels[id] = cancel
+	return ctx, cancel
 }
 
 // Stop gracefully shuts down the worker pool. Safe to call multiple times.
@@ -185,6 +342,9 @@ func (wp *WorkerPool) Stop() {
 // waiting for currently active workers to finish.
 func (wp *WorkerPool) BeginStop() {
 	wp.stopOnce.Do(func() {
+		wp.workersMu.Lock()
+		wp.stopped = true
+		wp.workersMu.Unlock()
 		wp.stopCancel()
 		close(wp.stopCh)
 	})
@@ -195,8 +355,11 @@ func (wp *WorkerPool) ActiveWorkers() int {
 	return int(wp.activeWorkers.Load())
 }
 
-// MaxWorkers returns the total number of workers in the pool
+// MaxWorkers returns the configured pool size. Right after a shrink, busy
+// workers above this size keep running until their current job ends.
 func (wp *WorkerPool) MaxWorkers() int {
+	wp.workersMu.Lock()
+	defer wp.workersMu.Unlock()
 	return wp.numWorkers
 }
 
@@ -223,11 +386,88 @@ func (wp *WorkerPool) HasJobOutput(jobID int64) bool {
 	return wp.outputBuffers.IsActive(jobID)
 }
 
+// balanceScheduledWork releases only the capacity needed by waiting reviews.
+func (wp *WorkerPool) balanceScheduledWork() {
+	wp.scheduledYieldMu.Lock()
+	defer wp.scheduledYieldMu.Unlock()
+	wp.workersMu.Lock()
+	defer wp.workersMu.Unlock()
+	workers := wp.numWorkers
+	wp.runningJobsMu.Lock()
+	active := make(map[string]int64, workers)
+	claimed := 0
+	for id := range workers {
+		workerID := fmt.Sprintf("worker-%d", id)
+		if jobID, ok := wp.workerJobs[workerID]; ok {
+			active[workerID] = jobID
+			if jobID > 0 {
+				claimed++
+			}
+		}
+	}
+	wp.runningJobsMu.Unlock()
+	if workers <= 0 || claimed < workers {
+		return
+	}
+	demand, err := wp.db.ClaimableForegroundReviews(wp.stopCtx)
+	if err != nil {
+		log.Printf("find claimable review: %v", err)
+		return
+	}
+	if demand == 0 {
+		return
+	}
+	var running []storage.ReviewJob
+	for workerID, id := range active {
+		if id <= 0 {
+			continue
+		}
+		job, err := wp.db.GetJobByID(id)
+		if err != nil {
+			log.Printf("find scheduled job %d: %v", id, err)
+			return
+		}
+		if job.Source != storage.JobSourceScheduled || job.WorkerID != workerID {
+			continue
+		}
+		if job.Status == storage.JobStatusRunning {
+			running = append(running, *job)
+		} else {
+			demand--
+		}
+	}
+	for _, job := range running {
+		if demand <= 0 {
+			return
+		}
+		canceled, err := wp.db.CancelScheduledForReview(wp.stopCtx, job.ID, job.WorkerID, job.StartedAtRaw)
+		if err != nil {
+			log.Printf("cancel scheduled job %d: %v", job.ID, err)
+			return
+		}
+		if canceled {
+			wp.CancelJob(job.ID)
+			demand--
+		}
+	}
+}
+
 // CancelJob cancels a running job by its ID, killing the subprocess.
 // Returns true if the job was canceled or marked for pending cancellation.
 // Returns false only if the job doesn't exist or isn't in a cancellable state.
 func (wp *WorkerPool) CancelJob(jobID int64) bool {
 	return wp.cancelJob(jobID, false)
+}
+
+func (wp *WorkerPool) invalidateBudgetSpend() {
+	if wp.budgetRouter != nil {
+		wp.budgetRouter.Invalidate()
+	}
+}
+
+func (wp *WorkerPool) cancelAccepted() bool {
+	wp.invalidateBudgetSpend()
+	return true
 }
 
 // cancelJob records whether another layer owns the terminal event. Direct
@@ -236,7 +476,7 @@ func (wp *WorkerPool) cancelJob(jobID int64, callerBroadcastsEvent bool) bool {
 	if cancel, ok := wp.registeredJobCancel(jobID, callerBroadcastsEvent); ok {
 		log.Printf("Canceling job %d", jobID)
 		cancel()
-		return true
+		return wp.cancelAccepted()
 	}
 
 	// Job not registered yet - check if it's a valid job before marking pending
@@ -249,7 +489,7 @@ func (wp *WorkerPool) cancelJob(jobID int64, callerBroadcastsEvent bool) bool {
 		if cancel, ok := wp.registeredJobCancel(jobID, callerBroadcastsEvent); ok {
 			log.Printf("Canceling job %d (registered during failed DB check)", jobID)
 			cancel()
-			return true
+			return wp.cancelAccepted()
 		}
 		return false
 	}
@@ -265,7 +505,7 @@ func (wp *WorkerPool) cancelJob(jobID int64, callerBroadcastsEvent bool) bool {
 	if cancel, ok := wp.registeredJobCancel(jobID, callerBroadcastsEvent); ok {
 		log.Printf("Canceling job %d (registered during DB check)", jobID)
 		cancel()
-		return true
+		return wp.cancelAccepted()
 	}
 
 	// Test hook: allows tests to register job between second check and final check
@@ -292,14 +532,14 @@ func (wp *WorkerPool) cancelJob(jobID int64, callerBroadcastsEvent bool) bool {
 		wp.runningJobsMu.Unlock()
 		log.Printf("Canceling job %d (registered during second DB check)", jobID)
 		running.cancel()
-		return true
+		return wp.cancelAccepted()
 	}
 
 	// Mark for pending cancellation
 	wp.pendingCancels[jobID] = wp.pendingCancels[jobID] || callerBroadcastsEvent
 	wp.runningJobsMu.Unlock()
 	log.Printf("Job %d not yet registered, marking for pending cancellation", jobID)
-	return true
+	return wp.cancelAccepted()
 }
 
 func (wp *WorkerPool) registeredJobCancel(
@@ -326,12 +566,15 @@ func (wp *WorkerPool) isJobCancellable(job *storage.ReviewJob) bool {
 // registerRunningJob tracks a running job for potential cancellation.
 // If the job was already marked for cancellation (race condition), it
 // immediately cancels it.
-func (wp *WorkerPool) registerRunningJob(jobID int64, cancel context.CancelFunc) {
+func (wp *WorkerPool) registerRunningJob(
+	jobID int64, cancel context.CancelFunc, deadline time.Time, memoryBreach func() *proctrack.Breach,
+) {
 	wp.runningJobsMu.Lock()
 	callerBroadcastsEvent, pending := wp.pendingCancels[jobID]
 	_, updateInterrupted := wp.updateInterruptTargets[jobID]
 	wp.runningJobs[jobID] = runningJobCancellation{
-		cancel: cancel, callerBroadcastsEvent: callerBroadcastsEvent,
+		cancel: cancel, deadline: deadline, callerBroadcastsEvent: callerBroadcastsEvent,
+		memoryBreach: memoryBreach,
 	}
 
 	// Check if this job was canceled before we registered it
@@ -347,6 +590,28 @@ func (wp *WorkerPool) registerRunningJob(jobID int64, cancel context.CancelFunc)
 		return
 	}
 	wp.runningJobsMu.Unlock()
+}
+
+// countStalledJobs preserves the 30-minute check for abandoned jobs while
+// allowing tracked attempts to use their assigned timeout, even after reloads.
+func (wp *WorkerPool) countStalledJobs() (int, error) {
+	// Snapshot before the query so a job completing during collection retains
+	// its deadline instead of briefly appearing abandoned.
+	wp.runningJobsMu.Lock()
+	running := maps.Clone(wp.runningJobs)
+	wp.runningJobsMu.Unlock()
+	ids, err := wp.db.ListStalledJobIDs(30 * time.Minute)
+	if err != nil {
+		return 0, err
+	}
+	now := time.Now()
+	count := 0
+	for _, id := range ids {
+		if !now.Before(running[id].deadline) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // InterruptJobsForUpdate marks the running attempts as update-owned and
@@ -452,9 +717,8 @@ func (wp *WorkerPool) handleUpdateInterruptionLocked(
 	return requeued
 }
 
-// runAttemptTransition holds the read side of the update cutover barrier for
-// the marker check and the complete attempt-scoped transition. It returns true
-// when update interruption handled the attempt instead of running transition.
+// runAttemptTransition guards the claim and its side effects against update
+// cutover and sync replacement. It returns true when the transition was skipped.
 func (wp *WorkerPool) runAttemptTransition(
 	workerID string, job *storage.ReviewJob, transition func(),
 ) bool {
@@ -463,8 +727,28 @@ func (wp *WorkerPool) runAttemptTransition(
 	if wp.handleUpdateInterruptionLocked(workerID, job) {
 		return true
 	}
-	transition()
-	return false
+	// A memory breach decides the attempt's one outcome, whatever error the
+	// agent returned: no retry, failover, or backup agent.
+	if b := wp.attemptMemoryBreach(job.ID); b != nil {
+		transition = func() {
+			wp.failNonRetryableJobLocked(workerID, job, job.Agent, b.Error())
+		}
+	}
+	ran, err := wp.db.RunJobAttempt(job, workerID, transition)
+	if err != nil {
+		log.Printf("[%s] Job %d: validate attempt: %v", workerID, job.ID, err)
+	}
+	return !ran
+}
+
+func (wp *WorkerPool) attemptMemoryBreach(jobID int64) *proctrack.Breach {
+	wp.runningJobsMu.Lock()
+	memoryBreach := wp.runningJobs[jobID].memoryBreach
+	wp.runningJobsMu.Unlock()
+	if memoryBreach == nil {
+		return nil
+	}
+	return memoryBreach()
 }
 
 // IsJobPendingCancel reports whether a job is in the pendingCancels set.
@@ -482,12 +766,20 @@ func (wp *WorkerPool) cancellationEventOwnedByCaller(jobID int64) bool {
 	return wp.runningJobs[jobID].callerBroadcastsEvent
 }
 
-// unregisterRunningJob removes a job from the running jobs map
-func (wp *WorkerPool) unregisterRunningJob(jobID int64) {
+func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	wp.runningJobsMu.Lock()
-	delete(wp.runningJobs, jobID)
-	delete(wp.pendingCancels, jobID) // Clean up any stale pending cancel
-	wp.runningJobsMu.Unlock()
+	defer wp.runningJobsMu.Unlock()
+	_, pendingRequeue := wp.failedUpdateRequeues[jobID]
+	ownedJobID := wp.workerJobs[workerID]
+	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
+}
+
+func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
+	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) && !job.IsFixJob() &&
+		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
+		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	}
+	return ""
 }
 
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
@@ -506,53 +798,132 @@ func resolveEffectiveRepoPath(workerID string, job *storage.ReviewJob) string {
 }
 
 type preparedJobCheckout struct {
-	// promptRepoPath is the trusted checkout used for prompt-side config,
-	// excludes, max-prompt sizing, and snapshot_dir config.
+	// promptRepoPath is the checkout used for prompt Git reads. Local isolated
+	// reviews use the daemon-owned detached checkout here.
 	promptRepoPath string
+	// configRepoPath is the checkout used to resolve repo-local review policy
+	// and configuration. It may be the caller worktree while that checkout is
+	// valid, then the main repo if the caller has gone away.
+	configRepoPath string
 	// agentRepoPath is the checkout used as the agent cwd.
 	agentRepoPath string
 	// snapshotTarget controls where oversized diff snapshot files are written.
-	// CI writes them into the exact agent checkout while resolving snapshot_dir
-	// from the trusted prompt checkout.
+	// Isolated jobs write snapshots into the agent checkout and resolve
+	// snapshot_dir from the trusted config checkout.
 	snapshotTarget prompt.SnapshotTarget
 	// eventWorktreePath is the caller-provided worktree path safe to expose
-	// to event consumers and hooks. Internal CI checkouts must stay private.
-	eventWorktreePath string
-	cleanup           func()
+	// to event consumers and hooks. Internal checkouts must stay private.
+	eventWorktreePath   string
+	cleanup             func()
+	isolatedLocalReview bool
+}
+
+func (checkout preparedJobCheckout) resolvedConfigRepoPath() string {
+	if checkout.configRepoPath != "" {
+		return checkout.configRepoPath
+	}
+	return checkout.promptRepoPath
+}
+
+func cleanupStaleSnapshotsForJob(
+	builder *prompt.Builder,
+	checkout preparedJobCheckout,
+	repoID int64,
+) error {
+	if checkout.isolatedLocalReview {
+		builder = builder.ForRepo(checkout.resolvedConfigRepoPath(), repoID)
+	}
+	return builder.CleanupStaleSnapshots(prompt.DefaultStaleSnapshotAge)
+}
+
+func (wp *WorkerPool) refreshIsolatedReviewConfigPath(
+	workerID string,
+	checkout preparedJobCheckout,
+	job *storage.ReviewJob,
+) preparedJobCheckout {
+	if !checkout.isolatedLocalReview {
+		return checkout
+	}
+	checkout.configRepoPath = resolveEffectiveRepoPath(workerID, job)
+	checkout.snapshotTarget.ConfigRepoPath = checkout.configRepoPath
+	return checkout
 }
 
 func (wp *WorkerPool) prepareJobCheckout(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
+	cfg *config.Config,
 ) (preparedJobCheckout, error) {
 	requiresCIWorktree, err := wp.jobRequiresCIExactCheckout(job)
 	if err != nil {
 		return preparedJobCheckout{}, err
 	}
+	checkout := preparedJobCheckout{promptRepoPath: job.RepoPath, configRepoPath: job.RepoPath}
 	if !requiresCIWorktree {
 		repoPath := resolveEffectiveRepoPath(workerID, job)
-		eventWorktreePath := ""
+		checkout.promptRepoPath = repoPath
+		checkout.configRepoPath = repoPath
+		checkout.agentRepoPath = repoPath
 		if job.WorktreePath != "" && repoPath == job.WorktreePath {
-			eventWorktreePath = job.WorktreePath
+			checkout.eventWorktreePath = job.WorktreePath
 		}
-		return preparedJobCheckout{
-			promptRepoPath:    repoPath,
-			agentRepoPath:     repoPath,
-			eventWorktreePath: eventWorktreePath,
-		}, nil
+		// Dirty panels have synthesis jobs with a "dirty" ref, even though
+		// IsDirtyJob only identifies the member jobs themselves.
+		committedReview := (job.IsReviewJob() || job.IsSynthesisJob()) &&
+			!job.IsDirtyJob() && job.GitRef != "dirty"
+		if !committedReview {
+			return checkout, nil
+		}
+		exact, err := needsExactCheckout(job, repoPath, cfg)
+		if err != nil {
+			return preparedJobCheckout{}, err
+		}
+		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
+			return checkout, nil
+		}
+		checkout.isolatedLocalReview = true
 	}
-	agentRepoPath, cleanup, err := wp.createCIExactCheckout(ctx, workerID, job)
+	// A CI checkout can be a fork's pull request head, so it keeps kit's
+	// isolated git config. A local review checks out the user's own commits
+	// and needs their credentials and URL rewrites to clone private submodules.
+	var setupRunner gitcmd.Runner
+	if checkout.isolatedLocalReview {
+		setupRunner = gitpkg.UserConfigRunner()
+	}
+	agentRepoPath, cleanup, err := wp.createExactCheckout(ctx, workerID, job, setupRunner)
 	if err != nil {
 		return preparedJobCheckout{}, err
 	}
-	return preparedJobCheckout{
-		promptRepoPath: job.RepoPath,
-		agentRepoPath:  agentRepoPath,
-		snapshotTarget: prompt.SnapshotTarget{
-			RepoPath:       agentRepoPath,
-			ConfigRepoPath: job.RepoPath,
-		},
-		cleanup: cleanup,
-	}, nil
+	checkout.agentRepoPath = agentRepoPath
+	if checkout.isolatedLocalReview {
+		checkout.promptRepoPath = agentRepoPath
+	}
+	checkout.snapshotTarget = prompt.SnapshotTarget{
+		RepoPath: agentRepoPath, ConfigRepoPath: checkout.configRepoPath,
+	}
+	checkout.cleanup = cleanup
+	return checkout, nil
+}
+
+// buildDirtyPrompt lists earlier reviews from the commit saved at enqueue,
+// since HEAD may have moved while the job waited.
+func (wp *WorkerPool) buildDirtyPrompt(
+	pb *prompt.Builder, job *storage.ReviewJob, contextCount int, minSeverity string,
+) (prompt.BuildResult, error) {
+	diffContent := ""
+	if job.DiffContent != nil {
+		diffContent = *job.DiffContent
+	}
+	savedSHA := ""
+	if job.CommitID != nil {
+		commit, err := wp.db.GetCommitByID(*job.CommitID)
+		if err != nil {
+			return prompt.BuildResult{}, fmt.Errorf("get saved commit: %w", err)
+		}
+		savedSHA = commit.SHA
+	}
+	return pb.BuildDirtyResult(
+		diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, minSeverity, savedSHA,
+	)
 }
 
 func (wp *WorkerPool) promptBuilderForJob(
@@ -563,7 +934,7 @@ func (wp *WorkerPool) promptBuilderForJob(
 ) (*prompt.Builder, error) {
 	builder := wp.basePromptBuilderForJob(ctx, checkout, job, cfg)
 	if job.IsCIReview() && strings.TrimSpace(job.CIBaseBranch) != "" {
-		repoConfig, err := loadCIRepoConfig(checkout.promptRepoPath)
+		repoConfig, err := loadCIRepoConfigContext(ctx, checkout.resolvedConfigRepoPath())
 		if err != nil {
 			if !config.IsConfigParseError(err) {
 				return nil, fmt.Errorf("load CI review config: %w", err)
@@ -587,13 +958,24 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 ) *prompt.Builder {
 	builder := prompt.NewBuilderWithConfig(wp.db, cfg).
 		WithContext(ctx).
-		ForRepo(checkout.promptRepoPath, job.RepoID)
+		ForRepo(checkout.promptRepoPath, job.RepoID).
+		WithConfigRepoPath(checkout.resolvedConfigRepoPath()).
+		WithStructuredOutput(reviewJobUsesStructuredOutput(job))
 	if !job.IsCIReview() {
 		builder = builder.WithKataClient(
-			kata.NewCLIClient(checkout.promptRepoPath),
+			kata.NewFromConfig(checkout.resolvedConfigRepoPath(), cfg),
 		)
 	}
+	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
+		builder = builder.WithSessionContext()
+	}
 	return builder
+}
+
+// reviewJobUsesStructuredOutput selects the JSON contract for reviews and
+// compact jobs. Tasks and fixes retain their own output contracts.
+func reviewJobUsesStructuredOutput(job *storage.ReviewJob) bool {
+	return job.IsReviewJob() || job.JobType == storage.JobTypeCompact
 }
 
 // markAgentInvoked records that an agent is being invoked for this attempt. Call
@@ -602,22 +984,26 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 // cost-eligibility signal (and stores the command line for TUI display); a
 // failed write only under-reports cost, so it is logged, not fatal.
 func (wp *WorkerPool) markAgentInvoked(workerID string, job *storage.ReviewJob, a agent.Agent) {
-	if err := wp.db.MarkJobAgentInvoked(job.ID, workerID, a.CommandLine()); err != nil {
+	wp.markAgentInvokedWithCommandLine(workerID, job, a.CommandLine())
+}
+
+func (wp *WorkerPool) markAgentInvokedWithCommandLine(workerID string, job *storage.ReviewJob, commandLine string) {
+	if err := wp.db.MarkJobAgentInvoked(job.ID, workerID, commandLine); err != nil {
 		log.Printf("[%s] Error marking agent invoked for job %d: %v", workerID, job.ID, err)
 	}
 }
 
 func (wp *WorkerPool) jobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, error) {
-	if job == nil || job.PanelRunUUID == "" || job.IsFixJob() {
+	if job == nil || job.PanelRunUUID == nil || job.IsFixJob() {
 		return false, nil
 	}
-	if job.Source == storage.JobSourceCI {
+	if job.Source == storage.JobSourceCI || job.Source == storage.JobSourceCIBranch {
 		return true, nil
 	}
 	if wp.db == nil {
 		return false, nil
 	}
-	if _, err := wp.db.GetCIPanelByRunUUID(job.PanelRunUUID); err != nil {
+	if _, err := wp.db.GetCIPanelByRunUUID(*job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -626,16 +1012,24 @@ func (wp *WorkerPool) jobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 	return true, nil
 }
 
-func (wp *WorkerPool) createCIExactCheckout(
+// createExactCheckout shares the CI checkout lifecycle, including its on-disk
+// directory and marker format so startup cleanup handles all detached reviews.
+// A zero setupRunner uses kit's isolated gitcmd.New configuration.
+func (wp *WorkerPool) createExactCheckout(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
+	setupRunner gitcmd.Runner,
 ) (string, func(), error) {
 	headRef := strings.TrimSpace(headOf(job.GitRef))
 	if headRef == "" {
-		return "", nil, fmt.Errorf("CI job %d has empty checkout ref", job.ID)
+		return "", nil, fmt.Errorf("job %d has empty checkout ref", job.ID)
+	}
+	commonDir, err := gitpkg.ResolveGitCommonDir(job.RepoPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve review repository: %w", err)
 	}
 	parentDir := ciWorktreeRepoDir(job.RepoPath)
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
-		return "", nil, fmt.Errorf("create CI worktree parent: %w", err)
+		return "", nil, fmt.Errorf("create review worktree parent: %w", err)
 	}
 	unlock := lockGitMetadata(job.RepoPath)
 	wt, createErr := createWorkerWorktree(ctx, job.RepoPath, headRef, gitworktree.Options{
@@ -643,25 +1037,31 @@ func (wp *WorkerPool) createCIExactCheckout(
 		Prefix:         fmt.Sprintf("%s%d-", ciWorktreePrefix, job.ID),
 		InitSubmodules: true,
 		PullLFS:        true,
+		Runner:         setupRunner,
 	})
 	if createErr == nil {
-		createErr = writeCIWorktreeMarker(wt.Dir, job.RepoPath)
+		// Bare-backed repositories may be registered at a disposable checkout.
+		// Cleanup must still reach Git after that checkout has been removed.
+		wt.Repo = commonDir
+		createErr = writeCIWorktreeMarker(wt.Dir, commonDir)
 		if createErr != nil {
-			_ = wt.Close(context.Background())
-			createErr = fmt.Errorf("write CI worktree marker: %w", createErr)
+			// Remove the checkout even when the job was canceled.
+			_ = wt.Close(context.WithoutCancel(ctx))
+			createErr = fmt.Errorf("write review worktree marker: %w", createErr)
 		}
 	}
 	unlock()
 	if createErr != nil {
 		return "", nil, createErr
 	}
-	log.Printf("[%s] CI job %d: running agent in exact checkout %s (%s)",
+	log.Printf("[%s] Job %d: running agent in exact checkout %s (%s)",
 		workerID, job.ID, wt.Dir, gitpkg.ShortRef(headRef))
 	cleanup := func() {
 		unlock := lockGitMetadata(job.RepoPath)
 		defer unlock()
-		if err := wt.Close(context.Background()); err != nil {
-			log.Printf("[%s] Warning: remove CI worktree for job %d: %v",
+		// Cleanup runs after the job ends and must not inherit its cancellation.
+		if err := wt.Close(context.WithoutCancel(ctx)); err != nil {
+			log.Printf("[%s] Warning: remove review worktree for job %d: %v",
 				workerID, job.ID, err)
 		}
 	}
@@ -669,7 +1069,6 @@ func (wp *WorkerPool) createCIExactCheckout(
 }
 
 func (wp *WorkerPool) worker(id int) {
-	defer wp.wg.Done()
 	workerID := fmt.Sprintf("worker-%d", id)
 
 	log.Printf("[%s] Started", workerID)
@@ -681,51 +1080,52 @@ func (wp *WorkerPool) worker(id int) {
 			return
 		default:
 		}
+		wakeCh := wp.wakeSignal()
+		claimCtx, cancelClaim := wp.beginClaim(id)
+		if claimCtx == nil {
+			log.Printf("[%s] Retired after pool shrank", workerID)
+			return
+		}
 
-		paused, err := wp.db.IsQueuePaused()
+		job, err := backoff.Retry(claimCtx, func() (*storage.ReviewJob, error) {
+			if err := claimCtx.Err(); err != nil {
+				return nil, backoff.Permanent(err)
+			}
+			wp.runningJobsMu.Lock()
+			wp.workerJobs[workerID] = workerClaimingJobID
+			wp.runningJobsMu.Unlock()
+			job, err := wp.db.ClaimJobContext(claimCtx, workerID)
+			wp.runningJobsMu.Lock()
+			if job != nil && err == nil {
+				wp.workerJobs[workerID] = job.ID
+			} else {
+				delete(wp.workerJobs, workerID)
+			}
+			wp.runningJobsMu.Unlock()
+			wp.balanceScheduledWork()
+			if err != nil && claimCtx.Err() == nil {
+				wp.noteClaimError(workerID, err)
+			}
+			return job, err
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(5*time.Second)),
+			backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0))
+		wp.workersMu.Lock()
+		delete(wp.claimCancels, id)
+		wp.workersMu.Unlock()
+		cancelClaim()
 		if err != nil {
-			log.Printf("[%s] Error checking queue pause state: %v", workerID, err)
-			if wp.errorLog != nil {
-				wp.errorLog.LogError("worker", fmt.Sprintf("check queue pause state: %v", err), 0)
-			}
-			select {
-			case <-wp.stopCh:
-				log.Printf("[%s] Shutting down", workerID)
-				return
-			case <-time.After(5 * time.Second):
-			}
+			// A shrink cancels only the pending claim. Recheck the target in
+			// the next iteration, since the pool may already have grown again.
 			continue
 		}
-		if paused {
-			select {
-			case <-wp.stopCh:
-				log.Printf("[%s] Shutting down", workerID)
-				return
-			case <-time.After(2 * time.Second):
-			}
-			continue
-		}
-
-		// Try to claim a job
-		job, err := wp.db.ClaimJobContext(wp.stopCtx, workerID)
-		if err != nil {
-			wp.noteClaimError(workerID, err)
-			select {
-			case <-wp.stopCh:
-				log.Printf("[%s] Shutting down", workerID)
-				return
-			case <-time.After(5 * time.Second):
-			}
-			continue
-		}
-
 		if job == nil {
-			// No jobs available, wait and retry
+			// Nothing claimable, or the queue is paused or draining. Wait for
+			// a wake; pollQueue wakes the pool when work appears without one.
 			select {
 			case <-wp.stopCh:
 				log.Printf("[%s] Shutting down", workerID)
 				return
-			case <-time.After(2 * time.Second):
+			case <-wakeCh:
 			}
 			continue
 		}
@@ -733,7 +1133,11 @@ func (wp *WorkerPool) worker(id int) {
 		// Process the job
 		wp.activeWorkers.Add(1)
 		wp.processJob(workerID, job)
+		wp.runningJobsMu.Lock()
+		delete(wp.workerJobs, workerID)
+		wp.runningJobsMu.Unlock()
 		wp.activeWorkers.Add(-1)
+		wp.balanceScheduledWork()
 	}
 }
 
@@ -774,45 +1178,116 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		rtTag, job.Agent, gitpkg.ShortRef(job.GitRef))
 	jobStart := time.Now()
 
-	if wp.activityLog != nil {
-		wp.activityLog.Log(
-			"job.started", "worker",
-			fmt.Sprintf("job %d started by %s", job.ID, workerID),
-			map[string]string{
-				"job_id": fmt.Sprintf("%d", job.ID),
-				"worker": workerID,
-				"agent":  job.Agent,
-				"ref":    job.GitRef,
-			},
-		)
-	}
-
 	// Snapshot config once to ensure consistent settings throughout the job.
 	// This prevents mixed settings if config reloads mid-job.
 	cfg := wp.cfgGetter.Config()
 
 	// Get timeout from config (per-repo or global, default 30 minutes), then
 	// overlay any frozen panel-member timeout captured at enqueue time.
-	timeoutMinutes := config.ResolveJobTimeout(job.RepoPath, cfg)
-	timeoutDuration := resolveJobTimeoutDuration(job, timeoutMinutes)
-	ctx, cancel := context.WithTimeout(context.Background(), timeoutDuration)
+	configRoot := GoalReviewConfigRepoPath(job)
+	var timeoutMinutes int
+	if hasSuppliedReviewSettings(job) {
+		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
+	} else {
+		timeoutMinutes = config.ResolveJobTimeout(configRoot, cfg)
+	}
+	jobTimeoutDuration := resolveJobTimeoutDuration(job, timeoutMinutes)
+	timeoutDuration := jobTimeoutDuration
+	var planningTimeout time.Duration
+	planningPrompt := ""
+	// A prebuilt prompt stored by an earlier attempt already ends with the
+	// member instructions; drop them so this attempt appends them once.
+	memberSuffix := memberInstructionSuffix(job)
+	storedPromptValue := strings.TrimSuffix(job.Prompt, memberSuffix)
+	var planningDecodeErr error
+	if job.IsFixJob() {
+		planningPrompt, storedPromptValue, _, planningDecodeErr = prompt.DecodeFixPlan(job.Prompt)
+		if planningDecodeErr == nil && planningPrompt != "" {
+			// Give plan-first fixes a second per-job timeout budget for planning.
+			// The worker's cancellation context still covers the entire job.
+			planningTimeout = jobTimeoutDuration
+			timeoutDuration += planningTimeout
+		}
+	}
+	ctx, cancel := withWallClockTimeout(context.Background(), timeoutDuration)
 	defer cancel()
+	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
+	ctx = config.RememberDefaultBranchConfigs(ctx)
+	if job.IsCIReview() {
+		// CI jobs run in a checkout of the pull request head, so the agent
+		// must not load project configuration its author controls.
+		ctx = agent.WithUntrustedCheckout(ctx)
+	}
+	releaseAttempt, err := wp.db.StartJobAttempt(ctx, job, workerID, cancel)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("[%s] Job %d: register attempt: %v", workerID, job.ID, err)
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("register attempt: %v", err))
+		}
+		// This claim never registered: it must release only its database
+		// ownership, leaving the previous worker's handler and output intact.
+		wp.releaseCanceledClaim(workerID, job.ID)
+		return
+	}
+	defer releaseAttempt()
+
+	attemptCtx := ctx
+	// Every process the attempt starts belongs to this scope.
+	ctx, procScope := proctrack.New(ctx, uint64(max(cfg.AgentMemoryMaxMB, 0))<<20)
+	memoryBreach := func() *proctrack.Breach {
+		// Cancellation and interrupt shutdown take precedence over a breach;
+		// a deadline that passes after the breach does not.
+		if errors.Is(attemptCtx.Err(), context.Canceled) {
+			return nil
+		}
+		return procScope.Breach()
+	}
 
 	// Register for cancellation tracking
-	wp.registerRunningJob(job.ID, cancel)
-	defer wp.finishRunningJob(workerID, job.ID)
+	deadline, _ := ctx.Deadline()
+	wp.registerRunningJob(job.ID, cancel, deadline, memoryBreach)
+	// Cleanup must still reach the database after the job context ends.
+	defer wp.finishRunningJob(context.WithoutCancel(ctx), workerID, job.ID)
 	// Every attempt owns the lifetime of its output stream, including paths that
 	// fail before an agent starts and synthesis paths that do not invoke one.
 	defer wp.outputBuffers.CloseJob(job.ID)
+	// Stop the attempt's leftover processes before its claim is released, so a
+	// rerun never overlaps them.
+	defer func() {
+		if err := procScope.Close(); err != nil {
+			log.Printf("[%s] Job %d: %v", workerID, job.ID, err)
+		}
+		// A path that returned without recording an outcome must not leave a
+		// breached attempt running. A recorded outcome makes this a no-op.
+		if b := memoryBreach(); b != nil {
+			wp.runAttemptTransition(workerID, job, func() {
+				wp.failNonRetryableJobLocked(workerID, job, job.Agent, b.Error())
+			})
+		}
+	}()
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, "job timed out waiting for previous attempt cleanup")
+		} else {
+			wp.finishCanceledAttempt(workerID, job, job.Agent, job.WorktreePath)
+		}
+		return
+	}
 
-	assignment, err := wp.db.GetExperimentAssignmentInputForJobUUID(job.UUID)
+	jobUUID := uuid.Nil()
+	if job.UUID != nil {
+		jobUUID = *job.UUID
+	}
+	assignment, err := wp.db.GetExperimentAssignmentInputForJobUUID(jobUUID)
 	if err != nil {
+		wp.logJobStarted(workerID, job)
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent,
 			fmt.Sprintf("load frozen experiment plan: %v", err))
 		return
 	}
 	if assignment != nil {
 		if err := applyFrozenExperimentSettings(job, assignment); err != nil {
+			wp.logJobStarted(workerID, job)
 			wp.failOrRetryContext(ctx, workerID, job, job.Agent,
 				fmt.Sprintf("load frozen experiment plan: %v", err))
 			return
@@ -825,6 +1300,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// quota cooldown must not skip or fail them. Placing this after
 	// registerRunningJob keeps synthesis jobs cancellable.
 	if job.IsSynthesisJob() {
+		wp.logJobStarted(workerID, job)
 		wp.processSynthesisJob(ctx, workerID, job)
 		return
 	}
@@ -834,6 +1310,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// classifier row carries its classifier output into the design review once;
 	// every other attempt starts with an empty log.
 	appendJobLog := false
+	logTruncated := false
 	if job.JobType == storage.JobTypeClassify {
 		discardJobLogAppendMarker(job.ID)
 	} else {
@@ -842,19 +1319,61 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	if !appendJobLog {
 		if err := truncateJobLog(job.ID); err != nil {
 			log.Printf("[%s] Warning: truncate job log for job %d: %v", workerID, job.ID, err)
-		} else if err := RecordJobLogAgent(job.ID, job.Agent); err != nil {
+		} else {
+			logTruncated = true
+		}
+	}
+
+	if job.Source == storage.JobSourceRebuttal {
+		if _, err := rebuttalAgent(job, cfg); err != nil {
+			wp.logJobStarted(workerID, job)
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
+			return
+		}
+	}
+
+	// Budget selection precedes the cooldown gate and prompt construction so
+	// both use the actual selected agent. Guarded persistence prevents a
+	// canceled or reassigned row from starting an agent.
+	budgetAgent, proceed := wp.selectBudgetJobAgent(ctx, workerID, job, cfg)
+	if !proceed {
+		return
+	}
+
+	if logTruncated {
+		if err := RecordJobLogAgent(job.ID, job.Agent); err != nil {
 			log.Printf("[%s] Warning: record agent for job log %d: %v", workerID, job.ID, err)
 		}
+	}
+	wp.logJobStarted(workerID, job)
+
+	if job.Source == storage.JobSourceReviewPrompt && strings.TrimSpace(storedPromptValue) == "" {
+		// Neither rebuilding local policy nor switching agents can recover caller input.
+		wp.runAttemptTransition(workerID, job, func() {
+			wp.failNonRetryableJobLocked(workerID, job, job.Agent,
+				"supplied review prompt is missing; enqueue a new review with review_prompt")
+		})
+		return
 	}
 
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
 	if wp.isAgentCoolingDown(canonicalAgent) {
+		// A review with nothing to review needs no agent, so it is skipped
+		// rather than failed for the agent's cooldown.
+		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
+			return
+		}
 		log.Printf("[%s] Agent %s in cooldown, skipping job %d",
 			workerID, canonicalAgent, job.ID)
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
 			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
+		return
+	}
+
+	if job.IsGoalReviewJob() {
+		wp.processGoalReview(ctx, workerID, job, cfg)
 		return
 	}
 
@@ -865,11 +1384,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		return
 	}
 
-	// Resolve checkouts for this job. CI panel jobs run agents in a detached
-	// worktree at the reviewed head; prompt-side config stays tied to the
-	// trusted shared clone, while snapshots are written where the agent can read
-	// them.
-	checkout, err := wp.prepareJobCheckout(ctx, workerID, job)
+	// CI panel jobs and opted-in local reviews run in detached worktrees.
+	checkout, err := wp.prepareJobCheckout(ctx, workerID, job, cfg)
 	if checkout.cleanup != nil {
 		defer checkout.cleanup()
 	}
@@ -878,27 +1394,104 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
+	// Session resume can retain the old checkout cwd. Clear both persisted and
+	// in-memory metadata before capturing a fresh session for this attempt.
+	if checkout.isolatedLocalReview {
+		if err := wp.db.IsolateJobSession(job.ID, workerID); err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("clear review session: %v", err))
+			return
+		}
+		job.SessionID = ""
+		job.ResumeSourceJobUUID = nil
+	}
+	checkout = wp.refreshIsolatedReviewConfigPath(workerID, checkout, job)
+	checkout.snapshotTarget.IgnoreRepoConfig = hasSuppliedReviewSettings(job)
+	// Settings frozen at enqueue time decide this review's tools and evidence.
+	settings, err := reviewJobSettings(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
+	if err != nil {
+		wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
+		return
+	}
 
 	// Prompt-independent cleanup must not force a prebuilt CI job to reload
 	// repository review configuration that it no longer needs.
-	pb := wp.basePromptBuilderForJob(ctx, checkout, job, cfg)
-	if err := pb.CleanupStaleSnapshots(prompt.DefaultStaleSnapshotAge); err != nil {
-		log.Printf("[%s] Warning: cleanup stale snapshots for job %d: %v", workerID, job.ID, err)
+	pb := wp.basePromptBuilderForJob(ctx, checkout, job, cfg).WithBinaryEvidence(settings.BinaryEvidence)
+	if !hasSuppliedReviewSettings(job) {
+		if err := cleanupStaleSnapshotsForJob(pb, checkout, job.RepoID); err != nil {
+			log.Printf("[%s] Warning: cleanup stale snapshots for job %d: %v", workerID, job.ID, err)
+		}
+	}
+	var compactManifest *review.CompactManifest
+	if job.JobType == storage.JobTypeCompact {
+		compactManifest, err = review.ParseCompactPrompt(storedPromptValue)
+		if err != nil {
+			wp.runAttemptTransition(workerID, job, func() {
+				wp.failNonRetryableJobLocked(workerID, job, job.Agent, fmt.Sprintf("read compact manifest: %v", err))
+			})
+			return
+		}
+		// Fail before the agent runs, so nothing closes. A prompt without a
+		// manifest was queued by an older roborev. A missing or invalid linked
+		// worktree must not fall back to the main checkout, whose code may differ.
+		if compactManifest == nil || (job.WorktreePath != "" && resolveEffectiveRepoPath(workerID, job) != job.WorktreePath) {
+			message := "compact prompt has no manifest because an older roborev queued it, so no reviews were closed; run roborev compact again"
+			if compactManifest != nil {
+				message = "compact checkout is gone: the worktree it was queued from was removed or is no longer a valid checkout, so no reviews were closed; run roborev compact again from a valid checkout"
+			}
+			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+			return
+		}
+	}
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
 	}
 	var reviewPrompt string
+	var rubricDigest *string
+	var rubricBytes []byte
+	var rubricArchiveEnabled bool
+	var rubricArchiveSkipReason string
+	var fileCoverage *storage.ReviewFileCoverage
 	var promptToPersist string
 	effectiveMinSeverity := job.MinSeverity
-	storedPromptValue := job.Prompt
-	if job.PromptPrebuilt && storedPromptValue != "" {
+	// Built prompts resolve the context count below. Prebuilt CI prompts
+	// resolve it only if they still need the prior range reviews file.
+	var contextCount int
+	var contextCountResolved bool
+	if job.IsFixJob() {
+		if planningDecodeErr != nil {
+			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, job.Agent, planningDecodeErr.Error())
+			return
+		}
+	}
+	if job.Source == storage.JobSourceRebuttal {
+		if storedPromptValue == "" {
+			err = fmt.Errorf("rebuttal job has no stored prompt")
+		} else {
+			reviewPrompt, promptToPersist = rebuttal.AssessmentPrompt(storedPromptValue), storedPromptValue
+		}
+	} else if job.PromptPrebuilt && storedPromptValue != "" {
 		// CI-enqueued review with prebuilt prompt (includes PR
 		// discussion context and system prompt). Use as-is so the
 		// discussion context survives retries and failover.
 		reviewPrompt = storedPromptValue
 		promptToPersist = storedPromptValue
+		if ciPollerJob(job) {
+			rubricDigest = job.RubricSHA256
+		}
+		// CI jobs store their threshold at enqueue. A supplied prompt replaces
+		// only the prompt, so its threshold resolves like an ordinary review's.
+		if job.Source == storage.JobSourceReviewPrompt && !hasSuppliedReviewSettings(job) && effectiveMinSeverity == "" {
+			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.resolvedConfigRepoPath(), cfg)
+			if resErr != nil {
+				log.Printf("[%s] Error resolving min-severity: %v", workerID, resErr)
+				wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("resolve min-severity: %v", resErr))
+				return
+			}
+			effectiveMinSeverity = resolved
+		}
 		var cleanup func()
-		excludes := config.ResolveExcludePatterns(
-			ctx, checkout.promptRepoPath, cfg, job.ReviewType,
-		)
+		excludes := reviewJobExcludes(ctx, job, settings, checkout.resolvedConfigRepoPath(), cfg)
 		reviewPrompt, cleanup, err = preparePrebuiltPrompt(
 			ctx, checkout.promptRepoPath, checkout.snapshotTarget, job, reviewPrompt, excludes,
 		)
@@ -911,12 +1504,16 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			return
 		}
 	} else if job.UsesStoredPrompt() && job.Prompt != "" {
-		// Prompt-native job (task, compact) — prepend agent-specific preamble
+		// Prompt-native job (task, compact, insights) — prepend agent-specific preamble
+		body := storedPromptValue
+		if job.JobType == storage.JobTypeInsights {
+			body = prompt.InsightsPromptBody(body)
+		}
 		preamble := prompt.GetSystemPrompt(job.Agent, "run")
 		if preamble != "" {
-			reviewPrompt = preamble + "\n" + job.Prompt
+			reviewPrompt = preamble + "\n" + body
 		} else {
-			reviewPrompt = job.Prompt
+			reviewPrompt = body
 		}
 		promptToPersist = job.Prompt
 	} else if job.UsesStoredPrompt() {
@@ -933,11 +1530,12 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("configure prompt builder: %v", err))
 			return
 		}
+		pb = pb.WithBinaryEvidence(settings.BinaryEvidence)
 
 		// Attributed jobs use the frozen plan verbatim, including an explicit
 		// empty value. Ordinary jobs keep the legacy config cascade.
 		if effectiveMinSeverity == "" && job.FrozenExperimentPlan == nil {
-			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.promptRepoPath, cfg)
+			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.resolvedConfigRepoPath(), cfg)
 			if resErr != nil {
 				log.Printf("[%s] Error resolving min-severity: %v", workerID, resErr)
 				wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("resolve min-severity: %v", resErr))
@@ -946,36 +1544,51 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			effectiveMinSeverity = resolved
 		}
 
+		contextCount, err = pb.ReviewContextCount()
+		if err != nil {
+			log.Printf("[%s] Error resolving review context count: %v", workerID, err)
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("resolve review context count: %v", err))
+			return
+		}
+		contextCountResolved = true
+
 		if job.IsDirtyJob() {
 			// Dirty job - use pre-captured diff
-			diffContent := ""
-			if job.DiffContent != nil {
-				diffContent = *job.DiffContent
+			var built prompt.BuildResult
+			built, err = wp.buildDirtyPrompt(pb, job, contextCount, effectiveMinSeverity)
+			reviewPrompt = built.Prompt
+			if built.RubricSHA256 != "" {
+				rubricDigest = &built.RubricSHA256
+				rubricBytes = built.Rubric
+				rubricArchiveEnabled = built.RubricArchiveEnabled
+				rubricArchiveSkipReason = built.RubricArchiveSkipReason
 			}
-			dirtyResult, dirtyErr := pb.BuildDirtyWithSnapshotTargetAndFiles(
-				diffContent, job.DirtyFiles, cfg.ReviewContextCount, job.Agent, job.ReviewType, effectiveMinSeverity,
-				checkout.snapshotTarget,
-			)
-			if dirtyResult.Cleanup != nil {
-				defer dirtyResult.Cleanup()
-			}
-			reviewPrompt = dirtyResult.Prompt
-			err = dirtyErr
 		} else {
-			// Normal job - build prompt from git ref, writing a diff
-			// snapshot file when the diff is too large to inline.
+			// Build the complete prompt; preparation happens after all additions.
 			excludes := config.ResolveExcludePatterns(
-				ctx, checkout.promptRepoPath, cfg, job.ReviewType,
+				ctx, checkout.resolvedConfigRepoPath(), cfg, job.ReviewType,
 			)
-			snapResult, snapErr := pb.BuildWithSnapshotTarget(
-				job.GitRef, cfg.ReviewContextCount, job.Agent,
-				job.ReviewType, effectiveMinSeverity, excludes, checkout.snapshotTarget,
-			)
-			if snapResult.Cleanup != nil {
-				defer snapResult.Cleanup()
+			census := reviewPathCensusForJob(ctx, checkout.promptRepoPath, job, excludes)
+			// The CI poller skips a PR or landed commit with nothing to
+			// review before it enqueues, and publishes that skip itself.
+			if !ciPollerJob(job) &&
+				wp.skipUnreviewableCensus(ctx, workerID, job, census, settings.BinaryEvidence) {
+				return
 			}
-			reviewPrompt = snapResult.Prompt
-			err = snapErr
+			var built prompt.BuildResult
+			built, err = pb.BuildResultWithAdditionalContext(
+				job.GitRef, contextCount, job.Agent, job.ReviewType, effectiveMinSeverity, "",
+			)
+			reviewPrompt = built.Prompt
+			if built.RubricSHA256 != "" {
+				rubricDigest = &built.RubricSHA256
+				rubricBytes = built.Rubric
+				rubricArchiveEnabled = built.RubricArchiveEnabled
+				rubricArchiveSkipReason = built.RubricArchiveSkipReason
+			}
+			if err == nil {
+				fileCoverage = coverageFromCensus(census)
+			}
 		}
 	}
 	if err != nil {
@@ -983,25 +1596,55 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("build prompt: %v", err))
 		return
 	}
+	// splitSource is the complete prompt before per-attempt additions: binary
+	// evidence files, member instructions, and prior-review files. A member
+	// too large to review is split from it, and its parts get those additions
+	// again when they run.
+	splitSource := reviewPrompt
+	// Each attempt writes fresh committed binary evidence into the agent's
+	// checkout; it is removed when the attempt ends.
+	if !job.IsDirtyJob() && !job.UsesStoredPrompt() && job.Source != storage.JobSourceRebuttal {
+		excludes := reviewJobExcludes(ctx, job, settings, checkout.resolvedConfigRepoPath(), cfg)
+		var cleanup func()
+		reviewPrompt, cleanup, err = pb.AppendBinaryEvidence(reviewPrompt, job.GitRef, excludes, checkout.snapshotTarget)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare binary evidence: %v", err))
+			return
+		}
+	}
 	// Panel members carry trusted reviewer instructions resolved at enqueue
-	// time. Append them after every prompt path (snapshot/dirty/range) and
-	// before promptToPersist defaults, so they persist and show in the view.
-	reviewPrompt += memberInstructionSuffix(job)
+	// time. Append them after every prompt path (snapshot/dirty/range/
+	// prebuilt) so the agent and the stored prompt both include them.
+	reviewPrompt += memberSuffix
 	if promptToPersist == "" {
 		promptToPersist = reviewPrompt
+	} else {
+		promptToPersist = strings.TrimSuffix(promptToPersist, memberSuffix) + memberSuffix
 	}
 
-	// Save the prompt so it can be viewed while job is running
-	if err := wp.db.SaveJobPrompt(job.ID, promptToPersist); err != nil {
-		log.Printf("[%s] Error saving prompt: %v", workerID, err)
+	// The job's stored prompt is the only copy the prompt views read, so a
+	// failed save retries the job instead of running the agent without it.
+	if !wp.savePromptOrFinish(ctx, workerID, job, promptToPersist, rubricDigest, checkout.eventWorktreePath) {
+		return
 	}
+
+	job.RubricSHA256 = rubricDigest
+	jobEligibleForArchive := rubricArchiveEligible(job)
+	archiveEligible := jobEligibleForArchive && rubricArchiveEnabled
 
 	// Get the configured job agent. Backup failover is handled explicitly by
 	// failOrRetryAgent so jobs never silently run on the hardcoded fallback chain.
-	baseAgent, err := resolveReviewJobAgent(job, cfg)
-	if err != nil {
-		log.Printf("[%s] Error getting agent: %v", workerID, err)
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", err))
+	var agentErr error
+	baseAgent := budgetAgent
+	if baseAgent == nil {
+		baseAgent, agentErr = resolveReviewJobAgent(job, cfg)
+	}
+	if agentErr != nil {
+		log.Printf("[%s] Error getting agent: %v", workerID, agentErr)
+		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", agentErr))
 		return
 	}
 
@@ -1017,7 +1660,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// tool-capable agents. CI reviews are always non-agentic, but
 	// this guard defends against future callers setting the flag.
 	agentic := job.Agentic
-	if job.PromptPrebuilt {
+	if job.PromptPrebuilt || job.Source == storage.JobSourceRebuttal {
 		agentic = false
 	}
 	a := applyCodexReviewSettings(
@@ -1025,7 +1668,23 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		job,
 		cfg,
 	)
-	if job.SessionID != "" {
+	clearSession := func() error {
+		if err := wp.db.ClearJobSessionID(job.ID, workerID); err != nil {
+			return err
+		}
+		job.SessionID = ""
+		job.SessionCLI = ""
+		job.ResumeSourceJobUUID = nil
+		return nil
+	}
+	// A queued session ID only works with the CLI that created it.
+	if job.SessionID != "" && job.SessionCLI != sessionCLIForAgent(a) {
+		if err := clearSession(); err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("clear incompatible session: %v", err))
+			return
+		}
+	}
+	if job.SessionID != "" || checkout.isolatedLocalReview {
 		if sa, ok := a.(agent.SessionAgent); ok {
 			a = sa.WithSessionID(job.SessionID)
 		}
@@ -1038,38 +1697,42 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
+	// A strict tool policy must never run unrestricted. An agent that cannot
+	// enforce it fails before starting; failover may pick a capable backup.
+	tools := settings.Tools
+	if err := agent.ValidateReviewToolSelection(tools, a, job.Agentic); err != nil {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, a.Name(), err.Error())
+		return
+	}
+	// A strict review starts a fresh session, and isolation keeps the session
+	// it captures from being resumed by later reviews.
+	if tools != nil && !checkout.isolatedLocalReview {
+		if err := wp.db.IsolateJobSession(job.ID, workerID); err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("clear review session: %v", err))
+			return
+		}
+		job.SessionID = ""
+		job.ResumeSourceJobUUID = nil
+	}
+
 	// Use the actual agent name (may differ from requested if fallback occurred)
 	agentName := a.Name()
 	if agentName != job.Agent {
 		log.Printf("[%s] Agent %s not available, using %s", workerID, job.Agent, agentName)
 	}
 
-	// Enforce the final submission size after all prompt transformations.
-	// Oversized prompts are deterministic and should never be sent to any
-	// agent just to discover a context-window failure.
-	maxPromptSize := config.ResolveMaxPromptSize(checkout.promptRepoPath, cfg)
-	if maxPromptSize > 0 && len(reviewPrompt) > maxPromptSize {
-		wp.failoverOrFailNonRetryableAgentContext(
-			ctx, workerID, job, agentName,
-			fmt.Sprintf("prompt exceeds size limit before agent submission: prompt is %d bytes, limit is %d bytes; use a backup agent that can read snapshot diff files or review a smaller range", len(reviewPrompt), maxPromptSize),
-		)
-		return
+	// Reconcile the actual agent's output contract before shared preparation.
+	if job.IsReviewJob() {
+		reviewPrompt = prompt.ReconcileStructuredOutputInstruction(reviewPrompt, true)
 	}
 
 	eventWorktreePath := checkout.eventWorktreePath
 
 	// Broadcast started event
-	wp.broadcaster.Broadcast(Event{
-		Type:         "review.started",
-		TS:           time.Now(),
-		JobID:        job.ID,
-		Repo:         job.RepoPath,
-		RepoName:     job.RepoName,
-		SHA:          job.GitRef,
-		Branch:       job.HookBranch(),
-		Agent:        agentName,
-		WorktreePath: eventWorktreePath,
-	})
+	started := eventForJob("review.started", job, job.ID)
+	started.Agent = agentName
+	started.WorktreePath = eventWorktreePath
+	wp.broadcaster.Broadcast(started)
 
 	// Create output writer for tail command
 	normalizer := GetNormalizer(agentName)
@@ -1079,7 +1742,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.outputBuffers.CloseJob(job.ID)
 	}()
 
-	// Tee raw agent output to a per-job log file on disk. The writer retries
+	// Store agent output in a per-job log file on disk. The writer retries
 	// transient filesystem failures so resource pressure does not permanently
 	// disable logging for the rest of the job.
 	var jobLog *jobLogWriter
@@ -1092,13 +1755,40 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if err := jobLog.Close(); err != nil {
 			log.Printf("[%s] Warning: close job log for job %d: %v", workerID, job.ID, err)
 		}
+		// Strict Claude sessions are not saved, so read usage from the job log
+		// on every terminal path; failed attempts can still spend tokens.
+		if planningPrompt == "" && tools != nil && agentName == "claude-code" {
+			wp.captureSessionlessUsage(workerID, job, agentName)
+		}
 	}()
-	agentOutput := io.MultiWriter(jobLog, outputWriter)
+	displayOutput := io.MultiWriter(jobLog, outputWriter)
+	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
+	agentOutput := io.MultiWriter(logOutput, outputWriter)
+	var planningUsageCapture *tokens.CodexUsageCaptureWriter
+	var implementationUsageCapture *tokens.CodexUsageCaptureWriter
+	var planningSessionWriter *agent.SessionCaptureWriter
+	var plannerInvoked, implementationInvoked bool
+	if planningPrompt != "" {
+		planningUsageCapture = tokens.NewCodexUsageCaptureWriter()
+		implementationUsageCapture = tokens.NewCodexUsageCaptureWriter()
+		agentOutput = io.MultiWriter(logOutput, outputWriter, implementationUsageCapture)
+	}
+	var invocationStream invocationOutput
+	if hasSuppliedReviewSettings(job) {
+		agentOutput = io.MultiWriter(&invocationStream, agentOutput)
+	}
+	// Keep the session writer outermost: adapters may report sessions directly.
 	sessionWriter := agent.NewSessionCaptureWriter(agentOutput, func(sessionID string) {
-		if err := wp.db.SaveJobSessionID(job.ID, workerID, sessionID); err != nil {
+		if err := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, sessionCLIForAgent(a)); err != nil {
 			log.Printf("[%s] Error saving session ID for job %d: %v", workerID, job.ID, err)
 		}
-	})
+		if planningPrompt != "" && implementationInvoked {
+			wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
+				{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
+				{invoked: true, implementation: true, sessionID: sessionID, logUsage: implementationUsageCapture.Usage()},
+			}, false)
+		}
+	}, clearSession)
 	agentOutput = sessionWriter
 
 	// For fix jobs, create an isolated worktree to run the agent in.
@@ -1126,21 +1816,193 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		log.Printf("[%s] Fix job %d: running agent in worktree %s", workerID, job.ID, wt.Dir)
 	}
 
-	// Record that an agent is being invoked, now that all pre-agent gates
-	// (prompt size, worktree creation) have passed.
-	wp.markAgentInvoked(workerID, job, a)
+	// A session the agent cannot resume in the final run directory would
+	// start fresh silently; drop the stored resume record so the job does not
+	// claim a resume that did not happen. Rebuttals were checked above.
+	if checker, ok := a.(agent.SessionResumeChecker); ok && job.SessionID != "" && job.Source != storage.JobSourceRebuttal {
+		if resumeErr := checker.CheckSessionResume(job.SessionID, reviewRepoPath); resumeErr != nil {
+			log.Printf("[%s] Job %d: cannot resume session %s (%v); starting a fresh session", workerID, job.ID, job.SessionID, resumeErr)
+			if err := clearSession(); err != nil {
+				wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("clear unresumable session: %v", err))
+				return
+			}
+			if sa, ok := a.(agent.SessionAgent); ok {
+				a = sa.WithSessionID("")
+			}
+		}
+	}
 
-	// Run the review
+	if !contextCountResolved && strings.Contains(reviewPrompt, prompt.PriorRangeReviewsFilePathPlaceholder) {
+		// CI jobs must read the count from the default-branch config.
+		countBuilder, countErr := wp.promptBuilderForJob(ctx, checkout, job, cfg)
+		if countErr == nil {
+			contextCount, countErr = countBuilder.ReviewContextCount()
+		}
+		if countErr != nil {
+			wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("resolve review context count: %v", countErr))
+			return
+		}
+	}
+	snapshotTarget := checkout.snapshotTarget
+	snapshotTarget.RepoPath = reviewRepoPath
+	priorResult, priorErr := pb.PreparePriorRangeReviewsSnapshot(reviewPrompt, job.GitRef, contextCount, snapshotTarget)
+	if priorErr != nil {
+		wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("prepare prior reviews: %v", priorErr))
+		return
+	}
+	if priorResult.Cleanup != nil {
+		defer priorResult.Cleanup()
+	}
+	reviewPrompt = priorResult.Prompt
+
+	var fixPlan string
+	defer func() {
+		if planningPrompt == "" || (!plannerInvoked && !implementationInvoked) {
+			return
+		}
+		var plannerSessionID string
+		var plannerLogUsage *tokens.Usage
+		if planningSessionWriter != nil {
+			plannerSessionID = planningSessionWriter.SessionID()
+			plannerLogUsage = planningUsageCapture.Usage()
+		}
+		wp.capturePlanTokenUsageForTerminalAttempt(
+			context.Background(), workerID, job, []planTokenPhase{
+				{invoked: plannerInvoked, sessionID: plannerSessionID, logUsage: plannerLogUsage},
+				{invoked: implementationInvoked, implementation: true, sessionID: sessionWriter.SessionID(), logUsage: implementationUsageCapture.Usage()},
+			},
+		)
+	}()
+	implementationRef := job.GitRef
+	if planningPrompt != "" {
+		implementationRef, err = gitrepo.Resolve(ctx, reviewRepoPath, "HEAD")
+		if err == nil {
+			planningSessionWriter = agent.NewSessionCaptureWriter(
+				io.MultiWriter(newPiInvocationLogWriter(a.Name(), jobLog), outputWriter, planningUsageCapture), nil, nil,
+			)
+			fixPlan, reviewPrompt, err = wp.prepareFixPlan(
+				ctx, planningTimeout, workerID, a, job, reviewRepoPath,
+				planningPrompt, reviewPrompt, pb, checkout.resolvedConfigRepoPath(),
+				planningSessionWriter, func() { plannerInvoked = true },
+			)
+			planningSessionWriter.Flush()
+			planningUsageCapture.Flush()
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if plannerInvoked {
+		wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
+			{invoked: true, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
+			{implementation: true},
+		}, err != nil)
+	}
+	var invocation *storage.ReviewInvocation
+	// promptFileSize is the length of a prompt delivered as a file, or 0 when
+	// the agent got it inline.
+	var promptFileSize int
+	if err == nil {
+		preparedPrompt, prepareErr := pb.Prepare(reviewPrompt, snapshotTarget)
+		if prepareErr != nil {
+			wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("prepare prompt: %v", prepareErr))
+			return
+		}
+		if preparedPrompt.Cleanup != nil {
+			defer preparedPrompt.Cleanup()
+		}
+		if preparedPrompt.FilePath != "" {
+			promptFileSize = len(reviewPrompt)
+		}
+		reviewPrompt = preparedPrompt.Prompt
+		preparedAgent, toolCleanup, toolErr := agent.PrepareReviewToolPolicy(a, tools, cfg)
+		if toolErr != nil {
+			wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("prepare review tools: %v", toolErr))
+			return
+		}
+		defer toolCleanup()
+		a = preparedAgent
+		if hasSuppliedReviewSettings(job) {
+			var record storage.ReviewInvocation
+			var recordErr error
+			if wp.runAttemptTransition(workerID, job, func() {
+				record, recordErr = wp.db.BeginReviewInvocation(ctx, job, agentName)
+			}) {
+				return
+			}
+			if recordErr != nil {
+				wp.runAttemptTransition(workerID, job, func() {
+					wp.failNonRetryableJobLocked(workerID, job, agentName, fmt.Sprintf("record review invocation: %v", recordErr))
+				})
+				return
+			}
+			invocation = &record
+		}
+		wp.markAgentInvoked(workerID, job, a)
+		if planningPrompt != "" {
+			implementationInvoked = true
+			wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
+				{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
+				{invoked: true, implementation: true},
+			}, false)
+		}
+	}
+
+	// Tasks and fixes use free-form output. Reviews and compact jobs validate
+	// the same JSON document before completing.
 	log.Printf("[%s] Running %s %sreview (job %d)...",
 		workerID, agentName, rtTag, job.ID)
-	agentReview, err := review.RunAgentReview(
-		ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, job.ReviewType,
-		effectiveMinSeverity, agentOutput,
-	)
+	var agentReview review.ReviewResult
+	if err == nil && job.Source == storage.JobSourceRebuttal {
+		agentReview.Output, err = runRebuttalAssessment(
+			ctx, a, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
+		)
+	} else if err == nil && (job.IsTaskJob() || job.IsFixJob()) {
+		agentReview.Output, err = a.Review(
+			ctx, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
+		)
+		agentReview.RawOutput = agentReview.Output
+	} else if err == nil && compactManifest != nil {
+		agentReview, err = review.RunCompactReview(
+			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt,
+			tools, *compactManifest, agentOutput,
+		)
+		if err == nil {
+			// Render for readers without treating review text as provider events.
+			_, _ = fmt.Fprintln(displayOutput, agentReview.Output)
+		}
+	} else if err == nil {
+		agentReview, err = review.RunAgentReview(
+			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, job.ReviewType,
+			effectiveMinSeverity, tools, agentOutput,
+		)
+		if err == nil {
+			// Render for readers without treating review text as provider events.
+			_, _ = fmt.Fprintln(displayOutput, agentReview.Output)
+		}
+	}
 	output := agentReview.Output
 	sessionWriter.Flush()
+	if invocation != nil {
+		if recordErr := wp.finishReviewInvocation(ctx, *invocation, agentReview, err, sessionWriter.SessionID(), invocationStream.String()); recordErr != nil {
+			wp.runAttemptTransition(workerID, job, func() {
+				wp.failNonRetryableJobLocked(workerID, job, agentName, fmt.Sprintf("record invocation outcome: %v", recordErr))
+			})
+			return
+		}
+	}
+
+	if implementationUsageCapture != nil {
+		implementationUsageCapture.Flush()
+	}
+	if planningPrompt != "" && implementationInvoked {
+		wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
+			{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
+			{invoked: true, implementation: true, sessionID: sessionWriter.SessionID(), logUsage: implementationUsageCapture.Usage()},
+		}, true)
+	}
 	if sessionID := sessionWriter.SessionID(); sessionID != "" {
-		if saveErr := wp.db.SaveJobSessionID(job.ID, workerID, sessionID); saveErr != nil {
+		if saveErr := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, sessionCLIForAgent(a)); saveErr != nil {
 			log.Printf("[%s] Error persisting session ID for job %d: %v", workerID, job.ID, saveErr)
 		}
 	}
@@ -1150,41 +2012,37 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			if wp.handleUpdateInterruption(ctx, workerID, job) {
 				return
 			}
-			log.Printf("[%s] Job %d was canceled", workerID, job.ID)
-			if !wp.cancellationEventOwnedByCaller(job.ID) {
-				wp.broadcaster.Broadcast(Event{
-					Type:         "review.canceled",
-					TS:           time.Now(),
-					JobID:        job.ID,
-					Repo:         job.RepoPath,
-					RepoName:     job.RepoName,
-					SHA:          job.GitRef,
-					Branch:       job.HookBranch(),
-					Agent:        agentName,
-					WorktreePath: eventWorktreePath,
-				})
-			}
-			// Member canceled is terminal — release the panel synthesis.
-			wp.releaseIfPanelMember(job)
+			wp.finishCanceledAttempt(workerID, job, agentName, eventWorktreePath)
 			return // Job already marked as canceled in DB, nothing more to do
 		}
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
-			timeoutErr := fmt.Sprintf(
-				"%s %s",
-				agentTimeoutErrorPrefix,
-				timeoutDuration.Round(time.Second),
-			)
+			timeoutErr := agentTimeoutMessage(ctx)
 			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
-			wp.failOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			if planningPrompt != "" && !implementationInvoked {
+				wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			} else {
+				wp.failOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			}
 			return
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, err)
+		// An agent that could not review a prompt too large to pass inline
+		// would fail the same way on every retry.
+		if unable, ok := errors.AsType[*review.UnableToReviewError](err); ok && promptFileSize > 0 {
+			wp.failPromptTooLarge(ctx, workerID, job, agentName,
+				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
+			return
+		}
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
 		return
+	}
+
+	if fixPlan != "" {
+		output = "## Plan\n\n" + fixPlan + "\n\n## Implementation\n\n" + output
 	}
 
 	// For fix jobs, capture the patch from the worktree. Patch capture
@@ -1206,39 +2064,78 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		log.Printf("[%s] Fix job %d: captured patch (%d bytes)", workerID, job.ID, len(fixPatch))
 	}
 
-	// For compact jobs, validate raw agent output before storing.
-	// Invalid output (empty, error patterns) should fail the job,
-	// not produce a "done" review that misleads --wait callers.
-	if job.JobType == "compact" && !IsValidCompactOutput(output) {
-		log.Printf("[%s] Compact job %d produced invalid output, failing", workerID, job.ID)
-		wp.failOrRetryAgentContext(ctx, workerID, job, agentName, "compact output invalid (empty or error)")
-		return
+	if job.Source == storage.JobSourceRebuttal {
+		if _, err := rebuttal.Parse(output); err != nil {
+			wp.failOrRetryAgentContext(ctx, workerID, job, agentName, err.Error())
+			return
+		}
 	}
 
+	var tokenUsage *sessionTokenUsage
+	if planningPrompt == "" && (tools == nil || agentName != "claude-code") {
+		collected := wp.collectTokenUsageForSession(context.Background(), workerID, job, sessionWriter.SessionID())
+		tokenUsage = &collected
+	}
+
+	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
 		// Store the result (use actual agent name, not requested).
 		// CompleteJob/CompleteFixJob is a no-op (returns nil) if the job was
-		// canceled between agent finish and now.
+		// canceled between agent finish and now. A store error ends the
+		// attempt here: a job left running would only be failed later by the
+		// orphan sweep, with an error that hides the real cause. Only fix
+		// jobs rerun, because they write to their own worktree. Any other
+		// agent may have edited the checkout, and the worker cannot tell from
+		// agent flags and settings whether it could, so a rerun could repeat
+		// those edits.
+		storeFailed := func(errorMsg string) {
+			if job.IsFixJob() {
+				wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, false, nil)
+				return
+			}
+			wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
+		}
 		if job.IsFixJob() {
-			if err := wp.db.CompleteFixJob(job.ID, agentName, reviewPrompt, output, fixPatch); err != nil {
+			if err := wp.db.CompleteFixJob(job.ID, agentName, output, fixPatch); err != nil {
 				log.Printf("[%s] Error storing fix review: %v", workerID, err)
+				storeFailed(fmt.Sprintf("store fix review: %v", err))
+				return
+			}
+		} else if job.JobType == storage.JobTypeCompact {
+			sources := make([]storage.CompactSourceIdentity, 0, len(compactManifest.Sources))
+			for _, source := range compactManifest.Sources {
+				sources = append(sources, storage.CompactSourceIdentity{JobID: source.JobID, ReviewUUID: source.ReviewUUID, ContentDigest: source.ContentDigest})
+			}
+			// Completion must finish after the review deadline; the running-status
+			// guard still honors cancellation.
+			if err := wp.db.CompleteCompactJobResult(context.WithoutCancel(ctx), job.ID, agentName, storage.ReviewCompletion{
+				Output: output, Verdict: agentReview.Verdict, StructuredOutput: agentReview.StructuredOutput,
+				MinSeverity: "low", FileCoverage: fileCoverage,
+			}, sources); err != nil {
+				storeFailed(fmt.Sprintf("store compact result: %v", err))
 				return
 			}
 		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
 			if err := wp.db.CompleteJobResult(
-				job.ID, agentName, reviewPrompt, storage.ReviewCompletion{
+				job.ID, agentName, storage.ReviewCompletion{
 					Output:           output,
 					Verdict:          agentReview.Verdict,
 					StructuredOutput: agentReview.StructuredOutput,
 					MinSeverity:      effectiveMinSeverity,
+					FileCoverage:     fileCoverage,
 				},
 			); err != nil {
 				log.Printf("[%s] Error storing review verdict: %v", workerID, err)
+				storeFailed(fmt.Sprintf("store review: %v", err))
 				return
 			}
-		} else if err := wp.db.CompleteJob(job.ID, agentName, reviewPrompt, output); err != nil {
+		} else if err := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
+			Output:       output,
+			FileCoverage: fileCoverage,
+		}); err != nil {
 			log.Printf("[%s] Error storing review: %v", workerID, err)
+			storeFailed(fmt.Sprintf("store review: %v", err))
 			return
 		}
 
@@ -1254,14 +2151,23 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			} else if j.Status != storage.JobStatusDone {
 				log.Printf("[%s] Job %d not completed (status=%s), skipping broadcast", workerID, job.ID, j.Status)
 				return
+			} else {
+				completed = true
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
 		// For compact jobs, mark source jobs as closed now that we've
 		// confirmed the compact job completed.
-		if job.JobType == "compact" {
-			if err := wp.markCompactSourceJobs(workerID, job.ID); err != nil {
-				log.Printf("[%s] Warning: failed to mark compact source jobs for job %d: %v", workerID, job.ID, err)
+		if job.JobType == storage.JobTypeCompact {
+			for _, source := range compactManifest.Sources {
+				sourceJob, err := wp.db.GetJobByIDContext(context.WithoutCancel(ctx), source.JobID)
+				if err != nil {
+					log.Printf("[%s] Load closed compact source job %d: %v", workerID, source.JobID, err)
+				}
+				event := eventForJob("review.closed", sourceJob, source.JobID)
+				event.SuppressHooks = true
+				wp.broadcaster.Broadcast(event)
 			}
 		}
 
@@ -1269,9 +2175,12 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if verdict == storage.VerdictUnknown {
 			verdict = storage.ParseVerdict(output)
 		}
-		wp.autoClosePassingReview(workerID, job, verdict)
+		closed := wp.autoClosePassingReview(workerID, job, verdict)
 
-		wp.captureTokenUsageForSession(context.Background(), workerID, job, sessionWriter.SessionID())
+		if tokenUsage != nil {
+			wp.storeTokenUsageForSession(workerID, job, *tokenUsage)
+		}
+		wp.invalidateBudgetSpend()
 
 		// Member done — release the panel synthesis once all members are terminal.
 		wp.releaseIfPanelMember(job)
@@ -1293,48 +2202,169 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 
 		// Broadcast completion event
-		wp.broadcaster.Broadcast(Event{
-			Type:         "review.completed",
-			TS:           time.Now(),
-			JobID:        job.ID,
-			JobUUID:      job.UUID,
-			Repo:         job.RepoPath,
-			RepoName:     job.RepoName,
-			SHA:          job.GitRef,
-			Branch:       job.HookBranch(),
-			Agent:        agentName,
-			Verdict:      string(verdict),
-			Findings:     output,
-			WorktreePath: eventWorktreePath,
-		})
+		eventVerdict := string(verdict)
+		if job.IsTaskJob() || job.Source == storage.JobSourceRebuttal {
+			eventVerdict = ""
+		}
+		event := eventForJob("review.completed", job, job.ID)
+		event.Agent = agentName
+		event.Verdict = eventVerdict
+		event.Findings = output
+		event.WorktreePath = eventWorktreePath
+		wp.broadcastReviewCompletion(job, event, closed)
+	})
+	if completed && jobEligibleForArchive && rubricArchiveSkipReason != "" {
+		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
+	}
+	if completed && archiveEligible {
+		archiveJob := *job
+		archivePath := checkout.resolvedConfigRepoPath()
+		client := kata.RubricArchiver(kata.NewCLIClient(archivePath))
+		if wp.archiveClient != nil {
+			client = wp.archiveClient(archivePath)
+		}
+		// Archive after completion without holding up worker-pool shutdown. The
+		// pool lifetime context still cancels the external archive work on stop.
+		go func() {
+			archiveRubric(wp.stopCtx, client, archiveJob, archivePath, rubricBytes, *rubricDigest, func(err error) {
+				log.Printf("rubric archive for job %d failed; check Kata binding and Docbank setup: %v", archiveJob.ID, err)
+			})
+		}()
+	}
+	if completed && wp.captureSetupFinished != nil {
+		wp.captureSetupFinished()
+	}
+}
+
+// savePromptOrFinish stores the prompt and digest for a running claim and
+// reports whether the worker may continue. For a canceled row, it waits for
+// the context and emits its event. Explicit delivery records ownership before
+// cancellation; the HTTP transition lock orders independent deadlines. Other
+// save errors retry; a replaced claim does nothing. A failed status read is
+// logged without emitting or retrying; the finalizer still verifies the claim.
+func (wp *WorkerPool) savePromptOrFinish(
+	ctx context.Context, workerID string, job *storage.ReviewJob, text string,
+	digest *string, eventWorktreePath string,
+) bool {
+	saved, err := wp.db.SaveJobPromptForAttempt(ctx, job, workerID, text, digest)
+	if saved {
+		return true
+	}
+	current, getErr := wp.db.GetJobMetadataContext(context.WithoutCancel(ctx), job.ID)
+	switch {
+	case getErr == nil && current.Status == storage.JobStatusCanceled:
+		// Explicit cancellation delivery records ownership before canceling the
+		// context. The context may also expire independently; the HTTP writer
+		// lock orders ownership publication before worker finalization in that case.
+		<-ctx.Done()
+		wp.finishCanceledAttempt(workerID, job, job.Agent, eventWorktreePath)
+	case err != nil:
+		log.Printf("[%s] Error saving prompt: %v", workerID, err)
+		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("save prompt: %v", err))
+	case getErr != nil:
+		log.Printf("[%s] Error reading job %d after unsaved prompt: %v", workerID, job.ID, getErr)
+	}
+	return false
+}
+
+func sessionCLIForAgent(a agent.Agent) string {
+	if cli, ok := a.(interface{ SessionCLI() string }); ok {
+		return cli.SessionCLI()
+	}
+	return ""
+}
+
+// finishCanceledAttempt emits cancellation only for the claim that still owns
+// the row. A newer pulled attempt has its own result and terminal events.
+func (wp *WorkerPool) finishCanceledAttempt(workerID string, job *storage.ReviewJob, agentName, eventWorktreePath string) {
+	wp.runAttemptTransition(workerID, job, func() {
+		log.Printf("[%s] Job %d was canceled", workerID, job.ID)
+		if !wp.cancellationEventOwnedByCaller(job.ID) {
+			event := eventForJob(jobEventType(job, "canceled"), job, job.ID)
+			event.Agent = agentName
+			event.WorktreePath = eventWorktreePath
+			wp.broadcaster.Broadcast(event)
+		}
+		// Member canceled is terminal — release the panel synthesis.
+		wp.releaseIfPanelMember(job)
 	})
 }
 
-func (wp *WorkerPool) finishRunningJob(workerID string, jobID int64) {
+func (wp *WorkerPool) finishRunningJob(ctx context.Context, workerID string, jobID int64) {
 	// Remove the old cancellation handler before releasing the database row.
 	// Once worker_id becomes NULL, a rerun may be claimed and register a new
 	// handler for the same job ID.
-	wp.unregisterRunningJob(jobID)
-	if _, err := wp.db.ReleaseCanceledJob(jobID, workerID); err != nil {
-		log.Printf("[%s] Error releasing canceled job %d: %v", workerID, jobID, err)
+	wp.runningJobsMu.Lock()
+	var canceledSuccessor bool
+	if wp.runningJobs[jobID].callerBroadcastsEvent {
+		// A failover can be claimed before this worker finishes cleanup. A
+		// cancellation during that wait reaches this handler, but its event
+		// ownership belongs to the new claim as well.
+		err := wp.db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM review_jobs WHERE id = ? AND status = 'canceled'
+			AND worker_id IS NOT NULL AND worker_id != ?
+		)`, jobID, workerID).Scan(&canceledSuccessor)
+		if err != nil {
+			log.Printf("[%s] Error checking canceled successor for job %d: %v", workerID, jobID, err)
+		}
 	}
+	delete(wp.runningJobs, jobID)
+	delete(wp.pendingCancels, jobID)
+	if canceledSuccessor {
+		wp.pendingCancels[jobID] = true
+	}
+	wp.runningJobsMu.Unlock()
+	wp.releaseCanceledClaim(workerID, jobID)
+}
+
+func (wp *WorkerPool) releaseCanceledClaim(workerID string, jobID int64) {
+	released, err := wp.db.ReleaseCanceledJob(jobID, workerID)
+	if err != nil {
+		log.Printf("[%s] Error releasing canceled job %d: %v", workerID, jobID, err)
+	} else if released {
+		wp.invalidateBudgetSpend()
+	}
+}
+
+func (wp *WorkerPool) failJobAndInvalidateBudget(jobID int64, workerID, errorMsg string) (bool, error) {
+	updated, err := wp.db.FailJob(jobID, workerID, errorMsg)
+	if updated {
+		wp.invalidateBudgetSpend()
+	}
+	return updated, err
 }
 
 func (wp *WorkerPool) autoClosePassingReview(
 	workerID string, job *storage.ReviewJob, verdict storage.Verdict,
-) {
+) bool {
 	if !job.IsReviewJob() && !job.IsSynthesisJob() {
-		return
+		return false
 	}
 	if verdict != "P" {
-		return
+		return false
 	}
 	cfg := wp.cfgGetter.Config()
-	if !config.ResolveAutoClosePassingReviews(job.RepoPath, cfg) {
-		return
+	autoClose := cfg.AutoClosePassingReviews
+	if !hasSuppliedReviewSettings(job) {
+		autoClose = config.ResolveAutoClosePassingReviews(GoalReviewConfigRepoPath(job), cfg)
+	}
+	if !autoClose {
+		return false
 	}
 	if err := wp.db.MarkReviewClosedByJobID(job.ID, true); err != nil {
 		log.Printf("[%s] Warning: auto-close passing review for job %d: %v", workerID, job.ID, err)
+		return false
+	}
+	return true
+}
+
+func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event Event, closed bool) {
+	wp.broadcaster.Broadcast(event)
+	if closed {
+		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
+		closedEvent.Agent = event.Agent
+		closedEvent.WorktreePath = event.WorktreePath
+		wp.broadcaster.Broadcast(closedEvent)
 	}
 }
 
@@ -1346,7 +2376,10 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 		a,
 		config.ResolveDisableCodexReviewSkills(job.RepoPath, cfg),
 	)
-	if !job.IsReviewJob() {
+	// Non-editing stored-prompt jobs (including analysis) use the same user
+	// config isolation as reviews. Explicit agentic tasks and fixes retain it.
+	if !job.IsReviewJob() && job.Source != storage.JobSourceRebuttal &&
+		(job.Agentic || job.IsFixJob()) {
 		return a
 	}
 	a = agent.WithCodexUserConfigIgnored(
@@ -1356,12 +2389,9 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
-// failOrRetry attempts to retry the job, or marks it as failed if max retries reached.
-// This is used for non-agent errors (e.g., prompt build failures) where switching agents won't help.
-func (wp *WorkerPool) failOrRetry(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryContext(context.Background(), workerID, job, agentName, errorMsg)
-}
-
+// failOrRetryContext attempts to retry the job, or marks it as failed if max
+// retries reached. This is used for non-agent errors (e.g., prompt build
+// failures) where switching agents won't help.
 func (wp *WorkerPool) failOrRetryContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -1370,16 +2400,27 @@ func (wp *WorkerPool) failOrRetryContext(
 	})
 }
 
-// failOrRetryAgent is like failOrRetry but allows failover to a backup agent
-// when retries are exhausted. Used for agent-execution errors where switching
-// agents may resolve the issue.
-func (wp *WorkerPool) failOrRetryAgent(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryAgentContext(context.Background(), workerID, job, agentName, errorMsg)
+// jobTimeoutKey carries the timeout processJob resolved from its config
+// snapshot on the job context.
+type jobTimeoutKey struct{}
+
+// agentTimeoutMessage reports the configured timeout of a context derived from
+// processJob's job context.
+func agentTimeoutMessage(ctx context.Context) string {
+	timeout := ctx.Value(jobTimeoutKey{}).(time.Duration)
+	return fmt.Sprintf("%s %s", agentTimeoutErrorPrefix, timeout.Round(time.Second))
 }
 
+// failOrRetryAgentContext is like failOrRetryContext but allows failover to a
+// backup agent when retries are exhausted. Used for agent-execution errors
+// where switching agents may resolve the issue.
 func (wp *WorkerPool) failOrRetryAgentContext(
-	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
+	ctx context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
+	if ctx.Err() == context.DeadlineExceeded {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, agentTimeoutMessage(ctx))
+		return
+	}
 	wp.runAttemptTransition(workerID, job, func() {
 		wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, true, nil)
 	})
@@ -1395,12 +2436,36 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	workerID string,
 	job *storage.ReviewJob,
 	agentName string,
+	executable string,
 	executionErr error,
 ) {
+	if ctx.Err() == context.DeadlineExceeded {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, agentTimeoutMessage(ctx))
+		return
+	}
+	// A review that ran but produced no verdict (typically an unreadable
+	// diff) is deterministic for that agent: retrying it wastes runs. Fail
+	// over to the backup agent at once, or fail with the agent output kept
+	// in the stored error so the reason stays inspectable.
+	if noVerdict, ok := errors.AsType[*review.NoVerdictError](executionErr); ok {
+		wp.failoverOrFailNonRetryableAgentContext(
+			ctx, workerID, job, agentName, review.NoVerdictMessage(noVerdict),
+		)
+		return
+	}
 	errorMsg := fmt.Sprintf("agent: %v", executionErr)
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
+	}
+	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
+		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+		// Retrying cannot help until the person signs in.
+		agent.MarkSignInNeeded(agentName, executable)
+		wp.failoverOrFailNonRetryableAgentContext(
+			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
+		)
+		return
 	}
 	if classification.Kind == agent.LimitKindNone && agent.IsUnavailable(executionErr) {
 		wp.failoverOrFailNonRetryableAgentContext(
@@ -1434,10 +2499,21 @@ func (wp *WorkerPool) finalErrorMsg(agentName, errorMsg string, agentError bool)
 	}
 }
 
-func (wp *WorkerPool) failOrRetryInner(workerID string, job *storage.ReviewJob, agentName string, errorMsg string, agentError bool) {
-	wp.runAttemptTransition(workerID, job, func() {
-		wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, agentError, nil)
-	})
+func (wp *WorkerPool) cooldownAgentForLimit(
+	workerID, agentName string,
+	classification agent.LimitClassification,
+) {
+	dur := wp.agentQuotaCooldown()
+	if classification.CooldownFor > 0 && classification.CooldownFor < dur {
+		dur = classification.CooldownFor
+	}
+	if !classification.ResetAt.IsZero() {
+		if until := time.Until(classification.ResetAt); until > 0 && until < dur {
+			dur = until
+		}
+	}
+	wp.cooldownAgent(agentName, time.Now().Add(dur))
+	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
 }
 
 func (wp *WorkerPool) failOrRetryInnerLocked(
@@ -1448,6 +2524,20 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 	agentError bool,
 	classificationOverride *agent.LimitClassification,
 ) {
+	// RetryJob clears sessions. Rebuttals must never start fresh.
+	if job.Source == storage.JobSourceRebuttal {
+		if agentError {
+			cls := wp.classify(agent.CanonicalName(agentName), errorMsg)
+			if classificationOverride != nil {
+				cls = *classificationOverride
+			}
+			if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
+				wp.cooldownAgentForLimit(workerID, agentName, cls)
+			}
+		}
+		wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
+		return
+	}
 	// Quota and session-limit errors skip retries entirely — cool down
 	// the agent and attempt failover or fail. Behavior matches the
 	// original isQuotaError branch; classification now lives in
@@ -1458,19 +2548,11 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			cls = *classificationOverride
 		}
 		switch cls.Kind {
+		case agent.LimitKindPermanent:
+			wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
+			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			dur := wp.agentQuotaCooldown()
-			if cls.CooldownFor > 0 && cls.CooldownFor < dur {
-				dur = cls.CooldownFor
-			}
-			if !cls.ResetAt.IsZero() {
-				if until := time.Until(cls.ResetAt); until > 0 && until < dur {
-					dur = until
-				}
-			}
-			wp.cooldownAgent(agentName, time.Now().Add(dur))
-			log.Printf("[%s] Agent %s limit exhausted, cooldown %v",
-				workerID, agentName, dur)
+			wp.cooldownAgentForLimit(workerID, agentName, cls)
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
 			if cls.Kind == agent.LimitKindSession {
@@ -1497,7 +2579,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 	retried, err := wp.db.RetryJob(job.ID, workerID, maxRetries, wp.retryBackoff)
 	if err != nil {
 		log.Printf("[%s] Error retrying job: %v", workerID, err)
-		if updated, fErr := wp.db.FailJob(job.ID, workerID, wp.finalErrorMsg(agentName, errorMsg, agentError)); fErr != nil {
+		if updated, fErr := wp.failJobAndInvalidateBudget(job.ID, workerID, wp.finalErrorMsg(agentName, errorMsg, agentError)); fErr != nil {
 			log.Printf("[%s] Error failing job %d: %v", workerID, job.ID, fErr)
 		} else if updated {
 			wp.broadcastFailed(job, agentName, errorMsg)
@@ -1532,7 +2614,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 		}
 
 		// No backup or failover failed -- mark as failed
-		if updated, fErr := wp.db.FailJob(job.ID, workerID, wp.finalErrorMsg(agentName, errorMsg, agentError)); fErr != nil {
+		if updated, fErr := wp.failJobAndInvalidateBudget(job.ID, workerID, wp.finalErrorMsg(agentName, errorMsg, agentError)); fErr != nil {
 			log.Printf("[%s] Error failing job %d: %v", workerID, job.ID, fErr)
 		} else if updated {
 			log.Printf("[%s] Job %d %s %sreview/%s failed after %d retries",
@@ -1562,7 +2644,7 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentLocked(
 	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
 ) {
 	backupAgent := wp.resolveBackupAgent(job)
-	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
+	if backupAgent != "" && agent.CanonicalName(backupAgent) != agent.CanonicalName(agentName) && !wp.isAgentCoolingDown(backupAgent) {
 		backupModel := wp.resolveBackupModel(job)
 		failedOver, err := wp.db.FailoverJob(job.ID, workerID, backupAgent, backupModel)
 		if err != nil {
@@ -1576,7 +2658,13 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentLocked(
 		}
 	}
 
-	if updated, err := wp.db.FailJob(job.ID, workerID, errorMsg); err != nil {
+	wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
+}
+
+func (wp *WorkerPool) failNonRetryableJobLocked(
+	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
+) {
+	if updated, err := wp.failJobAndInvalidateBudget(job.ID, workerID, errorMsg); err != nil {
 		log.Printf("[%s] Error failing job %d: %v", workerID, job.ID, err)
 	} else if updated {
 		log.Printf("[%s] Job %d %s %sreview/%s failed without retry: %s",
@@ -1604,13 +2692,16 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 // experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
+	if job.Source == storage.JobSourceRebuttal {
+		return ""
+	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI
 	// panel synthesis) chose this failover deliberately. Canonicalize the alias
 	// (e.g. "claude" -> "claude-code") via the registry; fall back to the raw
 	// value if the name is unknown so the override is never silently dropped.
 	// Note: agent.Get resolves from the registry, not PATH, so this does not
 	// require local installation.
-	if job.FrozenExperimentPlan != nil && job.BackupAgent == "" {
+	if (job.FrozenExperimentPlan != nil || hasSuppliedReviewSettings(job)) && job.BackupAgent == "" {
 		return ""
 	}
 	if job.BackupAgent != "" {
@@ -1623,8 +2714,9 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
-		"", job.RepoPath, cfg, failoverWorkflow(job), "",
+		"", configRoot, cfg, failoverWorkflow(job), "",
 	)
 	if err != nil {
 		return ""
@@ -1636,8 +2728,11 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 	// Resolve exactly the configured backup using the config-aware path so
 	// command overrides and configured ACP aliases participate in failover
 	// without falling through to unrelated agents.
-	resolved, err := agent.GetAvailableExactWithConfig(job.RepoPath, backup, cfg)
+	resolved, err := agent.GetAvailableExactWithConfig(configRoot, backup, cfg)
 	if err != nil {
+		return ""
+	}
+	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
 		return ""
 	}
 	if resolution.AgentMatches(resolved.Name(), job.Agent) {
@@ -1652,7 +2747,7 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 	// Stored backup agent present => use the stored model, even if empty. Never
 	// fall through to the workflow backup model, which is resolved for a
 	// different agent (the user's F7 guardrail).
-	if job.FrozenExperimentPlan != nil {
+	if job.FrozenExperimentPlan != nil || hasSuppliedReviewSettings(job) {
 		return job.BackupModel
 	}
 	if job.BackupAgent != "" {
@@ -1662,8 +2757,9 @@ func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
 		return ""
 	}
 	cfg := wp.cfgGetter.Config()
+	configRoot := GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
-		"", job.RepoPath, cfg, failoverWorkflow(job), "",
+		"", configRoot, cfg, failoverWorkflow(job), "",
 	)
 	if err != nil {
 		return ""
@@ -1688,19 +2784,11 @@ func (wp *WorkerPool) broadcastFailed(job *storage.ReviewJob, agentName, errorMs
 			wtPath = job.WorktreePath
 		}
 	}
-	wp.broadcaster.Broadcast(Event{
-		Type:         "review.failed",
-		TS:           time.Now(),
-		JobID:        job.ID,
-		JobUUID:      job.UUID,
-		Repo:         job.RepoPath,
-		RepoName:     job.RepoName,
-		SHA:          job.GitRef,
-		Branch:       job.HookBranch(),
-		Agent:        agentName,
-		Error:        errorMsg,
-		WorktreePath: wtPath,
-	})
+	event := eventForJob(jobEventType(job, "failed"), job, job.ID)
+	event.Agent = agentName
+	event.Error = errorMsg
+	event.WorktreePath = wtPath
+	wp.broadcaster.Broadcast(event)
 	// broadcastFailed is the terminal-failure chokepoint (never reached on
 	// retry/failover), so a member that finally fails releases its panel's
 	// synthesis here. No-op for non-member and synthesis jobs (role gate).
@@ -1745,42 +2833,108 @@ func resolveJobTimeoutDuration(job *storage.ReviewJob, defaultMinutes int) time.
 // only releases once every member is terminal, so calling it on each member's
 // terminal transition is safe; the Task 7 sweep is the backstop.
 func (wp *WorkerPool) releaseIfPanelMember(job *storage.ReviewJob) {
-	if job.PanelRole == storage.PanelRoleMember && job.PanelRunUUID != "" {
-		if err := wp.db.MaybeReleasePanelSynthesis(job.PanelRunUUID); err != nil {
+	if job.PanelRole == storage.PanelRoleMember && job.PanelRunUUID != nil {
+		if err := wp.db.MaybeReleasePanelSynthesis(*job.PanelRunUUID); err != nil {
 			log.Printf("panel %s: release synthesis: %v", job.PanelRunUUID, err)
 		}
 	}
 }
 
-func (wp *WorkerPool) captureTokenUsageForSession(
+// sessionTokenUsage is the usage gathered for one attempt before it is stored.
+type sessionTokenUsage struct {
+	capturedSession  string
+	wasResumed       bool
+	logUsage         *tokens.Usage
+	providerUsage    *tokens.Usage
+	allowSessionless bool
+}
+
+// withUnpricedPhase includes usage from a disposable session whose cost cannot be fetched.
+func (collected *sessionTokenUsage) withUnpricedPhase(sessionRan bool, u *tokens.Usage) {
+	if u == nil {
+		return
+	}
+	collected.allowSessionless = true
+	aggregate := func(usage *tokens.Usage) *tokens.Usage {
+		var combined *tokens.Usage
+		if sessionRan && usage != nil {
+			combined = backfill.AggregateTokenUsages([]*tokens.Usage{usage, u})
+			// Count checker tokens while preserving the synthesis's known cost.
+			if combined != nil {
+				combined.CostUSD = usage.CostUSD
+				combined.HasCost = usage.HasCost
+			}
+		} else {
+			combined = backfill.AggregateTokenUsages([]*tokens.Usage{u})
+		}
+		if combined != nil {
+			var sessionID string
+			var sessionIDs []string
+			if collected.capturedSession != "" && !collected.wasResumed {
+				sessionID = collected.capturedSession
+				sessionIDs = []string{collected.capturedSession}
+			}
+			combined.ThreadID = sessionID
+			combined.ProviderSessionIDs = sessionIDs
+			combined.ExpectedProviderSessions = 1
+			if sessionRan {
+				combined.ExpectedProviderSessions = 2
+			}
+		}
+		return combined
+	}
+	if collected.providerUsage != nil {
+		collected.providerUsage = aggregate(backfill.MergeTokenUsage(tokens.ToJSON(collected.logUsage), collected.providerUsage))
+	}
+	collected.logUsage = aggregate(collected.logUsage)
+}
+
+// collectTokenUsageForSession reads usage from the job log and the usage
+// provider. The provider lookup can run an external command, so callers must
+// not hold the attempt lock: claimed jobs wait for that lock before they
+// register for cancellation and timeout.
+func (wp *WorkerPool) collectTokenUsageForSession(
 	ctx context.Context, workerID string, job *storage.ReviewJob, capturedSession string,
-) {
+) sessionTokenUsage {
 	// Only fetch agentsview usage for fresh sessions (where we captured a new
 	// session ID). Resumed-session agentsview totals are cumulative across
-	// turns, but Codex job-log turn.completed usage belongs to this job's
-	// stream and is safe to parse below.
-	wasResumed := job.SessionID != "" && capturedSession == job.SessionID
-
-	var logUsage *tokens.Usage
-	var providerUsage *tokens.Usage
-	logUsage, logErr := tokens.ParseCodexUsageFile(JobLogPath(job.ID))
+	// turns, but usage events in the job log belong to this job's stream and
+	// are safe to parse below.
+	collected := sessionTokenUsage{
+		capturedSession: capturedSession,
+		wasResumed:      job.SessionID != "" && capturedSession == job.SessionID,
+	}
+	logUsage, logErr := parseJobLogUsage(job.ID, job.Agent)
 	if logErr != nil {
 		log.Printf("[%s] Warning: parse token usage from job log for job %d: %v",
 			workerID, job.ID, logErr)
 	}
+	collected.logUsage = logUsage
 
-	if capturedSession != "" && !wasResumed {
+	// A log that sums several sessions is stored as it is. When it carries no
+	// cost, reconciliation prices every session it names.
+	if capturedSession != "" && !collected.wasResumed && !logUsageCoversSeveralSessions(logUsage) {
 		fetched, tokenErr := wp.fetchFreshSessionUsage(
 			ctx, wp.fetchTokenUsage, capturedSession,
 		)
 		switch {
 		case tokenErr == nil:
-			providerUsage = fetched
+			collected.providerUsage = fetched
 		case !errors.Is(tokenErr, tokens.ErrUsageProviderUnavailable):
 			log.Printf("[%s] Warning: fetch token usage for job %d: %v",
 				workerID, job.ID, tokenErr)
 		}
 	}
+	return collected
+}
+
+// storeTokenUsageForSession saves collected usage on the job's terminal row.
+// Writes are pinned to the attempt that collected the usage.
+func (wp *WorkerPool) storeTokenUsageForSession(
+	workerID string, job *storage.ReviewJob, collected sessionTokenUsage,
+) {
+	capturedSession, wasResumed := collected.capturedSession, collected.wasResumed
+	logUsage, providerUsage := collected.logUsage, collected.providerUsage
 	usage := backfill.MergeTokenUsage(tokens.ToJSON(logUsage), providerUsage)
 	needsLateCost := capturedSession != "" && !wasResumed &&
 		backfill.NeedsTokenCostBackfill(tokens.ToJSON(usage))
@@ -1795,7 +2949,7 @@ func (wp *WorkerPool) captureTokenUsageForSession(
 	if sessionID == "" {
 		sessionID = usage.ThreadID
 	}
-	if sessionID == "" {
+	if sessionID == "" && !collected.allowSessionless {
 		return
 	}
 	current, err := wp.db.GetJobByID(job.ID)
@@ -1815,6 +2969,7 @@ func (wp *WorkerPool) captureTokenUsageForSession(
 		logUsage,
 		providerUsage,
 	)
+	wp.invalidateBudgetSpend()
 	if err != nil {
 		log.Printf("[%s] Warning: save token usage for job %d: %v",
 			workerID, job.ID, err)
@@ -1831,14 +2986,27 @@ func (wp *WorkerPool) fetchTokenUsage(
 		return wp.tokenUsageFetcher(ctx, sessionID)
 	}
 	cfg := wp.cfgGetter.Config()
-	return tokens.FetchForSessionWithConfig(
-		ctx, sessionID,
-		tokens.FetchConfig{
-			Endpoint:   cfg.Cost.Endpoint,
-			Timeout:    cfg.Cost.ResolvedTimeout(),
-			RequireCLI: true,
-		},
-	)
+	fetchConfig, err := tokens.FetchConfigFromConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return tokens.LookupSessionUsage(ctx, sessionID, fetchConfig)
+}
+
+func (wp *WorkerPool) fetchTokenUsageBatch(
+	ctx context.Context, ids []string,
+) (map[string]tokens.SessionUsageResult, error) {
+	if wp.tokenUsageBatchFetcher != nil {
+		return wp.tokenUsageBatchFetcher(ctx, ids)
+	}
+	if wp.tokenUsageFetcher != nil {
+		return nil, tokens.ErrBatchUnsupported
+	}
+	fetchConfig, err := tokens.FetchConfigFromConfig(wp.cfgGetter.Config())
+	if err != nil {
+		return nil, tokens.ErrBatchUnsupported
+	}
+	return tokens.FetchForSessionsWithConfig(ctx, ids, fetchConfig)
 }
 
 func (wp *WorkerPool) fetchFreshSessionUsage(
@@ -1851,6 +3019,11 @@ func (wp *WorkerPool) fetchFreshSessionUsage(
 
 	for {
 		usage, err := fetcher(retryCtx, sessionID)
+		// Right after a job ends, a session without usage may still be
+		// indexing its token counts, so keep waiting for them.
+		if errors.Is(err, tokens.ErrSessionWithoutUsage) {
+			usage, err = nil, nil
+		}
 		if err != nil {
 			if retryCtx.Err() != nil {
 				return nil, nil
@@ -1977,16 +3150,6 @@ func (wp *WorkerPool) failCooldownOrFailoverContext(
 	wp.failoverOrFailWithPrefixContext(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota")
 }
 
-// failoverOrFail attempts failover to a backup agent for non-CI jobs. CI
-// reviews must preserve their configured panel member and let the CI retry
-// schedule handle quota/session availability failures.
-func (wp *WorkerPool) failoverOrFail(
-	workerID string, job *storage.ReviewJob,
-	agentName, errorMsg string,
-) {
-	wp.failoverOrFailWithPrefixContext(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota")
-}
-
 func (wp *WorkerPool) failoverOrFailWithPrefixContext(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, prefix, label string,
@@ -2000,10 +3163,7 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, prefix, label string,
 ) {
-	backupAgent := ""
-	if !job.IsCIReview() {
-		backupAgent = wp.resolveBackupAgent(job)
-	}
+	backupAgent := wp.resolveBackupAgent(job)
 	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
 		backupModel := wp.resolveBackupModel(job)
 		failedOver, err := wp.db.FailoverJob(
@@ -2028,7 +3188,7 @@ func (wp *WorkerPool) failJobWithPrefixLocked(
 	agentName, errorMsg, prefix, label string,
 ) {
 	storedMsg := prefixedFailure(prefix, errorMsg)
-	if updated, err := wp.db.FailJob(job.ID, workerID, storedMsg); err != nil {
+	if updated, err := wp.failJobAndInvalidateBudget(job.ID, workerID, storedMsg); err != nil {
 		log.Printf("[%s] Error failing job %d: %v", workerID, job.ID, err)
 	} else if updated {
 		log.Printf("[%s] Job %d skipped (agent %s %s)",
@@ -2099,59 +3259,17 @@ func (wp *WorkerPool) logJobFailed(
 	)
 }
 
-// markCompactSourceJobs marks all source jobs as closed for a completed compact job
-func (wp *WorkerPool) markCompactSourceJobs(workerID string, jobID int64) error {
-	// Read metadata file, retrying briefly in case the CLI hasn't finished
-	// writing it yet (the file is written after enqueue returns the job ID).
-	var metadata *CompactMetadata
-	var err error
-	for attempt := range 3 {
-		metadata, err = ReadCompactMetadata(jobID)
-		if err == nil {
-			break
-		}
-		if attempt < 2 {
-			time.Sleep(500 * time.Millisecond)
-		}
+func (wp *WorkerPool) logJobStarted(workerID string, job *storage.ReviewJob) {
+	if wp.activityLog != nil {
+		wp.activityLog.Log(
+			"job.started", "worker",
+			fmt.Sprintf("job %d started by %s", job.ID, workerID),
+			map[string]string{
+				"job_id": fmt.Sprintf("%d", job.ID),
+				"worker": workerID,
+				"agent":  job.Agent,
+				"ref":    job.GitRef,
+			},
+		)
 	}
-	if err != nil {
-		log.Printf("[%s] No compact metadata found for job %d after retries: %v", workerID, jobID, err)
-		return nil
-	}
-
-	if len(metadata.SourceJobIDs) == 0 {
-		log.Printf("[%s] No source jobs to mark for compact job %d", workerID, jobID)
-		return nil
-	}
-
-	log.Printf("[%s] Marking %d source jobs as closed for compact job %d", workerID, len(metadata.SourceJobIDs), jobID)
-
-	// Mark each source job as closed
-	var failedIDs []int64
-	for _, srcJobID := range metadata.SourceJobIDs {
-		if err := wp.db.MarkReviewClosedByJobID(srcJobID, true); err != nil {
-			log.Printf("[%s] Failed to mark job %d as closed: %v", workerID, srcJobID, err)
-			failedIDs = append(failedIDs, srcJobID)
-		}
-	}
-
-	successCount := len(metadata.SourceJobIDs) - len(failedIDs)
-	if successCount > 0 {
-		log.Printf("[%s] Marked %d/%d source jobs as closed", workerID, successCount, len(metadata.SourceJobIDs))
-	}
-
-	// Only delete metadata when all source jobs were marked.
-	// On partial failure, keep metadata so a re-run can retry.
-	if len(failedIDs) > 0 {
-		log.Printf("[%s] Keeping compact metadata for job %d (%d jobs failed)", workerID, jobID, len(failedIDs))
-		return nil
-	}
-
-	if err := DeleteCompactMetadata(jobID); err != nil {
-		log.Printf("[%s] Failed to delete compact metadata for job %d: %v", workerID, jobID, err)
-	} else {
-		log.Printf("[%s] Cleaned up compact metadata for job %d", workerID, jobID)
-	}
-
-	return nil
 }

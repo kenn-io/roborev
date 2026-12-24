@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -13,9 +14,10 @@ import (
 
 func ghActionCmd() *cobra.Command {
 	var (
-		agentFlag      string
+		agentFlags     []string
 		outputPath     string
 		force          bool
+		includeDrafts  bool
 		roborevVersion string
 	)
 
@@ -45,7 +47,7 @@ After generating the workflow, add repository secrets ` +
 			}
 
 			cfg := resolveWorkflowConfig(
-				root, agentFlag, roborevVersion)
+				root, strings.Join(agentFlags, ","), roborevVersion, includeDrafts)
 
 			if outputPath == "" {
 				outputPath = filepath.Join(
@@ -96,13 +98,13 @@ After generating the workflow, add repository secrets ` +
 		},
 	}
 
-	cmd.Flags().StringVar(&agentFlag, "agent", "",
-		"agents to use, comma-separated "+
-			"(codex, claude-code, gemini, copilot, "+
-			"opencode, cursor, kiro, kilo, droid, pi, grok)")
+	cmd.Flags().StringArrayVar(&agentFlags, "agent", nil,
+		"agents to use (repeat or separate with commas): "+ghaction.AllowedAgentNames())
 	cmd.Flags().StringVar(&outputPath, "output", "",
 		"output path for workflow file "+
 			"(default: .github/workflows/roborev.yml)")
+	cmd.Flags().BoolVar(&includeDrafts, "include-drafts", false,
+		"review draft pull requests too")
 	cmd.Flags().BoolVar(&force, "force", false,
 		"overwrite existing workflow file")
 	cmd.Flags().StringVar(&roborevVersion, "roborev-version", "",
@@ -115,10 +117,12 @@ After generating the workflow, add repository secrets ` +
 // CLI flags with existing roborev configuration.
 func resolveWorkflowConfig(
 	repoRoot, agentFlag, roborevVersion string,
+	includeDrafts bool,
 ) ghaction.WorkflowConfig {
 	cfg := ghaction.DefaultConfig()
+	cfg.IncludeDrafts = includeDrafts
 
-	globalCfg, _ := config.LoadGlobal()
+	globalCfg, _ := loadClientConfig()
 	repoCfg, _ := config.LoadRepoConfig(repoRoot)
 	cfg.Agents = config.ResolveCIWorkflowAgents(
 		agentFlag, repoCfg, globalCfg)

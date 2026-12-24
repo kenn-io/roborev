@@ -3,6 +3,8 @@
 package generated
 
 import (
+	"uuid"
+
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
 
@@ -12,6 +14,9 @@ type ListActivityQuery struct {
 }
 
 type ListBranchesQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Filter to branches in these repo paths
 	Repo []string `json:"repo,omitempty"`
 }
@@ -28,13 +33,16 @@ type ListCommentsQuery struct {
 }
 
 type GetCostQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Repo root paths (repeatable)
 	Repo []string `json:"repo,omitempty"`
 
 	// Branch Filter by branch name
 	Branch *string `json:"branch,omitempty"`
 
-	// BranchEmpty Only jobs with empty/unset branch
+	// BranchEmpty Only jobs with empty/unset branch or the "(none)" placeholder stored when no branch was found
 	BranchEmpty *GetCostQueryBranchEmpty `json:"branch_empty,omitempty"`
 
 	// Since Time window (e.g. 7d); default all-time
@@ -54,6 +62,25 @@ func (g GetCostQuery) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type DoctorAgentsQuery struct {
+	// Repo Repository root whose .roborev.toml supplies ACP agents, overrides, and hooks
+	Repo *string `json:"repo,omitempty"`
+
+	// Agent Agent names to resolve exactly as the daemon would (repeatable)
+	Agent []string `json:"agent,omitempty"`
+}
+
+type GetExperimentReportQuery struct {
+	// Since Inclusive assignment-time lower bound (RFC3339); default all time
+	Since *string `json:"since,omitempty"`
+
+	// Until Exclusive assignment-time upper bound (RFC3339); default all time
+	Until *string `json:"until,omitempty"`
+
+	// MinSubjects Positive minimum contributing subjects per arm; default 4
+	MinSubjects *string `json:"min_subjects,omitempty"`
 }
 
 type ExportCiCostsQuery struct {
@@ -103,6 +130,9 @@ type ExportReviewsQuery struct {
 	// Profile Export profile: content or metadata
 	Profile *string `json:"profile,omitempty"`
 
+	// SchemaVersion Requested export schema version (supported: 2); omit to use the daemon's current default (2)
+	SchemaVersion *int `json:"schema_version,omitempty" validate:"omitempty,gte=1"`
+
 	// Since Inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)
 	Since *string `json:"since,omitempty"`
 
@@ -112,7 +142,10 @@ type ExportReviewsQuery struct {
 	// ClosedOnly Only include reviews marked closed
 	ClosedOnly *bool `json:"closed_only,omitempty"`
 
-	// Repo Exact exported repo identifier filter
+	// UpdatedSince Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
+	UpdatedSince *string `json:"updated_since,omitempty"`
+
+	// Repo Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
 	Repo *string `json:"repo,omitempty"`
 
 	// Project Exact project display-name filter
@@ -125,7 +158,26 @@ type ExportReviewsQuery struct {
 	Cursor *string `json:"cursor,omitempty"`
 }
 
+func (e ExportReviewsQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(e))
+}
+
+type GetJobInvocationsQuery struct {
+	// JobID Local review job ID
+	JobID int64 `json:"job_id" validate:"gte=1"`
+}
+
+func (g GetJobInvocationsQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+}
+
 type GetJobLogQuery struct {
+	// Raw Return the complete raw log, including orphaned logs
+	Raw *bool `json:"raw,omitempty"`
+
+	// Path Return the daemon log path without reading the file
+	Path *bool `json:"path,omitempty"`
+
 	// JobID Job ID
 	JobID *string `json:"job_id,omitempty"`
 
@@ -147,6 +199,9 @@ type GetJobPatchQuery struct {
 }
 
 type ListJobsQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// ID Return a single job by ID
 	ID *int64 `json:"id,omitempty"`
 
@@ -159,10 +214,19 @@ type ListJobsQuery struct {
 	// GitRef Filter by git ref
 	GitRef *string `json:"git_ref,omitempty"`
 
+	// Search Match jobs whose git ref or range head starts with this text or whose branch contains it, or CI reviews of a pull request number (123, #123, or PR 123)
+	Search *string `json:"search,omitempty"`
+
+	// AnalysisType Filter by recorded analysis type
+	AnalysisType *string `json:"analysis_type,omitempty"`
+
+	// AnalysisFile Filter by recorded analysis file (repeatable)
+	AnalysisFile []string `json:"analysis_file,omitempty"`
+
 	// Branch Filter by branch name
 	Branch *string `json:"branch,omitempty"`
 
-	// BranchEmpty Only jobs with empty or unset branch
+	// BranchEmpty Only jobs with empty/unset branch or the "(none)" placeholder stored when no branch was found
 	BranchEmpty *ListJobsQueryBranchEmpty `json:"branch_empty,omitempty"`
 
 	// BranchIncludeEmpty Include jobs with no branch when filtering by branch
@@ -181,10 +245,22 @@ type ListJobsQuery struct {
 	HideClassifyJobs *ListJobsQueryHideClassifyJobs `json:"hide_classify_jobs,omitempty"`
 
 	// PanelRun Return all jobs (members + synthesis) of one panel run
-	PanelRun *string `json:"panel_run,omitempty"`
+	PanelRun *uuid.UUID `json:"panel_run,omitempty"`
+
+	// IncludePanelMembers Include individual panel member jobs alongside panel synthesis jobs
+	IncludePanelMembers *ListJobsQueryIncludePanelMembers `json:"include_panel_members,omitempty"`
+
+	// IncludeTotals Include total jobs and distinct repository counts in stats
+	IncludeTotals *ListJobsQueryIncludeTotals `json:"include_totals,omitempty"`
+
+	// OmitStats Skip the queue counts (stats and filtered_stats) for callers that only read jobs
+	OmitStats *ListJobsQueryOmitStats `json:"omit_stats,omitempty"`
 
 	// OmitPrompt Omit prompt and diff content from returned jobs (metadata-only listing; queued/running jobs keep their prompt)
 	OmitPrompt *ListJobsQueryOmitPrompt `json:"omit_prompt,omitempty"`
+
+	// IncludeFindings Include nullable finding severity counts for eligible completed reviews
+	IncludeFindings *ListJobsQueryIncludeFindings `json:"include_findings,omitempty"`
 
 	// RepoPrefix Filter repos by path prefix
 	RepoPrefix *string `json:"repo_prefix,omitempty"`
@@ -198,8 +274,14 @@ type ListJobsQuery struct {
 	// Before Deprecated numeric job cursor retained for compatibility
 	Before *int64 `json:"before,omitempty"`
 
-	// Cursor Opaque next_cursor from a previous page; resumes after its immutable enqueue-time position
+	// Cursor Opaque next_cursor from a previous page with the same sort; resumes after its last job
 	Cursor *string `json:"cursor,omitempty"`
+
+	// Sort Order by id, repo, agent, review_type, status, verdict, closed, elapsed, cost, findings, or enqueued_at (default); ties break by id
+	Sort *string `json:"sort,omitempty"`
+
+	// Direction Sort direction: asc or desc (default)
+	Direction *string `json:"direction,omitempty"`
 }
 
 func (l ListJobsQuery) Validate() error {
@@ -232,10 +314,45 @@ func (l ListJobsQuery) Validate() error {
 			}
 		}
 	}
+	if l.PanelRun != nil {
+		if v, ok := any(l.PanelRun).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PanelRun", err)
+			}
+		}
+	}
+	if l.IncludePanelMembers != nil {
+		if v, ok := any(l.IncludePanelMembers).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("IncludePanelMembers", err)
+			}
+		}
+	}
+	if l.IncludeTotals != nil {
+		if v, ok := any(l.IncludeTotals).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("IncludeTotals", err)
+			}
+		}
+	}
+	if l.OmitStats != nil {
+		if v, ok := any(l.OmitStats).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("OmitStats", err)
+			}
+		}
+	}
 	if l.OmitPrompt != nil {
 		if v, ok := any(l.OmitPrompt).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("OmitPrompt", err)
+			}
+		}
+	}
+	if l.IncludeFindings != nil {
+		if v, ok := any(l.IncludeFindings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("IncludeFindings", err)
 			}
 		}
 	}
@@ -245,12 +362,38 @@ func (l ListJobsQuery) Validate() error {
 	return errors
 }
 
+type KataDiscussionQuery struct {
+	// JobID Local roborev job ID
+	JobID *int64 `json:"job_id,omitempty"`
+
+	// Issue Explicit Kata issue reference (project#short, short ID, or UID)
+	Issue *string `json:"issue,omitempty"`
+
+	// Workdir Optional working directory for resolving a bare Kata short ID
+	Workdir *string `json:"workdir,omitempty"`
+}
+
 type ListReposQuery struct {
 	// Branch Filter to repos with jobs on this branch
 	Branch *string `json:"branch,omitempty"`
 
 	// Prefix Filter repos by path prefix
 	Prefix *string `json:"prefix,omitempty"`
+
+	// ReviewCounts Include completed review counts
+	ReviewCounts *bool `json:"review_counts,omitempty"`
+}
+
+type GetRepoQuery struct {
+	// Identifier Repository path or display name
+	Identifier string `json:"identifier" validate:"required"`
+
+	// ByPath Identifier was resolved to a filesystem path by the client
+	ByPath *bool `json:"by_path,omitempty"`
+}
+
+func (g GetRepoQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
 }
 
 type ResolveRepoQuery struct {
@@ -262,11 +405,77 @@ type ResolveRepoQuery struct {
 }
 
 type GetReviewQuery struct {
+	// Repo Scope SHA lookup to the review history of this local repository path
+	Repo *string `json:"repo,omitempty"`
+
 	// JobID Look up review by job ID
 	JobID *int64 `json:"job_id,omitempty"`
 
 	// Sha Look up review by commit SHA
 	Sha *string `json:"sha,omitempty"`
+}
+
+type SearchReviewsQuery struct {
+	// Q Required review search query (maximum 2,000 UTF-8 runes)
+	Q string `json:"q" validate:"required,max=2000,min=1"`
+
+	// Mode Search mode: auto, lexical, hybrid, or semantic
+	Mode *SearchReviewsQueryMode `json:"mode,omitempty"`
+
+	// Repo Repository path, name, or registered identity
+	Repo *string `json:"repo,omitempty"`
+
+	// Branch Exact branch name
+	Branch *string `json:"branch,omitempty"`
+
+	// Since Go duration or RFC3339 lower bound
+	Since *string `json:"since,omitempty"`
+
+	// Verdict Review verdict: pass or fail
+	Verdict *SearchReviewsQueryVerdict `json:"verdict,omitempty"`
+
+	// State Review state: all, open, or closed
+	State *SearchReviewsQueryState `json:"state,omitempty"`
+
+	// Limit Maximum grouped results (default 20, range 1..100)
+	Limit *int `json:"limit,omitempty" validate:"omitempty,gte=1,lte=100"`
+}
+
+func (s SearchReviewsQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Q, "required,max=2000,min=1"); err != nil {
+		errors = errors.Append("Q", err)
+	}
+	if s.Mode != nil {
+		if v, ok := any(s.Mode).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Mode", err)
+			}
+		}
+	}
+	if s.Verdict != nil {
+		if v, ok := any(s.Verdict).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Verdict", err)
+			}
+		}
+	}
+	if s.State != nil {
+		if v, ok := any(s.State).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("State", err)
+			}
+		}
+	}
+	if s.Limit != nil {
+		if err := typesValidator.Var(s.Limit, "omitempty,gte=1,lte=100"); err != nil {
+			errors = errors.Append("Limit", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type StreamEventsQuery struct {
@@ -275,6 +484,18 @@ type StreamEventsQuery struct {
 }
 
 type GetSummaryQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
+	// Findings Include finding outcomes
+	Findings *GetSummaryQueryFindings `json:"findings,omitempty"`
+
+	// By Finding grouping
+	By *GetSummaryQueryBy `json:"by,omitempty"`
+
+	// MinSamples Minimum labeled findings for displaying a rate (default 5)
+	MinSamples *int64 `json:"min_samples,omitempty" validate:"omitempty,gte=1"`
+
 	// Since Time window (e.g. 7d, 24h). Default: 7d
 	Since *string `json:"since,omitempty"`
 
@@ -290,6 +511,25 @@ type GetSummaryQuery struct {
 
 func (g GetSummaryQuery) Validate() error {
 	var errors runtime.ValidationErrors
+	if g.Findings != nil {
+		if v, ok := any(g.Findings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Findings", err)
+			}
+		}
+	}
+	if g.By != nil {
+		if v, ok := any(g.By).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("By", err)
+			}
+		}
+	}
+	if g.MinSamples != nil {
+		if err := typesValidator.Var(g.MinSamples, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("MinSamples", err)
+		}
+	}
 	if g.All != nil {
 		if v, ok := any(g.All).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -329,6 +569,24 @@ type GetWebAnalyticsQuery struct {
 
 	// Bucket UTC time bucket: hour, day, week, or month
 	Bucket *string `json:"bucket,omitempty"`
+
+	// Split Add one time series per agent, model, project, or source
+	Split *GetWebAnalyticsQuerySplit `json:"split,omitempty"`
+}
+
+func (g GetWebAnalyticsQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if g.Split != nil {
+		if v, ok := any(g.Split).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Split", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type GetReviewProjectionQuery struct {

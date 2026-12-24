@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,8 +11,8 @@ import (
 )
 
 func TestRepoOperations(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create repo
 	repo, err := db.GetOrCreateRepo("/tmp/test-repo")
@@ -26,9 +28,31 @@ func TestRepoOperations(t *testing.T) {
 	assert.Equal(t, repo2.ID, repo.ID)
 }
 
-func TestCommitOperations(t *testing.T) {
+func TestRepoNameFromIdentity(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	for _, tc := range []struct{ label, identity, want string }{
+		{"https", "https://example.com/team/project-a.git", "project-a"},
+		{"ssh", "git@example.com:team/project-a.git", "project-a"},
+		{"local", "local:///src/worktree-local", "worktree-local"},
+		{"no identity", "", "worktree-no-identity"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "worktree-"+strings.ReplaceAll(tc.label, " ", "-"))
+			repo, err := db.GetOrCreateRepo(root, tc.identity)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, repo.Name)
+			assert.Equal(t, filepath.ToSlash(root), repo.RootPath)
+			stored, err := db.GetRepoByID(repo.ID)
+			require.NoError(t, err)
+			assert.Equal(t, repo.Name, stored.Name)
+		})
+	}
+}
+
+func TestCommitOperations(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -47,8 +71,8 @@ func TestCommitOperations(t *testing.T) {
 }
 
 func TestGetOrCreateCommitConcurrentInsert(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/concurrent-commit")
 
 	lockConn, err := db.Conn(t.Context())
@@ -71,6 +95,7 @@ func TestGetOrCreateCommitConcurrentInsert(t *testing.T) {
 		}()
 	}
 
+	// Wall-clock wait: SQLite concurrent insert contention.
 	require.Eventually(t, func() bool {
 		return db.Stats().InUse >= 3
 	}, time.Second, time.Millisecond,
@@ -87,16 +112,16 @@ func TestGetOrCreateCommitConcurrentInsert(t *testing.T) {
 	assert.Equal(t, first.commit.ID, second.commit.ID)
 
 	var count int
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		SELECT COUNT(*) FROM commits WHERE repo_id = ? AND sha = ?
 	`, repo.ID, "concurrent-sha").Scan(&count))
 	assert.Equal(t, 1, count)
 }
 
 func TestBranchPersistence(t *testing.T) {
+	t.Parallel()
 	t.Run("EnqueueJob stores branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -109,7 +134,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("GetJobByID returns branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -125,7 +149,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("ListJobs returns branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -142,7 +165,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("ClaimJob returns branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -160,7 +182,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("empty branch is allowed", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -173,7 +194,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("UpdateJobBranch backfills empty branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -199,7 +219,6 @@ func TestBranchPersistence(t *testing.T) {
 
 	t.Run("UpdateJobBranch does not overwrite existing branch", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/branch-test-repo")
 		commit := createCommit(t, db, repo.ID, "branch123")
@@ -223,9 +242,9 @@ func TestBranchPersistence(t *testing.T) {
 }
 
 func TestRepoIdentity(t *testing.T) {
+	t.Parallel()
 	t.Run("sets identity on create", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo, err := db.GetOrCreateRepo("/tmp/identity-test", "git@github.com:foo/bar.git")
 		require.NoError(t, err, "GetOrCreateRepo failed: %v")
@@ -240,25 +259,38 @@ func TestRepoIdentity(t *testing.T) {
 	})
 
 	t.Run("backfills identity when not set", func(t *testing.T) {
+		assert := assert.New(t)
 		db := openTestDB(t)
-		defer db.Close()
 
 		// Create repo without identity
 		repo1, err := db.GetOrCreateRepo("/tmp/backfill-test")
 		require.NoError(t, err, "GetOrCreateRepo failed: %v")
 
-		assert.Empty(t, repo1.Identity)
+		assert.Empty(repo1.Identity)
 
 		// Call again with identity - should backfill
 		repo2, err := db.GetOrCreateRepo("/tmp/backfill-test", "git@github.com:test/backfill.git")
 		require.NoError(t, err, "GetOrCreateRepo with identity failed: %v")
 
-		assert.Equal(t, "git@github.com:test/backfill.git", repo2.Identity)
+		assert.Equal("git@github.com:test/backfill.git", repo2.Identity)
+		assert.Equal("backfill", repo2.Name)
+		assert.Equal(repo1.RootPath, repo2.RootPath)
+	})
+
+	t.Run("preserves custom name when backfilling identity", func(t *testing.T) {
+		db := openTestDB(t)
+		root := filepath.Join(t.TempDir(), "worktree-a")
+		_, err := db.GetOrCreateRepo(root)
+		require.NoError(t, err)
+		_, err = db.RenameRepo(root, "Custom Project")
+		require.NoError(t, err)
+		repo, err := db.GetOrCreateRepo(root, "https://example.com/team/project-a.git")
+		require.NoError(t, err)
+		assert.Equal(t, "Custom Project", repo.Name)
 	})
 
 	t.Run("does not overwrite existing identity", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		// Create repo with identity
 		_, err := db.GetOrCreateRepo("/tmp/no-overwrite-test", "original-identity")
@@ -272,11 +304,10 @@ func TestRepoIdentity(t *testing.T) {
 	})
 
 	t.Run("multiple clones with same identity allowed", func(t *testing.T) {
-		// This tests the fix for https://github.com/roborev-dev/roborev/issues/131
+		// This tests the fix for https://github.com/kenn-io/roborev/issues/131
 		// Multiple clones of the same repo (e.g., ~/project-1 and ~/project-2 both
 		// cloned from the same remote) should be allowed and share the same identity.
 		db := openTestDB(t)
-		defer db.Close()
 
 		sharedIdentity := "git@github.com:org/shared-repo.git"
 
@@ -314,9 +345,9 @@ func TestRepoIdentity(t *testing.T) {
 }
 
 func TestDuplicateSHAHandling(t *testing.T) {
+	t.Parallel()
 	t.Run("same SHA in different repos creates separate commits", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		// Create two repos
 		repo1, _ := db.GetOrCreateRepo("/tmp/sha-test-1")
@@ -337,7 +368,6 @@ func TestDuplicateSHAHandling(t *testing.T) {
 
 	t.Run("GetCommitBySHA returns error when ambiguous", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		// Create two repos with same SHA
 		repo1, _ := db.GetOrCreateRepo("/tmp/ambiguous-1")
@@ -353,7 +383,6 @@ func TestDuplicateSHAHandling(t *testing.T) {
 
 	t.Run("GetCommitByRepoAndSHA returns correct commit", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		// Create two repos with same SHA
 		repo1, _ := db.GetOrCreateRepo("/tmp/repo-and-sha-1")

@@ -2,41 +2,40 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"go.kenn.io/kit/tui/helplayout"
+	"go.kenn.io/kit/tui/helprender"
+	"go.kenn.io/kit/tui/splitlayout"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
-// splitPaneStyle wraps pane content in a border: accent when focused,
-// gray otherwise. lipgloss v2 sizes Width/Height border-box.
-func splitPaneStyle(focused bool, outerW, outerH int) lipgloss.Style {
-	border := adaptiveColor("242", "246")
-	if focused {
-		border = adaptiveColor("125", "205")
-	}
-	return lipgloss.NewStyle().
-		Border(lipgloss.NormalBorder()).
-		BorderForeground(border).
-		Width(outerW).
-		Height(outerH)
-}
-
 // splitFooterRows returns the help table for the focused pane.
-func (m model) splitFooterRows() [][]helpItem {
+func (m model) splitFooterRows() [][]helplayout.HelpItem {
 	if m.focus == focusDetail {
-		rows := [][]helpItem{
-			{{"p", "prompt"}, {"c", "comment"}, {"m", "commit"}, {"a", "close"}, {"y", "copy"}},
-			{{"↑/↓", "scroll"}, {"←/→", "prev/next"}, {"L", "layout"}, {"esc", "back to list"}, {"?", "commands"}},
+		rows := [][]helplayout.HelpItem{
+			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "close"}, {Key: "y", Description: "copy"}},
+			{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "L", Description: "layout"}, {Key: "esc", Description: "back to list"}, {Key: "?", Description: "commands"}},
+		}
+		if hint := m.foldHint(); hint != "" {
+			rows[0] = append(rows[0], helplayout.HelpItem{Key: "e", Description: hint})
 		}
 		if m.tasksWorkflowEnabled() {
-			rows[0] = append(rows[0], helpItem{"F", "fix"})
+			rows[0] = append(rows[0], helplayout.HelpItem{Key: "F", Description: "fix"})
 		}
 		return rows
 	}
 	rows := filterHelpItem(m.queueHelpRows(), "↵")
+	if hint := m.foldHint(); hint != "" {
+		at := slices.IndexFunc(rows[0], func(item helplayout.HelpItem) bool { return item.Key == "y" }) + 1
+		rows[0] = slices.Insert(rows[0], at, helplayout.HelpItem{Key: "e", Description: hint})
+	}
 	last := len(rows) - 1
-	rows[last] = append(rows[last], helpItem{"L", "layout"}, helpItem{"tab", "focus detail"})
+	rows[last] = append(rows[last], helplayout.HelpItem{Key: "L", Description: "layout"}, helplayout.HelpItem{Key: "tab", Description: "focus detail"})
 	return rows
 }
 
@@ -44,12 +43,12 @@ func (m model) splitFooterRows() [][]helpItem {
 // removed. Enter is a no-op with the queue focused in split layout (the
 // detail pane already follows the cursor), so the split footer omits the
 // "↵ review" hint that queueHelpRows carries for the stacked layout.
-func filterHelpItem(rows [][]helpItem, key string) [][]helpItem {
-	out := make([][]helpItem, len(rows))
+func filterHelpItem(rows [][]helplayout.HelpItem, key string) [][]helplayout.HelpItem {
+	out := make([][]helplayout.HelpItem, len(rows))
 	for i, row := range rows {
-		filtered := make([]helpItem, 0, len(row))
+		filtered := make([]helplayout.HelpItem, 0, len(row))
 		for _, item := range row {
-			if item.key == key {
+			if item.Key == key {
 				continue
 			}
 			filtered = append(filtered, item)
@@ -63,25 +62,34 @@ func filterHelpItem(rows [][]helpItem, key string) [][]helpItem {
 // panes, full-width info line and help footer.
 func (m model) renderSplit() string {
 	footerRows := m.splitFooterRows()
-	footerLines := len(reflowHelpRows(footerRows, m.width))
-	g := splitGeometry(m.width, m.height, footerLines)
+	footerLines := len(convertAndReflowHelpRows(footerRows, m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
 
 	title := m.renderQueueTitle()
 
-	listPane := splitPaneStyle(m.focus == focusList, g.listOuterW, g.bodyH).
-		Render(strings.Join(m.renderQueuePaneBody(g.listInnerW, g.listInnerH), "\n"))
-	detailPane := splitPaneStyle(m.focus == focusDetail, g.detailOuterW, g.bodyH).
-		Render(strings.Join(m.renderDetailPane(g.detailInnerW, g.detailInnerH), "\n"))
+	listBorder := adaptiveColor("242", "246")
+	if m.focus == focusList {
+		listBorder = adaptiveColor("125", "205")
+	}
+	detailBorder := adaptiveColor("242", "246")
+	if m.focus == focusDetail {
+		detailBorder = adaptiveColor("125", "205")
+	}
+
+	listPane := splitlayout.PaneStyle(listBorder, g.ListOuterW, g.BodyH).
+		Render(strings.Join(m.renderQueuePaneBody(g.ListInnerW, g.ListInnerH), "\n"))
+	detailPane := splitlayout.PaneStyle(detailBorder, g.DetailOuterW, g.BodyH).
+		Render(strings.Join(m.renderDetailPane(g.DetailInnerW, g.DetailInnerH), "\n"))
 	body := lipgloss.JoinHorizontal(lipgloss.Top, listPane, detailPane)
 
 	info := m.splitInfoLine(g)
-	footer := renderHelpTable(footerRows, m.width)
+	footer := helprender.RenderHelpTable(convertAndReflowHelpRows(footerRows, m.width), helpTableStyles)
 
 	return title + "\x1b[K\n" + body + "\n" + info + "\x1b[K\n" + footer + "\x1b[K\x1b[J"
 }
 
 // splitInfoLine shows the flash (if any) or the focused pane's position.
-func (m model) splitInfoLine(g splitGeom) string {
+func (m model) splitInfoLine(g splitlayout.Geom) string {
 	if flash := m.renderFlash(m.currentView); flash != "" {
 		return flash
 	}
@@ -91,7 +99,7 @@ func (m model) splitInfoLine(g splitGeom) string {
 		// (a status card for a queued/running job, or the loading/error
 		// card while a stale attempt's review is being refetched).
 		if m.selectedReviewLoaded() {
-			start, end, total := m.reviewPaneScrollInfo(g.detailInnerW, g.detailInnerH)
+			start, end, total := m.reviewPaneScrollInfo(g.DetailInnerW, g.DetailInnerH)
 			if total > end-start {
 				return statusStyle.Render(fmt.Sprintf("[%d-%d of %d lines]", start+1, end, total))
 			}
@@ -122,11 +130,25 @@ func (m model) splitInfoLine(g splitGeom) string {
 func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	mouse := msg.Mouse()
 	footerRows := m.splitFooterRows()
-	g := splitGeometry(m.width, m.height, len(reflowHelpRows(footerRows, m.width)))
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+
+	if m.splitDragging {
+		switch msg.(type) {
+		case tea.MouseMotionMsg:
+			if mouse.Button != tea.MouseLeft {
+				return m, nil
+			}
+			return m.resizeSplitTo(mouse.X), nil
+		case tea.MouseReleaseMsg:
+			return m.finishSplitDrag()
+		default:
+			return m, nil
+		}
+	}
 
 	switch msg.(type) {
 	case tea.MouseWheelMsg:
-		if mouse.X < g.listOuterW {
+		if mouse.X < g.ListOuterW {
 			prevSelected := m.selectedJobID
 			var navCmd tea.Cmd
 			switch mouse.Button {
@@ -161,7 +183,10 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if mouse.Button != tea.MouseLeft {
 			return m, nil
 		}
-		if mouse.X < g.listOuterW {
+		if splitDividerHit(mouse.X, mouse.Y, g) {
+			return m.startSplitDrag(mouse.X, g), nil
+		}
+		if mouse.X < g.ListOuterW {
 			rows := m.visibleQueueRows()
 			idx := m.splitListRowAt(rows, mouse.Y, g)
 			if idx < 0 || idx >= len(rows) {
@@ -192,6 +217,78 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// splitDividerHit reports whether (x, y) is on the vertical border between
+// the two panes. The body starts one row below the full-width title and is
+// g.BodyH tall, so clicks on the title, info line, or footer never start a
+// drag.
+func splitDividerHit(x, y int, g splitlayout.Geom) bool {
+	if y < 1 || y > g.BodyH {
+		return false
+	}
+	return x >= g.ListOuterW-2 && x <= g.ListOuterW
+}
+
+func (m model) startSplitDrag(x int, g splitlayout.Geom) model {
+	m.splitDragging = true
+	m.splitDragStartX = x
+	m.splitDragStartWidth = g.ListOuterW
+	m.splitDragPrevWidth = m.splitListWidth
+	m.splitDragTouched = false
+	return m
+}
+
+func (m model) resizeSplitTo(x int) model {
+	width := m.splitDragStartWidth + (x - m.splitDragStartX)
+	width = clampSplitListWidth(width, m.width)
+	if width == m.splitDragStartWidth {
+		// Returning to the starting divider position restores the previous
+		// override (possibly automatic) and saves nothing on release.
+		m.splitListWidth = m.splitDragPrevWidth
+		return m
+	}
+	m.splitListWidth = width
+	m.splitDragTouched = true
+	return m
+}
+
+func (m model) finishSplitDrag() (tea.Model, tea.Cmd) {
+	m.splitDragging = false
+	touched := m.splitDragTouched
+	m.splitDragTouched = false
+	if !touched {
+		return m, nil
+	}
+	saveWidth := m.splitListWidth != m.splitDragPrevWidth
+	// Reuse the resize path even when the drag ends back at its starting
+	// position: a job that started mid-drag may have built its live log
+	// formatter from the temporary width, and the list may need a refill.
+	res, resizeCmd := m.handleWindowSizeMsg(tea.WindowSizeMsg{
+		Width:  m.width,
+		Height: m.height,
+	})
+	m = res.(model)
+	var saveCmd tea.Cmd
+	if saveWidth {
+		saveCmd = m.saveSplitListWidth()
+	}
+	return m, tea.Batch(resizeCmd, saveCmd)
+}
+
+func (m model) saveSplitListWidth() tea.Cmd {
+	width := m.splitListWidth
+	return func() tea.Msg {
+		cfg, err := config.LoadGlobal()
+		if err != nil {
+			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
+		}
+		cfg.TUI.SplitListWidth = width
+		if err := config.SaveGlobal(cfg); err != nil {
+			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
+		}
+		return nil
+	}
+}
+
 // queuePaneRowCapacity returns the number of queue data rows the split list
 // pane can currently display. Mirrors renderQueuePaneBody's row BUDGET
 // exactly: `max(innerH-2, 1)`, passed to renderQueueTable unconditionally --
@@ -206,8 +303,8 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 // about the row budget.
 func (m model) queuePaneRowCapacity() int {
 	footerRows := m.splitFooterRows()
-	g := splitGeometry(m.width, m.height, len(reflowHelpRows(footerRows, m.width)))
-	return max(g.listInnerH-2, 1)
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+	return max(g.ListInnerH-2, 1)
 }
 
 // splitListRowAt maps a screen row y to the index of the visible queue row
@@ -221,7 +318,7 @@ func (m model) queuePaneRowCapacity() int {
 // regardless of compact mode, matching what renderQueuePaneBody actually
 // passes to renderQueueTable) -- it's purely about where the data rows
 // start on screen.
-func (m model) splitListRowAt(rows []queueRow, y int, g splitGeom) int {
+func (m model) splitListRowAt(rows []queueRow, y int, g splitlayout.Geom) int {
 	if len(rows) == 0 {
 		return -1
 	}

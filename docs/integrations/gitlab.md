@@ -6,9 +6,11 @@ description: Review GitLab merge requests from a CI pipeline and post results as
 roborev can review GitLab merge requests from inside a GitLab CI job and post
 the synthesized result as a merge request note. This is the same daemon-free
 "pipeline mode" the GitHub integration offers through
-[`roborev ci review`](/commands/#ci-review): the review matrix runs in the CI
-job, results are synthesized into one comment, and nothing is stored between
-runs.
+[`roborev ci review`](/docs/commands/#ci-review): the review matrix runs in the
+CI job, results are synthesized into one comment, and nothing is stored between
+runs. If a required reviewer fails, `ci review` exits with a nonzero status. It
+still posts a comment if another reviewer produced a review; otherwise the
+failure appears only in the CI log.
 
 !!! note
 
@@ -94,16 +96,15 @@ protected-branch pipeline, the protected ref — so pipeline variables cannot
 rewrite it. Do not expand a variable there (`--gl-host $CI_SERVER_URL` hands the
 choice right back to whoever started the pipeline). The flag also pins the forge
 choice itself: it selects GitLab outright, so an injected `GITHUB_ACTIONS=true`
-cannot steer the run to the GitHub client — which matters for jobs that carry a
-GitHub token for the `copilot` or `kiro` agents, since that client resolves its
-origin from the equally injectable `GITHUB_API_URL`. A pinned run also stops
-consulting `HTTP_PROXY`/`HTTPS_PROXY`: a proxy redirects where the token's bytes
-go without changing the hostname, and those are ordinary variables a pipeline
-starter can set. The trade-off is that a pinned job cannot egress through a
-proxy; drop the pin if your runner requires one, and treat that as choosing the
-unprotected setup below. Independently of the pin, roborev refuses to send the
-token to a plaintext `http` origin (loopback excepted) or to a URL that embeds
-credentials, whichever way the origin was resolved.
+cannot steer the run to the GitHub client and its separate origin and
+authentication resolution. A pinned run also stops consulting
+`HTTP_PROXY`/`HTTPS_PROXY`: a proxy redirects where the token's bytes go without
+changing the hostname, and those are ordinary variables a pipeline starter can
+set. The trade-off is that a pinned job cannot egress through a proxy; drop the
+pin if your runner requires one, and treat that as choosing the unprotected
+setup below. Independently of the pin, roborev refuses to send the token to a
+plaintext `http` origin (loopback excepted) or to a URL that embeds credentials,
+whichever way the origin was resolved.
 
 One environment-controlled knob is deliberately not neutralized: the system
 certificate store still honors `SSL_CERT_FILE` and `SSL_CERT_DIR`, because
@@ -201,25 +202,26 @@ copy the example job below.
     optional: from inside the worktree, roborev reads `.roborev.toml` from the
     merge request's tree, so its author controls the `[ci]` settings. Left
     unpinned, they could swap in a weaker agent, drop review types, or raise
-    `min_severity` to hide their own findings. Flags outrank the file, so pin
-    whatever must not be author-controlled. Model settings are the gap worth
-    knowing about: `ci review` has no `--model` flag, and a model spec may carry
-    a proxy URL (`<model>@https://host`), so an author who controls
-    `.roborev.toml` can route the review through a server that returns whatever
-    verdict they like. If that matters, review from the protected checkout
-    rather than the merge request worktree, which is the default described
-    above. `--min-severity` pins both halves of the run: the synthesis filter
-    and the threshold the individual reviews are prompted with, so a
-    `review_min_severity` in the merge request's tree cannot stop findings from
-    being reported in the first place. `review_guidelines` has no flag: it is
-    read from the default branch, but only when that branch both resolves in the
-    checkout *and* has a committed `.roborev.toml`. If either is missing — and a
-    project that never committed one always misses the second — it falls back to
-    the merge request's tree, where the author controls it. Commit a
-    `.roborev.toml` on the default branch and make sure the job can resolve that
-    branch (fetch it, or set `origin/HEAD`). The token stays out of the agents
-    either way — this is about the review's integrity, not its exposure. If the
-    runner reuses its workspace, finish with
+    `min_severity` so their own findings no longer fail the review. Flags
+    outrank the file, so pin whatever must not be author-controlled. Model
+    settings are the gap worth knowing about: `ci review` has no `--model` flag,
+    and a model spec may carry a proxy URL (`<model>@https://host`), so an
+    author who controls `.roborev.toml` can route the review through a server
+    that returns whatever verdict they like. If that matters, review from the
+    protected checkout rather than the merge request worktree, which is the
+    default described above. `--min-severity` pins the verdict threshold for the
+    combined review. Reviewers never see the threshold and every finding stays in
+    the output, so a `review_min_severity` in the merge request's tree cannot
+    hide findings; it can only change which severities fail, and the flag
+    overrides it. `review_guidelines` has no flag: it is read from the default
+    branch, but only when that branch both resolves in the checkout *and* has a
+    committed `.roborev.toml`. If either is missing — and a project that never
+    committed one always misses the second — it falls back to the merge
+    request's tree, where the author controls it. Commit a `.roborev.toml` on
+    the default branch and make sure the job can resolve that branch (fetch it,
+    or set `origin/HEAD`). The token stays out of the agents either way — this
+    is about the review's integrity, not its exposure. If the runner reuses its
+    workspace, finish with
     `cd "$CI_PROJECT_DIR" && git worktree remove --force "$mr_tree"` so the next
     run starts clean; the `cd` matters because git refuses to remove the
     worktree you are standing in.
@@ -264,11 +266,13 @@ that is where the note is posted from. Treat the strip as removing the casual
 path, and the choice of setup below — not the strip — as what decides whether an
 untrusted author's content is reviewed by a job holding a token worth stealing.
 Non-secret identity such as `CI_SERVER_URL`, `CI_PROJECT_PATH`, and
-`CI_REGISTRY_USER` stays. `GH_TOKEN` and `GITHUB_TOKEN` are removed too, except
-for the `copilot` and `kiro` CLIs, which authenticate with a GitHub token and
-cannot run without it; agents launched over ACP have no such exemption, and
-roborev logs the variables it removed so a resulting auth failure is
-diagnosable.
+`CI_REGISTRY_USER` stays. `GH_TOKEN` and `GITHUB_TOKEN` are also removed from
+every CI review agent. Copilot can use the provider-only `COPILOT_GITHUB_TOKEN`
+instead. Kiro cannot authenticate without the removed GitHub credentials, so
+`roborev ci review` and generated GitHub workflows reject it. Local, non-CI
+Copilot and Kiro launches retain their legacy GitHub-token exemption; agents
+launched over ACP have no such exemption. roborev logs the variables it removed
+so a resulting authentication failure is diagnosable.
 
 Clearing the environment is not the whole story: a default GitLab Runner clones
 from a credentialed URL and leaves it in the checkout's `.git/config` as
@@ -279,6 +283,12 @@ remote before the review runs. Either way this only bounds what a
 prompt-injected agent can reach; it does nothing about the job script itself,
 which is why the choice between the two setups above still decides the trust
 model.
+
+The checkout also carries agent configuration that the merge request author
+controls, such as `.claude/settings.json` hooks or a `.mcp.json` file. roborev
+tells each agent to skip it where the agent allows that. See
+[Agent configuration in the pull request](github.md#agent-configuration-in-the-pull-request)
+for what each agent does and which agents cannot skip it.
 
 Review text is model-generated and the merge request under review is part of its
 input, so the note body itself is untrusted. GitLab runs
@@ -380,10 +390,11 @@ Subgroup paths are supported: `--gl-repo group/subgroup/project`.
 | `--comment` | Post the result as a merge request note |
 | `--upsert-comments` | Update the previous roborev note instead of adding one (overrides `[ci] upsert_comments`) |
 | `--agent <names>` | Agents to use (comma-separated, default: auto-detect) |
-| `--review-types <types>` | Review types to run (`security`, `design`, `lookahead`, `default`) |
-| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/configuration/#reasoning-levels) |
-| `--min-severity <level>` | Minimum severity to report (`low`/`medium`/`high`/`critical`) |
+| `--review-types <types>` | Review types to run (`security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`) |
+| `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/docs/configuration/#reasoning-levels) |
+| `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--synthesis-agent <name>` | Agent for combining multi-job results |
+| `--synthesis-model <model>` | Model for combining multi-job results (overrides project and `[ci]` config) |
 
 Forge detection precedence, highest first:
 
@@ -466,7 +477,7 @@ upsert_comments = true
 |--------|------|---------|-------------|
 | `review_types` | array | `["security"]` | Review types to run |
 | `reasoning` | string | `"thorough"` | Reasoning level |
-| `min_severity` | string | `"low"` | Minimum severity to include in output |
+| `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings are still reported |
 | `upsert_comments` | bool | `false` | Update the previous roborev note instead of adding a new one |
 
 With `upsert_comments = true`, roborev finds its previous note on the merge
@@ -489,7 +500,7 @@ clones shallowly by default.
 
 ## See Also
 
-- [CLI Commands](/commands/#ci-review): Full `ci review` flag reference
-- [GitHub Integration](/integrations/github/): The equivalent GitHub setup and
-    the daemon CI poller
-- [Configuration](/configuration/): Global and per-repo settings
+- [CLI Commands](/docs/commands/#ci-review): Full `ci review` flag reference
+- [GitHub Integration](/docs/integrations/github/): The equivalent GitHub setup
+    and the daemon CI poller
+- [Configuration](/docs/configuration/): Global and per-repo settings

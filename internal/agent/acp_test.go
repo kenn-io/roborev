@@ -3,12 +3,16 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/acp-go-sdk"
@@ -63,72 +67,18 @@ func TestACPAgentCommandLine(t *testing.T) {
 	assert.Equal(t, agent.CommandLine(), agentic.CommandLine())
 }
 
-func TestApplyACPAgentConfigOverrideModeResolution(t *testing.T) {
-	tests := []struct {
-		name               string
-		override           *config.ACPAgentConfig
-		wantReadOnly       string
-		wantMode           string
-		wantDisableModeNeg bool
-	}{
-		{
-			name: "read_only_mode only",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "safe-plan",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "mode only",
-			override: &config.ACPAgentConfig{
-				Mode: "custom-mode",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "custom-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "both mode and read_only_mode",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-				Mode:         "agentic-mode",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "agentic-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "disable mode negotiation",
-			override: &config.ACPAgentConfig{
-				DisableModeNegotiation: true,
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "",
-			wantDisableModeNeg: true,
-		},
-		{
-			name: "neither mode nor read_only_mode",
-			override: &config.ACPAgentConfig{
-				Model: "devstral-2",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           defaultACPReadOnlyMode,
-			wantDisableModeNeg: false,
-		},
-	}
+func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
+	acpAgent := NewACPAgent("acp-agent")
+	acpAgent.Args = []string{"--quiet"}
+	acpAgent.Mode = "auto-approve"
+	acpAgent.ReadOnlyMode = "plan"
+	acpAgent.AutoApproveMode = "auto-approve"
+	acpAgent.Agentic = true
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := defaultACPAgentConfig()
-			applyACPAgentConfigOverride(cfg, tc.override)
-
-			require.Equal(t, tc.wantReadOnly, cfg.ReadOnlyMode, "ReadOnlyMode = %q, want %q", cfg.ReadOnlyMode, tc.wantReadOnly)
-			require.Equal(t, tc.wantMode, cfg.Mode, "Mode = %q, want %q", cfg.Mode, tc.wantMode)
-			require.Equal(t, tc.wantDisableModeNeg, cfg.DisableModeNegotiation, "DisableModeNegotiation = %v, want %v", cfg.DisableModeNegotiation, tc.wantDisableModeNeg)
-		})
-	}
+	commandLine := CommandLineForPlanning(acpAgent)
+	assert.Contains(t, commandLine, "ACP mode: plan")
+	assert.NotContains(t, commandLine, "auto-approve")
+	assert.Contains(t, commandLine, "acp-agent --quiet")
 }
 
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
@@ -150,6 +100,35 @@ func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
 	nonAgentic := agent.WithAgentic(false).(*ACPAgent)
 	require.Empty(t, nonAgentic.Mode, "expected WithAgentic(false) to preserve disabled mode negotiation, got %q", nonAgentic.Mode)
 	require.False(t, nonAgentic.mutatingOperationsAllowed(), "expected mutating operations denied in non-agentic mode when negotiation is disabled")
+}
+
+func TestACPAgentWithPlanningMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     string
+		wantMode string
+	}{
+		{name: "preserves disabled mode negotiation", mode: "", wantMode: ""},
+		{name: "selects read-only mode when negotiation is enabled", mode: "auto-approve", wantMode: "plan"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &ACPAgent{
+				Mode:            tc.mode,
+				ReadOnlyMode:    "plan",
+				AutoApproveMode: "auto-approve",
+				Agentic:         true,
+			}
+			planned := agent.withPlanningMode()
+
+			assert := assert.New(t)
+			assert.Equal(tc.wantMode, planned.Mode)
+			assert.False(planned.Agentic)
+			assert.Equal(tc.mode, agent.Mode)
+			assert.True(agent.Agentic)
+		})
+	}
 }
 
 func TestGetAvailableWithConfigResolvesCanonicalACPIdentity(t *testing.T) {
@@ -228,32 +207,6 @@ func TestGetAvailableWithConfigKeepsNamedACPSeparateFromBuiltInAlias(t *testing.
 	assert.Equal(t, defaultACPCommand, acpAgent.CommandName())
 }
 
-func TestGetAvailableWithConfigFallsBackToCanonicalACPWhenConfiguredCommandMissing(t *testing.T) {
-	fakeBin := t.TempDir()
-	binName := "acp-agent"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	acpPath := filepath.Join(fakeBin, binName)
-	if err := os.WriteFile(acpPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		require.NoError(t, err, "failed to create fake acp-agent binary: %v")
-	}
-	t.Setenv("PATH", fakeBin)
-
-	cfg := &config.Config{ACP: config.ACPAgentConfigs{
-		"custom-acp": {
-			Command: "missing-acp-command",
-		},
-	}}
-
-	resolved, err := GetAvailableWithConfig("", "acp.custom-acp", cfg)
-	require.NoError(t, err, "GetAvailableWithConfig failed: %v")
-
-	commandAgent, ok := resolved.(CommandAgent)
-	require.True(t, ok, "Expected resolved agent to implement CommandAgent, got %T", resolved)
-	require.Equal(t, defaultACPCommand, commandAgent.CommandName(), "Expected fallback to canonical command %q, got %q", defaultACPCommand, commandAgent.CommandName())
-}
-
 func TestGetAvailableWithConfigResolvedACPBranchFallsBackWhenConfiguredCommandMissing(t *testing.T) {
 	originalRegistry := registry
 	registry = map[string]Agent{
@@ -312,7 +265,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 	t.Run("Terminal creation and storage", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
@@ -323,7 +276,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		assert.Equal(t, 1, terminalCount(client))
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -332,7 +285,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 	t.Run("Output truncation", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test output")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId:       "test-session",
 			Command:         cmd,
 			Args:            args,
@@ -340,7 +293,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 		})
 		require.NoError(t, err, "Failed to create terminal: %v")
 
-		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		if _, err := client.WaitForTerminalExit(waitCtx, acp.WaitForTerminalExitRequest{
 			SessionId:  "test-session",
@@ -349,7 +302,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 			require.NoError(t, err, "WaitForTerminalExit failed: %v")
 		}
 
-		outputResp, err := client.TerminalOutput(context.Background(), acp.TerminalOutputRequest{
+		outputResp, err := client.TerminalOutput(t.Context(), acp.TerminalOutputRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -357,7 +310,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 		assert.LessOrEqual(t, len(outputResp.Output), 5)
 		assert.True(t, outputResp.Truncated, "Expected output to be marked truncated when output exceeds byte limit")
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -366,14 +319,14 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 	t.Run("Terminal release with context cancellation", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
 		})
 		require.NoError(t, err, "Failed to create terminal: %v")
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -384,21 +337,21 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 	t.Run("Session ID validation", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
 		})
 		require.NoError(t, err, "Failed to create terminal: %v")
 
-		_, err = client.TerminalOutput(context.Background(), acp.TerminalOutputRequest{
+		_, err = client.TerminalOutput(t.Context(), acp.TerminalOutputRequest{
 			SessionId:  "wrong-session",
 			TerminalId: resp.TerminalId,
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "session ID mismatch", "unexpected error")
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -407,7 +360,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 	t.Run("Terminal lifecycle - persists after command completion", func(t *testing.T) {
 		cmd, args := acpTestEchoCommand("test")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
@@ -416,7 +369,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		assert.Equal(t, 1, terminalCount(client))
 
-		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		waitResp, err := client.WaitForTerminalExit(waitCtx, acp.WaitForTerminalExitRequest{
 			SessionId:  "test-session",
@@ -428,7 +381,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		require.True(t, terminalExists(client, resp.TerminalId), "Expected terminal %s to persist after completion", resp.TerminalId)
 
-		outputResp, err := client.TerminalOutput(context.Background(), acp.TerminalOutputRequest{
+		outputResp, err := client.TerminalOutput(t.Context(), acp.TerminalOutputRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -436,7 +389,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		require.Equal(t, new(0), outputResp.ExitStatus.ExitCode, "Expected terminal output to include exit status 0, got %+v", outputResp.ExitStatus)
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -449,7 +402,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 		client.repoRoot = tempDir
 
 		cmd, args := acpTestEchoCommand("cwd")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
@@ -463,7 +416,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		require.True(t, pathWithinRoot(term.cmd.Dir, resolvedTempDir), "Expected terminal cwd %q to be within %q", term.cmd.Dir, resolvedTempDir)
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -481,7 +434,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		relative := "sub"
 		cmd, args := acpTestEchoCommand("cwd")
-		resp, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		resp, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
@@ -496,7 +449,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		require.Equal(t, resolvedSubdir, term.cmd.Dir, "Expected terminal cwd %q, got %q", resolvedSubdir, term.cmd.Dir)
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -515,7 +468,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 
 		relative := "../outside"
 		cmd, args := acpTestEchoCommand("cwd")
-		_, err := client.CreateTerminal(context.Background(), acp.CreateTerminalRequest{
+		_, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
 			Args:      args,
@@ -536,7 +489,7 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 		client.agent.repoRoot = ""
 		client.repoRoot = ""
 
-		reqCtx, reqCancel := context.WithCancel(context.Background())
+		reqCtx, reqCancel := context.WithCancel(t.Context())
 		resp, err := client.CreateTerminal(reqCtx, acp.CreateTerminalRequest{
 			SessionId: "test-session",
 			Command:   cmd,
@@ -549,13 +502,13 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 		term, exists := client.getTerminal(resp.TerminalId)
 		require.True(t, exists, "terminal %s not found", resp.TerminalId)
 		select {
-		case <-term.context.Done():
-			require.Condition(t, func() bool { return false }, "terminal context canceled by request context cancellation")
-		case <-time.After(50 * time.Millisecond):
+		case <-term.done:
+			require.Condition(t, func() bool { return false }, "terminal process stopped by request context cancellation")
+		case <-time.After(50 * time.Millisecond): //nolint:kennlint // deadlinetest: shows the terminal process keeps running; the sleep command outlives this wait
 
 		}
 
-		_, err = client.ReleaseTerminal(context.Background(), acp.ReleaseTerminalRequest{
+		_, err = client.ReleaseTerminal(t.Context(), acp.ReleaseTerminalRequest{
 			SessionId:  "test-session",
 			TerminalId: resp.TerminalId,
 		})
@@ -563,70 +516,60 @@ func TestACPAgentTerminalFunctionality(t *testing.T) {
 	})
 
 	t.Run("WaitForTerminalExit does not block other terminal operations", func(t *testing.T) {
-		blockedDone := make(chan struct{})
-		blockedTerminal := &acpTerminal{
-			id:   "blocked",
-			done: blockedDone,
-		}
-		client.addTerminal(blockedTerminal)
-
-		waitDone := make(chan struct{})
-		waitErr := make(chan error, 1)
-		waitResp := make(chan acp.WaitForTerminalExitResponse, 1)
-		go func() {
-			resp, err := client.WaitForTerminalExit(context.Background(), acp.WaitForTerminalExitRequest{
-				SessionId:  "test-session",
-				TerminalId: "blocked",
-			})
-			if err != nil {
-				waitErr <- err
-				close(waitDone)
-				return
+		synctest.Test(t, func(t *testing.T) {
+			blockedDone := make(chan struct{})
+			var closeBlocked sync.Once
+			t.Cleanup(func() { closeBlocked.Do(func() { close(blockedDone) }) })
+			blockedTerminal := &acpTerminal{
+				id:   "blocked",
+				done: blockedDone,
 			}
-			waitResp <- resp
-			close(waitDone)
-		}()
+			client.addTerminal(blockedTerminal)
 
-		addDone := make(chan struct{})
-		go func() {
+			waitDone := make(chan struct{})
+			waitErr := make(chan error, 1)
+			waitResp := make(chan acp.WaitForTerminalExitResponse, 1)
+			go func() {
+				resp, err := client.WaitForTerminalExit(t.Context(), acp.WaitForTerminalExitRequest{
+					SessionId:  "test-session",
+					TerminalId: "blocked",
+				})
+				if err != nil {
+					waitErr <- err
+					close(waitDone)
+					return
+				}
+				waitResp <- resp
+				close(waitDone)
+			}()
+
+			synctest.Wait()
+			require.True(t, client.terminalsMutex.TryLock(), "WaitForTerminalExit holds terminalsMutex")
+			client.terminalsMutex.Unlock()
+
 			client.addTerminal(&acpTerminal{
 				id:   "secondary",
 				done: make(chan struct{}),
 			})
-			close(addDone)
-		}()
 
-		select {
-		case <-addDone:
+			blockedTerminal.setExitStatus(&acp.TerminalExitStatus{ExitCode: new(0)})
+			closeBlocked.Do(func() { close(blockedDone) })
+			synctest.Wait()
+			<-waitDone
 
-		case <-time.After(200 * time.Millisecond):
-			require.Condition(t, func() bool { return false }, "addTerminal blocked while WaitForTerminalExit was waiting")
-		}
+			select {
+			case err := <-waitErr:
+				require.NoError(t, err, "WaitForTerminalExit returned error: %v", err)
+			default:
+			}
 
-		blockedTerminal.setExitStatus(&acp.TerminalExitStatus{ExitCode: new(0)})
-		close(blockedDone)
-
-		select {
-		case <-waitDone:
-		case <-time.After(2 * time.Second):
-			require.Condition(t, func() bool { return false }, "WaitForTerminalExit did not return after done channel close")
-		}
-
-		select {
-		case err := <-waitErr:
-			require.NoError(t, err, "WaitForTerminalExit returned error: %v")
-		default:
-		}
-
-		select {
-		case resp := <-waitResp:
+			require.Len(t, waitResp, 1, "missing WaitForTerminalExit response")
+			resp := <-waitResp
 			require.Equal(t, new(0), resp.ExitCode, "Expected exit code 0, got %+v", resp)
-		default:
-			require.Condition(t, func() bool { return false }, "missing WaitForTerminalExit response")
-		}
 
-		client.removeTerminal("blocked")
-		client.removeTerminal("secondary")
+			client.removeTerminal("blocked")
+			client.removeTerminal("secondary")
+		})
 	})
 }
 
@@ -643,26 +586,17 @@ func TestACPNoDoubleMutexUnlockPanics(t *testing.T) {
 		nextTerminalID: 1,
 	}
 
-	_, err := client.WaitForTerminalExit(context.Background(), acp.WaitForTerminalExitRequest{
+	_, err := client.WaitForTerminalExit(t.Context(), acp.WaitForTerminalExitRequest{
+		SessionId:  "test-session",
 		TerminalId: "non-existent-terminal",
 	})
-	if err != nil {
-		t.Logf("Expected error for non-existent terminal: %v", err)
-	}
+	require.ErrorContains(t, err, "terminal non-existent-terminal not found")
 }
 
 func TestBoundedWriter(t *testing.T) {
 	t.Run("Write within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   10,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 10}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -674,15 +608,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exactly at limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -694,15 +620,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with ASCII", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -720,15 +638,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with UTF-8 characters", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("héllo world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -740,15 +650,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit inside first UTF-8 rune keeps valid boundary", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   1,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 1}
 
 		n, err := writer.Write([]byte("é"))
 		require.NoError(t, err, "Write failed: %v")
@@ -760,15 +662,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write with zero limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   0,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 0}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -780,15 +674,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Multiple writes within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   11,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 11}
 
 		n1, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "First write failed: %v")
@@ -837,54 +723,33 @@ func TestReadTextFileWindow(t *testing.T) {
 		limit     *int
 		expected  string
 	}{
-		{
-			name:      "keep suffix when no limit",
-			startLine: 1,
-			limit:     nil,
-			expected:  "line2\nline3\n",
-		},
-		{
-			name:      "apply limit",
-			startLine: 1,
-			limit:     new(1),
-			expected:  "line2",
-		},
-		{
-			name:      "start beyond content",
-			startLine: 10,
-			limit:     nil,
-			expected:  "",
-		},
-		{
-			name:      "zero limit returns empty",
-			startLine: 0,
-			limit:     new(0),
-			expected:  "",
-		},
+		{name: "keep suffix when no limit", startLine: 1, limit: nil, expected: "line2\nline3\n"},
+		{name: "apply limit", startLine: 1, limit: new(1), expected: "line2"},
+		{name: "start beyond content", startLine: 10, limit: nil, expected: ""},
+		{name: "zero limit returns empty", startLine: 0, limit: new(0), expected: ""},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := readTextFileWindow(testPath, tc.startLine, tc.limit, maxACPTextFileBytes)
+			got, err := readTextFileWindow(testPath, tc.startLine, tc.limit)
 			require.NoError(t, err, "readTextFileWindow failed: %v")
 			require.Equal(t, tc.expected, got, "expected %q, got %q", tc.expected, got)
 		})
 	}
 
-	t.Run("enforces byte limit", func(t *testing.T) {
+	t.Run("preserves large content", func(t *testing.T) {
 		t.Parallel()
 
 		tooLargePath := filepath.Join(t.TempDir(), "too-large.txt")
-		tooLarge := strings.Repeat("x", maxACPTextFileBytes+1)
+		tooLarge := strings.Repeat("x", 4096*3000)
 		if err := os.WriteFile(tooLargePath, []byte(tooLarge), 0o644); err != nil {
 			require.NoError(t, err, "failed to write large test file: %v")
 		}
 
-		_, err := readTextFileWindow(tooLargePath, 0, nil, maxACPTextFileBytes)
-		require.Error(t, err, "expected byte-limit error, got nil")
-
-		require.ErrorContains(t, err, "file content too large")
+		got, err := readTextFileWindow(tooLargePath, 0, nil)
+		require.NoError(t, err)
+		require.Equal(t, tooLarge, got)
 	})
 }
 
@@ -964,303 +829,440 @@ func TestACPNameDoesNotMatchCanonicalRequest(t *testing.T) {
 	assert.Equal(t, "claude-code", resolved.Name(), "Expected claude-code agent, got %q", resolved.Name())
 }
 
-func TestGetAvailableWithConfigAppliesClaudeCodeCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	binName := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	wrapperPath := filepath.Join(fakeBin, binName)
-	err := os.WriteFile(
-		wrapperPath,
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	cfg := &config.Config{ClaudeCodeCmd: wrapperPath}
-
-	resolved, err := GetAvailableWithConfig("", "claude-code", cfg)
-	require.NoError(t, err)
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok, "resolved agent should implement CommandAgent")
-	assert.Equal(t, "claude-code", resolved.Name())
-	assert.Equal(t, wrapperPath, ca.CommandName(),
-		"configured claude_code_cmd should override the default command")
-}
-
 func TestGetAvailableWithConfigUsesConfigCmdForAvailability(t *testing.T) {
-	// Default "claude" is NOT in PATH, but the configured wrapper is.
-	// GetAvailableWithConfig should find the agent available via config.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
+	// Default agent binaries are NOT in PATH, but the configured wrapper is.
+	// GetAvailableWithConfig should find each agent available via config.
+	tests := []struct {
+		name      string
+		agentName string
+		wrapper   string
+		probeOut  string
+		newAgent  func() Agent
+		setCmd    func(*config.Config, string)
+	}{
+		{
+			name:      "claude-code",
+			agentName: "claude-code",
+			wrapper:   "claude-wrapper",
+			newAgent:  func() Agent { return NewClaudeAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.ClaudeCodeCmd = p },
+		},
+		{
+			name:      "codex",
+			agentName: "codex",
+			wrapper:   "custom-codex",
+			newAgent:  func() Agent { return NewCodexAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.CodexCmd = p },
+		},
+		{
+			name:      "cursor",
+			agentName: "cursor",
+			wrapper:   "custom-cursor",
+			// cursor_cmd must answer --version as non-Grok or identity fails closed.
+			probeOut: "cursor agent 2.0.0",
+			newAgent: func() Agent { return NewCursorAgent("") },
+			setCmd:   func(c *config.Config, p string) { c.CursorCmd = p },
+		},
+		{
+			name:      "pi",
+			agentName: "pi",
+			wrapper:   "custom-pi",
+			newAgent:  func() Agent { return NewPiAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.PiCmd = p },
+		},
+		{
+			name:      "opencode",
+			agentName: "opencode",
+			wrapper:   "custom-opencode",
+			newAgent:  func() Agent { return NewOpenCodeAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.OpenCodeCmd = p },
+		},
 	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
 
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBin := t.TempDir()
+			var wrapperPath string
+			if tt.probeOut != "" {
+				clearIdentityProbeCache()
+				wrapperPath = writeProbeScript(t, fakeBin, tt.wrapper, tt.probeOut)
+			} else {
+				wrapper := tt.wrapper
+				if runtime.GOOS == "windows" {
+					wrapper += ".exe"
+				}
+				wrapperPath = filepath.Join(fakeBin, wrapper)
+				require.NoError(t, os.WriteFile(wrapperPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			}
+			t.Setenv("PATH", fakeBin)
+
+			originalRegistry := registry
+			registry = map[string]Agent{tt.agentName: tt.newAgent()}
+			t.Cleanup(func() { registry = originalRegistry })
+
+			cfg := &config.Config{}
+			tt.setCmd(cfg, wrapperPath)
+
+			resolved, err := GetAvailableWithConfig("", tt.agentName, cfg)
+			require.NoError(t, err, "agent should be available via configured command")
+
+			assert.Equal(t, tt.agentName, resolved.Name())
+			ca, ok := resolved.(CommandAgent)
+			require.True(t, ok)
+			assert.Equal(t, wrapperPath, ca.CommandName())
+		})
 	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "claude-code", cfg)
-	require.NoError(t, err, "agent should be available via configured command")
-
-	assert.Equal(t, "claude-code", resolved.Name())
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
 }
 
 func TestGetAvailableWithConfigBackupUsesConfigCmd(t *testing.T) {
-	// Neither default "codex" nor "claude" in PATH, but the configured
-	// claude_code_cmd is. Preferred=codex should fall back to the
-	// backup claude-code via its configured command.
-	fakeBin := t.TempDir()
-	wrapper := "my-claude"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent(""),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig(
-		"", "codex", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup agent should be available via configured command")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigCodexCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-codex"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex": NewCodexAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		CodexCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "codex", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigCursorCmd(t *testing.T) {
-	clearIdentityProbeCache()
-	fakeBin := t.TempDir()
-	// cursor_cmd must answer --version as non-Grok or identity fails closed.
-	cursorPath := writeProbeScript(t, fakeBin, "custom-cursor", "cursor agent 2.0.0")
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		CursorCmd: cursorPath,
-	}
-
-	resolved, err := GetAvailableWithConfig("", "cursor", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "cursor", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, cursorPath, ca.CommandName())
-}
-
-func TestGetAvailableWithConfigPiCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-pi"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"pi": NewPiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		PiCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "pi", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "pi", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigOpenCodeCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-opencode"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"opencode": NewOpenCodeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		OpenCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "opencode", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "opencode", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigACPFallbackBackupUsesConfigCmd(t *testing.T) {
-	// Configured ACP alias is requested but ACP command is
-	// unavailable. The backup agent's default command is also
-	// unavailable, but its *_cmd override points to a real binary.
-	// The config-aware backup path should find it.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ACP: config.ACPAgentConfigs{
-			"my-acp": {
-				Command: "nonexistent-acp-binary",
+	tests := []struct {
+		name      string
+		preferred string
+		reg       func() map[string]Agent
+		acpCfg    config.ACPAgentConfigs
+	}{
+		{
+			name:      "preferred built-in unavailable falls back to backup config cmd",
+			preferred: "codex",
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent(""), "claude-code": NewClaudeAgent("")}
 			},
 		},
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
+		{
+			name:      "preferred ACP unavailable falls back to backup config cmd",
+			preferred: "acp.my-acp",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+			acpCfg:    config.ACPAgentConfigs{"my-acp": {Command: "nonexistent-acp-binary"}},
+		},
+		{
+			name:      "empty preferred uses backup config cmd",
+			preferred: "",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+		},
 	}
 
-	resolved, err := GetAvailableWithConfig(
-		"", "acp.my-acp", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup should resolve via config cmd when ACP is unavailable")
-	assert.Equal(t, "claude-code", resolved.Name())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBin := installFakePathBins(t, "claude-wrapper")
+			wrapper := "claude-wrapper"
+			if runtime.GOOS == "windows" {
+				wrapper += ".exe"
+			}
+			wrapperPath := filepath.Join(fakeBin, wrapper)
+			withIsolatedRegistry(t, tt.reg())
 
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
+			cfg := &config.Config{ACP: tt.acpCfg, ClaudeCodeCmd: wrapperPath}
+			resolved, err := GetAvailableWithConfig("", tt.preferred, cfg, "claude-code")
+			require.NoError(t, err)
+			assert.Equal(t, "claude-code", resolved.Name())
+			ca, ok := resolved.(CommandAgent)
+			require.True(t, ok)
+			assert.Equal(t, wrapperPath, ca.CommandName())
+		})
+	}
 }
 
-func TestGetAvailableWithConfigEmptyPreferredBackupUsesConfigCmd(t *testing.T) {
-	// preferred="" with a backup agent whose default command isn't in
-	// PATH but whose configured command is. The backup should still
-	// be resolved via the config override.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
+func TestACPTerminalOnlyLimitsOutputWhenRequested(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
+		t.Skip("uses cat to emit fixture bytes")
 	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
+	root := t.TempDir()
+	content := strings.Repeat("x", 2*1024*1024)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "output.txt"), []byte(content), 0o600))
+	for _, limit := range []*int{nil, new(0), new(31)} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			client := setupTestClient("auto-approve", root)
+			response, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
+				Command: "cat", Args: []string{"output.txt"}, OutputByteLimit: limit,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				// t.Context is already canceled when cleanups run.
+				_, err := client.ReleaseTerminal(context.WithoutCancel(t.Context()), acp.ReleaseTerminalRequest{TerminalId: response.TerminalId})
+				require.NoError(t, err)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err = client.WaitForTerminalExit(ctx, acp.WaitForTerminalExitRequest{TerminalId: response.TerminalId})
+			require.NoError(t, err)
+			output, err := client.TerminalOutput(ctx, acp.TerminalOutputRequest{TerminalId: response.TerminalId})
+			require.NoError(t, err)
+			expected := content
+			if limit != nil {
+				expected = content[len(content)-*limit:]
+			}
+			assert.Equal(t, expected, output.Output)
+			assert.Equal(t, limit != nil, output.Truncated)
+		})
+	}
+}
+
+func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
+	cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho 'acp boot failed: missing credentials' >&2\nexit 3\n")
+
+	_, err := NewACPAgent(cmd).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "acp boot failed: missing credentials")
+}
+
+func TestACPAgentReviewPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, server, mode        string
+		agentic, planning, notice bool
+	}{
+		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true},
+		{"other agent", "Other agent", "", false, false, false},
+		{"missing agent info", "", "", false, false, false},
+		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false},
+		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true},
+		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			promptFile := filepath.Join(t.TempDir(), "prompt.json")
+			t.Setenv("ROBOREV_TEST_ACP_PROMPT", promptFile)
+			t.Setenv("ROBOREV_TEST_ACP_NAME", tc.server)
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			agent := NewACPAgent(exe)
+			agent.Args = []string{"-test.run=^TestACPAgentReviewPrompt$"}
+			agent.Mode = tc.mode
+			agent.Agentic = tc.agentic
+			agent.Timeout = 10 * time.Second
+			ctx := t.Context()
+			if tc.planning {
+				ctx = context.WithValue(ctx, planningContextKey{}, true)
+			}
+			repo := t.TempDir()
+			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			require.NoError(t, err)
+			data, err := os.ReadFile(promptFile)
+			require.NoError(t, err)
+			var request acp.PromptRequest
+			require.NoError(t, json.Unmarshal(data, &request))
+			require.Len(t, request.Prompt, 1)
+			require.NotNil(t, request.Prompt[0].Text)
+			text := request.Prompt[0].Text.Text
+			assert.Contains(t, text, "sample-sha")
+			assert.Contains(t, text, repo)
+			assert.Contains(t, text, "sample instructions")
+			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
+		})
+	}
+}
+
+func acpPromptTestServer() {
+	if scenario := os.Getenv("ROBOREV_TEST_ACP_REFUSAL"); scenario != "" {
+		server := &refusalTestAgent{scenario: scenario, ready: make(chan struct{})}
+		server.conn = acp.NewAgentSideConnection(server, os.Stdout, os.Stdin)
+		close(server.ready)
+		<-server.conn.Done()
+		return
+	}
+	conn := acp.NewAgentSideConnection(promptTestAgent{}, os.Stdout, os.Stdin)
+	<-conn.Done()
+}
+
+type promptTestAgent struct{ acp.Agent }
+
+func (promptTestAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	response := acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}
+	if name := os.Getenv("ROBOREV_TEST_ACP_NAME"); name != "" {
+		response.AgentInfo = &acp.Implementation{Name: name, Version: "1"}
+	}
+	return response, nil
+}
+
+func (promptTestAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	return acp.NewSessionResponse{SessionId: "test-session", Modes: &acp.SessionModeState{
+		CurrentModeId: "read-only", AvailableModes: []acp.SessionMode{{Id: "auto-approve", Name: "Auto approve"}},
+	}}, nil
+}
+
+func (promptTestAgent) SetSessionMode(_ context.Context, _ acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
+	return acp.SetSessionModeResponse{}, nil
+}
+
+func (promptTestAgent) Prompt(_ context.Context, request acp.PromptRequest) (acp.PromptResponse, error) {
+	data, err := json.Marshal(request)
+	if err == nil {
+		err = os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), data, 0o600)
+	}
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, err
+}
+
+type refusalTestAgent struct {
+	ready chan struct{}
+	promptTestAgent
+	scenario string
+	conn     *acp.AgentSideConnection
+}
+
+func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest) (acp.PromptResponse, error) {
+	<-a.ready
+	file := os.Getenv("ROBOREV_TEST_ACP_PROMPT")
+	previous, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return acp.PromptResponse{}, err
+	}
+	var prompts []string
+	if len(previous) > 0 {
+		if err := json.Unmarshal(previous, &prompts); err != nil {
+			return acp.PromptResponse{}, err
+		}
+	}
+	prompts = append(prompts, request.Prompt[0].Text.Text)
+	data, err := json.Marshal(prompts)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		return acp.PromptResponse{}, err
+	}
+
+	cancelled := acp.PromptResponse{StopReason: acp.StopReasonCancelled}
+	if a.scenario == "cancel" {
+		return cancelled, nil
+	}
+	send := func(text string) error {
+		return a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: request.SessionId, Update: acp.UpdateAgentMessage(acp.TextBlock(text))})
+	}
+	done := acp.PromptResponse{StopReason: acp.StopReasonEndTurn}
+	if len(prompts) > 1 && a.scenario == "error" {
+		return acp.PromptResponse{}, fmt.Errorf("provider unavailable")
+	}
+	if len(prompts) > 1 && a.scenario == "handoff" {
+		_, task, _ := strings.Cut(prompts[1], "Read the complete task prompt from ")
+		var path string
+		if _, err := fmt.Sscanf(task, "%q", &path); err != nil {
+			return cancelled, err
+		}
+		saved, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: request.SessionId, Path: path})
+		if err != nil {
+			return cancelled, err
+		}
+		return done, send(saved.Content)
+	}
+	if len(prompts) > 1 && a.scenario == "retry" {
+		return done, send("final review")
+	}
+	if a.scenario != "finish" {
+		if err := send("partial review"); err != nil {
+			return cancelled, err
+		}
+	}
+	if a.scenario == "terminal" || a.scenario == "write" {
+		if a.scenario == "terminal" {
+			_, err = a.conn.CreateTerminal(ctx, acp.CreateTerminalRequest{SessionId: request.SessionId, Command: "git"})
+		} else {
+			_, err = a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{SessionId: request.SessionId, Path: file + ".txt", Content: "edit"})
+		}
+		if err == nil || !strings.Contains(err.Error(), "not permitted in read-only mode") {
+			return cancelled, fmt.Errorf("expected read-only refusal, got %w", err)
+		}
+		return cancelled, nil
+	}
+	title := "git show HEAD"
+	response, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+		SessionId: request.SessionId,
+		ToolCall:  acp.ToolCallUpdate{Title: &title, Kind: toolKindPtr("execute"), ToolCallId: "git"},
+		Options: []acp.PermissionOption{
+			{OptionId: "allow", Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow"},
+			{OptionId: "cancel", Kind: acp.PermissionOptionKindRejectOnce, Name: "Cancel"},
+		},
+	})
+	if err != nil {
+		return cancelled, err
+	}
+	if response.Outcome.Selected == nil || response.Outcome.Selected.OptionId != "cancel" {
+		return cancelled, fmt.Errorf("expected command refusal")
+	}
+	if a.scenario == "finish" {
+		return done, send("final review")
+	}
+	return cancelled, nil
+}
+
+func TestACPReviewRefusal(t *testing.T) {
+	exe, err := os.Executable()
 	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
+	for _, tc := range []struct {
+		scenario, prompt      string
+		attempts              int
+		wantReview, permanent bool
+	}{
+		{"retry", "Read main.go and review its contents.", 2, true, false},
+		{"error", "inline diff", 2, false, false},
+		{"twice", "inline diff", 2, false, true},
+		{"terminal", "inline diff", 2, false, true},
+		{"write", "inline diff", 2, false, true},
+		{"cancel", "inline diff", 1, false, false},
+		{"finish", "inline diff", 1, true, false},
+		{"handoff", "final review", 2, true, false},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			repo := t.TempDir()
+			if tc.scenario == "handoff" {
+				path := filepath.Join(repo, "task.txt")
+				require.NoError(t, os.WriteFile(path, []byte(tc.prompt), 0o600))
+				tc.prompt = fmt.Sprintf("Read the complete task prompt from %q", path)
+			}
+			file := filepath.Join(repo, "prompts.json")
+			t.Setenv("ROBOREV_TEST_ACP_PROMPT", file)
+			t.Setenv("ROBOREV_TEST_ACP_REFUSAL", tc.scenario)
+			agent := NewACPAgent(exe)
+			agent.Mode = ""
+			agent.Timeout = 10 * time.Second
+			var live bytes.Buffer
+			review, err := agent.Review(t.Context(), repo, "HEAD", tc.prompt, &live)
+			if tc.wantReview {
+				require.NoError(t, err)
+				assert.Equal(t, "final review", review)
+			} else if tc.permanent {
+				require.ErrorContains(t, err, "job log")
+				require.ErrorContains(t, err, "\n\nDetails: agent did not complete processing: cancelled")
+				assert.NotContains(t, err.Error(), "git show HEAD")
+				require.ErrorContains(t, err, "--agent")
+				require.ErrorContains(t, err, "second attempt")
+				classification, ok := LimitClassificationFromError(err)
+				require.True(t, ok)
+				assert.Equal(t, LimitKindPermanent, classification.Kind)
+			} else if tc.scenario == "error" {
+				require.ErrorContains(t, err, "\n\nDetails: ")
+				require.ErrorContains(t, err, "provider unavailable")
+				require.ErrorContains(t, err, "refused a command or edit")
+				require.ErrorContains(t, err, "--agent")
+				require.ErrorContains(t, err, "second attempt")
+				classification, _ := LimitClassificationFromError(err)
+				assert.NotEqual(t, LimitKindPermanent, classification.Kind)
+			} else {
+				require.Error(t, err)
+				reason, _, _ := strings.Cut(err.Error(), "\nstderr: ")
+				assert.Equal(t, "agent did not complete processing: cancelled", reason)
+			}
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			var prompts []string
+			require.NoError(t, json.Unmarshal(data, &prompts))
+			require.Len(t, prompts, tc.attempts)
+			if tc.attempts == 2 {
+				assert.Contains(t, live.String(), "partial review\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.\n")
+				assert.True(t, strings.HasPrefix(prompts[1], prompts[0]+"\n\n"))
+				assert.Contains(t, prompts[1], "Do not run commands or edit files. If you can't read something the task needs, say so.")
+			}
+		})
 	}
-	t.Cleanup(func() { registry = originalRegistry })
+}
 
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
+func TestACPConfiguredReviewMode(t *testing.T) {
+	for _, tt := range []struct{ mode, want string }{{"ask", "ask"}, {"auto-approve", "plan"}} {
+		t.Run(tt.mode, func(t *testing.T) {
+			a := NewACPAgentFromConfig("custom", &config.ACPAgentConfig{Mode: tt.mode})
+			assert.Equal(t, tt.want, a.Mode)
+			assert.Equal(t, tt.want, a.WithAgentic(false).(*ACPAgent).Mode)
+			fix := a.WithAgentic(true).(*ACPAgent)
+			assert.Equal(t, "auto-approve", fix.Mode)
+			assert.Equal(t, tt.want, fix.withPlanningMode().Mode)
+		})
 	}
-
-	resolved, err := GetAvailableWithConfig("", "", cfg, "claude-code")
-	require.NoError(t, err,
-		"backup agent should be available via config cmd even with empty preferred")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
 }

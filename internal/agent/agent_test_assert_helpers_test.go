@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"os"
 	"runtime"
 	"slices"
@@ -10,7 +9,7 @@ import (
 )
 
 // expectedAgents is the single source of truth for registered agent names.
-var expectedAgents = []string{"codex", "claude-code", "gemini", "copilot", "opencode", "cursor", "kiro", "kilo", "droid", "pi", "grok", "test"}
+var expectedAgents = []string{"codex", "claude-code", "gemini", "copilot", "opencode", "cursor", "kiro", "kilo", "droid", "pi", "grok", "muse", "omp", "test"}
 
 // verifyAgentPassesFlag creates a mock command that echoes args, runs the agent's Review method,
 // and validates that the output contains the expected flag and value.
@@ -22,7 +21,7 @@ func verifyAgentPassesFlag(t *testing.T, createAgent func(cmdPath string) Agent,
 	cmdPath := writeTempCommand(t, script)
 	agent := createAgent(cmdPath)
 
-	result, err := agent.Review(context.Background(), t.TempDir(), "head", "test prompt", nil)
+	result, err := agent.Review(t.Context(), t.TempDir(), "head", "test prompt", nil)
 	if err != nil {
 		t.Fatalf("Review failed: %v", err)
 	}

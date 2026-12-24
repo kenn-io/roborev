@@ -31,15 +31,6 @@ command = "repo-acp"
 	assert.True(t, isConfiguredACPAgentName("acp.repo-acp", &config.Config{}, repo))
 }
 
-func TestDefaultACPAgentConfig(t *testing.T) {
-	cfg := defaultACPAgentConfig()
-	assert.Equal(t, defaultACPCommand, cfg.Command)
-	assert.Equal(t, defaultACPReadOnlyMode, cfg.ReadOnlyMode)
-	assert.Equal(t, defaultACPAutoApproveMode, cfg.AutoApproveMode)
-	assert.Equal(t, defaultACPReadOnlyMode, cfg.Mode)
-	assert.Equal(t, defaultACPTimeoutSeconds, cfg.Timeout)
-}
-
 func TestConfiguredACPAgent(t *testing.T) {
 	cfg := &config.Config{ACP: config.ACPAgentConfigs{
 		"custom-acp": {
@@ -48,7 +39,7 @@ func TestConfiguredACPAgent(t *testing.T) {
 		},
 	}}
 
-	agent, err := configuredACPAgent("acp.custom-acp", "/tmp/repo", cfg)
+	agent, err := configuredACPAgentFromConfig("acp.custom-acp", nil, cfg)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.custom-acp", agent.agentName)
 	assert.Equal(t, "custom-cmd", agent.Command)

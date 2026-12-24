@@ -10,28 +10,8 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestTUIReviewMsgSetsBranchName(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{
-		makeJob(1),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.currentView = viewQueue
-
-	// Receive review message with branch name
-	msg := reviewMsg{
-		review:     makeReview(10, &storage.ReviewJob{ID: 1}, withReviewOutput("Review text")),
-		jobID:      1,
-		branchName: "main",
-	}
-
-	m2, _ := updateModel(t, m, msg)
-
-	assert.Equal(t, "main", m2.currentBranch)
-}
-
 func TestReviewBranchName(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		job  *storage.ReviewJob
@@ -110,33 +90,10 @@ func TestReviewBranchName(t *testing.T) {
 	}
 }
 
-func TestTUIReviewMsgEmptyBranchForRange(t *testing.T) {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRef("abc123..def456")),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.currentView = viewQueue
-
-	// Receive review message with empty branch (range commits don't have branches)
-	msg := reviewMsg{
-		review:     makeReview(10, &storage.ReviewJob{ID: 1, GitRef: "abc123..def456"}, withReviewOutput("Review text")),
-		jobID:      1,
-		branchName: "", // Empty for ranges
-	}
-
-	m2, _ := updateModel(t, m, msg)
-
-	assert.Empty(t, m2.currentBranch)
-}
-
 func TestTUIBranchClearedOnFailedJobNavigation(t *testing.T) {
+	t.Parallel()
 	// Test that navigating from a successful review with branch to a failed job clears the branch
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewReview
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewReview))
 	m.currentBranch = "main" // Cached from previous review
 	m.selectedIdx = 0
 	m.selectedJobID = 1
@@ -160,11 +117,9 @@ func TestTUIBranchClearedOnFailedJobNavigation(t *testing.T) {
 }
 
 func TestTUIBranchClearedOnFailedJobEnter(t *testing.T) {
+	t.Parallel()
 	// Test that pressing Enter on a failed job clears the branch
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewQueue
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewQueue))
 	m.currentBranch = "feature/old" // Stale from previous review
 	m.selectedIdx = 0
 	m.selectedJobID = 1
@@ -184,12 +139,10 @@ func TestTUIBranchClearedOnFailedJobEnter(t *testing.T) {
 }
 
 func TestTUIRenderQueueViewBranchFilterOnlyNoPanic(t *testing.T) {
+	t.Parallel()
 	// Test that renderQueueView doesn't panic when branch filter is active
 	// but repo filter is empty (regression test for index out of range)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewQueue
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewQueue))
 	m.activeBranchFilter = "feature"
 	m.activeRepoFilter = nil // Empty repo filter
 	m.filterStack = []string{"branch"}

@@ -25,17 +25,17 @@ func testBrowserPolicy(t *testing.T, authentication string) BrowserPolicy {
 func TestBrowserPolicyValidatesExactHostAndOrigin(t *testing.T) {
 	policy := testBrowserPolicy(t, "token")
 	for _, host := range []string{"127.0.0.1:7374", "reviews.example.com", "127.0.0.1:5173", "REVIEWS.EXAMPLE.COM"} {
-		req := httptest.NewRequest("GET", "http://example.invalid/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "http://example.invalid/", nil)
 		req.Host = host
 		require.NoError(t, policy.ValidateHost(req), host)
 	}
 	for _, host := range []string{"", "reviews.example.com.attacker.test", "user@reviews.example.com", "reviews.example.com:bad"} {
-		req := httptest.NewRequest("GET", "http://example.invalid/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "http://example.invalid/", nil)
 		req.Host = host
 		require.Error(t, policy.ValidateHost(req), host)
 	}
 
-	req := httptest.NewRequest("POST", "http://example.invalid/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "http://example.invalid/", nil)
 	req.Header.Set("Origin", "https://reviews.example.com")
 	require.NoError(t, policy.ValidateOrigin(req))
 	for _, origin := range []string{"", "null", "https://reviews.example.com.attacker.test", "https://reviews.example.com/path"} {
@@ -46,7 +46,7 @@ func TestBrowserPolicyValidatesExactHostAndOrigin(t *testing.T) {
 
 func TestBrowserPolicyLocalSessionRequiresEveryTrustCondition(t *testing.T) {
 	policy := testBrowserPolicy(t, "local")
-	request := httptest.NewRequest("POST", "http://127.0.0.1:7374/api/ui/session/bootstrap", nil)
+	request := httptest.NewRequestWithContext(t.Context(), "POST", "http://127.0.0.1:7374/api/ui/session/bootstrap", nil)
 	request.Host = "127.0.0.1:7374"
 	request.RemoteAddr = "127.0.0.1:50000"
 	request.Header.Set("Origin", "http://127.0.0.1:5173")
@@ -63,7 +63,7 @@ func TestBrowserPolicyLocalSessionRequiresEveryTrustCondition(t *testing.T) {
 		func(req *httpRequest) { req.Header.Set("X-Forwarded-For", "192.0.2.1") },
 	}
 	for _, mutate := range mutations {
-		req := httptest.NewRequest("POST", "http://127.0.0.1:7374/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "http://127.0.0.1:7374/", nil)
 		req.Host = request.Host
 		req.RemoteAddr = request.RemoteAddr
 		req.Header = request.Header.Clone()
@@ -75,7 +75,7 @@ func TestBrowserPolicyLocalSessionRequiresEveryTrustCondition(t *testing.T) {
 
 func TestBrowserPolicyProxySessionRequiresEveryTrustCondition(t *testing.T) {
 	policy := testBrowserPolicy(t, "proxy")
-	request := httptest.NewRequest("POST", "http://127.0.0.1:7374/api/ui/session/bootstrap", nil)
+	request := httptest.NewRequestWithContext(t.Context(), "POST", "http://127.0.0.1:7374/api/ui/session/bootstrap", nil)
 	request.Host = "reviews.example.com"
 	request.RemoteAddr = "127.0.0.1:50000"
 	request.Header.Set("Origin", "https://reviews.example.com")
@@ -98,3 +98,46 @@ func TestBrowserPolicyProxySessionRequiresEveryTrustCondition(t *testing.T) {
 }
 
 type httpRequest = http.Request
+
+func TestBrowserPolicyAcceptsListedOrigins(t *testing.T) {
+	endpoint := BrowserEndpoint{
+		Address: "0.0.0.0:7374", nonLoopback: true, authentication: "token",
+		Origin:         "https://reviews.example.com",
+		AllowedOrigins: []string{"http://server.local:7374", "https://192.0.2.10", "http://localhost:8080"},
+	}
+	policy, err := NewBrowserPolicy(endpoint, "")
+	require.NoError(t, err)
+	a := assert.New(t)
+	for _, origin := range []string{endpoint.Origin, "http://server.local:7374", "https://192.0.2.10", "http://localhost:8080"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("Origin", origin)
+		require.NoError(t, policy.ValidateHost(req))
+		require.NoError(t, policy.ValidateOrigin(req))
+		a.False(policy.allowsLocalRequest(req))
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.Origin, nil)
+	req.Header.Set("X-Forwarded-Host", "reviews.example.com")
+	for _, host := range []string{endpoint.Address, "127.0.0.1:7374", "server.local", "other.example.com"} {
+		req.Host = host
+		require.Error(t, policy.ValidateHost(req), host)
+	}
+	req.Host = "reviews.example.com"
+	for _, origin := range []string{"http://127.0.0.1:7374", "http://reviews.example.com", "https://192.0.2.10", "https://other.example.com"} {
+		req.Header.Set("Origin", origin)
+		require.Error(t, policy.ValidateOrigin(req), origin)
+	}
+	req.Header.Set("Origin", endpoint.Origin)
+	req.Header.Add("Origin", "https://other.example.com")
+	require.Error(t, policy.ValidateOrigin(req))
+
+	// Even an explicitly configured loopback public origin on a wildcard
+	// listener must never grant a shared-key login local privileges.
+	endpoint.Origin = "http://127.0.0.1:7374"
+	policy, err = NewBrowserPolicy(endpoint, "")
+	require.NoError(t, err)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.Origin, nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("Origin", endpoint.Origin)
+	a.False(policy.allowsLocalRequest(req))
+}

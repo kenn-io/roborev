@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 )
 
+// The CI names and on-disk markers are also used by opt-in local exact
+// checkouts, so both paths share startup recovery without a layout migration.
 const (
 	ciWorktreeDirName    = "ci-worktrees"
 	ciWorktreePrefix     = "roborev-ci-"
@@ -195,6 +197,9 @@ func isLinkedWorktree(dir string) bool {
 }
 
 func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
+	if err := makeCICheckRootsWritable(worktreeDir); err != nil {
+		return fmt.Errorf("restore CI worktree permissions: %w", err)
+	}
 	repoPath, err := readCIWorktreeMarker(worktreeDir)
 	if err != nil || repoPath == "" {
 		repoPath, err = repoPathFromLinkedWorktree(worktreeDir)
@@ -223,6 +228,49 @@ func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
 	return nil
 }
 
+// Only checker roots contain caches and scratch files that need permission repair.
+func makeCICheckRootsWritable(worktreeDir string) error {
+	entries, err := os.ReadDir(worktreeDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "roborev-ci-check-") {
+			if err := makeCIWorktreeWritable(filepath.Join(worktreeDir, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// PR tests and Go caches can leave read-only directories. Restore owner access
+// before removal, without following symlinks into files outside the worktree.
+func makeCIWorktreeWritable(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().Perm()&0o700 != 0o700 {
+			return os.Chmod(path, info.Mode().Perm()|0o700)
+		}
+		return nil
+	})
+}
+
 func removeCIWorktreeDir(worktreeDir string) error {
 	if err := os.RemoveAll(worktreeDir); err != nil {
 		return fmt.Errorf("remove stale CI worktree directory %s: %w", worktreeDir, err)
@@ -231,7 +279,7 @@ func removeCIWorktreeDir(worktreeDir string) error {
 }
 
 func pruneGitWorktrees(ctx context.Context, repoPath string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "prune")
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "worktree", "prune")
 	procutil.HideConsole(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, string(out))

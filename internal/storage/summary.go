@@ -1,20 +1,26 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"sort"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // querier abstracts *sql.DB and *sql.Tx for summary queries.
 type querier interface {
 	Query(query string, args ...any) (*sql.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
 // Summary holds aggregate review statistics for a time window.
 type Summary struct {
+	Findings *FindingStats  `json:"findings,omitempty"`
 	Since    time.Time      `json:"since"`
 	RepoPath string         `json:"repo_path,omitempty"`
 	Branch   string         `json:"branch,omitempty"`
@@ -26,6 +32,7 @@ type Summary struct {
 	Failures FailureStats   `json:"failures"`
 	Repos    []RepoSummary  `json:"repos,omitempty"`
 	Cost     CostAggregate  `json:"cost"`
+	CI       *CISummary     `json:"ci,omitempty"`
 }
 
 // OverviewStats contains job counts by status.
@@ -36,6 +43,7 @@ type OverviewStats struct {
 	Done     int `json:"done"`
 	Failed   int `json:"failed"`
 	Canceled int `json:"canceled"`
+	Skipped  int `json:"skipped"`
 	Applied  int `json:"applied"`
 	Rebased  int `json:"rebased"`
 }
@@ -103,24 +111,36 @@ type FailureStats struct {
 // Task jobs produce freeform analysis and fix jobs produce code edits — neither
 // returns PASS/FAIL output, so ParseVerdict results are not meaningful.
 // NOTE: assumes review_jobs is aliased as "j" in the enclosing query.
-const verdictJobFilter = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+const (
+	verdictJobFilter     = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+	logicalVerdictFilter = verdictJobFilter + " AND COALESCE(j.panel_role, '') != 'member'"
+)
 
 // SummaryOptions configures the summary query.
 type SummaryOptions struct {
-	RepoPath string
-	Branch   string
-	Since    time.Time
-	AllRepos bool
+	History    *CheckoutHistory
+	Findings   bool      // Include the additive completion-window finding snapshot.
+	GroupBy    string    // Empty means severity.
+	MinSamples int       // Zero uses DefaultFindingMinSamples; a display threshold only.
+	AsOf       time.Time // Zero captures now once for the finding snapshot.
+	RepoPath   string
+	Branch     string
+	Since      time.Time
+	AllRepos   bool
 }
 
 // GetSummary computes aggregate review statistics.
 // All sub-queries run inside a single read transaction for snapshot consistency.
 func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
+	if opts.AsOf.IsZero() {
+		opts.AsOf = time.Now()
+	}
 	if opts.RepoPath != "" {
 		opts.RepoPath = normalizeRepoPathBestEffort(opts.RepoPath)
 	}
 
-	tx, err := db.Begin()
+	// This storage API has no caller context yet.
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -132,51 +152,34 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 		Branch:   opts.Branch,
 	}
 
-	sinceStr := opts.Since.UTC().Format("2006-01-02 15:04:05")
+	from, where, args := summaryWhere(opts)
 
-	// Build shared WHERE clause.
-	// Use datetime() to normalize timestamps — synced rows may use RFC3339
-	// format (with 'T' separator) while local rows use space-separated format.
-	var conditions []string
-	var args []any
-	conditions = append(conditions, "datetime(j.enqueued_at) >= datetime(?)")
-	args = append(args, sinceStr)
-	if opts.RepoPath != "" {
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, opts.RepoPath)
-	}
-	if opts.Branch != "" {
-		conditions = append(conditions, "j.branch = ?")
-		args = append(args, opts.Branch)
-	}
-	where := "WHERE " + strings.Join(conditions, " AND ")
-
-	s.Overview, err = summaryOverview(tx, where, args)
+	s.Overview, err = summaryOverview(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
 
-	s.Verdicts, err = summaryVerdicts(tx, where, args)
+	s.Verdicts, err = summaryVerdicts(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
 
-	s.Agents, err = summaryAgents(tx, where, args)
+	s.Agents, err = summaryAgents(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
 
-	s.Duration, err = summaryDurations(tx, where, args)
+	s.Duration, err = summaryDurations(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
 
-	s.JobTypes, err = summaryJobTypes(tx, where, args)
+	s.JobTypes, err = summaryJobTypes(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
 
-	s.Failures, err = summaryFailures(tx, where, args)
+	s.Failures, err = summaryFailures(tx, from, where, args)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +190,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	}
 	s.Cost, err = costAggregate(tx, CostOptions{
 		RepoPaths: costRepos,
+		History:   opts.History,
 		Branch:    opts.Branch,
 		Since:     opts.Since,
 	})
@@ -194,17 +198,72 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 		return nil, err
 	}
 
+	s.CI, err = summaryCI(tx, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	if opts.AllRepos || opts.RepoPath == "" {
-		s.Repos, err = summaryRepos(tx, where, args)
+		s.Repos, err = summaryRepos(tx, from, where, args)
 		if err != nil {
 			return nil, err
 		}
 	}
 
+	if opts.Findings {
+		s.Findings, err = findingStats(context.Background(), tx, opts, opts.GroupBy)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
-func summaryOverview(q querier, where string, args []any) (OverviewStats, error) {
+// aggregateJobScope shares the summary and cost index policy. Branch-only
+// queries retain the plain timestamp predicate to keep historical scans cheap.
+func aggregateJobScope(hasSince, hasRepo, hasBranch bool) (from, sincePredicate string) {
+	from = "FROM review_jobs j"
+	// Unscoped windows must seek by time even with competing status indexes.
+	if hasSince && !hasRepo && !hasBranch {
+		from += " INDEXED BY idx_review_jobs_enqueued_position"
+	}
+	from += "\n\t\tJOIN repos r ON r.id = j.repo_id"
+	sincePredicate = "datetime(j.enqueued_at) >= datetime(?)"
+	if hasRepo || !hasBranch {
+		sincePredicate = sqliteNormalizedTimestampExpr("j.enqueued_at") + " >= datetime(?)"
+	}
+	return from, sincePredicate
+}
+
+func (opts SummaryOptions) repoFilter() (string, []any) {
+	if opts.History != nil {
+		return opts.History.filter()
+	}
+	return "r.root_path = ?", []any{opts.RepoPath}
+}
+
+func summaryWhere(opts SummaryOptions) (string, string, []any) {
+	from, sincePredicate := aggregateJobScope(true, opts.RepoPath != "", opts.Branch != "")
+
+	sinceStr := opts.Since.UTC().Format("2006-01-02 15:04:05")
+
+	var conditions []string
+	var args []any
+	conditions = append(conditions, sincePredicate)
+	args = append(args, sinceStr)
+	if opts.RepoPath != "" {
+		clause, values := opts.repoFilter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
+	if opts.Branch != "" {
+		conditions = append(conditions, "j.branch = ?")
+		args = append(args, opts.Branch)
+	}
+	return from, "WHERE " + strings.Join(conditions, " AND "), args
+}
+
+func summaryOverview(q querier, from, where string, args []any) (OverviewStats, error) {
 	query := `
 		SELECT
 			COALESCE(SUM(CASE WHEN j.status = 'queued' THEN 1 ELSE 0 END), 0),
@@ -212,34 +271,33 @@ func summaryOverview(q querier, where string, args []any) (OverviewStats, error)
 			COALESCE(SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN j.status = 'skipped' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'applied' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'rebased' THEN 1 ELSE 0 END), 0),
 			COUNT(*)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where
 
 	var o OverviewStats
 	err := q.QueryRow(query, args...).Scan(
 		&o.Queued, &o.Running, &o.Done, &o.Failed,
-		&o.Canceled, &o.Applied, &o.Rebased, &o.Total,
+		&o.Canceled, &o.Skipped, &o.Applied, &o.Rebased, &o.Total,
 	)
 	return o, err
 }
 
-func summaryVerdicts(q querier, where string, args []any) (VerdictStats, error) {
+func summaryVerdicts(q querier, from, where string, args []any) (VerdictStats, error) {
 	query := `
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 0 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.closed = 1 AND rv.verdict_bool = 0 THEN 1 ELSE 0 END), 0)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		JOIN reviews rv ON rv.job_id = j.id
 		` + where + ` AND j.status IN ('done', 'applied', 'rebased')
 			AND rv.verdict_bool IS NOT NULL
-			AND ` + verdictJobFilter
+			AND ` + logicalVerdictFilter
 
 	var v VerdictStats
 	err := q.QueryRow(query, args...).Scan(&v.Total, &v.Passed, &v.Failed, &v.Addressed)
@@ -255,7 +313,7 @@ func summaryVerdicts(q querier, where string, args []any) (VerdictStats, error) 
 	return v, nil
 }
 
-func summaryAgents(q querier, where string, args []any) ([]AgentStats, error) {
+func summaryAgents(q querier, from, where string, args []any) ([]AgentStats, error) {
 	query := `
 		SELECT
 			j.agent,
@@ -265,8 +323,7 @@ func summaryAgents(q querier, where string, args []any) ([]AgentStats, error) {
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 0
 				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
 		` + where + `
 		GROUP BY j.agent
@@ -295,7 +352,7 @@ func summaryAgents(q querier, where string, args []any) ([]AgentStats, error) {
 	}
 
 	for i := range agents {
-		median, err := agentMedianDuration(q, where, args, agents[i].Agent)
+		median, err := agentMedianDuration(q, from, where, args, agents[i].Agent)
 		if err != nil {
 			return nil, err
 		}
@@ -305,11 +362,10 @@ func summaryAgents(q querier, where string, args []any) ([]AgentStats, error) {
 	return agents, nil
 }
 
-func agentMedianDuration(q querier, where string, args []any, agent string) (float64, error) {
+func agentMedianDuration(q querier, from, where string, args []any, agent string) (float64, error) {
 	query := `
 		SELECT CAST((julianday(j.finished_at) - julianday(j.started_at)) * 86400 AS REAL)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where + ` AND j.agent = ? AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
 		ORDER BY 1`
 
@@ -335,11 +391,10 @@ func agentMedianDuration(q querier, where string, args []any, agent string) (flo
 	return percentile(durations, 0.5), nil
 }
 
-func summaryDurations(q querier, where string, args []any) (DurationStats, error) {
+func summaryDurations(q querier, from, where string, args []any) (DurationStats, error) {
 	reviewQuery := `
 		SELECT CAST((julianday(j.finished_at) - julianday(j.started_at)) * 86400 AS REAL)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where + ` AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
 		ORDER BY 1`
 
@@ -350,8 +405,7 @@ func summaryDurations(q querier, where string, args []any) (DurationStats, error
 
 	queueQuery := `
 		SELECT CAST((julianday(j.started_at) - julianday(j.enqueued_at)) * 86400 AS REAL)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where + ` AND j.started_at IS NOT NULL
 		ORDER BY 1`
 
@@ -390,15 +444,14 @@ func collectDurations(q querier, query string, args []any) ([]float64, error) {
 	return durations, rows.Err()
 }
 
-func summaryJobTypes(q querier, where string, args []any) ([]JobTypeStats, error) {
+func summaryJobTypes(q querier, from, where string, args []any) ([]JobTypeStats, error) {
 	query := `
 		SELECT
 			COALESCE(NULLIF(j.job_type, ''), 'review') as jt,
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN j.status = 'applied' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'rebased' THEN 1 ELSE 0 END), 0)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where + `
 		GROUP BY jt
 		ORDER BY COUNT(*) DESC`
@@ -420,20 +473,19 @@ func summaryJobTypes(q querier, where string, args []any) ([]JobTypeStats, error
 	return types, rows.Err()
 }
 
-func summaryRepos(q querier, where string, args []any) ([]RepoSummary, error) {
+func summaryRepos(q querier, from, where string, args []any) ([]RepoSummary, error) {
 	query := `
 		SELECT
 			r.name,
 			r.root_path,
 			COUNT(*) as total,
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 1
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.closed = 1 AND rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0)
+		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
 		` + where + `
 		GROUP BY r.id
@@ -456,13 +508,12 @@ func summaryRepos(q querier, where string, args []any) ([]RepoSummary, error) {
 	return repos, rows.Err()
 }
 
-func summaryFailures(q querier, where string, args []any) (FailureStats, error) {
+func summaryFailures(q querier, from, where string, args []any) (FailureStats, error) {
 	countQuery := `
 		SELECT
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN j.retry_count ELSE 0 END), 0)
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where
 
 	var f FailureStats
@@ -472,8 +523,7 @@ func summaryFailures(q querier, where string, args []any) (FailureStats, error) 
 
 	errQuery := `
 		SELECT j.error
-		FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
+		` + from + `
 		` + where + ` AND j.status = 'failed' AND j.error != ''`
 
 	rows, err := q.Query(errQuery, args...)
@@ -494,77 +544,130 @@ func summaryFailures(q querier, where string, args []any) (FailureStats, error) 
 	return f, rows.Err()
 }
 
-// BackfillVerdictBool populates verdict_bool for reviews that have output
-// but a NULL verdict_bool, and clears verdict_bool on empty-output rows
-// (written by older CompleteFixJob versions). Listings rely on a non-NULL
-// verdict_bool implying a non-empty output so they can skip reading the
-// output column. Returns the number of rows updated.
+// BackfillVerdictBool fills missing verdicts from JSON documents and clears
+// obsolete verdicts on empty or free-form results. All-failed panel syntheses
+// retain their explicit blocking outcome even though no review was produced.
+// Returns the number of rows updated.
 func (db *DB) BackfillVerdictBool() (int, error) {
-	cleared, err := db.Exec(`UPDATE reviews SET verdict_bool = NULL WHERE verdict_bool IS NOT NULL AND output = ''`)
-	if err != nil {
-		return 0, err
-	}
-	clearedCount, err := cleared.RowsAffected()
-	if err != nil {
-		return 0, err
+	// Clear obsolete verdicts in the same bounded work units as the JSON
+	// backfill. Each update commits before the next batch begins.
+	clearedCount := int64(0)
+	for _, query := range []string{
+		`UPDATE reviews SET verdict_bool = NULL WHERE id IN (
+ SELECT id FROM reviews WHERE verdict_bool IS NOT NULL AND output = '' AND structured_output IS NULL ORDER BY id LIMIT ?)`,
+		`UPDATE reviews SET verdict_bool = NULL WHERE id IN (
+ SELECT r.id FROM reviews r JOIN review_jobs j ON j.id = r.job_id
+ WHERE r.verdict_bool IS NOT NULL AND j.job_type IN ('task', 'insights') ORDER BY r.id LIMIT ?)`,
+	} {
+		for {
+			result, err := db.Exec(query, legacyReviewBatchSize)
+			if err != nil {
+				return int(clearedCount), err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return int(clearedCount), err
+			}
+			clearedCount += count
+			if count == 0 {
+				break
+			}
+		}
 	}
 
+	var after int64
+	total := int(clearedCount)
+	for {
+		next, scanned, updated, err := db.backfillVerdictBatch(after)
+		if err != nil {
+			return total, err
+		}
+		total += updated
+		if scanned == 0 {
+			return total, nil
+		}
+		after = next
+	}
+}
+
+func (db *DB) backfillVerdictBatch(after int64) (int64, int, int, error) {
+	scanned := 0
 	rows, err := db.Query(`
-		SELECT rv.id, rv.output
+		SELECT rv.id, rv.structured_output, COALESCE(j.min_severity, '')
 		FROM reviews rv
-		WHERE rv.verdict_bool IS NULL AND rv.output != ''
-	`)
+		JOIN review_jobs j ON j.id = rv.job_id
+		WHERE rv.structured_output IS NOT NULL AND ((rv.verdict_bool IS NULL AND json_extract(rv.structured_output, '$.verdict') IS NOT 'unable_to_review') OR (rv.verdict_bool IS NOT NULL AND j.job_type != 'synthesis' AND json_extract(rv.structured_output, '$.verdict') = 'unable_to_review'))
+		  AND j.job_type NOT IN (?, ?)
+ AND rv.id > ? ORDER BY rv.id LIMIT ?
+	`, JobTypeTask, JobTypeInsights, after, legacyReviewBatchSize)
 	if err != nil {
-		return 0, err
+		return after, scanned, 0, err
 	}
 	defer rows.Close()
 
 	type pending struct {
 		id      int64
-		verdict int
+		verdict any
 	}
 	var updates []pending
 	for rows.Next() {
 		var id int64
-		var output string
-		if err := rows.Scan(&id, &output); err != nil {
-			return 0, err
+		var output, threshold string
+		if err := rows.Scan(&id, &output, &threshold); err != nil {
+			return after, scanned, 0, err
 		}
+		after = id
+		scanned++
+		doc, err := structuredreview.Decode(jsontext.Value(output))
+		if err != nil {
+			return after, scanned, 0, err
+		}
+		if doc.Legacy != nil {
+			continue
+		}
+		if doc.UnableToReview() {
+			updates = append(updates, pending{id: id})
+			continue
+		}
+		verdict := VerdictFromPassed(doc.Passed(threshold))
 		updates = append(updates, pending{
 			id:      id,
-			verdict: verdictToBool(ParseVerdict(output)),
+			verdict: verdictToBool(verdict),
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return after, scanned, 0, err
 	}
 
+	if err := rows.Close(); err != nil {
+		return after, scanned, 0, err
+	}
 	if len(updates) == 0 {
-		return int(clearedCount), nil
+		return after, scanned, 0, nil
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, err
+		return after, scanned, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(`UPDATE reviews SET verdict_bool = ? WHERE id = ?`)
 	if err != nil {
-		return 0, err
+		return after, scanned, 0, err
 	}
 	defer stmt.Close()
 
 	for _, u := range updates {
 		if _, err := stmt.Exec(u.verdict, u.id); err != nil {
-			return 0, err
+			return after, scanned, 0, err
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return after, scanned, 0, err
 	}
-	return len(updates) + int(clearedCount), nil
+	return after, scanned, len(updates), nil
 }
 
 // categorizeError maps error messages to categories.
@@ -587,11 +690,16 @@ func categorizeError(errMsg string) string {
 // percentile computes the p-th percentile using linear interpolation.
 // It sorts the input slice in place. Returns 0 if the slice is empty.
 func percentile(values []float64, p float64) float64 {
+	sort.Float64s(values)
+	return percentileSorted(values, p)
+}
+
+// percentileSorted interpolates the p-th percentile of ascending values.
+func percentileSorted(values []float64, p float64) float64 {
 	n := len(values)
 	if n == 0 {
 		return 0
 	}
-	sort.Float64s(values)
 	if n == 1 {
 		return values[0]
 	}

@@ -1,10 +1,10 @@
 package config
 
 import (
-	"math"
 	"reflect"
 	"testing"
 
+	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +86,7 @@ func newComplexTestConfig() *Config {
 		CI: CIConfig{
 			PollInterval: "10m",
 			GitHubAppConfig: GitHubAppConfig{
+				GitHubAPIURL:        "https://github.example.com/api/v3",
 				GitHubAppID:         12345,
 				GitHubAppPrivateKey: "test-private-key",
 			},
@@ -106,6 +107,7 @@ func TestGetConfigValue(t *testing.T) {
 		{"sync.enabled", "true"},
 		{"sync.postgres_url", "postgres://localhost/test"},
 		{"ci.poll_interval", "10m"},
+		{"ci.github_api_url", "https://github.example.com/api/v3"},
 		{"ci.github_app_id", "12345"},
 		{"ci.github_app_private_key", "test-private-key"},
 	}
@@ -157,6 +159,14 @@ func TestSetConfigValue(t *testing.T) {
 			val:  "true",
 			verify: func(t *testing.T, c *Config) {
 				assert.True(t, c.Sync.Enabled)
+			},
+		},
+		{
+			name: "set GitHub API URL",
+			key:  "ci.github_api_url",
+			val:  "https://github.example.com/api/v3",
+			verify: func(t *testing.T, c *Config) {
+				assert.Equal(t, "https://github.example.com/api/v3", c.CI.GitHubAPIURL)
 			},
 		},
 		{
@@ -249,7 +259,7 @@ func TestSetConfigValueMultipleKeys(t *testing.T) {
 		require.NoError(SetConfigValue(cfg, update.key, update.val), "SetConfigValue(%q, %q) error", update.key, update.val)
 	}
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"default_agent":             "claude-code",
 		"max_workers":               "8",
 		"sync.enabled":              "true",
@@ -279,12 +289,11 @@ func TestNamedACPConfigKeyTraversal(t *testing.T) {
 	assert.True(t, IsGlobalKey("acp.any-name.command"))
 }
 
-func TestListConfigKeys(t *testing.T) {
+func TestListAllFields(t *testing.T) {
 	cfg := newComplexTestConfig()
-
 	cfg.CI.GitHubAppPrivateKey = "private-key-data"
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"default_agent":             "codex",
 		"max_workers":               "4",
 		"review_context_count":      "3",
@@ -294,31 +303,24 @@ func TestListConfigKeys(t *testing.T) {
 		"ci.github_app_id":          "12345",
 		"ci.github_app_private_key": "private-key-data",
 	})
-}
 
-func TestListConfigKeysRepo(t *testing.T) {
-	cfg := &RepoConfig{
+	repo := &RepoConfig{
 		Agent:            "claude-code",
 		ReviewGuidelines: "Be thorough",
 	}
-
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(repo).Elem(), ""), map[string]string{
 		"agent":             "claude-code",
 		"review_guidelines": "Be thorough",
 	})
 }
 
-func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
+func TestListAllFieldsIncludesComplexFields(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
 	cfg := &Config{
 		Hooks: []HookConfig{
-			{
-				Event:   "review.failed",
-				Command: "echo failed",
-				Type:    "command",
-			},
+			{Event: "review.failed", Command: "echo failed", Type: "command"},
 		},
 		Sync: SyncConfig{
 			RepoNames: map[string]string{
@@ -334,7 +336,7 @@ func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
 		},
 	}
 
-	found := toMap(ListConfigKeys(cfg))
+	found := toMap(listAllFields(reflect.ValueOf(cfg).Elem(), ""))
 
 	got, ok := found["sync.repo_names"]
 	require.True(ok, "missing sync.repo_names")
@@ -347,17 +349,24 @@ func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
 	assert.Contains(got, "review.failed")
 }
 
-func TestListConfigKeysFlattensNamedACPAgents(t *testing.T) {
+func TestListAllFieldsFlattensNamedACPAgents(t *testing.T) {
 	cfg := &Config{ACP: ACPAgentConfigs{
 		"goose": {Command: "goose", Args: []string{"acp"}},
 		"foo":   {Command: "foo-acp"},
 	}}
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"acp.goose.command": "goose",
 		"acp.goose.args":    "acp",
 		"acp.foo.command":   "foo-acp",
 	})
+}
+
+func mergedRows(t *testing.T, global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
+	t.Helper()
+	rows, err := MergedConfigWithOrigin(global, repo, rawGlobal, rawRepo, "")
+	require.NoError(t, err)
+	return rows
 }
 
 func TestMergedConfigWithOriginReplacesOneACPAgent(t *testing.T) {
@@ -376,7 +385,7 @@ func TestMergedConfigWithOriginReplacesOneACPAgent(t *testing.T) {
 		"goose": map[string]any{"command": "repo-goose"},
 	}}
 
-	got := toOriginMap(MergedConfigWithOrigin(global, repo, rawGlobal, rawRepo))
+	got := toOriginMap(mergedRows(t, global, repo, rawGlobal, rawRepo))
 	assert.Equal(t, "repo-goose", got["acp.goose.command"].Value)
 	assert.Equal(t, "local", got["acp.goose.command"].Origin)
 	assert.NotContains(t, got, "acp.goose.model")
@@ -423,7 +432,7 @@ func TestMergedConfigWithOrigin(t *testing.T) {
 				g.ReviewContextCount = 5
 				return g
 			}(),
-			repo:      &RepoConfig{ReviewContextCount: 10},
+			repo:      &RepoConfig{ReviewContextCount: new(10)},
 			rawGlobal: map[string]any{"review_context_count": int64(5)},
 			rawRepo:   map[string]any{"review_context_count": int64(10)},
 			want: map[string]expectedOrigin{
@@ -499,7 +508,7 @@ func TestMergedConfigWithOrigin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kvos := MergedConfigWithOrigin(tt.global, tt.repo, tt.rawGlobal, tt.rawRepo)
+			kvos := mergedRows(t, tt.global, tt.repo, tt.rawGlobal, tt.rawRepo)
 			if tt.want != nil {
 				assertOrigins(t, kvos, tt.want)
 			}
@@ -508,20 +517,6 @@ func TestMergedConfigWithOrigin(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestIsConfigValueSet(t *testing.T) {
-	assert := assert.New(t)
-
-	cfg := &Config{
-		DefaultAgent: "codex",
-		MaxWorkers:   4,
-	}
-
-	assert.True(IsConfigValueSet(cfg, "default_agent"))
-	assert.True(IsConfigValueSet(cfg, "max_workers"))
-	assert.False(IsConfigValueSet(cfg, "cursor_cmd"))
-	assert.False(IsConfigValueSet(cfg, "nonexistent"))
 }
 
 func TestFormatMapDeterministic(t *testing.T) {
@@ -538,15 +533,14 @@ func TestFormatMapDeterministic(t *testing.T) {
 	}
 
 	assertDeterministic(t, func() string {
-		kvs := ListConfigKeys(cfg)
-		found := toMap(kvs)
-		return found["sync.repo_names"]
+		got, err := GetConfigValue(cfg, "sync.repo_names")
+		require.NoError(t, err)
+		return got
 	})
 
-	kvs := ListConfigKeys(cfg)
-	found := toMap(kvs)
-	want := "a/repo:alpha,b/repo:bravo,c/repo:charlie"
-	assert.Equal(want, found["sync.repo_names"])
+	got, err := GetConfigValue(cfg, "sync.repo_names")
+	require.NoError(t, err)
+	assert.Equal("a/repo:alpha,b/repo:bravo,c/repo:charlie", got)
 }
 
 type collidingKey int
@@ -554,49 +548,16 @@ type collidingKey int
 func (k collidingKey) String() string { return "same" }
 
 func TestFormatMapCollidingKeys(t *testing.T) {
-	assert := assert.New(t)
-
 	m := map[collidingKey]string{
+		collidingKey(3): "charlie",
 		collidingKey(1): "alpha",
 		collidingKey(2): "bravo",
-		collidingKey(3): "charlie",
 	}
 
 	assertDeterministic(t, func() string {
 		return formatMap(reflect.ValueOf(m))
 	})
-
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"alpha", "bravo", "charlie"} {
-		assert.Contains(result, val)
-	}
-
-	want := "same:alpha,same:bravo,same:charlie"
-	assert.Equal(want, result)
-}
-
-type fullyCollidingKey int
-
-func (k fullyCollidingKey) String() string   { return "same" }
-func (k fullyCollidingKey) GoString() string { return "same" }
-
-func TestFormatMapFullyCollidingKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	m := map[fullyCollidingKey]string{
-		fullyCollidingKey(10): "x",
-		fullyCollidingKey(20): "y",
-		fullyCollidingKey(30): "z",
-	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
-	})
-
-	want := "same:x,same:y,same:z"
-
-	got := formatMap(reflect.ValueOf(m))
-	assert.Equal(want, got)
+	assert.Equal(t, "same:alpha,same:bravo,same:charlie", formatMap(reflect.ValueOf(m)))
 }
 
 func TestIsValidKey(t *testing.T) {
@@ -612,6 +573,7 @@ func TestIsValidKey(t *testing.T) {
 		{"sync.enabled", true},
 		{"sync.repo_names", true},
 		{"ci.github_app_id", true},
+		{"ci.github_api_url", true},
 		{"ci.github_app_private_key", true},
 		{"hooks", true},
 		{"post_commit_batch_size", true},
@@ -652,7 +614,7 @@ func TestIsGlobalKey(t *testing.T) {
 		{"sync.repo_names", true},
 		{"hooks", true},
 		{"agent", false},
-		{"post_commit_batch_size", false},
+		{"post_commit_batch_size", true},
 		{"sync", false},
 		{"review_guidelines", true},
 		{"nonexistent", false},
@@ -791,59 +753,163 @@ func TestDetermineOriginExplicitGlobalMatchingDefault(t *testing.T) {
 	assert.Equal("global", origin)
 }
 
-func TestFormatMapNilInterfaceKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	m := map[any]string{
-		nil:   "null-val",
-		"abc": "string-val",
-		42:    "int-val",
+func TestCIConfigSkipDraftsKeys(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, value := range []string{"true", "false"} {
+		require.NoError(t, SetConfigValue(cfg, "ci.skip_drafts", value))
+		got, err := GetConfigValue(cfg, "ci.skip_drafts")
+		require.NoError(t, err)
+		assert.Equal(t, value, got)
 	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
-	})
-
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"null-val", "string-val", "int-val"} {
-		assert.Contains(result, val)
-	}
-	assert.Contains(result, "<nil>:null-val")
+	require.Error(t, SetConfigValue(cfg, "ci.skip_drafts", "sometimes"))
+	require.Error(t, SetConfigValue(&RepoConfig{}, "ci.skip_drafts", "true"))
+	_, err := GetConfigValue(&RepoConfig{}, "ci.skip_drafts")
+	assert.Error(t, err)
 }
 
-func TestFormatMapNaNFloatKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	nan1 := math.NaN()
-	nan2 := math.Float64frombits(math.Float64bits(nan1) ^ 1)
-
-	m := map[float64]string{
-		nan1: "first",
-		nan2: "second",
-		1.0:  "one",
-	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
+func TestMergedConfigWithOriginInheritance(t *testing.T) {
+	global := DefaultConfig()
+	assertOrigins(t, mergedRows(t, global, nil, nil, nil), map[string]expectedOrigin{
+		"review_reasoning": {"thorough", "default"},
 	})
+	global.project = ProjectConfig{ReviewModel: " project ", SynthesisModel: " synthesis "}
+	global.ReviewModelHigh = "base"
+	global.AutoDesignReview.ClassifierTimeoutSeconds = 12
+	global.SessionContext.Mode = "on"
+	global.CI.ReviewDefaultBranch = true
+	global.CI.SynthesisModel = "base"
+	global.ExcludePatterns = []string{"global"}
+	repo := &RepoConfig{ReviewReasoning: " HIGH ", ReviewContextCount: new(0)}
+	repo.Schedule.Enabled = new(false)
+	repo.SessionContext.Mode = "on"
+	repo.CI.ReviewDefaultBranch = new(true)
+	raw := map[string]any{
+		"review_reasoning": " HIGH ", "review_context_count": 0, "exclude_patterns": []string{},
+		"post_commit_quiet_period": "", "post_commit_batch_size": 0, "reuse_review_session_lookback": 0,
+		"fix_commit_author": "", "fix_commit_co_authored_by": []string{},
+		"schedule":           map[string]any{"enabled": false, "types": []string{}, "paths": []string{}},
+		"auto_design_review": map[string]any{"classifier_timeout_seconds": 0, "trigger_paths": []string{}, "skip_paths": []string{}, "trigger_message_patterns": []string{}, "skip_message_patterns": []string{}},
+		"session_context":    map[string]any{"mode": "on"},
+		"ci":                 map[string]any{"review_default_branch": true},
+	}
+	want := map[string]expectedOrigin{
+		"review_model_high": {"base", "global"}, "ci.synthesis_model": {"synthesis", "project"},
+		"review_reasoning": {" HIGH ", "local"}, "review_context_count": {"0", "local"},
+		"schedule.enabled": {"false", "local"}, "exclude_patterns": {"global", "global"},
+		"auto_design_review.classifier_timeout_seconds": {"12", "global"},
+		"session_context.mode":                          {"on", "global"}, "ci.review_default_branch": {"true", "global"},
+		"post_commit_batch_size": {"0", "local"}, "reuse_review_session_lookback": {"0", "local"},
+	}
+	for _, key := range []string{"post_commit_quiet_period", "fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths", "auto_design_review.trigger_paths", "auto_design_review.skip_paths", "auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns"} {
+		want[key] = expectedOrigin{"", "local"}
+	}
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), want)
+	repo.SessionContext.Mode = "off"
+	repo.CI.ReviewDefaultBranch = new(false)
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
+		"session_context.mode": {"off", "local"}, "ci.review_default_branch": {"false", "local"},
+	})
+}
 
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"first", "second", "one"} {
-		assert.Contains(result, val)
+func TestMergedConfigWithOriginAnalyzeOverride(t *testing.T) {
+	global := DefaultConfig()
+	global.Analyze = map[string]AnalyzeConfig{"lookahead": {Agent: "codex"}}
+	repo := &RepoConfig{Analyze: map[string]AnalyzeConfig{"lookahead": {Agent: "claude"}}}
+	rows := toOriginMap(mergedRows(t, global, repo, nil, map[string]any{"analyze": true}))
+	assert.Equal(t, "local", rows["analyze"].Origin)
+}
+
+func TestMergedConfigWithOriginAdditive(t *testing.T) {
+	global := DefaultConfig()
+	repo := &RepoConfig{}
+	for name, review := range map[string]*ReviewConfig{"base": &global.Review, "extra": &repo.Review} {
+		review.Types = map[string]ReviewTypeSpec{name: {}}
+		review.Panels = map[string]PanelSpec{name: {}}
+		review.Subagents = map[string]SubagentSpec{name: {}}
+	}
+	global.ExcludePatterns = []string{"shared"}
+	repo.ExcludePatterns = []string{"shared"}
+	global.Hooks = []HookConfig{{Command: "base"}, {Type: "webhook", URL: "https://example.org/secret/1234"}}
+	repo.Hooks = []HookConfig{{Command: "extra"}, {Type: "webhook", URL: "https://example.org/secret/5678"}}
+	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
+	global.Experiments = map[string]ExperimentDefinition{"base": def}
+	repo.Experiments = map[string]ExperimentDefinition{"extra": def}
+	raw := map[string]any{"exclude_patterns": repo.ExcludePatterns, "hooks": true, "experiments": true, "review": map[string]any{"types": true, "panels": true, "subagents": true}}
+	rows := toOriginMap(mergedRows(t, global, repo, nil, raw))
+	assert.Equal(t, "shared", rows["exclude_patterns"].Value)
+	assert.Equal(t, "local+global", rows["exclude_patterns"].Origin)
+	assert.NotContains(t, rows["hooks"].Value, "secret")
+	assert.Contains(t, rows["hooks"].Value, "****1234")
+	assert.Contains(t, rows["hooks"].Value, "****5678")
+	for _, key := range []string{"hooks", "experiments", "review.types", "review.panels", "review.subagents"} {
+		assert.Equal(t, "local+global", rows[key].Origin, key)
+		assert.Contains(t, rows[key].Value, "base", key)
+		assert.Contains(t, rows[key].Value, "extra", key)
 	}
 }
 
-func TestCompareKeysNilInterfaces(t *testing.T) {
-	assert := assert.New(t)
+func TestExperimentsFormatOptionalFieldsAsValues(t *testing.T) {
+	global := DefaultConfig()
+	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
+	global.Experiments = map[string]ExperimentDefinition{"base": def}
+	repo := &RepoConfig{Experiments: map[string]ExperimentDefinition{"extra": def}}
+	raw := map[string]any{"experiments": true}
+	got := toOriginMap(mergedRows(t, global, repo, nil, raw))["experiments"].Value
+	listed, err := GetConfigValue(global, "experiments")
+	require.NoError(t, err)
+	for _, value := range []string{got, listed} {
+		assert.Contains(t, value, "enabled=false")
+		assert.Contains(t, value, "ratio=0.5")
+		assert.NotContains(t, value, "0x")
+	}
+}
 
-	var i1, i2 any
-	v1 := reflect.ValueOf(&i1).Elem()
-	v2 := reflect.ValueOf(&i2).Elem()
-	assert.Equal(0, compareKeys(v1, v2))
+func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
+	global := DefaultConfig()
+	global.project = ProjectConfig{ReviewReasoning: "high"}
+	for _, repo := range []*RepoConfig{nil, {}} {
+		assertOrigins(t, mergedRows(t, global, repo, nil, nil), map[string]expectedOrigin{
+			"ci.reasoning": {"high", "project"},
+		})
+	}
+	repo := &RepoConfig{}
+	repo.CI.Reasoning = "low"
+	raw := map[string]any{"ci": map[string]any{"reasoning": "low"}}
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
+		"ci.reasoning": {"low", "local"},
+	})
+	global.project.OverridePanelReasoning = true
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
+		"ci.reasoning": {"high", "project"},
+	})
+}
 
-	i2 = 42
-	v2 = reflect.ValueOf(&i2).Elem()
-	assert.Equal(-1, compareKeys(v1, v2))
+func TestSetConfigValuePathGlobs(t *testing.T) {
+	cfg := &RepoConfig{}
+	for _, key := range []string{"auto_design_review.trigger_paths", "auto_design_review.skip_paths", "schedule.paths"} {
+		require.NoError(t, SetConfigValue(cfg, key, "**/*.{proto,thrift}, docs/{a,b}/**"))
+	}
+	want := []string{"**/*.{proto,thrift}", "docs/{a,b}/**"}
+	assert.Equal(t, want, cfg.AutoDesignReview.TriggerPaths)
+	assert.Equal(t, want, cfg.AutoDesignReview.SkipPaths)
+	assert.Equal(t, want, cfg.Schedule.Paths)
+	require.NoError(t, cfg.Validate())
+}
 
-	assert.Equal(1, compareKeys(v2, v1))
+func TestConfigHookTables(t *testing.T) {
+	cfg := &Config{Hooks: []HookConfig{
+		{Event: "review.completed", Command: "echo 'hi'"},
+		{Type: "webhook", URL: "https://example.org/secret/1234"},
+	}}
+	got, err := GetConfigValue(cfg, "hooks")
+	require.NoError(t, err)
+	listed := toMap(ListExplicitKeys(cfg, map[string]any{"hooks": true}))
+	assert.Equal(t, got, listed["hooks"])
+	var parsed Config
+	require.NoError(t, tomlv2.Unmarshal([]byte("hooks = "+got), &parsed))
+	require.Len(t, parsed.Hooks, 2)
+	assert.Equal(t, cfg.Hooks[0].Command, parsed.Hooks[0].Command)
+	assert.Equal(t, "review.completed", parsed.Hooks[0].Event)
+	assert.Equal(t, "****1234", parsed.Hooks[1].URL)
+	assert.NotContains(t, got, "secret")
 }
