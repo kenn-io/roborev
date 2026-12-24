@@ -1282,8 +1282,10 @@ complete_merged_reviews = true   # default: false
 - **Retries keep the original commit range.** They review the PR's own changes
     after a merge commit, squash, or rebase. If roborev no longer has the
     original range, it drops the retry.
-- **The PR's head must not have changed.** The usual stale-head rules still
-    apply to reviews of older commits.
+- **Reviews of older commits are dropped, except during quiet hours.** If a push
+    before the merge was deferred only by [quiet hours](#quiet-hours), the review
+    already running on the older commit still finishes and posts. Retries always
+    need the PR's head to be unchanged.
 - **Closing a PR without merging still cancels its reviews and retries.**
 
 ## Per-Repo Overrides
