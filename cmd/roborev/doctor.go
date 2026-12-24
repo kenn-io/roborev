@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -460,9 +461,9 @@ func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, e
 }
 
 func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error) {
-	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
-	})
+	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{}, roborevclient.WithQuery(url.Values{
+		"identifier": {path}, "by_path": {"true"}, "omit_stats": {"true"},
+	}))
 	if err != nil {
 		if repopath.NotFound(err) {
 			return nil, nil

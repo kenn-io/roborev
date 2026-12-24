@@ -761,3 +761,21 @@ func TestMCPJobRepoPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPBackendsFindRepoWithoutReviewHistory(t *testing.T) {
+	server, db := newMCPTestServer(t, true)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	api := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(api.Close)
+	_, err = db.Exec("ALTER TABLE reviews RENAME TO unavailable_reviews")
+	require.NoError(t, err)
+
+	for _, backend := range []mcpserver.Backend{
+		mcpBackend{server: server}, mcpserver.NewHTTPBackend(api.URL, api.Client()),
+	} {
+		found, err := backend.GetRepo(t.Context(), repo.RootPath)
+		require.NoError(t, err)
+		assert.Equal(t, repo.RootPath, found.RootPath)
+	}
+}

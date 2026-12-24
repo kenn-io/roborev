@@ -34,7 +34,7 @@ func (b mcpBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
 }
 
 func (b mcpBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
-	out, err := b.server.humaGetRepo(ctx, &GetRepoInput{Identifier: path, ByPath: true})
+	out, err := b.server.humaGetRepo(ctx, &GetRepoInput{Identifier: path, ByPath: true, OmitStats: true})
 	if err != nil {
 		return nil, mcpError(err)
 	}

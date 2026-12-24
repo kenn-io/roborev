@@ -46,7 +46,7 @@ func (b *HTTPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 }
 
 func (b *HTTPBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
-	params := url.Values{"identifier": {path}, "by_path": {"true"}}
+	params := url.Values{"identifier": {path}, "by_path": {"true"}, "omit_stats": {"true"}}
 	var body storage.RepoStats
 	if err := b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
 		return api.GetRepoRaw(ctx, nil, roborevclient.WithQuery(params))
