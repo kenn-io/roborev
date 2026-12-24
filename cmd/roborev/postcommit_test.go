@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/postcommit"
 )
 
 func executePostCommitCmd(
@@ -88,11 +89,11 @@ func patchHookLog(t *testing.T) string {
 }
 
 // loadBatchState reads the batch state file, which must exist.
-func loadBatchState(t *testing.T, repoDir string) postCommitBatchState {
+func loadBatchState(t *testing.T, repoDir string) postcommit.BatchState {
 	t.Helper()
-	statePath, err := postCommitBatchStatePath(repoDir)
+	statePath, err := postcommit.StatePath(repoDir)
 	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := postcommit.LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	return state
@@ -475,12 +476,12 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
 	repo.CommitFile("file.txt", "content", "initial")
-	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	unlock, err := postcommit.AcquireLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
 	defer func() { _ = unlock() }()
-	old := postCommitBatchLockTimeout
-	postCommitBatchLockTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { postCommitBatchLockTimeout = old })
+	old := postcommit.LockTimeout
+	postcommit.LockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { postcommit.LockTimeout = old })
 
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
 	// must fail open to a single-commit review instead of dropping it. No
@@ -490,7 +491,7 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
 	assert.Equal(t, "HEAD", req.GitRef)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := postcommit.StatePath(repo.Dir)
 	require.NoError(t, err)
 	_, err = os.Stat(statePath)
 	assert.ErrorIs(t, err, os.ErrNotExist,
@@ -499,7 +500,7 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 
 func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	unlock, err := postcommit.AcquireLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
 	var once sync.Once
 	release := func() { once.Do(func() { _ = unlock() }) }
@@ -509,9 +510,9 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 		release()
 		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
-	old := postCommitBatchLockTimeout
-	postCommitBatchLockTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { postCommitBatchLockTimeout = old })
+	old := postcommit.LockTimeout
+	postcommit.LockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { postcommit.LockTimeout = old })
 
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
@@ -533,27 +534,27 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 		name string
 		// seed returns the pending entry another hook recorded first, the
 		// failed commit to record, and the push that must flush it.
-		seed func(repo *TestGitRepo) (existing postCommitBatchEntry, failed string, push pushRef, wantRange string)
+		seed func(repo *TestGitRepo) (existing postcommit.BatchEntry, failed string, push pushRef, wantRange string)
 	}{
 		{
 			name: "earlier failed commit joins a range that starts after it",
-			seed: func(repo *TestGitRepo) (postCommitBatchEntry, string, pushRef, string) {
+			seed: func(repo *TestGitRepo) (postcommit.BatchEntry, string, pushRef, string) {
 				base := repo.CommitFile("base.txt", "base", "base")
 				first := repo.CommitFile("one.txt", "one", "one")
 				second := repo.CommitFile("two.txt", "two", "two")
-				return postCommitBatchEntry{Checkpoint: first, Tip: second}, first,
+				return postcommit.BatchEntry{Checkpoint: first, Tip: second}, first,
 					pushRef{"refs/heads/work", second}, base + ".." + second
 			},
 		},
 		{
 			name: "later failed commit extends a range that ends before it",
-			seed: func(repo *TestGitRepo) (postCommitBatchEntry, string, pushRef, string) {
+			seed: func(repo *TestGitRepo) (postcommit.BatchEntry, string, pushRef, string) {
 				base := repo.CommitFile("base.txt", "base", "base")
 				first := repo.CommitFile("one.txt", "one", "one")
 				second := repo.CommitFile("two.txt", "two", "two")
 				repo.Run("branch", "-m", "work", "renamed")
 				repo.Run("tag", "v1", second)
-				return postCommitBatchEntry{Checkpoint: base, Tip: first}, second,
+				return postcommit.BatchEntry{Checkpoint: base, Tip: first}, second,
 					pushRef{"refs/tags/v1", second}, base + ".." + second
 			},
 		},
@@ -564,13 +565,13 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 			reqCh := mockEnqueueCapture(t, mux)
 			repo.Run("checkout", "-b", "work")
 			existing, failed, push, wantRange := tc.seed(repo)
-			statePath, err := postCommitBatchStatePath(repo.Dir)
+			statePath, err := postcommit.StatePath(repo.Dir)
 			require.NoError(t, err)
-			state := newPostCommitBatchState()
+			state := postcommit.NewState()
 			state.Branches["work"] = existing
-			require.NoError(t, savePostCommitBatchState(statePath, state))
+			require.NoError(t, postcommit.SaveState(statePath, state))
 
-			recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "work", failed)
+			recorded, err := postcommit.RememberFailed(t.Context(), repo.Dir, "work", failed)
 			require.NoError(t, err)
 			assert.True(t, recorded)
 
@@ -671,7 +672,7 @@ func TestPostCommitBatchFlushPushCorruptStateFailsOpen(t *testing.T) {
 	repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := postcommit.StatePath(repo.Dir)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o700))
 	require.NoError(t, os.WriteFile(statePath, []byte("not json\n"), 0o600))
@@ -682,7 +683,7 @@ func TestPostCommitBatchFlushPushCorruptStateFailsOpen(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "feature", req.Branch)
 	assert.Equal(t, head, req.GitRef)
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := postcommit.LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, head, state.Branches["feature"].Checkpoint)
@@ -699,11 +700,11 @@ func TestPostCommitBatchFlushPushRecoversOffChainCheckpoint(t *testing.T) {
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := postcommit.StatePath(repo.Dir)
 	require.NoError(t, err)
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, postcommit.SaveState(statePath, postcommit.BatchState{
+		Version: postcommit.StateVersion,
+		Branches: map[string]postcommit.BatchEntry{
 			"feature": {Checkpoint: side},
 		},
 	}))
@@ -714,7 +715,7 @@ func TestPostCommitBatchFlushPushRecoversOffChainCheckpoint(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "feature", req.Branch)
 	assert.Equal(t, base+".."+head, req.GitRef)
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := postcommit.LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, head, state.Branches["feature"].Checkpoint)
@@ -728,13 +729,13 @@ func TestPostCommitBatchFlushPushUsesExactPushedSHA(t *testing.T) {
 	repo.Run("checkout", "-b", "feature")
 	pushedHead := repo.CommitFile("pushed.txt", "pushed", "pushed")
 	later := repo.CommitFile("later.txt", "later", "later")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := postcommit.StatePath(repo.Dir)
 	require.NoError(t, err)
 	// The recorded tip is ahead of the pushed SHA; planning at the older
 	// boundary must not treat the range as having left the branch.
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, postcommit.SaveState(statePath, postcommit.BatchState{
+		Version: postcommit.StateVersion,
+		Branches: map[string]postcommit.BatchEntry{
 			"feature": {Checkpoint: base, Tip: later},
 		},
 	}))
@@ -745,7 +746,7 @@ func TestPostCommitBatchFlushPushUsesExactPushedSHA(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "feature", req.Branch)
 	assert.Equal(t, base+".."+pushedHead, req.GitRef)
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := postcommit.LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, pushedHead, state.Branches["feature"].Checkpoint)
@@ -1158,15 +1159,15 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	repo.CommitFile("base.txt", "base", "base")
 	commitAndRunHook(t, repo, "one.txt", "one", "one")
-	path, err := postCommitBatchStatePath(repo.Dir)
+	path, err := postcommit.StatePath(repo.Dir)
 	require.NoError(t, err)
-	before, _, err := loadPostCommitBatchState(path)
+	before, _, err := postcommit.LoadState(path)
 	require.NoError(t, err)
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
 	runPostCommit(t, "--repo", repo.Dir)
 
-	after, _, err := loadPostCommitBatchState(path)
+	after, _, err := postcommit.LoadState(path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
 	assert.Empty(t, requests)

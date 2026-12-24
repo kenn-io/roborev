@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/postcommit"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -104,11 +105,11 @@ func postCommitCmd() *cobra.Command {
 			// Migrate stale relative core.hooksPath to absolute
 			// so linked worktrees resolve hooks correctly.
 			_ = gitrepo.EnsureAbsoluteHooksPath(ctx, root)
-			var batch postCommitBatchDecision
+			var batch postcommit.Decision
 			var configFailure string
 			batchSize := 0
 			quietPeriod := time.Duration(0)
-			unlock, err := acquirePostCommitBatchLock(ctx, root)
+			unlock, err := postcommit.AcquireLock(ctx, root)
 			locked := err == nil
 			switch {
 			case err != nil && (flush || flushBranch != ""):
@@ -126,7 +127,7 @@ func postCommitCmd() *cobra.Command {
 				// Fail open like every other error: an immediate
 				// single-commit review that reads and writes no batch state.
 				// In immediate mode nothing would retry a dropped commit.
-				batch = postCommitBatchDecision{
+				batch = postcommit.Decision{
 					Ready:  true,
 					Reason: "acquire post-commit lock: " + err.Error(),
 				}
@@ -149,11 +150,11 @@ func postCommitCmd() *cobra.Command {
 					break
 				}
 				if flushBranch != "" {
-					batch = planStoredPostCommitBatch(
+					batch = postcommit.PlanStoredBatch(
 						ctx, root, batchSize, flushBranch, flushHead,
 					)
 				} else {
-					batch = planPostCommitBatch(ctx, root, batchSize, quietPeriod > 0)
+					batch = postcommit.PlanBatch(ctx, root, batchSize, quietPeriod > 0)
 				}
 			}
 			// keepPending runs when the daemon did not accept the review and
@@ -176,7 +177,7 @@ func postCommitCmd() *cobra.Command {
 					if batch.Reason != "" {
 						return ""
 					}
-					if err := extendPendingTip(ctx, root, batch); err != nil {
+					if err := postcommit.ExtendPendingTip(ctx, root, batch); err != nil {
 						hookLog(root, "fail", fmt.Sprintf("record pending tip: %v", err))
 					}
 					return "the next commit or push will retry it"
@@ -189,14 +190,14 @@ func postCommitCmd() *cobra.Command {
 					// hook held the batch lock. The daemon drops an enqueue its
 					// hook abandoned, so take the lock now, with the same bounded
 					// wait, to record the commit instead of losing it.
-					relock, err := acquirePostCommitBatchLock(ctx, root)
+					relock, err := postcommit.AcquireLock(ctx, root)
 					if err != nil {
 						hookLog(root, "fail", fmt.Sprintf("record pending commit: acquire post-commit lock: %v", err))
 						return ""
 					}
 					defer func() { _ = relock() }()
 				}
-				recorded, err := rememberFailedPostCommit(ctx, root, pendingBranch, pendingHead)
+				recorded, err := postcommit.RememberFailed(ctx, root, pendingBranch, pendingHead)
 				if err != nil {
 					hookLog(root, "fail", fmt.Sprintf("record pending commit: %v", err))
 				}
@@ -269,7 +270,7 @@ func postCommitCmd() *cobra.Command {
 			// Enqueue the branch and head the plan captured under the batch
 			// lock. Re-reading live git state here would let a concurrent
 			// commit or checkout change what is reviewed while
-			// advancePostCommitBatch still advances the planned branch.
+			// AdvanceBatch still advances the planned branch.
 			branchName := gitrepo.CurrentBranch(ctx, root)
 			headRef := "HEAD"
 			if flushBranch != "" {
@@ -329,10 +330,10 @@ func postCommitCmd() *cobra.Command {
 			_ = json.Unmarshal(body, &skipped)
 			var checkpointErr error
 			paused := skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason
-			if paused && (!batch.ClearCheckpoint || batch.hadPending) {
+			if paused && (!batch.ClearCheckpoint || batch.HadPending) {
 				keepPending(false)
 			} else {
-				checkpointErr = advancePostCommitBatch(ctx, root, batch)
+				checkpointErr = postcommit.AdvanceBatch(ctx, root, batch)
 			}
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
@@ -423,7 +424,7 @@ func flushPushedPostCommitBatches(
 	// otherwise a child branch pushes its parent's pending commits without a
 	// review. Ancestor flushes run as separate invocations so a branch pushed
 	// by name can additionally flush a recorded range on abandoned history.
-	ancestors := pushedAncestorFlushBranches(ctx, root, branches, pushedHeads)
+	ancestors := postcommit.PushedAncestorBranches(ctx, root, branches, pushedHeads)
 	for branch, head := range branches {
 		flushPushedBranch(ctx, root, branch, head)
 	}
@@ -538,7 +539,7 @@ func shortResponseBody(body []byte) string {
 	return textcut.PrefixBytes(string(body), 200) + "..."
 }
 
-func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {
+func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.Decision) error {
 	if err := ensureDaemonWith(true); err != nil {
 		return err
 	}
