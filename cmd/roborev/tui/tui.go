@@ -1456,7 +1456,10 @@ type Config struct {
 	NoQuit        bool   // Suppress keyboard quit (for managed TUI instances)
 }
 
-func programOptionsForModel(m model) []tea.ProgramOption {
+func programOptions() []tea.ProgramOption {
+	if strings.EqualFold(os.Getenv("ROBOREV_COLOR_MODE"), "none") {
+		return []tea.ProgramOption{tea.WithEnvironment(append(os.Environ(), "NO_COLOR=1"))}
+	}
 	return nil
 }
 
@@ -1495,7 +1498,7 @@ func Run(ctx context.Context, cfg Config) error {
 	m := newModel(cfg.Endpoint, opts...)
 	p := tea.NewProgram(
 		m,
-		programOptionsForModel(m)...,
+		programOptions()...,
 	)
 
 	// Start the control listener after the event loop is running

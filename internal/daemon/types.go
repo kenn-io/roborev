@@ -192,7 +192,7 @@ type ExportReviewsInput struct {
 	Until         string                     `query:"until" doc:"Exclusive completed_at upper bound (RFC3339 or YYYY-MM-DD; date-only means through that UTC day)"`
 	ClosedOnly    bool                       `query:"closed_only" doc:"Only include reviews marked closed"`
 	UpdatedSince  string                     `query:"updated_since" doc:"Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at."`
-	Repo          string                     `query:"repo" doc:"Exact exported repo identifier filter"`
+	Repo          string                     `query:"repo" doc:"Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address"`
 	Project       string                     `query:"project" doc:"Exact project display-name filter"`
 	Limit         int                        `query:"limit" default:"500" doc:"Maximum top-level reviews in this page"`
 	Cursor        string                     `query:"cursor" doc:"Opaque next_cursor from a previous page. Resumes strictly after its (completed_at, review_id) position; mutually exclusive with since."`
@@ -231,6 +231,27 @@ func (i *ExportReviewsInput) Resolve(ctx huma.Context) []error {
 	}
 	if count > 1 {
 		i.schemaVersionMultiple = true
+	}
+	return validateExportFilters(ctx, "since", "until", "updated_since", "repo", "project")
+}
+
+func (ExportCIMetricsInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func (ExportCICostInput) Resolve(ctx huma.Context) []error {
+	return validateExportFilters(ctx, "since", "until")
+}
+
+func validateExportFilters(ctx huma.Context, names ...string) []error {
+	u := ctx.URL()
+	query := u.Query()
+	for _, name := range names {
+		for _, value := range query[name] {
+			if strings.TrimSpace(value) == "" {
+				return []error{huma.Error400BadRequest(name + " cannot be empty")}
+			}
+		}
 	}
 	return nil
 }
@@ -371,9 +392,6 @@ type RerunJobRequest struct {
 	JobID     int64      `json:"job_id"`
 	RequestID *uuid.UUID `json:"request_id,omitempty"`
 	Agent     string     `json:"agent,omitempty"`
-	Model     *string    `json:"model,omitempty"`
-	Provider  *string    `json:"provider,omitempty"`
-	Reasoning *string    `json:"reasoning,omitempty"`
 }
 
 // AddCommentRequest is the JSON body for POST /api/comment.
@@ -584,7 +602,8 @@ type AgentHookResetOutput struct {
 
 // ListBranchesInput holds query parameters for listing branches.
 type ListBranchesInput struct {
-	Repo []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
 }
 
 // ListBranchesOutput is the response for GET /api/branches.
@@ -674,13 +693,14 @@ type QueuePauseOutput struct {
 
 // GetSummaryInput holds query parameters for the summary endpoint.
 type GetSummaryInput struct {
-	Findings   string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
-	By         string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm,member"`
-	MinSamples int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
-	Since      string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
-	Repo       string `query:"repo" doc:"Filter by repo root path"`
-	Branch     string `query:"branch" doc:"Filter by branch name"`
-	All        string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
+	SharedHistory bool   `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Findings      string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
+	By            string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm,member"`
+	MinSamples    int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
+	Since         string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
+	Repo          string `query:"repo" doc:"Filter by repo root path"`
+	Branch        string `query:"branch" doc:"Filter by branch name"`
+	All           string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
 }
 
 // GetSummaryOutput is the response for GET /api/summary.
@@ -692,10 +712,11 @@ type GetSummaryOutput struct {
 
 // GetCostInput holds query parameters for the cost endpoint.
 type GetCostInput struct {
-	Repo        []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
-	Branch      string   `query:"branch" doc:"Filter by branch name"`
-	BranchEmpty string   `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false"`
-	Since       string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
+	Branch        string   `query:"branch" doc:"Filter by branch name"`
+	BranchEmpty   string   `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false"`
+	Since         string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
 }
 
 // GetCostOutput is the response for GET /api/cost.

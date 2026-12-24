@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   actionlint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -28,7 +28,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
       - name: Check workflow download retries
         run: |
           GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
@@ -45,14 +45,14 @@ jobs:
   # action, including ones that other actions call, so a stale lockfile fails
   # jobs at setup.
   actions-lock:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Verify the workflow action lockfile
         env:

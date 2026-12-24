@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -12,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/bmatcuk/doublestar/v4"
+	tomlv2 "github.com/pelletier/go-toml/v2"
 )
 
 // KeyValue represents a config key and its value
@@ -299,19 +303,108 @@ func determineOrigin(key, value, defaultValue string, rawGlobal map[string]any) 
 	return "global", true
 }
 
-// MergedConfigWithOrigin returns all effective config values with their origin.
+// Some settings use an explicit empty value to clear a global choice.
+func overridesGlobal(repo *RepoConfig, key, value string) bool {
+	switch key {
+	case "ci.reviews":
+		return true
+	case "post_commit_quiet_period", "post_commit_batch_size", "reuse_review_session_lookback",
+		"fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths",
+		"auto_design_review.trigger_paths", "auto_design_review.skip_paths",
+		"auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns":
+		return true
+	case "session_context.mode":
+		return value == "off"
+	case "ci.review_default_branch":
+		return value == "false"
+	}
+	if strings.HasPrefix(key, "acp.") {
+		return true
+	}
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(repo).Elem(), key)
+	if err != nil {
+		return false
+	}
+	switch field.Kind() {
+	case reflect.String:
+		return strings.TrimSpace(value) != ""
+	case reflect.Slice, reflect.Map:
+		return field.Len() > 0
+	case reflect.Int, reflect.Int64:
+		return field.Int() > 0
+	default:
+		return true // Includes pointers explicitly set to zero or false.
+	}
+}
+
+func projectValue(p ProjectConfig, key string) string {
+	switch key {
+	case "review_model":
+		return strings.TrimSpace(p.ReviewModel)
+	case "review_reasoning":
+		return strings.TrimSpace(p.ReviewReasoning)
+	case "ci.synthesis_model":
+		return strings.TrimSpace(p.SynthesisModel)
+	}
+	return ""
+}
+
+func localValue(global *Config, repo *RepoConfig, key, value string) (string, string) {
+	var merged any
+	switch key {
+	case "hooks":
+		if len(global.Hooks) > 0 {
+			merged = slices.Concat(global.Hooks, repo.Hooks)
+		}
+	case "review.types", "review.subagents", "review.panels":
+		review := MergeReviewConfig(repo.Review, global.Review)
+		switch key {
+		case "review.types":
+			if len(review.Types) > len(repo.Review.Types) {
+				merged = review.Types
+			}
+		case "review.subagents":
+			if len(review.Subagents) > len(repo.Review.Subagents) {
+				merged = review.Subagents
+			}
+		case "review.panels":
+			if len(review.Panels) > len(repo.Review.Panels) {
+				merged = review.Panels
+			}
+		}
+	}
+	if merged != nil {
+		return formatValue(reflect.ValueOf(merged)), "local+global"
+	}
+	return value, "local"
+}
+
+// mergedAnalyzeValue overlays the repository's analysis settings on the global
+// ones. The origin is "local" when the global settings add nothing.
+func mergedAnalyzeValue(global, repo map[string]AnalyzeConfig, repoValue string) (string, string) {
+	merged := maps.Clone(global)
+	for name, local := range repo {
+		base := merged[name]
+		merged[name] = AnalyzeConfig{
+			Agent:     cmp.Or(strings.TrimSpace(local.Agent), base.Agent),
+			Model:     cmp.Or(strings.TrimSpace(local.Model), base.Model),
+			Reasoning: cmp.Or(strings.TrimSpace(local.Reasoning), base.Reasoning),
+		}
+	}
+	value := formatValue(reflect.ValueOf(merged))
+	if value == repoValue {
+		return value, "local"
+	}
+	return value, "local+global"
+}
+
+// MergedConfigWithOrigin returns merged settings with their origins.
+// Set requested to the key being read, or leave it empty to list all settings.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
 // repo is the loaded repo config (nil if no .roborev.toml).
 // rawGlobal and rawRepo are raw TOML maps for detecting explicit presence of
 // false/0 values. Pass nil if not available.
-func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
-	if rawGlobal == nil {
-		rawGlobal = make(map[string]any)
-	}
-	if rawRepo == nil {
-		rawRepo = make(map[string]any)
-	}
-
+func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any, requested string) ([]KeyValueOrigin, error) {
 	defaultMap := kvMap(DefaultConfig())
 	repoValMap := make(map[string]string)
 	if repo != nil {
@@ -321,40 +414,87 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	globalKVs := listAllFields(reflect.ValueOf(global).Elem(), "")
 
 	var result []KeyValueOrigin
+	globalKeySet := make(map[string]bool)
 	for _, kv := range globalKVs {
-		// Check if repo explicitly sets this key (via raw TOML presence)
-		if IsKeyInTOMLFile(rawRepo, kv.Key) {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: repoValMap[kv.Key], Origin: "local"})
+		key, value := kv.Key, kv.Value
+		globalKeySet[key] = true
+		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
+		project := projectValue(global.project, key)
+		acpKey, acp := acpAgentTableKey(key)
+		switch {
+		case key == "experiments" && requested != "" && requested != key:
+			continue
+		case key == "experiments" && repo != nil && len(repo.Experiments) > 0:
+			defs, err := mergeExperimentDefinitions(global, repo)
+			if err != nil {
+				return nil, err
+			}
+			value, origin = formatValue(reflect.ValueOf(defs)), "local"
+			if len(global.Experiments) > 0 {
+				origin = "local+global"
+			}
+		case key == "analyze" && repo != nil && len(repo.Analyze) > 0 && len(global.Analyze) > 0:
+			value, origin = mergedAnalyzeValue(global.Analyze, repo.Analyze, repoValMap[key])
+		case key == "exclude_patterns":
+			var local []string
+			if repo != nil {
+				local = mergePatterns(repo.ExcludePatterns, nil)
+			}
+			patterns := mergePatterns(local, global.ExcludePatterns)
+			if len(local) > 0 {
+				origin = "local"
+				if len(mergePatterns(global.ExcludePatterns, nil)) > 0 {
+					origin = "local+global"
+				}
+			} else if !show {
+				continue
+			}
+			value = strings.Join(patterns, ",")
+		case repo != nil && IsKeyInTOMLFile(rawRepo, key) && overridesGlobal(repo, key, repoValMap[key]):
+			value, origin = localValue(global, repo, key, repoValMap[key])
+		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
+			// Local ACP tables replace the whole agent, including omitted fields.
+			continue
+		case project != "":
+			value, origin = project, "project"
+		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
+			value, origin = "true", "default"
+		case key == "review_reasoning" && strings.TrimSpace(value) == "":
+			value, origin = "thorough", "default"
+		case (key == "fix_reasoning" || key == "refine_reasoning") && strings.TrimSpace(value) == "":
+			value, origin = "standard", "default"
+		case !show:
 			continue
 		}
-		// A repo ACP table replaces the complete same-name global entry, so
-		// omitted fields must not leak through from the global agent.
-		if acpAgentKey, ok := acpAgentTableKey(kv.Key); ok && IsKeyInTOMLFile(rawRepo, acpAgentKey) {
-			continue
-		}
-
-		if origin, ok := determineOrigin(kv.Key, kv.Value, defaultMap[kv.Key], rawGlobal); ok {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: kv.Value, Origin: origin})
-		}
+		result = append(result, KeyValueOrigin{Key: key, Value: value, Origin: origin})
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")
-	globalKeySet := make(map[string]bool)
-	for _, kv := range globalKVs {
-		globalKeySet[kv.Key] = true
+	if name := strings.TrimSpace(global.project.DisplayName); name != "" && strings.TrimSpace(repoValMap["display_name"]) == "" {
+		result = append(result, KeyValueOrigin{Key: "display_name", Value: name, Origin: "project"})
+		globalKeySet["display_name"] = true
 	}
-	var repoOnlyKeys []string
-	for key := range repoValMap {
+	if row, ok := projectCIReasoning(global, repo); ok {
+		result = append(result, row)
+		globalKeySet[row.Key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(repoValMap)) {
 		if !globalKeySet[key] && IsKeyInTOMLFile(rawRepo, key) {
-			repoOnlyKeys = append(repoOnlyKeys, key)
+			result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 		}
 	}
-	sort.Strings(repoOnlyKeys)
-	for _, key := range repoOnlyKeys {
-		result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
-	}
 
-	return result
+	return result, nil
+}
+
+// projectCIReasoning returns the ci.reasoning row when the project table decides it.
+func projectCIReasoning(global *Config, repo *RepoConfig) (KeyValueOrigin, bool) {
+	localWins := repo != nil && strings.TrimSpace(repo.CI.Reasoning) != "" && global.PanelReasoningOverride() == ""
+	if localWins || strings.TrimSpace(global.project.ReviewReasoning) == "" {
+		return KeyValueOrigin{}, false
+	}
+	value, err := ResolveCIReasoning("", repo, global)
+	return KeyValueOrigin{Key: "ci.reasoning", Value: value, Origin: "project"}, err == nil
 }
 
 func acpAgentTableKey(key string) (string, bool) {
@@ -513,6 +653,11 @@ func setFieldByTOMLKey(v reflect.Value, key, value string) error {
 			if !fieldVal.CanSet() {
 				return fmt.Errorf("cannot set field for key %q", key)
 			}
+			switch tagName {
+			case "trigger_paths", "skip_paths", "paths":
+				fieldVal.Set(reflect.ValueOf(splitPathGlobs(value)))
+				return nil
+			}
 			return setFieldValue(fieldVal, value)
 		}
 		if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
@@ -589,6 +734,25 @@ func formatValue(v reflect.Value) string {
 			}
 			return strings.Join(strs, ",")
 		}
+		if hooks, ok := reflect.TypeAssert[[]HookConfig](v); ok {
+			masked := slices.Clone(hooks)
+			for i, hook := range masked {
+				if hook.URL != "" {
+					masked[i].URL = MaskValue(hook.URL)
+				}
+			}
+			v = reflect.ValueOf(masked)
+		}
+		if v.Type().Elem().Kind() == reflect.Struct {
+			if v.Len() == 0 {
+				return "[]"
+			}
+			encoded, err := encodeInlineSetting(v.Interface())
+			if err != nil {
+				return ""
+			}
+			return string(encoded)
+		}
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:
 		return formatMap(v)
@@ -610,6 +774,16 @@ type mapEntry struct {
 	str string
 	raw string
 	val reflect.Value
+}
+
+func encodeInlineSetting(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value})
+	if err != nil {
+		return nil, err
+	}
+	_, literal, _ := bytes.Cut(buf.Bytes(), []byte("="))
+	return bytes.TrimSpace(literal), nil
 }
 
 // formatMap returns a deterministic string representation of a map by sorting keys.
@@ -634,9 +808,39 @@ func formatMap(v reflect.Value) string {
 	})
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
-		parts = append(parts, e.str+":"+fmt.Sprintf("%v", e.val.Interface()))
+		parts = append(parts, e.str+":"+formatMapValue(e.val))
 	}
 	return strings.Join(parts, ",")
+}
+
+// formatMapValue shows a struct as its key=value fields, since %v prints
+// optional (pointer) fields as addresses.
+func formatMapValue(v reflect.Value) string {
+	if v.Kind() != reflect.Struct || isSelfEncoded(v.Type()) {
+		return fmt.Sprintf("%v", v.Interface())
+	}
+	var parts []string
+	for _, kv := range listAllFields(v, "") {
+		parts = append(parts, kv.Key+"="+kv.Value)
+	}
+	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// Only split after a complete glob: commas inside alternatives and
+// character classes belong to the pattern.
+func splitPathGlobs(value string) []string {
+	parts := []string{}
+	if value == "" {
+		return parts
+	}
+	start := 0
+	for i, r := range value {
+		if r == ',' && doublestar.ValidatePattern(value[start:i]) {
+			parts = append(parts, strings.TrimSpace(value[start:i]))
+			start = i + 1
+		}
+	}
+	return append(parts, strings.TrimSpace(value[start:]))
 }
 
 // setFieldValue sets a reflect.Value from a string, handling type conversion

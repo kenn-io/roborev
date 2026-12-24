@@ -78,70 +78,6 @@ func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
 	assert.Empty(t, pool.resolveBackupAgent(job))
 }
 
-func TestLegacyCodexJobUsesAndRecordsOpenAI(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires a Unix shell")
-	}
-	dir := t.TempDir()
-	argsFile := filepath.Join(dir, "args")
-	command := filepath.Join(dir, "codex")
-	id := "12345678-1234-4234-8234-123456789abc"
-	t.Setenv("CODEX_HOME", dir)
-	sessions := filepath.Join(dir, "sessions", "2026", "12", "19")
-	require.NoError(t, os.MkdirAll(sessions, 0o700))
-	records := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q}}\n{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-fixture\"}}\n", id)
-	require.NoError(t, os.WriteFile(filepath.Join(sessions, "rollout-fixture-"+id+".jsonl"), []byte(records), 0o600))
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--help*) echo 'usage --sandbox --ignore-user-config --thread-source'; exit 0;; esac\nprintf '%%s\\n' \"$@\" > %q\necho '{\"type\":\"thread.started\",\"thread_id\":\"%s\"}'\necho 'fixture failure' >&2\nexit 1\n", argsFile, id)
-	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
-	tc := newWorkerTestContext(t, 1)
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = command
-	tc.reconfigurePool(cfg)
-	job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, "codex")
-	job = tc.exhaustRetries(t, job, testWorkerID, "codex")
-	tc.Pool.processJob(testWorkerID, job)
-	stored, err := tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "openai", stored.Provider)
-	assert.Empty(t, stored.RequestedProvider)
-	assert.Equal(t, "gpt-fixture", stored.Model)
-	assert.Empty(t, stored.RequestedModel)
-	args, err := os.ReadFile(argsFile)
-	require.NoError(t, err)
-	assert.NotContains(t, string(args), `model_provider="openai"`)
-	// Simulate rerunning a job after the daemon's passthrough provider changes.
-	cfg.Agent.Codex.Config = map[string]any{"model_provider": "new-provider", "model_catalog_json": "catalog.json"}
-	tc.reconfigurePool(cfg)
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{Provider: "previous-provider"}))
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	tc.Pool.processJob(testWorkerID, claimed)
-	stored, err = tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "new-provider", stored.Provider)
-	assert.Empty(t, stored.RequestedProvider)
-	args, err = os.ReadFile(argsFile)
-	require.NoError(t, err)
-	assert.Contains(t, string(args), `model_provider="new-provider"`)
-	assert.Contains(t, string(args), `model_catalog_json="catalog.json"`)
-	// OpenAI's exhausted quota must not prevent an explicit OpenRouter run.
-	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
-	tc.Pool.cooldownAgent("codex", time.Now().Add(time.Hour))
-	router, model := "openrouter", "fixture/model"
-	require.NoError(t, tc.DB.CancelJob(job.ID))
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{
-		Provider: router, RequestedProvider: &router, Model: model, RequestedModel: &model,
-	}))
-	claimed, err = tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	tc.Pool.processJob(testWorkerID, claimed)
-	args, err = os.ReadFile(argsFile)
-	require.NoError(t, err)
-	assert.Contains(t, string(args), `model_provider="openrouter"`)
-}
-
 func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
 	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
 	agent.MarkSignInNeeded("codex", "codex")
@@ -2508,6 +2444,94 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 	assert.Equal(t, 0, updated.RetryCount)
 }
 
+func TestProcessJob_TaskRemovedWorktree(t *testing.T) {
+	t.Run("agentic missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
+	t.Run("agentic symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
+	t.Run("non-agentic with Codex sandbox disabled", func(t *testing.T) {
+		unsafe, disabled := agent.AllowUnsafeAgents(), agent.CodexSandboxDisabled()
+		t.Cleanup(func() {
+			agent.SetAllowUnsafeAgents(unsafe)
+			agent.SetCodexSandboxDisabled(disabled)
+		})
+		agent.SetAllowUnsafeAgents(false)
+		agent.SetCodexSandboxDisabled(true)
+		testTaskRemovedWorktree(t, false, false)
+	})
+	t.Run("non-agentic with unsafe agents allowed", func(t *testing.T) {
+		previous := agent.AllowUnsafeAgents()
+		t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+		agent.SetAllowUnsafeAgents(true)
+		testTaskRemovedWorktree(t, false, false)
+	})
+}
+
+func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
+	tc := newWorkerTestContext(t, 1)
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	var ran bool
+	const agentName = "removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			ran = true
+			return "Done", nil
+		},
+	})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: agentic, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	if symlink {
+		if err := os.Symlink(claimed.RepoPath, caller); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+	}
+
+	tc.Pool.processJob(testWorkerID, claimed)
+	assert.False(t, ran)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Zero(t, updated.RetryCount)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
+}
+
+func TestProcessJob_FixRemovedWorktree(t *testing.T) {
+	t.Parallel()
+	const agentName = "fix-removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+			return "Fixed it", nil
+		},
+	})
+	tc := newWorkerTestContext(t, 1)
+	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
+		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	tc.Pool.processJob(testWorkerID, claimed)
+
+	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	assert.NoFileExists(t, filepath.Join(tc.TmpDir, "fixed.txt"))
+}
+
 func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
 	const agentName = "task-free-form"
@@ -2519,6 +2543,7 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	})
 
 	tc := newWorkerTestContext(t, 1)
+	_, eventCh := tc.Broadcaster.Subscribe("")
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
 		Prompt: "Do the task", JobType: storage.JobTypeTask,
@@ -2533,6 +2558,14 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Task completed successfully.", reviewRow.Output)
+
+	_, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok, "expected review.started event")
+	completed, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	require.Equal(t, "review.completed", completed.Type)
+	assert.Empty(t, completed.Verdict)
+	assert.Equal(t, reviewRow.Output, completed.Findings)
 
 	var verdict sql.NullInt64
 	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
@@ -3894,6 +3927,43 @@ func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	assert.Equal(t, "backup-model", updated.Model, "model=%q, want backup-model", updated.Model)
 }
 
+func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, prefix string, closed bool) {
+	t.Helper()
+	var got []string
+	for len(events) > 0 {
+		event := <-events
+		if event.Type == prefix+".completed" || event.Type == prefix+".closed" {
+			assert.Equal(t, jobID, event.JobID)
+			assert.False(t, event.SuppressHooks)
+			got = append(got, event.Type)
+		}
+	}
+	want := []string{prefix + ".completed"}
+	if closed {
+		want = append(want, prefix+".closed")
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestAutoClosePreservesReviewContext(t *testing.T) {
+	t.Parallel()
+	tc := newWorkerTestContext(t, 1)
+	job := &storage.ReviewJob{ID: 1, Agent: "requested"}
+	event := eventForJob("review.completed", job, job.ID)
+	event.Agent = "fallback"
+	event.WorktreePath = t.TempDir()
+	_, events := tc.Broadcaster.Subscribe("")
+
+	tc.Pool.broadcastReviewCompletion(job, event, true)
+
+	require.Len(t, events, 2)
+	completed, closed := <-events, <-events
+	require.Equal(t, "review.completed", completed.Type)
+	require.Equal(t, "review.closed", closed.Type)
+	assert.Equal(t, completed.Agent, closed.Agent)
+	assert.Equal(t, completed.WorktreePath, closed.WorktreePath)
+}
+
 func TestAutoClosePassingReviews(t *testing.T) {
 	t.Parallel()
 	const passAgentName = "auto-close-pass-agent"
@@ -3926,7 +3996,9 @@ func TestAutoClosePassingReviews(t *testing.T) {
 			sha := testutil.GetHeadSHA(t, tc.TmpDir)
 			job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, passAgentName)
 
+			_, events := tc.Broadcaster.Subscribe("")
 			tc.Pool.processJob(testWorkerID, job)
+			assertCompletionEvents(t, events, job.ID, "review", tt.wantClosed)
 
 			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 			review, err := tc.DB.GetReviewByJobID(job.ID)
@@ -3934,6 +4006,27 @@ func TestAutoClosePassingReviews(t *testing.T) {
 			assert.Equal(t, tt.wantClosed, review.Closed)
 		})
 	}
+
+	t.Run("linked", func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		linked := filepath.Join(t.TempDir(), "linked")
+		tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+		tc.GitRepo.WriteFile(".roborev.toml", "auto_close_passing_reviews = false")
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"),
+			[]byte("auto_close_passing_reviews = true"), 0o644))
+		job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+			RepoID: tc.Repo.ID, WorktreePath: linked, GitRef: "dirty",
+			Agent: passAgentName, DiffContent: "+new line\n",
+		})
+		require.NoError(t, err)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		tc.Pool.processJob(testWorkerID, claimed)
+		review, err := tc.DB.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.True(t, review.Closed)
+	})
 
 	// Non-review job types must never be auto-closed, even with the setting enabled.
 	t.Run("skips_non_review_jobs", func(t *testing.T) {
@@ -4498,6 +4591,22 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 	assert.Equal(t, 1, retried.RetryCount)
 }
 
+func TestReviewTimeoutUsesLinkedWorktree(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	linked := filepath.Join(t.TempDir(), "linked")
+	tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+	calls := 0
+	registerTimeoutAgents(t, &calls, "timeout-linked")
+	_, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: testutil.GetHeadSHA(t, tc.TmpDir), Agent: "timeout-linked", WorktreePath: linked,
+	})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	assertTimeoutFailsOver(t, tc, claimed, "", &calls)
+}
+
 func TestReviewTimeoutFailsOverOnce(t *testing.T) {
 	for _, backup := range []string{"timeout-backup", ""} {
 		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
@@ -4556,14 +4665,14 @@ func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
 	tc.reconfigurePool(cfg)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	primary := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	primary.Provider = "openai"
+	cfg.Agent.Codex.Config = map[string]any{"model_provider": "azure"}
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, primary, "codex", "resource exhausted: reset after 1h")
-	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
+	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
 
 	router := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	router.Provider, router.RequestedProvider = "openrouter", "openrouter"
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, router, "codex", "resource exhausted: reset after 1h")
 	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
-	assert.True(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
+	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 }

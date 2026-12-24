@@ -25,30 +25,29 @@ import (
 // (Task 4) every panel member review identical input. Keep this exhaustive — a
 // missing field silently regresses one of the four enqueue paths.
 type targetDescriptor struct {
-	repoID             int64
-	commitID           int64
-	gitRef             string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
-	branch             string
-	sessionSHA         string // SHA to key session reuse on ("" for prompt jobs)
-	patchID            string
-	diffContent        string
-	dirtyFiles         []string
-	minSeverity        string
-	worktreePath       string
-	jobType            string // req.JobType for prompt; "" lets EnqueueJob infer dirty/range/review
-	source             string
-	prompt             string
-	promptPrebuilt     bool
-	outputPrefix       string
-	label              string // prompt jobs only (= gitRef display)
-	analysisType       string
-	analysisFiles      []string
-	analysisCommitSHA  string
-	agentic            bool
-	requestedModel     string
-	requestedProvider  string
-	requestedReasoning string
-	commitSubject      string // single-commit only; set on the returned job
+	repoID            int64
+	commitID          int64
+	gitRef            string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
+	branch            string
+	sessionSHA        string // SHA to key session reuse on ("" for prompt jobs)
+	patchID           string
+	diffContent       string
+	dirtyFiles        []string
+	minSeverity       string
+	worktreePath      string
+	jobType           string // req.JobType for prompt; "" lets EnqueueJob infer dirty/range/review
+	source            string
+	prompt            string
+	promptPrebuilt    bool
+	outputPrefix      string
+	label             string // prompt jobs only (= gitRef display)
+	analysisType      string
+	analysisFiles     []string
+	analysisCommitSHA string
+	agentic           bool
+	requestedModel    string
+	requestedProvider string
+	commitSubject     string // single-commit only; set on the returned job
 }
 
 // baseOpts returns an EnqueueOpts with every non-agent, non-panel field set.
@@ -61,7 +60,7 @@ func (d targetDescriptor) baseOpts() storage.EnqueueOpts {
 		WorktreePath: d.worktreePath, JobType: d.jobType, Prompt: d.prompt,
 		Source: d.source, PromptPrebuilt: d.promptPrebuilt, OutputPrefix: d.outputPrefix, Label: d.label,
 		AnalysisType: d.analysisType, AnalysisFiles: append([]string(nil), d.analysisFiles...), AnalysisCommitSHA: d.analysisCommitSHA,
-		Agentic: d.agentic, RequestedModel: d.requestedModel, RequestedProvider: d.requestedProvider, RequestedReasoning: d.requestedReasoning,
+		Agentic: d.agentic, RequestedModel: d.requestedModel, RequestedProvider: d.requestedProvider,
 	}
 }
 
@@ -172,7 +171,7 @@ func (s *Server) resolveInsightsPrompt(
 	}
 
 	insightsPrompt, reviewCount, err := s.buildInsightsPrompt(
-		ctx, in.repoRoot, in.req.Branch, since,
+		ctx, in.repoRoot, in.checkoutRoot, in.req.Branch, since,
 	)
 	if err != nil {
 		if s.errorLog != nil {
@@ -197,18 +196,17 @@ func (s *Server) resolveInsightsPrompt(
 // git_ref display value.
 func (s *Server) descriptorForPrompt(in freezeInputs) targetDescriptor {
 	desc := targetDescriptor{
-		repoID:             in.repo.ID,
-		branch:             in.req.Branch,
-		minSeverity:        in.normalizedMinSev,
-		worktreePath:       in.worktreePath,
-		jobType:            in.req.JobType,
-		prompt:             in.req.CustomPrompt,
-		outputPrefix:       in.req.OutputPrefix,
-		label:              in.gitRef,
-		agentic:            in.req.Agentic,
-		requestedModel:     in.requestedModel,
-		requestedProvider:  in.requestedProvider,
-		requestedReasoning: strings.TrimSpace(in.req.Reasoning),
+		repoID:            in.repo.ID,
+		branch:            in.req.Branch,
+		minSeverity:       in.normalizedMinSev,
+		worktreePath:      in.worktreePath,
+		jobType:           in.req.JobType,
+		prompt:            in.req.CustomPrompt,
+		outputPrefix:      in.req.OutputPrefix,
+		label:             in.gitRef,
+		agentic:           in.req.Agentic,
+		requestedModel:    in.requestedModel,
+		requestedProvider: in.requestedProvider,
 	}
 	if in.req.JobType == "" || in.req.JobType == storage.JobTypeTask {
 		desc.analysisType = in.req.AnalysisType
@@ -239,19 +237,18 @@ func (s *Server) descriptorForDirty(
 		}
 	}
 	return targetDescriptor{
-		repoID:             in.repo.ID,
-		commitID:           commitID,
-		gitRef:             in.gitRef,
-		branch:             in.req.Branch,
-		sessionSHA:         targetSHA,
-		diffContent:        in.req.DiffContent,
-		dirtyFiles:         slices.Clone(in.req.DirtyFiles),
-		jobType:            storage.JobTypeDirty,
-		minSeverity:        in.normalizedMinSev,
-		worktreePath:       in.worktreePath,
-		requestedModel:     in.requestedModel,
-		requestedProvider:  in.requestedProvider,
-		requestedReasoning: strings.TrimSpace(in.req.Reasoning),
+		repoID:            in.repo.ID,
+		commitID:          commitID,
+		gitRef:            in.gitRef,
+		branch:            in.req.Branch,
+		sessionSHA:        targetSHA,
+		diffContent:       in.req.DiffContent,
+		dirtyFiles:        slices.Clone(in.req.DirtyFiles),
+		jobType:           storage.JobTypeDirty,
+		minSeverity:       in.normalizedMinSev,
+		worktreePath:      in.worktreePath,
+		requestedModel:    in.requestedModel,
+		requestedProvider: in.requestedProvider,
 	}, nil
 }
 
@@ -298,15 +295,14 @@ func (s *Server) descriptorForRange(
 	}
 
 	return targetDescriptor{
-		repoID:             in.repo.ID,
-		gitRef:             fullRef,
-		branch:             in.req.Branch,
-		sessionSHA:         endSHA,
-		minSeverity:        in.normalizedMinSev,
-		worktreePath:       in.worktreePath,
-		requestedModel:     in.requestedModel,
-		requestedProvider:  in.requestedProvider,
-		requestedReasoning: strings.TrimSpace(in.req.Reasoning),
+		repoID:            in.repo.ID,
+		gitRef:            fullRef,
+		branch:            in.req.Branch,
+		sessionSHA:        endSHA,
+		minSeverity:       in.normalizedMinSev,
+		worktreePath:      in.worktreePath,
+		requestedModel:    in.requestedModel,
+		requestedProvider: in.requestedProvider,
 	}, nil
 }
 
@@ -373,18 +369,17 @@ func (s *Server) descriptorForSingleCommit(
 	}
 
 	return targetDescriptor{
-		repoID:             in.repo.ID,
-		commitID:           commit.ID,
-		gitRef:             sha,
-		branch:             in.req.Branch,
-		sessionSHA:         sha,
-		patchID:            git.GetPatchID(in.checkoutRoot, sha),
-		minSeverity:        in.normalizedMinSev,
-		worktreePath:       in.worktreePath,
-		requestedModel:     in.requestedModel,
-		requestedProvider:  in.requestedProvider,
-		requestedReasoning: strings.TrimSpace(in.req.Reasoning),
-		commitSubject:      commit.Subject,
+		repoID:            in.repo.ID,
+		commitID:          commit.ID,
+		gitRef:            sha,
+		branch:            in.req.Branch,
+		sessionSHA:        sha,
+		patchID:           git.GetPatchID(in.checkoutRoot, sha),
+		minSeverity:       in.normalizedMinSev,
+		worktreePath:      in.worktreePath,
+		requestedModel:    in.requestedModel,
+		requestedProvider: in.requestedProvider,
+		commitSubject:     commit.Subject,
 	}, nil
 }
 
@@ -808,7 +803,9 @@ func resolvePanelMemberExecution(
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
-	if strictWorkflowAgent {
+	if m.Provider != "" && agent.CanonicalName(resolution.PreferredAgent) == "codex" {
+		selected, err = agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolution.PreferredAgent, cfg)
+	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -847,6 +844,11 @@ func resolvePanelMemberExecution(
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, selectedName, repoCfg, cfg,
 	)
+	if agent.CanonicalName(selectedName) == "codex" {
+		if err := validateExecutionProvider(repoCfg, cfg, selectedName, m.Provider, model); err != nil {
+			return "", "", "", "", err
+		}
+	}
 	return selectedName, model, backupAgent, backupModel, nil
 }
 

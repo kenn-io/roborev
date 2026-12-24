@@ -213,11 +213,8 @@ func TestGoalEnqueueFrozen(t *testing.T) {
 	registerGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
 	goalArtifacts(t, repo.Path())
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi", Reasoning: "high"})
+	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: config.ReviewTypeGoal, Agent: "pi"})
 	assert.Equal(t, storage.JobTypeGoalReview, job.JobType)
-	stored, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "high", stored.RequestedReasoning)
 	assert.Zero(t, job.CommitIDValue())
 	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
 	require.NoError(t, err)
@@ -304,6 +301,7 @@ func TestGoalEnqueueRejectsUnsafeInputs(t *testing.T) {
 
 func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	c := newWorkerTestContext(t, 1)
+	c.Pool.cfgGetter.Config().AutoClosePassingReviews = true
 	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
 	goalArtifacts(t, c.TmpDir)
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen design\n"}}}
@@ -328,14 +326,9 @@ func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	assert.Equal(t, storage.VerdictPass, review.Verdict())
 	assert.NotEmpty(t, review.StructuredOutput, "goal findings must retain their structured representation")
 	assert.Equal(t, job.Prompt, review.Prompt)
-	for range 2 {
-		var event Event
-		select {
-		case event = <-events:
-		case <-time.After(time.Second):
-		}
-		require.Contains(t, event.Type, "goal_review.", "missing goal lifecycle event")
-	}
+	require.NotEmpty(t, events)
+	require.Equal(t, "goal_review.started", (<-events).Type)
+	assertCompletionEvents(t, events, job.ID, "goal_review", true)
 }
 
 func TestGoalWorkerRecordsUsageAndFindings(t *testing.T) {

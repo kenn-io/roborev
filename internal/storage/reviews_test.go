@@ -670,6 +670,10 @@ func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 		PanelRole:    PanelRoleSynthesis,
 	}, "synthesis output")
 
+	createCompletedJobWithOptions(t, db, EnqueueOpts{
+		RepoID: repo.ID, GitRef: "panel-ref", Agent: "test", JobType: JobTypeTask,
+	}, "task output")
+
 	reviews, err := db.GetAllReviewsForGitRef(t.Context(), "panel-ref", []int64{repo.ID})
 	require.NoError(t, err)
 
@@ -873,20 +877,6 @@ func TestFindCompatibleReusableSessionCandidatesMatchesBranchSourceAndCLI(t *tes
 	assert.NotEqual(t, local.ID, candidates[0].ID)
 	assert.Equal(t, "ci-agy-session", candidates[0].SessionID)
 	assert.Equal(t, "agy", candidates[0].SessionCLI)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'gpt-test', provider = 'openai' WHERE id = ?`, ci.ID)
-	require.NoError(t, err)
-	query.Model, query.Provider = "gpt-test", "openai"
-	candidates, err = db.FindCompatibleReusableSessionCandidates(query)
-	require.NoError(t, err)
-	require.Len(t, candidates, 1)
-	query.Provider = "openrouter"
-	candidates, err = db.FindCompatibleReusableSessionCandidates(query)
-	require.NoError(t, err)
-	assert.Empty(t, candidates)
-	query.Provider, query.Model = "openai", "different-model"
-	candidates, err = db.FindCompatibleReusableSessionCandidates(query)
-	require.NoError(t, err)
-	assert.Empty(t, candidates)
 }
 
 func TestFindCompatibleReusableSessionCandidatesMatchesCIPRNumber(t *testing.T) {

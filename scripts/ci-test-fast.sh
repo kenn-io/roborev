@@ -16,11 +16,16 @@ if [[ ${1:-} == --shard ]]; then
   binary=$2 package=$3 index=$4 count=$5 test2json=$6
   shift 6
   tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
-    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
+    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|' -)
   # Start the binary from this process, not from a pipeline's new subshell: a
-  # test needs a parent process that is older than itself.
-  exec 3> >("$test2json" -t -p "$package")
+  # test needs a parent process that is older than itself. The named pipe stands
+  # in for >(...), which macOS's bash 3.2 cannot wait for.
+  pipe_dir=$(mktemp -d)
+  trap 'rm -rf "$pipe_dir"' EXIT
+  mkfifo "$pipe_dir/events"
+  "$test2json" -t -p "$package" < "$pipe_dir/events" &
   converter=$!
+  exec 3> "$pipe_dir/events"
   status=0
   "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
     "-test.run=^($tests)\$" ${1:+"$1"} >&3 2>&1 3>&- || status=$?
@@ -46,13 +51,13 @@ trap 'rm -rf "$bin"' EXIT
 tags=${TEST_TAGS:-}
 go test -c -tags "$tags" -o "$bin/" ./internal/daemon ./cmd/roborev
 others=$(go list -tags "$tags" ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev")
-gotestsum=$(go tool -n gotestsum)
-test2json=$(go tool -n test2json)
+# "go tool -n" prints a path that no longer exists when GOCACHEPROG is set.
+go build -o "$bin/" gotest.tools/gotestsum cmd/test2json
 
 report() {
   local name=$1
   shift
-  "$gotestsum" --format pkgname-and-test-fails --format-icons text \
+  "$bin/gotestsum" --format pkgname-and-test-fails --format-icons text \
     --jsonfile "$report_dir/$name.json" \
     --rerun-fails=2 --rerun-fails-report "$report_dir/$name-reruns.txt" \
     "$@" > "$report_dir/$name.log" 2>&1
@@ -62,7 +67,7 @@ shard() {
   local package=$1 name=$2 index=$3 count=$4
   cd "$root/$package"
   report "$name-$index" --raw-command --packages "$module/$package" -- \
-    "$self" --shard "$bin/$name.test" "$module/$package" "$index" "$count" "$test2json"
+    "$self" --shard "$bin/$name.test" "$module/$package" "$index" "$count" "$bin/test2json"
 }
 
 pids=()

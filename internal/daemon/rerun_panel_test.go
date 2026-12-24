@@ -360,24 +360,6 @@ func TestRerunPanelMemberRejectsDirectRerun(t *testing.T) {
 	assert.NotEmpty(t, runUUID)
 }
 
-func TestRerunPanelRejectsExecutionOverrides(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	_, _, synth := enqueueServerPanelRun(t, db, 2)
-	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
-	provider, model, reasoning := "openrouter", "openai/gpt-5-nano", "low"
-	for _, request := range []RerunJobRequest{
-		{JobID: synth.ID, Provider: &provider},
-		{JobID: synth.ID, Model: &model},
-		{JobID: synth.ID, Reasoning: &reasoning},
-	} {
-		_, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: request})
-		require.ErrorContains(t, err, "panel synthesis jobs cannot change execution settings")
-	}
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''`).Scan(&count))
-	assert.Equal(t, 1, count)
-}
-
 func TestRerunPanelRejectsStaleWorktrees(t *testing.T) {
 	for _, target := range []string{"member", "synthesis"} {
 		t.Run(target, func(t *testing.T) {
@@ -438,7 +420,6 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 			Agent:                 agent,
 			Model:                 model,
 			Provider:              provider,
-			RequestedReasoning:    reasoning,
 			Reasoning:             reasoning,
 			ReviewType:            reviewType,
 			JobType:               storage.JobTypeReview,
@@ -508,7 +489,6 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 		assert.Equal(frozen.Model, got.Model, "frozen model restored")
 		assert.Equal(frozen.Provider, got.Provider, "frozen provider restored")
 		assert.Equal(frozen.Reasoning, got.Reasoning, "frozen reasoning restored")
-		assert.Equal(frozen.RequestedReasoning, got.RequestedReasoning, "requested reasoning copied")
 		assert.Equal(frozen.ReviewType, got.ReviewType, "frozen review_type restored")
 		assert.Equal(frozen.BackupAgent, got.BackupAgent, "frozen backup agent restored")
 		assert.Equal(frozen.BackupModel, got.BackupModel, "frozen backup model restored")

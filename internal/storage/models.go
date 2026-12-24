@@ -72,6 +72,14 @@ const (
 	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
 
+// JobTypeNames returns every job type.
+func JobTypeNames() []string {
+	return []string{
+		JobTypeReview, JobTypeGoalReview, JobTypeRange, JobTypeDirty, JobTypeTask,
+		JobTypeInsights, JobTypeCompact, JobTypeFix, JobTypeClassify, JobTypeSynthesis,
+	}
+}
+
 // Panel roles classify a review_jobs row within a panel run. These values
 // must equal the bare string literals used in the panel SQL predicates.
 const (
@@ -104,10 +112,9 @@ type ReviewJob struct {
 	SessionCLI          string     `json:"-"`                    // CLI that created the Gemini-compatible session ID
 	ResumeSourceJobUUID *uuid.UUID `json:"resume_source_job_uuid,omitempty"`
 	Agent               string     `json:"agent"`
-	Model               string     `json:"model,omitempty"`           // Effective model for this run (for opencode: provider/model format)
-	Provider            string     `json:"provider,omitempty"`        // Effective provider for this run (e.g., anthropic, openai)
-	RequestedModel      string     `json:"requested_model,omitempty"` // Explicitly requested model; empty means reevaluate on rerun
-	RequestedReasoning  string     `json:"requested_reasoning,omitempty"`
+	Model               string     `json:"model,omitempty"`              // Effective model for this run (for opencode: provider/model format)
+	Provider            string     `json:"provider,omitempty"`           // Effective provider for this run (e.g., anthropic, openai)
+	RequestedModel      string     `json:"requested_model,omitempty"`    // Explicitly requested model; empty means reevaluate on rerun
 	RequestedProvider   string     `json:"requested_provider,omitempty"` // Explicitly requested provider; empty means reevaluate on rerun
 	Reasoning           string     `json:"reasoning,omitempty"`          // Legacy or exact reasoning level (default: thorough)
 	JobType             string     `json:"job_type"`                     // one of the JobType* constants above

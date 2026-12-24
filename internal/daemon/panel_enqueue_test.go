@@ -1065,3 +1065,18 @@ synthesis_agent = "test"
 	assert.True(strings.HasPrefix(review.Output, storage.NonVotingBanner), review.Output)
 	assert.Contains(review.Output, "bug in a.go:1")
 }
+
+func TestPanelCodexProviderRequiresSelectedAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "missing-panel-codex"
+	cfg.PiCmd = "go"
+	cfg.DefaultBackupAgent = "pi"
+	m := config.ResolvedMember{Agent: "codex", AgentExplicit: true, Provider: "openrouter", Model: "vendor/model", ModelExplicit: true}
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	_, _, _, _, err := resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorIs(t, err, errNoCIAgent)
+	cfg.CodexCmd = "go"
+	m.Provider = "unknown"
+	_, _, _, _, err = resolvePanelMemberExecution(m, targetDescriptor{}, nil, cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}

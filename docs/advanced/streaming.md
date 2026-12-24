@@ -54,11 +54,7 @@ raw helper methods.
 
 `POST /api/enqueue` accepts an agent, provider, model, and reasoning level.
 Codex provider IDs select trusted daemon profiles. A non-OpenAI Codex provider
-requires an explicit model. `POST /api/job/rerun` accepts optional `agent`,
-`provider`, `model`, and `reasoning` overrides for a single job. When changing
-providers, include a model for the selected provider. Panel reruns reject these
-execution overrides. A `request_id` identifies one rerun request: repeating it
-for the same job returns the first result without applying later overrides.
+requires an explicit model.
 
 ### Agent health
 
@@ -314,7 +310,8 @@ Common fields:
 
 Additional fields:
 
-- `verdict`: Pass/Fail verdict (on `review.completed`)
+- `verdict`: Pass/Fail verdict (on `review.completed`; omitted for task jobs
+    such as `roborev run`)
 - `error`: Error message (on `review.failed`)
 
 ## Filtering with jq

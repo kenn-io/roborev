@@ -63,7 +63,7 @@ func resolveConfiguredJobAgent(
 	cfg *config.Config,
 	backups ...string,
 ) (agent.Agent, error) {
-	if agent.CanonicalName(job.Agent) == "codex" && job.Provider != "" && job.Provider != "openai" {
+	if agent.CanonicalName(job.Agent) == "codex" && job.Provider != "" {
 		return agent.GetAvailableExactWithConfig(job.RepoPath, job.Agent, cfg)
 	}
 	if hasSuppliedReviewSettings(job) {
@@ -79,7 +79,7 @@ func resolveConfiguredJobAgent(
 		)
 	}
 	return agent.GetPreferredOrBackupWithConfig(
-		job.RepoPath, job.Agent, cfg, backups...,
+		GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
 	)
 }
 

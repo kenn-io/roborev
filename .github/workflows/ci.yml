@@ -74,10 +74,14 @@ jobs:
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+              # It pins fastgcl, which builds the linter.
+              - 'Makefile'
             platforms:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
+              # Exercises filesystem error handling that differs on Windows.
+              - 'cmd/roborev/analyze_integration_test.go'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
@@ -152,12 +156,12 @@ jobs:
   api:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -183,7 +187,7 @@ jobs:
   api-breaking:
     needs: go-changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.go-changes.outputs.changed == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -202,12 +206,12 @@ jobs:
   web:
     needs: go-changes
     if: needs.go-changes.outputs.web == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 31
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -277,7 +281,7 @@ jobs:
   release-image:
     needs: go-changes
     if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.image == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       VERSION: v0.0.0-snapshot
@@ -375,7 +379,7 @@ jobs:
     needs: go-changes
     if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
     name: test (fast)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -419,7 +423,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            runner: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+            runner: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
             shard: ubuntu-latest
             # Only test-platforms sets these, but both jobs share the steps below.
             package: ''
@@ -472,7 +476,7 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
@@ -643,7 +647,7 @@ jobs:
             pattern: *daemon-g-m-t-z
           - name: n-s
             pattern: *daemon-n-s
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -691,7 +695,7 @@ jobs:
   coverage:
     needs: go-changes
     if: needs.go-changes.outputs.full == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -746,12 +750,12 @@ jobs:
   integration:
     needs: go-changes
     if: needs.go-changes.outputs.postgres == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Start PostgreSQL
         run: |
@@ -820,23 +824,24 @@ jobs:
   lint:
     needs: go-changes
     if: needs.go-changes.outputs.lint == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go
         if: needs.go-changes.outputs.changed == 'true'
         with:
           go-version: '1.27.5'
+          cache: false
 
-      - name: Resolve pinned golangci-lint version
+      - name: Resolve linter version
         if: needs.go-changes.outputs.changed == 'true'
         id: golangci
-        run: echo "version=v$(make -s print-golangci-lint-version)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(make -s print-fastgcl-version)" >> "$GITHUB_OUTPUT"
 
       - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
@@ -850,24 +855,18 @@ jobs:
       # Build only on a cache miss; the key validates the custom binary.
       - name: Build custom linter
         if: needs.go-changes.outputs.changed == 'true' && hashFiles('custom-gcl') == ''
-        uses: step-security/golangci-lint-action@v9.3.0
-        with:
-          version: ${{ steps.golangci.outputs.version }}
-          install-only: true
-          skip-cache: true
+        env:
+          GOCACHE: ${{ runner.temp }}/custom-gcl-build
+          GOMODCACHE: ${{ runner.temp }}/custom-gcl-mod
+          FASTGCL_VERSION: ${{ steps.golangci.outputs.version }}
+        run: kit-retry 3 5 go run "go.kenn.io/fastgcl@$FASTGCL_VERSION" -destination . -name custom-gcl
 
-      - name: golangci-lint
+      # On Windows this lints the packages that differ there and type checks the rest.
+      - name: golangci-lint for Linux and Windows
         if: needs.go-changes.outputs.changed == 'true'
         run: |
           ./custom-gcl config verify
-          ./custom-gcl run ./...
-
-      # Reuse the restored or freshly built custom binary for Windows analysis.
-      - name: golangci-lint for Windows
-        if: needs.go-changes.outputs.changed == 'true'
-        env:
-          GOOS: windows
-        run: ./custom-gcl run ./...
+          ./custom-gcl platforms --goos linux,windows -- ./...
 
       - name: Save linter cache
         if: needs.go-changes.outputs.changed == 'true'

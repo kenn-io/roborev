@@ -172,3 +172,123 @@ func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 30, cfg.PromptRetentionDays)
 }
+
+func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
+	const original = "# inherited\nagent = 'codex'\nfuture = 1\n"
+	main, wt := newIgnoredConfigWorktree(t, original)
+	path := filepath.Join(wt, ".roborev.toml")
+	require.NoError(t, UpdateRepoField(path, &RepoConfig{DisplayName: "worktree"}, "display_name"))
+	local, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "display_name = 'worktree'\n# inherited\nagent = 'codex'\nfuture = 1\n", string(local))
+	source, err := os.ReadFile(filepath.Join(main, ".roborev.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, original, string(source))
+}
+
+func TestEditRepoFieldACPNames(t *testing.T) {
+	const first = "[acp.Bot]\ncommand = 'first'\n[acp.bot]\n"
+	for _, existing := range []string{"command = 'second'\n", ""} {
+		data, err := editField[RepoConfig]([]byte(first+existing), "acp.bot.command", "changed")
+		require.NoError(t, err)
+		assert.Equal(t, first+"command = 'changed'\n", string(data))
+	}
+}
+
+func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
+	const original = "AGENT = 'codex'\nagent = 'claude-code'\n"
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	err := UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent")
+	require.ErrorContains(t, err, "AGENT")
+	require.ErrorContains(t, err, "agent")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+}
+
+func TestEditRepoFieldClearAuthor(t *testing.T) {
+	data, err := editField[RepoConfig]([]byte("fix_commit_author = 'Local <local@example.com>'\n"), "fix_commit_author", "")
+	require.NoError(t, err)
+	cfg, raw, err := parseRepoConfig(data)
+	require.NoError(t, err)
+	author, err := resolveFixCommitAuthor(cfg, &Config{FixCommitAuthor: "Global <global@example.com>"}, raw, nil)
+	require.NoError(t, err)
+	assert.Empty(t, author)
+	assert.True(t, IsKeyInTOMLFile(raw, "fix_commit_author"))
+}
+
+func TestEditRepoFieldLeadingComments(t *testing.T) {
+	for _, tc := range []struct{ header, rest string }{
+		{"", "# about future table\n[future]\n"},
+		{"# file\n", "\n# about future table\n[future]\n"},
+		{"", "# first\n# second\nfuture = true\n"},
+		{"# file\n# policy\n", ""},
+	} {
+		data, err := editField[RepoConfig]([]byte(tc.header+tc.rest), "agent", "test")
+		require.NoError(t, err)
+		assert.Equal(t, tc.header+"agent = 'test'\n"+tc.rest, string(data))
+	}
+
+	const rest = "# about future table\n[future]\n"
+	data, err := editField[RepoConfig]([]byte("[acp.bot]\n"+rest), "acp.bot.command", "test")
+	require.NoError(t, err)
+	assert.Equal(t, "[acp.bot]\ncommand = 'test'\n"+rest, string(data))
+}
+
+func TestUpdateGlobalFieldSecretChildren(t *testing.T) {
+	const key = "search.embeddings.api_key"
+	cfg := &Config{}
+	require.NoError(t, SetConfigValue(cfg, key, `{ env = "NEW" }`))
+	for _, original := range []string{"[search.embeddings.api_key]\nenv = 'OLD'\n", "[search.embeddings]\napi_key.env = 'OLD'\n"} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+		require.ErrorContains(t, UpdateGlobalField(path, cfg, key), "would overwrite "+key)
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(got))
+	}
+}
+
+func TestUpdateGlobalFieldClearInlineCost(t *testing.T) {
+	for _, tc := range []struct{ original, want string }{
+		{"[budget]\nagent_costs = { codex = 5, gemini = 3 } # keep\n", "[budget]\nagent_costs = { gemini = 3 } # keep\n"},
+		{"[budget]\nagent_costs = { gemini = 3, codex = 5 }\n", "[budget]\nagent_costs = { gemini = 3 }\n"},
+		{"budget = { enabled = false }\n", "budget = { enabled = false }\n"},
+	} {
+		t.Run(tc.original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			require.NoError(t, UpdateGlobalField(path, &Config{}, "budget.agent_costs.codex"))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}
+
+func TestUpdateFieldFollowsSymlink(t *testing.T) {
+	for _, name := range []string{"config.toml", ".roborev.toml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			target := filepath.Join(dir, "shared.toml")
+			require.NoError(t, os.WriteFile(target, []byte("# shared\nreview_agent = 'codex'\n"), 0o600))
+			if err := os.Symlink("shared.toml", path); err != nil {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+			if name == "config.toml" {
+				require.NoError(t, UpdateGlobalField(path, &Config{ReviewAgent: "gemini"}, "review_agent"))
+			} else {
+				require.NoError(t, UpdateRepoField(path, &RepoConfig{ReviewAgent: "gemini"}, "review_agent"))
+			}
+			link, err := os.Readlink(path)
+			require.NoError(t, err)
+			assert.Equal(t, "shared.toml", link)
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "gemini")
+			assert.Contains(t, string(data), "# shared")
+		})
+	}
+}

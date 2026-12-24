@@ -41,7 +41,7 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 		return fmt.Errorf("find local repo for %s: %w", ghRepo, err)
 	}
 	fetchErr := p.callGitFetch(ctx, ghRepo, repo.RootPath)
-	branch, err := p.remoteDefaultBranch(ctx, ghRepo, repo.RootPath)
+	branch, err := p.defaultBranchFn(ctx, ghRepo, repo.RootPath)
 	switch {
 	case fetchErr != nil && err != nil:
 		return fmt.Errorf("git fetch: %w", fetchErr)
@@ -62,7 +62,9 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 	}
 
 	scopedCfg := cfg.ForRepo(repo.RootPath)
-	repoConfig, err := p.loadCIRepoConfigFor(repo.RootPath, ghRepo)
+	// All commits of this poll use the settings that the fetch above brought in.
+	ctx = p.rememberSettings(ctx)
+	repoConfig, err := p.loadCIRepoConfigFor(ctx, repo.RootPath, ghRepo)
 	configErr := err
 	if err != nil && !config.IsExperimentConfigError(err) && !config.IsConfigValidationError(err) {
 		return err

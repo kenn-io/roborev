@@ -5,11 +5,13 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -421,9 +423,38 @@ func TestPrintSummaryOverview(t *testing.T) {
 	cmd := summaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	printSummary(cmd, storage.Summary{Overview: storage.OverviewStats{
-		Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
-	}})
+	printSummary(cmd, storage.Summary{
+		Overview: storage.OverviewStats{
+			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
+		},
+		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
+	})
 	assert.Contains(t, out.String(),
 		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")
+	assert.Contains(t, out.String(), "Approx: ~$0.25  (0/1 jobs fully priced)")
+}
+
+func TestReportCheckoutScope(t *testing.T) {
+	repo := newTestGitRepo(t)
+	t.Chdir(repo.Dir)
+	queries := make(chan url.Values, 1)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.Query()
+		writeJSON(w, struct{}{})
+	}))
+	for _, report := range []func() *cobra.Command{summaryCmd, costCmd} {
+		for _, args := range [][]string{{}, {"--repo", repo.Dir}} {
+			cmd := report()
+			cmd.SetArgs(args)
+			cmd.SetOut(&bytes.Buffer{})
+			require.NoError(t, cmd.Execute())
+			q := <-queries
+			assert.NotEmpty(t, q.Get("repo"))
+			if len(args) == 0 {
+				assert.Equal(t, "true", q.Get("shared_history"))
+			} else {
+				assert.NotContains(t, q, "shared_history")
+			}
+		}
+	}
 }

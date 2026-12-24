@@ -34,7 +34,7 @@ func (e *pgSchemaTooNewError) Error() string {
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
-//go:embed schemas/postgres_v27.sql
+//go:embed schemas/postgres_v28.sql
 var pgSchemaSQL string
 
 // pgSchemaStatements returns the individual DDL statements for schema creation.
@@ -553,6 +553,10 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return err
 		}
 	}
+	return p.migrateJobColumns(ctx, currentVersion)
+}
+
+func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) error {
 	if currentVersion < 25 {
 		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS session_cli TEXT`); err != nil {
 			return fmt.Errorf("v25 migration (add session CLI): %w", err)
@@ -578,8 +582,8 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		}
 	}
 	if currentVersion < 28 {
-		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS requested_reasoning TEXT`); err != nil {
-			return fmt.Errorf("v28 migration (requested reasoning): %w", err)
+		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS attempt_dropped BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+			return fmt.Errorf("v28 migration (dropped attempts): %w", err)
 		}
 		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (28) ON CONFLICT (version) DO NOTHING`); err != nil {
 			return fmt.Errorf("v28 schema version: %w", err)
@@ -1049,66 +1053,105 @@ func (p *PgPool) UpsertExperimentDefinition(ctx context.Context, definition Sync
 	return nil
 }
 
-func (p *PgPool) UpsertExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
-	if err := validateExperimentAssignment(
-		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
-		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
-		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,
-	); err != nil {
-		return fmt.Errorf("%w: %w", errSyncRowRejected, err)
+// UpsertExperimentAssignments stores assignments in one transaction. If that
+// fails, it stores them one at a time and stops at the first failure. It returns
+// how many leading assignments PostgreSQL now holds. Repeating a call is safe.
+func (p *PgPool) UpsertExperimentAssignments(ctx context.Context, assignments []SyncableExperimentAssignment) (int, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	err := p.upsertExperimentAssignmentsTx(ctx, assignments)
+	if err == nil {
+		return len(assignments), nil
+	}
+	if len(assignments) == 1 {
+		return 0, err
+	}
+	for i := range assignments {
+		if err := p.upsertExperimentAssignmentsTx(ctx, assignments[i:i+1]); err != nil {
+			return i, err
+		}
+	}
+	return len(assignments), nil
+}
+
+// pgLockReviewUnitsSQL takes locks in key order so that two overlapping pushes
+// cannot deadlock.
+const pgLockReviewUnitsSQL = `
+	SELECT pg_advisory_xact_lock(key)
+	FROM (
+		SELECT DISTINCT hashtextextended(kind || ':' || unit_uuid::text, 0) AS key
+		FROM unnest($1::text[], $2::uuid[]) AS unit(kind, unit_uuid)
+		ORDER BY key
+	) ordered`
+
+const pgInsertExperimentAssignmentsSQL = `
+	INSERT INTO experiment_assignments (
+		review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
+		effective_config_hash, effective_config_json, assigned_at, source_machine_id
+	)
+	SELECT kind, unit_uuid::text, experiment_id, arm, subject_hash,
+	       config_hash, config_json, assigned_at, machine_id
+	FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[],
+	            $6::text[], $7::text[], $8::timestamptz[], $9::uuid[])
+	  AS pushed(kind, unit_uuid, experiment_id, arm, subject_hash,
+	            config_hash, config_json, assigned_at, machine_id)
+	ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`
+
+const pgConflictingExperimentAssignmentSQL = `
+	SELECT stored.review_unit_kind || '/' || stored.review_unit_uuid
+	FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[],
+	            $6::text[], $7::text[])
+	  AS pushed(kind, unit_uuid, experiment_id, arm, subject_hash, config_hash, config_json)
+	JOIN experiment_assignments stored
+	  ON stored.review_unit_kind = pushed.kind
+	 AND stored.review_unit_uuid = pushed.unit_uuid::text
+	WHERE (stored.experiment_id, stored.arm, stored.subject_hash,
+	       stored.effective_config_hash, stored.effective_config_json)
+	   <> (pushed.experiment_id, pushed.arm, pushed.subject_hash,
+	       pushed.config_hash, pushed.config_json)
+	LIMIT 1`
+
+func (p *PgPool) upsertExperimentAssignmentsTx(ctx context.Context, assignments []SyncableExperimentAssignment) error {
+	n := len(assignments)
+	kinds, units := make([]string, n), make([]uuid.UUID, n)
+	experimentIDs, arms, subjects := make([]string, n), make([]string, n), make([]string, n)
+	configHashes, configs := make([]string, n), make([]string, n)
+	assignedAt, machines := make([]time.Time, n), make([]uuid.UUID, n)
+	for i, a := range assignments {
+		if err := validateExperimentAssignment(
+			a.ReviewUnitKind, a.ReviewUnitUUID, a.ExperimentID, a.Arm,
+			a.SubjectHash, a.EffectiveConfigHash, a.EffectiveConfigJSON,
+		); err != nil {
+			return fmt.Errorf("%w: %w", errSyncRowRejected, err)
+		}
+		kinds[i], units[i] = a.ReviewUnitKind, a.ReviewUnitUUID
+		experimentIDs[i], arms[i], subjects[i] = a.ExperimentID, a.Arm, a.SubjectHash
+		configHashes[i], configs[i] = a.EffectiveConfigHash, a.EffectiveConfigJSON
+		assignedAt[i], machines[i] = a.AssignedAt, a.SourceMachineID
 	}
 	return p.Tx(ctx, func(tx pgx.Tx) error {
 		// The schema deliberately permits multiple experiment IDs per review
 		// unit for a future active/passive design. Serialize today's
 		// one-experiment policy in application code so concurrent sync workers
-		// cannot both pass the read-before-insert validation.
-		lockKey := fmt.Sprintf("%s:%s", assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-		if _, err := tx.Exec(ctx,
-			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey,
-		); err != nil {
-			return fmt.Errorf("lock experiment assignment: %w", err)
-		}
-
-		rows, err := tx.Query(ctx, `
-			SELECT experiment_id, arm, subject_hash, effective_config_hash,
-			       effective_config_json
-			FROM experiment_assignments
-			WHERE review_unit_kind = $1 AND review_unit_uuid = $2`,
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var experimentID, arm, subjectHash, effectiveConfigHash, effectiveConfigJSON string
-			if err := rows.Scan(&experimentID, &arm, &subjectHash,
-				&effectiveConfigHash, &effectiveConfigJSON); err != nil {
+		// cannot both miss each other's insert.
+		batch := &pgx.Batch{}
+		batch.Queue(pgLockReviewUnitsSQL, kinds, units)
+		batch.Queue(pgInsertExperimentAssignmentsSQL, kinds, units, experimentIDs, arms, subjects,
+			configHashes, configs, assignedAt, machines)
+		var conflict string
+		batch.Queue(pgConflictingExperimentAssignmentSQL, kinds, units, experimentIDs, arms, subjects,
+			configHashes, configs).QueryRow(func(row pgx.Row) error {
+			if err := row.Scan(&conflict); !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if experimentID != assignment.ExperimentID || arm != assignment.Arm ||
-				subjectHash != assignment.SubjectHash ||
-				effectiveConfigHash != assignment.EffectiveConfigHash ||
-				effectiveConfigJSON != assignment.EffectiveConfigJSON {
-				return fmt.Errorf("%w: conflicting experiment assignment for %s/%s",
-					errSyncRowRejected, assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
-			}
+			return nil
+		})
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return fmt.Errorf("store experiment assignments: %w", err)
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows.Close()
-
-		if _, err := tx.Exec(ctx, `
-		INSERT INTO experiment_assignments (
-			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-			effective_config_hash, effective_config_json, assigned_at, source_machine_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`,
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID,
-			assignment.Arm, assignment.SubjectHash, assignment.EffectiveConfigHash,
-			assignment.EffectiveConfigJSON, assignment.AssignedAt,
-			assignment.SourceMachineID); err != nil {
-			return err
+		if conflict != "" {
+			return fmt.Errorf("%w: conflicting experiment assignment for %s", errSyncRowRejected, conflict)
 		}
 		return nil
 	})
@@ -1222,7 +1265,6 @@ type PulledJob struct {
 	Provider              string
 	RequestedModel        string
 	RequestedProvider     string
-	RequestedReasoning    string
 	Reasoning             string
 	JobType               string
 	ReviewType            string
@@ -1231,6 +1273,7 @@ type PulledJob struct {
 	Status                string
 	Agentic               bool
 	AgentInvoked          bool
+	AttemptDropped        bool
 	EnqueuedAt            time.Time
 	StartedAt             *time.Time
 	FinishedAt            *time.Time
@@ -1282,7 +1325,7 @@ func pgNewestReviewPrompt(filter string) string {
 var pgPullJobsQuery = `
 		SELECT
 			j.uuid, parent.identity, COALESCE(j.repo_identity_source, ''), COALESCE(parent.sha, ''), COALESCE(parent.author, ''), COALESCE(parent.subject, ''), COALESCE(parent.timestamp, '1970-01-01'::timestamptz),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.requested_reasoning, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE),
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE), j.attempt_dropped,
 			j.enqueued_at, j.started_at, j.finished_at,
 			` + pgPulledJobPromptExpr + `,
 			j.diff_content, j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
@@ -1338,7 +1381,7 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 
 		err := rows.Scan(
 			&j.UUID, &j.RepoIdentity, &j.RepoIdentitySource, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &j.CommitTimestamp,
-			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.RequestedReasoning, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
+			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked, &j.AttemptDropped,
 			&j.EnqueuedAt, &j.StartedAt, &j.FinishedAt,
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
@@ -1827,7 +1870,7 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
 				worktree_path, source, min_severity,
 				panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, requested_reasoning, updated_at
+				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, attempt_dropped, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, clock_timestamp())
 			ON CONFLICT (uuid) DO UPDATE SET
 				status = EXCLUDED.status,
@@ -1843,7 +1886,6 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				provider = EXCLUDED.provider,
 				requested_model = EXCLUDED.requested_model,
 				requested_provider = EXCLUDED.requested_provider,
-            requested_reasoning = EXCLUDED.requested_reasoning,
 				git_ref = EXCLUDED.git_ref,
 				branch = EXCLUDED.branch,
 				session_id = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.session_id ELSE COALESCE(EXCLUDED.session_id, review_jobs.session_id) END,
@@ -1854,13 +1896,13 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				prompt = CASE WHEN (review_jobs.enqueued_at, review_jobs.source_machine_id) < (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id) THEN EXCLUDED.prompt ELSE COALESCE(NULLIF(EXCLUDED.prompt, ''), review_jobs.prompt) END,
 				dirty_files = COALESCE(EXCLUDED.dirty_files, review_jobs.dirty_files),
 				token_usage = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.token_usage ELSE COALESCE(EXCLUDED.token_usage, review_jobs.token_usage) END,
+				attempt_dropped = review_jobs.attempt_dropped OR EXCLUDED.attempt_dropped,
 				agent_invoked = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.agent_invoked ELSE (review_jobs.agent_invoked OR EXCLUDED.agent_invoked) END,
 				worktree_path = COALESCE(EXCLUDED.worktree_path, review_jobs.worktree_path),
 				source = COALESCE(EXCLUDED.source, review_jobs.source),
 				repo_identity_source = CASE WHEN review_jobs.repo_id = EXCLUDED.repo_id THEN COALESCE(EXCLUDED.repo_identity_source, review_jobs.repo_identity_source) ELSE review_jobs.repo_identity_source END,
 				min_severity = EXCLUDED.min_severity,
-				backup_agent = EXCLUDED.backup_agent,
-				backup_model = EXCLUDED.backup_model,
+				backup_agent = EXCLUDED.backup_agent, backup_model = EXCLUDED.backup_model,
 				panel_run_uuid = EXCLUDED.panel_run_uuid,
 				panel_role = EXCLUDED.panel_role,
 				panel_name = EXCLUDED.panel_name,
@@ -1871,10 +1913,14 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				rubric_sha256 = EXCLUDED.rubric_sha256,
 				updated_at = clock_timestamp()
 			WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
+			-- A rerun without a review can't replace another machine's completed review.
+			AND NOT (review_jobs.source_machine_id <> EXCLUDED.source_machine_id
+				AND review_jobs.status IN ('done', 'applied', 'rebased')
+				AND EXCLUDED.status IN ('failed', 'canceled', 'skipped'))
 		`, j.UUID, jw.PgRepoID, jw.PgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
 		cmp.Or(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), nullString(dirtyFilesJSON), nullString(sanitizePostgresText(j.Error)), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256, nullString(j.RequestedReasoning))
+		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256, j.AttemptDropped)
 	return nil
 }

@@ -228,7 +228,7 @@ func agentHookDumpCmd() *cobra.Command {
 	opts := agenthook.InstallOptions{Timeout: 10 * time.Second}
 	cmd := &cobra.Command{
 		Use:                   "dump",
-		Short:                 "Print an agent's hook config as JSON",
+		Short:                 "Print an agent's hook config in its native format",
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

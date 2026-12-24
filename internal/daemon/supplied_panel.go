@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -35,9 +36,25 @@ type SuppliedPanelMember struct {
 	MinSeverity    string                 `json:"min_severity,omitempty"`
 }
 
+// SuppliedPanelCheck tries the combined findings in a disposable copy of the
+// reviewed head and drops the ones it refutes before the review is stored.
+type SuppliedPanelCheck struct {
+	Model       string                    `json:"model,omitempty" doc:"Codex model for the check and rewrite calls"`
+	Reasoning   string                    `json:"reasoning,omitempty"`
+	Rewrite     bool                      `json:"rewrite,omitempty" doc:"Restate the kept findings in plain words"`
+	PullRequest *SuppliedPanelPullRequest `json:"pull_request,omitempty" doc:"Pull request text the rewrite may use as context"`
+}
+
+type SuppliedPanelPullRequest struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 type SuppliedPanelSynthesis struct {
 	SuppliedPanelExecution
 	Instructions string                   `json:"instructions,omitempty"`
+	MinSeverity  string                   `json:"min_severity,omitempty"`
+	Check        *SuppliedPanelCheck      `json:"check,omitempty"`
 	Tools        *config.ReviewToolPolicy `json:"tools,omitempty"`
 	BackupAgent  string                   `json:"backup_agent,omitempty"`
 	BackupModel  string                   `json:"backup_model,omitempty"`
@@ -133,9 +150,14 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		ReviewPrompt: "synthesis", ReviewSettings: &SuppliedReviewSettings{
 			Tools: synth.Tools, BackupAgent: synth.BackupAgent, BackupModel: synth.BackupModel,
 		},
+		MinSeverity: synth.MinSeverity,
 	}, cfg)
 	if err != nil {
 		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis: %v", err)), nil
+	}
+	check, err := synth.Check.jobConfig()
+	if err != nil {
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis check: %v", err)), nil
 	}
 	var frozen suppliedReviewSnapshot
 	if err := json.Unmarshal([]byte(synthesis.PanelMemberConfigJSON), &frozen); err != nil {
@@ -144,7 +166,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	synthesis.JobType, synthesis.Prompt, synthesis.PromptPrebuilt = storage.JobTypeSynthesis, "", false
 	synthesis.PanelRunUUID, synthesis.PanelRole, synthesis.PanelName = &run, storage.PanelRoleSynthesis, "supplied"
 	synthesis.PanelMemberConfigJSON, err = (synthesisJobConfig{
-		Instructions: synth.Instructions, HoldSynthesis: req.HoldSynthesis, Supplied: &frozen,
+		Instructions: synth.Instructions, Check: check, HoldSynthesis: req.HoldSynthesis, Supplied: &frozen,
 	}).encode()
 	if err != nil {
 		return nil, err
@@ -170,6 +192,21 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	parent.RepoPath, parent.RepoName = repo.RootPath, repo.Name
 	s.logEnqueueSideEffects(parent, enqueueSideEffectInputs{repo: repo, gitRef: descriptor.gitRef, agentName: parent.Agent, reviewType: parent.ReviewType})
 	return rawJSONOutput(http.StatusCreated, PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: run, MemberJobIDs: ids})
+}
+
+func (c *SuppliedPanelCheck) jobConfig() (*ciCheckConfig, error) {
+	if c == nil {
+		return nil, nil
+	}
+	reasoning, err := config.NormalizeReasoning(c.Reasoning)
+	if err != nil {
+		return nil, err
+	}
+	check := &ciCheckConfig{Model: strings.TrimSpace(c.Model), Reasoning: reasoning, Rewrite: c.Rewrite}
+	if c.Rewrite && c.PullRequest != nil {
+		check.PullRequest = prompt.PullRequestBlock(prompt.PullRequest{Title: c.PullRequest.Title, Description: c.PullRequest.Description})
+	}
+	return check, nil
 }
 
 func suppliedPanelRequestError(err error) (*RawJSONOutput, error) {
@@ -236,7 +273,6 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *
 	opts := descriptor.baseOpts()
 	opts.Agent, opts.Model, opts.Provider, opts.Reasoning = execution.Agent, execution.Model, strings.TrimSpace(req.Provider), reasoning
 	opts.RequestedModel, opts.RequestedProvider = strings.TrimSpace(req.Model), opts.Provider
-	opts.RequestedReasoning = strings.TrimSpace(req.Reasoning)
 	opts.ReviewType, opts.Prompt, opts.PromptPrebuilt = req.ReviewType, req.ReviewPrompt, true
 	opts.BackupAgent, opts.BackupModel = execution.BackupAgent, execution.BackupModel
 	if strings.TrimSpace(req.MinSeverity) != "" {

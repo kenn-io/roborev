@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -24,6 +25,11 @@ import (
 
 // preservePrebuiltRubricSQL keeps the digest tied to an immutable CI prompt.
 const preservePrebuiltRubricSQL = `CASE WHEN source IN ('` + JobSourceCI + `', '` + JobSourceCIBranch + `') AND prompt_prebuilt = 1 THEN rubric_sha256 ELSE NULL END`
+
+// SQLite evaluates both assignments against the attempt being discarded.
+var resetAgentInvocationSQL = `attempt_dropped = CASE WHEN ` +
+	strings.ReplaceAll(agentRan, "j.", "") +
+	` THEN 1 ELSE attempt_dropped END, agent_invoked = 0`
 
 // preciseTimestampLayout is a fixed-width timestamp layout used for the
 // retry_not_before column, attempt boundaries (started_at), and finished_at.
@@ -90,7 +96,6 @@ type EnqueueOpts struct {
 	Model               string // Effective model for this run
 	Provider            string // Effective provider for this run (e.g. "anthropic", "openai")
 	RequestedModel      string // Explicitly requested model; empty means reevaluate on rerun
-	RequestedReasoning  string
 	RequestedProvider   string // Explicitly requested provider; empty means reevaluate on rerun
 	Reasoning           string
 	RubricSHA256        *string // Digest of an immutable prebuilt CI rubric
@@ -342,15 +347,15 @@ func (db *DB) insertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 	}
 
 	result, err := exec.ExecContext(ctx, `
-		INSERT INTO review_jobs (repo_id, commit_id, git_ref, branch, ci_base_branch, session_id, session_cli, session_resumed, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, requested_reasoning, reasoning,
+		INSERT INTO review_jobs (repo_id, commit_id, git_ref, branch, ci_base_branch, session_id, session_cli, session_resumed, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning,
 			status, job_type, review_type, patch_id, dirty_files, agentic, prompt_prebuilt, output_prefix,
 			parent_job_id, uuid, source_machine_id, updated_at, worktree_path, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, claim_blocked, source,
 			analysis_type, analysis_files, analysis_commit_sha, check_log_label, rubric_sha256)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		opts.RepoID, commitIDParam, gitRef, nullString(opts.Branch), nullString(opts.CIBaseBranch), nullString(opts.SessionID), nullString(opts.SessionCLI),
 		sessionResumedInt, opts.ResumeSourceJobUUID,
-		opts.Agent, nullString(opts.Model), nullString(opts.Provider), nullString(opts.RequestedModel), nullString(opts.RequestedProvider), nullString(opts.RequestedReasoning), reasoning,
+		opts.Agent, nullString(opts.Model), nullString(opts.Provider), nullString(opts.RequestedModel), nullString(opts.RequestedProvider), reasoning,
 		jobType, opts.ReviewType, nullString(opts.PatchID),
 		nullString(dirtyFilesJSON), agenticInt, promptPrebuiltInt,
 		nullString(opts.OutputPrefix), parentJobIDParam,
@@ -385,7 +390,6 @@ func (db *DB) insertJobTx(ctx context.Context, exec execer, opts EnqueueOpts, ui
 		Provider:              opts.Provider,
 		RequestedModel:        opts.RequestedModel,
 		RequestedProvider:     opts.RequestedProvider,
-		RequestedReasoning:    opts.RequestedReasoning,
 		Reasoning:             reasoning,
 		JobType:               jobType,
 		ReviewType:            opts.ReviewType,
@@ -677,7 +681,8 @@ func (db *DB) ClaimJobContext(ctx context.Context, workerID string) (*ReviewJob,
 	operationCtx, cancelOperation := context.WithDeadline(ctx, deadline)
 	defer cancelOperation()
 
-	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, claimJobBusyAttemptTimeout, claimJobBusyBackoff, nil, func(attemptCtx context.Context) (*ReviewJob, error) {
+	attemptTimeout := cmp.Or(db.claimAttemptTimeout, claimJobBusyAttemptTimeout)
+	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, attemptTimeout, claimJobBusyBackoff, db.claimRetryNotify, func(attemptCtx context.Context) (*ReviewJob, error) {
 		return db.claimJobAttempt(attemptCtx, operationCtx, workerID)
 	})
 }
@@ -863,38 +868,6 @@ func (db *DB) SaveJobPrompt(jobID int64, prompt string) error {
 	return setJobContent(context.Background(), db, jobID, jobContentPrompt, prompt)
 }
 
-// SetJobProvider records the provider selected for the current attempt.
-func (db *DB) SetJobProvider(jobID int64, workerID, provider string) error {
-	result, err := db.Exec(`UPDATE review_jobs SET provider = ?, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ?`, provider, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
-// SetJobModel records the model observed for the current attempt.
-func (db *DB) SetJobModel(jobID int64, workerID, model string) error {
-	result, err := db.Exec(`UPDATE review_jobs SET model = ?, model_observed = 1, updated_at = ?, synced_at = NULL WHERE id = ? AND status = 'running' AND worker_id = ? AND COALESCE(model, '') = ''`, model, time.Now().UTC().Format(time.RFC3339Nano), jobID, workerID)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
 // MarkJobAgentInvoked records that an agent was actually invoked for this
 // attempt and stores the command line that was executed. The worker calls it
 // immediately before the agent runs — after all pre-agent gates (prompt size,
@@ -982,7 +955,7 @@ func (db *DB) RequeueUpdateInterruptedJob(
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
 		    synced_at = NULL
 		WHERE id = ? AND status = 'running' AND worker_id = ?
 	`, JobSourceRebuttal, JobSourceRebuttal, jobID, workerID)
@@ -1809,20 +1782,16 @@ func (db *DB) MarkJobRebased(jobID int64) error {
 }
 
 type ReenqueueOpts struct {
-	Agent                 string
-	Model                 string
-	Provider              string
-	Reasoning             string
-	ReviewType            string
-	MinSeverity           string
-	BackupAgent           string
-	BackupModel           string
-	RestorePlan           bool
-	ScheduleRetry         *AnalysisScheduleEntry
-	RequestedModel        *string
-	RequestedProvider     *string
-	OverrideReasoning     *string
-	PanelMemberConfigJSON *string
+	Agent         string
+	Model         string
+	Provider      string
+	Reasoning     string
+	ReviewType    string
+	MinSeverity   string
+	BackupAgent   string
+	BackupModel   string
+	RestorePlan   bool
+	ScheduleRetry *AnalysisScheduleEntry
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1942,14 +1911,10 @@ func (db *DB) ReenqueueJobWithRequest(
 	// the same reason.
 	result, err := conn.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
+		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
-		    model = ?, provider = ?, model_observed = 0,
-		    panel_member_config_json = CASE WHEN ? THEN ? ELSE panel_member_config_json END,
-		    requested_model = CASE WHEN ? THEN ? ELSE requested_model END,
-		    requested_provider = CASE WHEN ? THEN ? ELSE requested_provider END,
-		    requested_reasoning = CASE WHEN ? THEN ? ELSE requested_reasoning END,
-		    reasoning = CASE WHEN ? THEN ? WHEN ? THEN ? ELSE reasoning END,
+		    model = ?, provider = ?,
+		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
 		    review_type = CASE WHEN ? THEN ? ELSE review_type END,
 		    min_severity = CASE WHEN ? THEN ? ELSE min_severity END,
 		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
@@ -1966,11 +1931,6 @@ func (db *DB) ReenqueueJobWithRequest(
 	`, enqueuedAt, machineID,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		nullString(opts.Model), nullString(opts.Provider),
-		opts.PanelMemberConfigJSON != nil, opts.PanelMemberConfigJSON,
-		opts.RequestedModel != nil, opts.RequestedModel,
-		opts.RequestedProvider != nil, opts.RequestedProvider,
-		opts.OverrideReasoning != nil, opts.OverrideReasoning,
-		opts.OverrideReasoning != nil, opts.OverrideReasoning,
 		opts.RestorePlan, opts.Reasoning,
 		opts.RestorePlan, opts.ReviewType,
 		opts.RestorePlan, normalizeMinSeverityForWrite(opts.MinSeverity),
@@ -2166,13 +2126,13 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 	if workerID != "" {
 		result, err = db.Exec(`
 			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
+			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
 			WHERE id = ? AND retry_count < ? AND status = 'running' AND worker_id = ?
 		`, notBefore, jobID, maxRetries, workerID)
 	} else {
 		result, err = db.Exec(`
 			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
+			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
 			WHERE id = ? AND retry_count < ? AND status = 'running'
 		`, notBefore, jobID, maxRetries)
 	}
@@ -2201,7 +2161,7 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
-		    model = ?, model_observed = 0,
+		    model = ?, provider = NULL,
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -2213,7 +2173,7 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
 		    synced_at = NULL,
 		    retry_not_before = NULL
 		WHERE id = ?
@@ -2539,6 +2499,25 @@ const logicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synth
  OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
  OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))`
 
+func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([]string, []any) {
+	if o.repoIDsSet {
+		clause, values := repoIDFilter(o.repoIDs)
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
+	if o.historyCheckout != 0 {
+		// A ref lookup must select the same job as ReviewByRef, even when
+		// a newer fix or classifier has inherited the same ref.
+		if o.gitRef != "" {
+			conditions = append(conditions, refReviewSQL)
+		}
+		conditions = append(conditions, `(j.repo_id = ? OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
+		args = append(args, o.historyCheckout)
+	}
+	return conditions, args
+}
+
 func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, enqueueOrder bool) (string, []any) {
 	var args []any
 	var conditions []string
@@ -2590,21 +2569,7 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "r.root_path LIKE ? || '/%' ESCAPE '!'")
 		args = append(args, o.repoPrefix)
 	}
-	if o.repoIDsSet {
-		clause, values := repoIDFilter(o.repoIDs)
-		conditions = append(conditions, clause)
-		args = append(args, values...)
-	}
-	if o.historyCheckout != 0 {
-		// A ref lookup must select the same job as ReviewByRef, even when
-		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
-			conditions = append(conditions, refReviewSQL)
-		}
-		conditions = append(conditions, `(j.repo_id = ? OR
-			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
-		args = append(args, o.historyCheckout)
-	}
+	conditions, args = o.appendHistoryFilter(conditions, args)
 
 	if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
@@ -2659,15 +2624,13 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 			OR j.branch LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
 		if pr := searchPRNumber(o.search); pr > 0 {
+			// Uncorrelated subqueries read the PR tables once per search. A
+			// correlated EXISTS here scans them again for every job.
 			clause += `
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_panels cp
-				WHERE cp.pr_number = ?
-				  AND (cp.synthesis_job_id = j.id OR cp.panel_run_uuid = j.panel_run_uuid))
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_reviews cr
-				WHERE cr.pr_number = ? AND cr.job_id = j.id)`
-			args = append(args, pr, pr)
+			OR j.id IN (SELECT synthesis_job_id FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.panel_run_uuid IN (SELECT panel_run_uuid FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.id IN (SELECT job_id FROM ci_pr_reviews WHERE pr_number = ?)`
+			args = append(args, pr, pr, pr)
 		}
 		conditions = append(conditions, clause+")")
 	}
@@ -3311,11 +3274,12 @@ func (db *DB) RemapJob(
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.
 type InsertSkippedDesignJobParams struct {
-	RepoID     int64
-	CommitID   int64 // 0 means no commit (range/dirty); binds as NULL
-	GitRef     string
-	Branch     string
-	SkipReason string
+	WorktreePath string
+	RepoID       int64
+	CommitID     int64 // 0 means no commit (range/dirty); binds as NULL
+	GitRef       string
+	Branch       string
+	SkipReason   string
 }
 
 // nullableCommitID binds a zero CommitID as SQL NULL.
@@ -3404,12 +3368,12 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
 		   skip_reason, job_type, source, uuid, source_machine_id,
-		   enqueued_at, finished_at, updated_at)
+		   enqueued_at, finished_at, updated_at, worktree_path)
 		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
+		        ?, ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
+		uuid.New(), machineID, now, now, now, nullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
 	}
@@ -3439,13 +3403,13 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 	err = db.QueryRow(`
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
-		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?
+		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at, worktree_path)
+		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?, ?
 		WHERE `+autoDesignSlotAvailable+`
 		RETURNING id
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		uuid.New(), machineID, now, now, nullString(p.WorktreePath), p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -3459,8 +3423,7 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 // of promotion: the row was inserted with the AutoDesignAgentSentinel,
 // and the worker that picks it up next looks up agent.Get(job.Agent),
 // which would fail on the sentinel. The caller is expected to resolve
-// the design-workflow agent/model via config before calling. Classifier provider
-// and reasoning overrides apply only to the routing decision.
+// the design-workflow agent/model via config before calling.
 //
 // The WHERE clause pins this to the active execution attempt
 // (status='running' AND worker_id=?). A stale worker whose job was canceled,
@@ -3477,10 +3440,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		SET job_type = 'review',
 		    status = 'queued',
 		    agent = ?,
-		    model = ?, model_observed = 0,
-		    provider = NULL, requested_provider = NULL,
-		    reasoning = CASE WHEN COALESCE(requested_reasoning, '') != '' THEN 'thorough' ELSE reasoning END,
-		    requested_reasoning = NULL,
+		    model = ?,
 		    worker_id = NULL,
 		    started_at = NULL,
 		    finished_at = NULL,
@@ -3489,7 +3449,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = NULL,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = NULL,
 		    synced_at = NULL,
 		    prompt_prebuilt = 0,
 		    error = NULL,

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -79,12 +78,6 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	if err != nil {
 		return bad(err)
 	}
-	if _, err := applyJobProvider(a, req.Provider, cfg); err != nil {
-		return bad(err)
-	}
-	if agent.CanonicalName(a.Name()) == "codex" && req.Provider != "" && req.Provider != "openai" && req.Model == "" {
-		return bad(errors.New("a model is required for the selected Codex provider"))
-	}
 	resolution, err := agent.ResolveWorkflowConfig(req.Agent, configRoot, cfg, "review", reasoning)
 	if err != nil {
 		return bad(err)
@@ -108,7 +101,7 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {
 		worktree = root
 	}
-	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, RequestedReasoning: strings.TrimSpace(req.Reasoning), Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
+	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {
 		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
@@ -238,14 +231,14 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 			return
 		}
 		completed = true
-		agent.ClearSignInNeeded(a.Name())
+		clearSignInOnSuccess(a.Name(), job.Provider)
 		verdict := storage.ParseVerdict(output)
-		wp.autoClosePassingReview(workerID, job, verdict)
+		closed := wp.autoClosePassingReview(workerID, job, verdict)
 		event.Type = "goal_review.completed"
 		event.TS = time.Now()
 		event.Verdict = string(verdict)
 		event.Findings = output
-		wp.broadcaster.Broadcast(event)
+		wp.broadcastReviewCompletion(job, event, closed)
 	})
 	if completed && wp.captureSetupFinished != nil {
 		wp.captureSetupFinished()

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestResolveRepoIdentifier(t *testing.T) {
@@ -26,15 +27,15 @@ func TestResolveRepoIdentifier(t *testing.T) {
 		tests := []struct {
 			name  string
 			input string
-			want  string
+			want  repoIdentifier
 		}{
-			{"name unchanged", "my-project", "my-project"},
-			{"name with slash unchanged", "org/project", "org/project"},
+			{"name unchanged", "my-project", repoIdentifier{identifier: "my-project"}},
+			{"name with slash unchanged", "org/project", repoIdentifier{identifier: "org/project"}},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				assertPath(t, resolveRepoIdentifier(t.Context(), tt.input), tt.want)
+				assert.Equal(t, tt.want, resolveRepoIdentifier(t.Context(), tt.input))
 			})
 		}
 	})
@@ -60,62 +61,95 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 		// The test expects "org/project" because it can't stat "org" to see if it's a repo,
 		// so it treats it as a name string.
-		assertPath(t, resolveRepoIdentifier(t.Context(), "org/project"), "org/project")
+		assert.Equal(t, repoIdentifier{identifier: "org/project"}, resolveRepoIdentifier(t.Context(), "org/project"))
 	})
 
 	// 3. Git repo resolution
 	t.Run("git repo resolution", func(t *testing.T) {
 		root := newTestGitRepo(t).Dir
-		// Create common structure: root/sub/dir
+		otherRoot := newTestGitRepo(t).Dir
+		// Create common structure: root/sub/dir and a regular file root/web
 		subDir := filepath.Join(root, "sub", "dir")
 		require.NoError(t, os.MkdirAll(subDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "web"), []byte("file"), 0o644))
 
-		// Also create a non-git temp dir for that one case
+		// Also create a non-git temp dir with a plain folder inside it
 		nonGitDir := t.TempDir()
 		resolvedNonGit, err := filepath.EvalSymlinks(nonGitDir)
 		require.NoError(t, err, "Failed to resolve symlinks")
+		require.NoError(t, os.Mkdir(filepath.Join(resolvedNonGit, "plain"), 0o755))
 
 		tests := []struct {
 			name  string
 			dir   string // directory to execute from
 			input string
-			want  string
+			want  repoIdentifier
 		}{
 			{
 				name:  "dot in subdir",
 				dir:   filepath.Join(root, "sub", "dir"),
 				input: ".",
-				want:  root,
+				want:  repoIdentifier{identifier: root, byPath: true},
 			},
 			{
 				name:  "relative path",
 				dir:   filepath.Join(root, "sub"),
 				input: "./",
-				want:  root,
+				want:  repoIdentifier{identifier: root, byPath: true},
 			},
 			{
-				name:  "bare relative directory",
+				name:  "explicit relative subdir resolves to enclosing repo",
+				dir:   root,
+				input: "./sub",
+				want:  repoIdentifier{identifier: root, byPath: true},
+			},
+			{
+				name:  "bare relative subdirectory stays a name",
 				dir:   root,
 				input: "sub",
-				want:  root,
+				want:  repoIdentifier{identifier: "sub"},
+			},
+			{
+				name:  "bare nested subdirectory stays a name",
+				dir:   root,
+				input: filepath.Join("sub", "dir"),
+				want:  repoIdentifier{identifier: filepath.Join("sub", "dir")},
+			},
+			{
+				name:  "bare regular file stays a name",
+				dir:   root,
+				input: "web",
+				want:  repoIdentifier{identifier: "web"},
+			},
+			{
+				name:  "bare non-git directory carries path candidate",
+				dir:   resolvedNonGit,
+				input: "plain",
+				want:  repoIdentifier{identifier: "plain", pathCand: filepath.Join(resolvedNonGit, "plain")},
+			},
+			{
+				name:  "bare local git repo root carries path candidate",
+				dir:   filepath.Dir(root),
+				input: filepath.Base(root),
+				want:  repoIdentifier{identifier: filepath.Base(root), pathCand: root},
 			},
 			{
 				name:  "absolute path",
 				dir:   root,
 				input: subDir,
-				want:  root,
+				want:  repoIdentifier{identifier: root, byPath: true},
 			},
 			{
 				name:  "parent traversal",
 				dir:   filepath.Join(root, "sub", "dir"),
 				input: "..",
-				want:  root,
+				want:  repoIdentifier{identifier: root, byPath: true},
 			},
 			{
 				name:  "non-git path returns absolute path",
 				dir:   resolvedNonGit,
 				input: ".",
-				want:  resolvedNonGit,
+				want:  repoIdentifier{identifier: resolvedNonGit, byPath: true},
 			},
 		}
 
@@ -123,15 +157,23 @@ func TestResolveRepoIdentifier(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				chdir(t, tt.dir)
 				got := resolveRepoIdentifier(t.Context(), tt.input)
-				assertPath(t, got, tt.want)
+				assert.Equal(t, tt.want, got)
 			})
 		}
-	})
-}
 
-func assertPath(t *testing.T, got, want string) {
-	t.Helper()
-	assert.Equal(t, want, got)
+		t.Run("symlinks", func(t *testing.T) {
+			subLink := filepath.Join(root, "sub-link")
+			if err := os.Symlink(filepath.Join(root, "sub"), subLink); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			otherLink := filepath.Join(root, "other-link")
+			require.NoError(t, os.Symlink(otherRoot, otherLink))
+
+			chdir(t, root)
+			assert.Equal(t, repoIdentifier{identifier: "sub-link"}, resolveRepoIdentifier(t.Context(), "sub-link"))
+			assert.Equal(t, repoIdentifier{identifier: "other-link", pathCand: otherRoot}, resolveRepoIdentifier(t.Context(), "other-link"))
+		})
+	})
 }
 
 func TestRepoCommandsUseDaemonAPI(t *testing.T) {
@@ -333,7 +375,7 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 				},
 			})
 			command := repoCmd()
-			args := []string{action, filepath.Base(root)}
+			args := []string{action, "./" + filepath.Base(root)}
 			if action == "rename" {
 				args = append(args, "friendly")
 			}
@@ -453,4 +495,469 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	command.SetArgs([]string{"rename", "unique", "widgets"})
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
+}
+
+type fakeTrackedRepo struct {
+	ID       int64
+	Name     string
+	RootPath string
+	Jobs     int
+}
+
+func mountFakeRepoDaemon(t *testing.T, repos []*fakeTrackedRepo) *[]string {
+	t.Helper()
+	var mutations []string
+	findByPath := func(path string) *fakeTrackedRepo {
+		norm := filepath.ToSlash(path)
+		for _, r := range repos {
+			if filepath.ToSlash(r.RootPath) == norm {
+				return r
+			}
+		}
+		return nil
+	}
+	findByName := func(name string) []*fakeTrackedRepo {
+		var matches []*fakeTrackedRepo
+		for _, r := range repos {
+			if r.Name == name {
+				matches = append(matches, r)
+			}
+		}
+		return matches
+	}
+	findByID := func(id int64) *fakeTrackedRepo {
+		for _, r := range repos {
+			if r.ID == id {
+				return r
+			}
+		}
+		return nil
+	}
+	writeJSON := func(w http.ResponseWriter, payload any) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(payload))
+	}
+	writeRepoJSON := func(w http.ResponseWriter, r *fakeTrackedRepo) {
+		writeJSON(w, map[string]any{
+			"repo":          map[string]any{"id": r.ID, "name": r.Name, "root_path": r.RootPath, "created_at": "2026-01-01T00:00:00Z"},
+			"review_counts": true,
+			"total_jobs":    r.Jobs,
+		})
+	}
+	writeProblem := func(w http.ResponseWriter, status int, detail string) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail}))
+	}
+
+	NewMockDaemon(t, MockRefineHooks{
+		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
+				return false
+			}
+			switch r.URL.Path {
+			case "/api/repos/detail":
+				ident := r.URL.Query().Get("identifier")
+				if r.URL.Query().Get("by_path") == "true" {
+					repo := findByPath(ident)
+					if repo == nil {
+						writeProblem(w, http.StatusNotFound, "repository not found: "+ident)
+						return true
+					}
+					writeRepoJSON(w, repo)
+					return true
+				}
+				matches := findByName(ident)
+				switch len(matches) {
+				case 0:
+					writeProblem(w, http.StatusNotFound, "repository not found: "+ident)
+				case 1:
+					writeRepoJSON(w, matches[0])
+				default:
+					var paths []string
+					for _, m := range matches {
+						paths = append(paths, m.RootPath)
+					}
+					writeProblem(w, http.StatusConflict, fmt.Sprintf("repository name %q is ambiguous; use a repository path:\n  %s", ident, strings.Join(paths, "\n  ")))
+				}
+				return true
+			case "/api/repos/rename":
+				var body struct {
+					Identifier string `json:"identifier"`
+					Name       string `json:"name"`
+					ByPath     bool   `json:"by_path"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return true
+				}
+				var target *fakeTrackedRepo
+				if body.ByPath {
+					target = findByPath(body.Identifier)
+					if target == nil {
+						writeProblem(w, http.StatusNotFound, fmt.Sprintf("no repository found matching %q", body.Identifier))
+						return true
+					}
+				} else {
+					matches := findByName(body.Identifier)
+					if len(matches) == 0 {
+						writeProblem(w, http.StatusNotFound, fmt.Sprintf("no repository found matching %q", body.Identifier))
+						return true
+					}
+					if len(matches) > 1 {
+						var paths []string
+						for _, m := range matches {
+							paths = append(paths, m.RootPath)
+						}
+						writeProblem(w, http.StatusConflict, fmt.Sprintf("repository name %q is ambiguous; use a repository path:\n  %s", body.Identifier, strings.Join(paths, "\n  ")))
+						return true
+					}
+					target = matches[0]
+				}
+				mutations = append(mutations, fmt.Sprintf("rename:%d:%s", target.ID, body.Name))
+				target.Name = body.Name
+				writeJSON(w, map[string]any{
+					"repo": map[string]any{"id": target.ID, "name": target.Name, "root_path": target.RootPath, "created_at": "2026-01-01T00:00:00Z"},
+				})
+				return true
+			case "/api/repos/move":
+				var body struct {
+					RepoID int64  `json:"repo_id"`
+					Path   string `json:"path"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return true
+				}
+				target := findByID(body.RepoID)
+				if !assert.NotNil(t, target) {
+					w.WriteHeader(http.StatusNotFound)
+					return true
+				}
+				mutations = append(mutations, fmt.Sprintf("move:%d", target.ID))
+				w.WriteHeader(http.StatusNoContent)
+				return true
+			case "/api/repos/delete":
+				var body struct {
+					RepoID  int64 `json:"repo_id"`
+					Cascade bool  `json:"cascade"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return true
+				}
+				target := findByID(body.RepoID)
+				if !assert.NotNil(t, target) {
+					w.WriteHeader(http.StatusNotFound)
+					return true
+				}
+				mutations = append(mutations, fmt.Sprintf("delete:%d", target.ID))
+				w.WriteHeader(http.StatusNoContent)
+				return true
+			case "/api/repos/merge":
+				var body struct {
+					SourceID int64 `json:"source_id"`
+					TargetID int64 `json:"target_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return true
+				}
+				mutations = append(mutations, fmt.Sprintf("merge:%d->%d", body.SourceID, body.TargetID))
+				writeJSON(w, map[string]any{"moved": 1})
+				return true
+			default:
+				return false
+			}
+		},
+	})
+	return &mutations
+}
+
+func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
+	appRepo := newTestGitRepo(t).Dir
+	webSubdir := filepath.Join(appRepo, "web")
+	require.NoError(t, os.Mkdir(webSubdir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(appRepo, "notes"), []byte("hi"), 0o644))
+	webRepo := filepath.ToSlash(t.TempDir())
+	otherRepo := filepath.ToSlash(t.TempDir())
+	moveTarget := filepath.ToSlash(t.TempDir())
+
+	t.Run("bare folder name selects tracked repo by name across all subcommands", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			args         []string
+			wantOutput   string
+			wantMutation []string
+		}{
+			{"show", []string{"show", "web"}, "Repository: web\n", nil},
+			{"rename", []string{"rename", "web", "web-renamed"}, `Renamed repository to "web-renamed"`, []string{"rename:2:web-renamed"}},
+			{"move", []string{"move", "web", moveTarget}, `Moved repository "web" to `, []string{"move:2"}},
+			{"delete", []string{"delete", "--cascade", "--yes", "web"}, `Deleted repository "web" and 1 jobs`, []string{"delete:2"}},
+			{"merge source", []string{"merge", "--yes", "web", "other"}, `Merged 1 jobs from "web" into "other"`, []string{"merge:2->3"}},
+			{"merge target", []string{"merge", "--yes", "other", "web"}, `Merged 1 jobs from "other" into "web"`, []string{"merge:3->2"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				chdir(t, appRepo)
+				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
+					{ID: 2, Name: "web", RootPath: webRepo, Jobs: 1},
+					{ID: 3, Name: "other", RootPath: otherRepo, Jobs: 2},
+				})
+				cmd := repoCmd()
+				cmd.SetArgs(tc.args)
+				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				assert.Contains(t, output, tc.wantOutput)
+				assert.Equal(t, tc.wantMutation, *mutations)
+			})
+		}
+	})
+
+	t.Run("bare folder name does not fall back to enclosing repo when name is untracked", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			args    []string
+			wantErr string
+		}{
+			{"show", []string{"show", "web"}, "repository not found: web"},
+			{"rename", []string{"rename", "web", "renamed"}, `no repository found matching "web"`},
+			{"move", []string{"move", "web", moveTarget}, "repository not found: web"},
+			{"delete", []string{"delete", "--cascade", "--yes", "web"}, "repository not found: web"},
+			{"merge source", []string{"merge", "--yes", "web", "other"}, "repository not found: web"},
+			{"merge target", []string{"merge", "--yes", "other", "web"}, "repository not found: web"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				chdir(t, appRepo)
+				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
+					{ID: 3, Name: "other", RootPath: otherRepo, Jobs: 2},
+				})
+				cmd := repoCmd()
+				cmd.SetArgs(tc.args)
+				err := cmd.Execute()
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Empty(t, *mutations)
+			})
+		}
+	})
+
+	t.Run("explicit relative or absolute path still resolves to enclosing repo", func(t *testing.T) {
+		for _, target := range []string{"./web", webSubdir} {
+			t.Run(target, func(t *testing.T) {
+				chdir(t, appRepo)
+				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
+					{ID: 2, Name: "web", RootPath: webRepo, Jobs: 1},
+				})
+				cmd := repoCmd()
+				cmd.SetArgs([]string{"delete", "--cascade", "--yes", target})
+				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				assert.Contains(t, output, `Deleted repository "app" and 5 jobs`)
+				assert.Equal(t, []string{"delete:1"}, *mutations)
+			})
+		}
+	})
+
+	t.Run("bare regular file does not shadow tracked repo name", func(t *testing.T) {
+		chdir(t, appRepo)
+		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+			{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
+			{ID: 2, Name: "notes", RootPath: webRepo, Jobs: 1},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "notes"})
+		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		assert.Contains(t, output, `Deleted repository "notes" and 1 jobs`)
+		assert.Equal(t, []string{"delete:2"}, *mutations)
+	})
+}
+
+func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
+	// The daemon tracks real paths. The macOS temp directory is a link.
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	localRepoDir := filepath.Join(parent, "web")
+	require.NoError(t, os.Mkdir(localRepoDir, 0o755))
+	localRepo := testutil.InitTestGitRepo(t, localRepoDir).Path()
+	otherWeb := filepath.ToSlash(t.TempDir())
+	extraRepo := filepath.ToSlash(t.TempDir())
+	moveTarget := filepath.ToSlash(t.TempDir())
+
+	t.Run("resolves when name and local git repo refer to the same repo", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+			{ID: 1, Name: "web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
+		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		assert.Contains(t, output, `Deleted repository "web" and 2 jobs`)
+		assert.Equal(t, []string{"delete:1"}, *mutations)
+	})
+
+	t.Run("resolves by path when local git repo has a different display name and no name matches", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			args         []string
+			wantOutput   string
+			wantMutation []string
+		}{
+			{"show", []string{"show", "web"}, "Repository: acme-web\n", nil},
+			{"rename", []string{"rename", "web", "renamed"}, `Renamed repository to "renamed"`, []string{"rename:1:renamed"}},
+			{"move", []string{"move", "web", moveTarget}, `Moved repository "acme-web" to `, []string{"move:1"}},
+			{"delete", []string{"delete", "--cascade", "--yes", "web"}, `Deleted repository "acme-web" and 2 jobs`, []string{"delete:1"}},
+			{"merge", []string{"merge", "--yes", "web", "extra"}, `Merged 1 jobs from "acme-web" into "extra"`, []string{"merge:1->3"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				chdir(t, filepath.Dir(localRepo))
+				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+					{ID: 1, Name: "acme-web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
+					{ID: 3, Name: "extra", RootPath: extraRepo, Jobs: 1},
+				})
+				cmd := repoCmd()
+				cmd.SetArgs(tc.args)
+				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				assert.Contains(t, output, tc.wantOutput)
+				assert.Equal(t, tc.wantMutation, *mutations)
+			})
+		}
+	})
+
+	t.Run("resolves tracked non-git directory by path when no name matches", func(t *testing.T) {
+		nonGitParent := t.TempDir()
+		plainDir := filepath.Join(nonGitParent, "plain")
+		require.NoError(t, os.Mkdir(plainDir, 0o755))
+		resolvedPlain, err := filepath.EvalSymlinks(plainDir)
+		require.NoError(t, err)
+		chdir(t, filepath.Dir(resolvedPlain))
+		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+			{ID: 1, Name: "acme-plain", RootPath: filepath.ToSlash(resolvedPlain), Jobs: 1},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "plain"})
+		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		assert.Contains(t, output, `Deleted repository "acme-plain" and 1 jobs`)
+		assert.Equal(t, []string{"delete:1"}, *mutations)
+	})
+
+	t.Run("resolves by name when local git repo is untracked", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+			{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
+		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		assert.Contains(t, output, `Deleted repository "web" and 3 jobs`)
+		assert.Equal(t, []string{"delete:2"}, *mutations)
+	})
+
+	t.Run("rejects ambiguity when bare local git repo and tracked name refer to different repos", func(t *testing.T) {
+		cases := []struct {
+			name string
+			args []string
+		}{
+			{"show", []string{"show", "web"}},
+			{"rename", []string{"rename", "web", "renamed"}},
+			{"move", []string{"move", "web", moveTarget}},
+			{"delete", []string{"delete", "--cascade", "--yes", "web"}},
+			{"merge source", []string{"merge", "--yes", "web", "extra"}},
+			{"merge target", []string{"merge", "--yes", "extra", "web"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				chdir(t, filepath.Dir(localRepo))
+				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+					{ID: 1, Name: "acme-web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
+					{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
+					{ID: 3, Name: "extra", RootPath: extraRepo, Jobs: 1},
+				})
+				cmd := repoCmd()
+				cmd.SetArgs(tc.args)
+				err := cmd.Execute()
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "ambiguous")
+				assert.Contains(t, err.Error(), otherWeb)
+				assert.Contains(t, err.Error(), filepath.ToSlash(localRepo))
+				assert.Empty(t, *mutations)
+			})
+		}
+	})
+
+	t.Run("rejects duplicate-name ambiguity even when a matching local git repo exists", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
+			{ID: 1, Name: "web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
+			{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ambiguous")
+		assert.Contains(t, err.Error(), otherWeb)
+		assert.Contains(t, err.Error(), filepath.ToSlash(localRepo))
+		assert.Empty(t, *mutations)
+	})
+
+	t.Run("reports not found using the input name when neither name nor path is tracked", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		mutations := mountFakeRepoDaemon(t, nil)
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "repository not found: web")
+		assert.Empty(t, *mutations)
+	})
+
+	t.Run("propagates non-404 daemon error from name lookup", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		var pathChecks int
+		NewMockDaemon(t, MockRefineHooks{
+			Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("by_path") == "true" {
+						pathChecks++
+					}
+					w.Header().Set("Content-Type", "application/problem+json")
+					w.WriteHeader(http.StatusInternalServerError)
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": 500, "detail": "database unavailable"}))
+				},
+			},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"show", "web"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "database unavailable")
+		assert.Zero(t, pathChecks)
+	})
+
+	t.Run("propagates non-404 daemon error from path lookup", func(t *testing.T) {
+		chdir(t, filepath.Dir(localRepo))
+		NewMockDaemon(t, MockRefineHooks{
+			Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/problem+json")
+					if r.URL.Query().Get("by_path") == "false" {
+						w.WriteHeader(http.StatusNotFound)
+						assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": 404, "detail": "repository not found: web"}))
+						return
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": 500, "detail": "database unavailable"}))
+				},
+			},
+		})
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"show", "web"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "database unavailable")
+	})
 }

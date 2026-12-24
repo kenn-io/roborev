@@ -54,6 +54,14 @@ confirmation shows both paths. `--yes` skips confirmation only; it does not
 allow ambiguous names. Renaming one checkout to an existing display name is
 allowed, but subsequent commands must use paths to distinguish those records.
 
+Bare arguments such as `web` never climb into an enclosing repository when a
+subfolder or file shares that name. To target the enclosing repository by path,
+pass an explicit path such as `.`, `./web`, or `/path/to/app/web`. When a bare
+argument names a local directory that is a Git repository root or outside any
+Git repository, roborev checks both the name and that path: if only one is
+tracked (or both refer to the same repository), it uses that match; if they
+refer to different tracked repositories, the command stops and lists both paths.
+
 The web repository filter shows checkout paths beneath repeated names. Search
 matches both names and paths, and selecting an entry filters that checkout's
 reviews and branches. Review search through HTTP or MCP also reports ambiguous
@@ -174,6 +182,11 @@ at the same commit shows that review. `job wait` and `refine` use the same
 history. A new review can use earlier findings and comments from either clone.
 Each run keeps its own job ID, comments, and open or closed state.
 
+Without job IDs, `roborev fix` also finds open reviews from other clones. If a
+review names a branch, this clone's local branch of that name must contain the
+reviewed commit or range endpoint. Otherwise, this clone only needs to have that
+commit.
+
 A valid `.roborev-id` takes precedence and matches exactly. Otherwise roborev
 uses the Git remote, preferring `origin`. HTTPS, `ssh://`, and
 `git@host:owner/repo.git` addresses share history for the same host and
@@ -182,9 +195,10 @@ user-relative SSH addresses require an exact match. Without a remote or explicit
 ID, each independent clone keeps its own history. Linked worktrees use the main
 checkout.
 
-Each checkout still owns its hooks, working files, and uncommitted reviews. Use
-`job list --repo <path>` or `job search --repo <path>` to narrow results to that
-checkout.
+Each checkout still owns its hooks, working files, and uncommitted reviews.
+Shared history includes compacted reviews, but `roborev fix` skips those from
+other clones. Use `job list --repo <path>` or `job search --repo <path>` to
+narrow results to that checkout.
 
 When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
 checkout with the same remote, including SSH and HTTPS addresses for the same
@@ -262,6 +276,12 @@ When running commands from a worktree:
     range from the linked worktree that invoked it, even if shared Git
     configuration points at a sibling checkout
 - `refine` correctly finds and addresses reviews for commits in any worktree
+- Review timeouts (`job_timeout_minutes`), auto-close of passing reviews,
+    automatic design review, and `roborev report insights` use that worktree's
+    `.roborev.toml`.
+- If the worktree is removed, settings not yet read come from the main checkout.
+    Settings fixed when the job was queued, such as an automatic design review's
+    agent and model or the insights prompt, don't change
 
 ### Detached HEAD worktrees
 
@@ -279,6 +299,31 @@ For worktrees of a non-bare repository, reviews are consolidated under the main
 checkout. Bare-backed worktrees keep separate records and review histories.
 
 ### Git Hook Maintenance
+
+A global or system `core.hooksPath` can point Git to a directory other than the
+one roborev installs into. When the directories differ, `roborev init`,
+`roborev hook install`, `roborev hook install repair`, and
+`roborev daemon status` warn that reviews may not run. Ignore the warning if the
+other directory's hooks already run roborev or forward to this repository's
+hooks. Otherwise, choose one of these options:
+
+- **Use this repository's own hooks.** Run the
+    `git -C "<repository>" config --local core.hooksPath "<hooks directory>"`
+    command from the warning. Hooks in the other directory, such as a secret
+    scan, then stop running in this repository.
+
+- **Keep the other directory's hooks.** Add these commands to the matching
+    hooks. They run in every repository that uses that directory.
+
+    - `post-commit`: `roborev post-commit`
+    - `post-applypatch`: `roborev post-commit`
+    - `post-rewrite`: `roborev remap --quiet`
+    - `pre-push`: `roborev post-commit --flush-push || true`
+
+    Don't pass the hook's arguments (`"$@"`) to these commands. Git sends
+    `post-rewrite` and `pre-push` hooks a list of commits or refs on standard
+    input, and roborev needs all of it. If another command in the hook reads
+    that input too, save it to a file first and feed the file to each command.
 
 If your repository uses `core.hooksPath` (common with Husky and other hook
 managers), roborev resolves a relative path against the main repository root and

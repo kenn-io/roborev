@@ -49,12 +49,6 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 	if !ok || strings.TrimSpace(profile.ModelProvider) == "" {
 		return CodexProviderProfile{}, fmt.Errorf("unknown Codex provider profile %q", provider)
 	}
-	if provider == "openai" && profile.ModelCatalog == "" {
-		profile.ModelCatalog = strings.TrimSpace(os.Getenv("ROBOREV_CODEX_OPENAI_CATALOG"))
-	}
-	if provider == "openrouter" && profile.ModelCatalog == "" {
-		profile.ModelCatalog = strings.TrimSpace(os.Getenv("ROBOREV_CODEX_OPENROUTER_CATALOG"))
-	}
 	if profile.BaseURL != "" || profile.WireAPI != "" || profile.EnvKey != "" {
 		if profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "" {
 			return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)

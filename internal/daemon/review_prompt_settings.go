@@ -174,7 +174,12 @@ func validateExecutionProvider(repoCfg *config.RepoConfig, cfg *config.Config, a
 	}
 	selected, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, agentName, cfg)
 	if err == nil {
-		_, err = applyJobProvider(selected, provider, cfg)
+		switch selected.(type) {
+		case *agent.CodexAgent, *agent.PiAgent:
+			_, err = applyJobProvider(selected, provider, cfg)
+		default:
+			return fmt.Errorf("agent %q does not support provider selection", selected.Name())
+		}
 	}
 	if err != nil {
 		return err
@@ -183,4 +188,12 @@ func validateExecutionProvider(repoCfg *config.RepoConfig, cfg *config.Config, a
 		return fmt.Errorf("a model is required for the selected provider")
 	}
 	return nil
+}
+
+// Retain unused provider labels on older agents that never supported selection.
+func validateRerunProvider(cfg *config.Config, name, provider, model string) error {
+	if agent.CanonicalName(name) != "codex" {
+		return nil
+	}
+	return validateExecutionProvider(nil, cfg, name, provider, model)
 }

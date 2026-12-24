@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -348,6 +349,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 }
 
 func TestCompactWaitAndPartialEnqueue(t *testing.T) {
+	oldInterval := pollStartInterval
+	pollStartInterval = time.Millisecond
+	t.Cleanup(func() { pollStartInterval = oldInterval })
 	for _, tc := range []struct {
 		name        string
 		failEnqueue bool

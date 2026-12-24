@@ -164,7 +164,9 @@ func TestGoalReviewCLI(t *testing.T) {
 	})
 }
 
-func TestGoalReviewLocalClaudeUsesConfiguredAPIKey(t *testing.T) {
+func setupClaudeKeyRecorder(t *testing.T, result string) string {
+	t.Helper()
+	t.Setenv("CLAUDE_RESULT", strconv.Quote(result))
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a shell script")
 	}
@@ -175,31 +177,20 @@ func TestGoalReviewLocalClaudeUsesConfiguredAPIKey(t *testing.T) {
 	t.Cleanup(func() { agent.SetAnthropicAPIKey(originalKey) })
 
 	keyFile := filepath.Join(dataDir, "received-key")
-	t.Setenv("GOAL_REVIEW_KEY_FILE", keyFile)
+	t.Setenv("CLAUDE_KEY_FILE", keyFile)
 	claude := filepath.Join(dataDir, "claude")
 	require.NoError(t, os.WriteFile(claude, []byte(`#!/bin/sh
 if [ "$1" = "--help" ]; then
-  echo 'usage: claude --tools --bare'
+  echo 'usage: claude --tools --bare --dangerously-skip-permissions'
   exit 0
 fi
 cat >/dev/null
-printf '%s' "$ANTHROPIC_API_KEY" > "$GOAL_REVIEW_KEY_FILE"
-printf '%s\n' '{"type":"result","result":"{\"findings\":[]}"}'
+printf '%s' "$ANTHROPIC_API_KEY" > "$CLAUDE_KEY_FILE"
+printf '{"type":"result","result":%s}\n' "$CLAUDE_RESULT"
 `), 0o700))
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(
 		"claude_code_cmd = "+strconv.Quote(claude)+"\nanthropic_api_key = \"configured-test-key\"\n"), 0o600))
-	repo := newTestGitRepo(t)
-	spec := "design.md"
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
-	cmd, output := newTestCmd(t)
-	cmd.SetContext(t.Context())
-
-	err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
-	require.NoError(t, err)
-	key, err := os.ReadFile(keyFile)
-	require.NoError(t, err)
-	assert.Equal(t, "configured-test-key", string(key))
-	assert.Contains(t, output.String(), "No issues found.")
+	return keyFile
 }
 
 func TestGoalReviewCLIAcceptsPromptAboveInlineBudget(t *testing.T) {

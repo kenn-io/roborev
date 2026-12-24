@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -228,6 +230,96 @@ func TestInstallClaudeSkipsWhenDirMissing(t *testing.T) {
 	claudeResult := findResultByAgent(t, results, AgentClaude)
 	assert.True(t, claudeResult.Skipped, "expected Claude to be skipped when ~/.claude doesn't exist")
 	assert.Empty(t, claudeResult.Installed, "expected no installed skills")
+}
+
+func TestSharedSkillsDirectory(t *testing.T) {
+	for _, mcp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Claude-Codex/mcp=%t", mcp), func(t *testing.T) {
+			home := setupTestEnv(t)
+			dir := filepath.Join(home, ".claude", "skills")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			codex := filepath.Join(home, ".codex")
+			require.NoError(t, os.MkdirAll(codex, 0o755))
+			if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			results, err := Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				result := findResultByAgent(t, results, agent)
+				assert.Empty(t, result.Kept)
+				status, ok := StatusForAgentMode(agent, &mcp)
+				require.True(t, ok)
+				require.NotEmpty(t, status.Skills)
+				for name, state := range status.Skills {
+					assert.Equal(t, SkillCurrent, state, name)
+				}
+			}
+			path := skillInstallPath(dir, "roborev-fix")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
+			assert.Contains(t, string(data), "`$roborev:roborev-fix`, or structured skill selection")
+			assert.NotContains(t, string(data), "disable-model-invocation:")
+			assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
+			require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
+			results, err = Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				assert.Contains(t, findResultByAgent(t, results, agent).Kept, "roborev-fix")
+			}
+			data, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "edited", string(data))
+		})
+	}
+	t.Run("Droid-Cursor", func(t *testing.T) {
+		home := setupTestEnv(t)
+		dir := filepath.Join(home, ".factory", "skills")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
+		if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		policy := filepath.Join(dir, "roborev-fix", "agents", "openai.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(policy), 0o755))
+		require.NoError(t, os.WriteFile(policy, []byte("private"), 0o644))
+		_, err := Install(nil, Replace)
+		require.NoError(t, err)
+		got, err := os.ReadFile(policy)
+		require.NoError(t, err)
+		assert.Equal(t, "private", string(got))
+		for _, name := range []string{"roborev-review", "roborev-snooze"} {
+			data, err := os.ReadFile(skillInstallPath(dir, name))
+			require.NoError(t, err)
+			assert.Equal(t, name == "roborev-snooze", strings.Contains(string(data), "disable-model-invocation: true"), name)
+		}
+	})
+	t.Run("Pi-Omp", func(t *testing.T) {
+		home := setupTestEnv(t)
+		for _, key := range []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"} {
+			t.Setenv(key, "")
+		}
+		pi, _ := lookupAgent(AgentPi)
+		omp, _ := lookupAgent(AgentOmp)
+		dir, err := agentSkillsDir(home, pi)
+		require.NoError(t, err)
+		peer, err := agentSkillsDir(home, omp)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Dir(peer), 0o755))
+		if err := os.Symlink(dir, peer); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		want, err := embeddedSkillsForAgent(pi)
+		require.NoError(t, err)
+		got, err := skillsForDir(omp, peer)
+		require.NoError(t, err)
+		require.Len(t, got, len(want))
+		for i := range want {
+			assert.Equal(t, want[i].Content, got[i].Content)
+		}
+	})
 }
 
 func TestInstallWhenDirExists(t *testing.T) {
@@ -1164,16 +1256,7 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				work.RunGit("update-ref", "refs/heads/pwn", work.HeadSHA())
 			}
 
-			for _, ref := range []string{
-				"refs/remotes/upstream/main",
-				"refs/remotes/upstream/feature/x",
-				"refs/remotes/team/upstream/main",
-				"refs/remotes/origin/main",
-			} {
-				precondition := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--end-of-options", ref)
-				precondition.Dir = work.Path()
-				require.Error(t, precondition.Run(), "%s must start unfetched", ref)
-			}
+			require.Empty(t, refsUnder(t, work, "refs/remotes/"), "remote refs must start unfetched")
 			if tc.localTag {
 				work.RunGit("tag", tc.ref, "main")
 			}
@@ -1181,18 +1264,7 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				work.RunGit("fetch", "--quiet", "--", "origin", "main")
 			}
 
-			localHeadRefs := func() string {
-				cmd := exec.CommandContext(t.Context(), "git", "for-each-ref", "--format=%(refname)", "refs/heads")
-				cmd.Dir = work.Path()
-				output, err := cmd.Output()
-				require.NoError(t, err)
-				return string(output)
-			}
-			beforeHeadRefs := localHeadRefs()
-			var beforePwnSHA string
-			if tc.maliciousFetchDestination {
-				beforePwnSHA = work.RevParse("refs/heads/pwn")
-			}
+			beforeHeadRefs := refsUnder(t, work, "refs/heads/")
 
 			script := "fetch_log=.fetch-invocations\n" +
 				"git() {\n" +
@@ -1230,27 +1302,13 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 				assert.NotEqual(t, upstreamMainSHA, upstreamFeatureSHA)
 			}
 
-			for _, ref := range []string{
-				"refs/remotes/upstream/main",
-				"refs/remotes/upstream/feature/x",
-				"refs/remotes/team/upstream/main",
-				"refs/remotes/origin/main",
-			} {
-				remoteRef := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--end-of-options", ref)
-				remoteRef.Dir = work.Path()
-				output, err := remoteRef.Output()
-				wantSHA, wantRef := tc.wantRemoteRefs[ref]
-				if wantRef {
-					require.NoError(t, err, "%s", ref)
-					assert.Equal(t, wantSHA, strings.TrimSpace(string(output)), "%s object ID", ref)
-				} else {
-					require.Error(t, err, "%s", ref)
-				}
+			gotRemoteRefs := refsUnder(t, work, "refs/remotes/")
+			if len(tc.wantRemoteRefs) == 0 {
+				assert.Empty(t, gotRemoteRefs)
+			} else {
+				assert.Equal(t, tc.wantRemoteRefs, gotRemoteRefs)
 			}
-			assert.Equal(t, beforeHeadRefs, localHeadRefs(), "snippet must not mutate refs/heads")
-			if tc.maliciousFetchDestination {
-				assert.Equal(t, beforePwnSHA, work.RevParse("refs/heads/pwn"), "malicious fetch mapping must not change refs/heads/pwn")
-			}
+			assert.Equal(t, beforeHeadRefs, refsUnder(t, work, "refs/heads/"), "snippet must not change refs/heads")
 			fetchLog, err := os.ReadFile(filepath.Join(work.Path(), ".fetch-invocations"))
 			if err != nil {
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -1261,6 +1319,23 @@ func TestReviewBranchSkillRefValidationBehavior(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// refsUnder returns the commit of each ref whose name starts with prefix.
+func refsUnder(t *testing.T, repo *testutil.TestRepo, prefix string) map[string]string {
+	t.Helper()
+	opened, err := gogit.PlainOpen(repo.Root)
+	require.NoError(t, err)
+	refs, err := opened.References()
+	require.NoError(t, err)
+	found := map[string]string{}
+	require.NoError(t, refs.ForEach(func(ref *plumbing.Reference) error {
+		if strings.HasPrefix(ref.Name().String(), prefix) {
+			found[ref.Name().String()] = ref.Hash().String()
+		}
+		return nil
+	}))
+	return found
 }
 
 // Every shipped block that validates a user-supplied ref must accept a real

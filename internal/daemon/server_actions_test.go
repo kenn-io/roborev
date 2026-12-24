@@ -323,6 +323,47 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 	assert.Equal(t, "pi", updated.Agent)
 }
 
+func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
+	t.Helper()
+	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
+	require.NoError(t, err)
+	return testutil.CreateCompletedReview(t, db, repoID, "abc123", "test", "FAIL: issues found").ID
+}
+
+func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *storage.DB) int64
+	}{
+		{"synced repository", completedSyncedJob},
+		{"deleted directory", func(t *testing.T, db *storage.DB) int64 {
+			path := t.TempDir()
+			repo, err := db.GetOrCreateRepo(path)
+			require.NoError(t, err)
+			job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
+			require.NoError(t, os.Remove(path))
+			return job.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			id := tc.setup(t, db)
+			before, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
+			assertHandlerStatus(t, w, http.StatusBadRequest)
+			assert.Contains(t, w.Body.String(), noLocalCheckout)
+			job, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, job.Status)
+			review, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Output, review.Output)
+		})
+	}
+}
+
 func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)
@@ -638,101 +679,29 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 }
 
-func TestRerunExecutionOverridesAreAtomicAndIdempotent(t *testing.T) {
-	server, db, repoPath := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(repoPath)
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "test", Model: "old", RequestedModel: "old"})
-	require.NoError(t, err)
-	require.NoError(t, db.CancelJob(job.ID))
-	model, effort := "new-model", "high"
-	requestID := testUUIDPtr("rerun-execution-overrides")
-	input := &RerunJobInput{Body: RerunJobRequest{JobID: job.ID, RequestID: requestID, Model: &model, Reasoning: &effort}}
-	_, err = server.humaRerunJob(t.Context(), input)
-	require.NoError(t, err)
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "new-model", updated.Model)
-	assert.Equal(t, "new-model", updated.RequestedModel)
-	assert.Equal(t, "high", updated.Reasoning)
-	assert.Equal(t, "high", updated.RequestedReasoning)
-	model = "different-model"
-	_, err = server.humaRerunJob(t.Context(), input)
-	require.NoError(t, err)
-	updated, err = db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "new-model", updated.Model)
-	assert.Equal(t, "high", updated.RequestedReasoning)
-	require.NoError(t, db.CancelJob(job.ID))
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
-	require.NoError(t, err)
-	updated, err = db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "high", updated.Reasoning)
-	assert.Equal(t, "high", updated.RequestedReasoning)
-}
-
-func TestRerunCodexProviderOverride(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
-	agent.MarkSignInNeeded("codex", "codex")
-	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+func TestRerunRetainsCodexProvider(t *testing.T) {
 	server, db, repoPath := newTestServer(t)
 	server.configWatcher.Config().CodexCmd = "go"
 	repo, err := db.GetOrCreateRepo(repoPath)
 	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "codex", Model: "old", RequestedModel: "old"})
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "codex", Model: "vendor/model", Provider: "openrouter", RequestedProvider: "openrouter"})
 	require.NoError(t, err)
 	require.NoError(t, db.CancelJob(job.ID))
-	provider, model, effort := "openrouter", "openai/gpt-5-nano", "low"
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
-		JobID: job.ID, Provider: &provider,
-	}})
-	require.ErrorContains(t, err, "select a model when changing provider")
-	unchanged, err := db.GetJobByID(job.ID)
+	input := &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}}
+	t.Setenv("OPENROUTER_API_KEY", "")
+	_, err = server.humaRerunJob(t.Context(), input)
+	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
+	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusCanceled, unchanged.Status)
-	assert.Equal(t, "old", unchanged.Model)
-	unknown := "untrusted"
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
-		JobID: job.ID, Provider: &unknown, Model: &model,
-	}})
-	require.ErrorContains(t, err, "unknown Codex provider profile")
-	unchanged, err = db.GetJobByID(job.ID)
+	assert.Equal(t, storage.JobStatusCanceled, stored.Status)
+	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
+	input.Body.Agent = "codex"
+	_, err = server.humaRerunJob(t.Context(), input)
 	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusCanceled, unchanged.Status)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{
-		JobID: job.ID, Provider: &provider, Model: &model, Reasoning: &effort,
-	}})
+	stored, err = db.GetJobByID(job.ID)
 	require.NoError(t, err)
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "openrouter", updated.Provider)
-	assert.Equal(t, "openrouter", updated.RequestedProvider)
-	assert.Equal(t, model, updated.Model)
-	assert.Equal(t, model, updated.RequestedModel)
-	assert.Equal(t, "low", updated.Reasoning)
-	assert.Equal(t, "low", updated.RequestedReasoning)
-	assert.True(t, agent.SignInNeeded("codex"))
-}
-
-func TestResolveRerunKeepsEffectiveOpenRouterModel(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = "go"
-	job := &storage.ReviewJob{
-		Agent: "codex", Model: "deepseek/example", Provider: "openrouter", RequestedProvider: "openrouter",
-		RepoPath: t.TempDir(), Reasoning: "low",
-	}
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
-	require.NoError(t, err)
-	assert.Equal(t, "deepseek/example", opts.Model)
-	assert.Equal(t, "openrouter", opts.Provider)
-	job.Model = ""
-	_, err = resolveRerunOpts(job, cfg, nil, "")
-	require.ErrorContains(t, err, "a model is required for Codex provider")
-	job.RequestedProvider = ""
-	opts, err = resolveRerunOpts(job, cfg, nil, "")
-	require.NoError(t, err)
-	assert.Empty(t, opts.Provider)
+	assert.Equal(t, "vendor/model", stored.Model)
+	assert.Equal(t, "openrouter", stored.Provider)
 }
 
 func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
@@ -1153,6 +1122,44 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 			require.FailNow(t, "timed out waiting for review.commented event")
 		}
 	})
+}
+
+func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	job := createTestJob(t, db, dir, "abc123", "test")
+	_, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+	_, events := server.broadcaster.Subscribe("")
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{JobID: job.ID})
+
+	// Pause completion between the auto-close write and its broadcasts.
+	pool := server.workerPool
+	mu := &pool.attemptTransitionsMu
+	mu.RLock()
+	done := make(chan int, 1)
+	go func() { done <- serve(server, req).Code }()
+	// Wait until the handler queues for the write lock or finishes early.
+	assert.Eventually(t, func() bool {
+		if !mu.TryRLock() {
+			return true
+		}
+		mu.RUnlock()
+		return len(done) != 0
+	}, time.Second, time.Millisecond)
+	pool.broadcastReviewCompletion(job, Event{Type: "review.completed", JobID: job.ID}, true)
+	mu.RUnlock()
+
+	require.Equal(t, http.StatusOK, <-done)
+	for _, want := range []string{"review.completed", "review.closed", "review.reopened"} {
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Type)
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", want)
+		}
+	}
 }
 
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {

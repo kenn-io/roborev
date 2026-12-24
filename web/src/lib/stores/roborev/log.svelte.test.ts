@@ -51,6 +51,28 @@ describe("createLogStore", () => {
     vi.restoreAllMocks();
   });
 
+  it("publishes a live replay together on the next frame", async () => {
+    vi.useFakeTimers();
+    const texts = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const text of texts) {
+          controller.enqueue(
+            encoder.encode(`${JSON.stringify({ type: "line", text })}\n`),
+          );
+        }
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body));
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
+
+    store.startStreaming(77);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getLines()).toHaveLength(0);
+    vi.advanceTimersToNextFrame();
+    expect(store.getLines().map((line) => line.text)).toEqual(texts);
+  });
+
   it("loads completed job output snapshots from the JSON response", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(

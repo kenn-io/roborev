@@ -120,8 +120,8 @@ func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []i
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
-		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY rv.created_at ASC
+		  AND `+refReviewSQL+`
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err
@@ -193,7 +193,6 @@ type ReusableSessionQuery struct {
 	Source                string
 	Agent                 string
 	Model                 string
-	AllowObservedModel    bool
 	Provider              string
 	Reasoning             string
 	ReviewType            string
@@ -231,7 +230,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND j.branch = ?
 		  AND COALESCE(j.source, '') = ?
 		  AND j.agent = ?
-		  AND (COALESCE(j.model, '') = ? OR (? AND j.model_observed = 1 AND COALESCE(j.requested_model, '') = ''))
+		  AND COALESCE(j.model, '') = ?
 		  AND COALESCE(j.provider, '') = ?
 		  AND COALESCE(j.reasoning, '') = ?
 		  AND COALESCE(NULLIF(j.review_type, ''), 'default') = ?
@@ -244,7 +243,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		  AND j.session_isolated = 0
 		  AND EXISTS (SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)`
 	args := []any{
-		q.RepoID, q.Branch, q.Source, q.Agent, q.Model, q.AllowObservedModel, q.Provider,
+		q.RepoID, q.Branch, q.Source, q.Agent, q.Model, q.Provider,
 		q.Reasoning, q.ReviewType, q.WorktreePath, q.SourceMachineID,
 	}
 	if q.PanelMemberName == "" {

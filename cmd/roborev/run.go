@@ -26,6 +26,7 @@ func runCmd() *cobra.Command {
 	var (
 		agentName  string
 		model      string
+		provider   string
 		reasoning  string
 		wait       bool
 		quiet      bool
@@ -77,6 +78,7 @@ Examples:
 			return runPrompt(cmd, args, runOptions{
 				agentName:      agentName,
 				model:          model,
+				provider:       provider,
 				reasoning:      reasoning,
 				label:          label,
 				wait:           wait,
@@ -89,6 +91,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent to use (default: from config)")
+	cmd.Flags().StringVar(&provider, "provider", "", "")
 	cmd.Flags().StringVar(&model, "model", "", "model for agent (format varies: opencode uses provider/model, others use model name)")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough (default), maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for job to complete and show result")
@@ -116,6 +119,7 @@ func promptCmd() *cobra.Command {
 type runOptions struct {
 	agentName      string
 	model          string
+	provider       string
 	reasoning      string
 	label          string
 	wait           bool
@@ -240,17 +244,21 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	gitRef := "run"
 	if opts.label != "" {
-		gitRef = opts.label
+		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
 		Model:        opts.model,
+		Provider:     opts.provider,
 		Reasoning:    opts.reasoning,
 		CustomPrompt: fullPrompt,
 		Agentic:      opts.agentic,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { dirname, join, resolve } from "node:path";
 
 import {
   runWebDev,
@@ -51,7 +50,7 @@ describe("full-stack web development", () => {
         return spawns.length === 1 ? daemon : vite;
       },
       async waitForRuntime(dataDir, expectedOrigin) {
-        expect(dataDir).toBe(join(root, "data"));
+        expect(dataDir).toBe(`${root}/data`);
         expect(expectedOrigin).toBe("http://127.0.0.1:43123");
         return {
           address: "127.0.0.1:7373",
@@ -83,23 +82,23 @@ describe("full-stack web development", () => {
       "daemon",
       "run",
       "--db",
-      join(root, "reviews.db"),
+      `${root}/reviews.db`,
       "--config",
-      join(root, "config.toml"),
+      `${root}/config.toml`,
       "--addr",
       "127.0.0.1:0",
       "--web-dev-origin",
       "http://127.0.0.1:43123",
     ]);
-    expect(daemonRequest.cwd).toBe(dirname(resolve(dependencies.cwd)));
-    expect(daemonRequest.env.ROBOREV_DATA_DIR).toBe(join(root, "data"));
+    expect(daemonRequest.cwd).toBe("/work/roborev");
+    expect(daemonRequest.env.ROBOREV_DATA_DIR).toBe(`${root}/data`);
     expect(daemonRequest.env.ROBOREV_DATA_DIR).not.toBe("/real/data");
 
     const viteRequest = spawns[1];
     expect(viteRequest).toMatchObject({
       command: "bun",
       args: ["run", "dev", "--", "--port", "43123"],
-      cwd: resolve(dependencies.cwd),
+      cwd: "/work/roborev/web",
     });
     expect(viteRequest.env.ROBOREV_WEB_DEV_BACKEND).toBe(
       "http://127.0.0.1:44001",

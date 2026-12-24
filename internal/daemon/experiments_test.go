@@ -293,6 +293,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg := server.configWatcher.Config()
 	// Pair review_model with the job's agent so the experiment model applies.
 	cfg.ReviewAgent = "codex"
+	cfg.CodexCmd = "go"
 	cfg.Experiments = map[string]config.ExperimentDefinition{
 		"frozen-plan-v1": {
 			Enabled: &enabled, Ratio: &ratio,
@@ -330,6 +331,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
 	assert.Equal(t, "claude-code", claimed.Agent)
+	assert.Empty(t, claimed.Provider)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, claimed.Agent, "prompt", "No issues found."))
 
 	cfg.ReviewModel = "changed-model"

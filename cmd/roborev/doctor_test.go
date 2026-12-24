@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -85,6 +87,20 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
+}
+
+func TestDoctorNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo := testutil.NewGitRepo(t)
+	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-commit"), 0o644))
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Fix, "executable")
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
@@ -793,6 +809,34 @@ hook_review_panel = "guard"
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorFail, got.Status)
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
+}
+
+func TestDoctorDaemonRefusedKey(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
+	})
+	mux.HandleFunc("/api/doctor/agents", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	daemonFromHandler(t, mux)
+	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
+	checks := checkDoctorDaemon(env)
+	require.Len(t, checks, 1)
+	assert.Contains(t, checks[0].Summary, "refused the key")
+	assert.Contains(t, checks[0].Fix, "auth_key")
+	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
+	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	check := checkDoctorDaemon(env)[0]
+	assert.NotContains(t, check.Summary, "refused the key")
+	assert.NotContains(t, check.Fix, "key")
+	assert.Contains(t, check.Fix, "[daemon_tls]")
+}
+
+func TestDoctorDaemonClientConfig(t *testing.T) {
+	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemon.ErrClientConfig}), "daemon.running")
+	assert.NotContains(t, check.Summary, "access denied")
+	assert.Contains(t, check.Fix, config.GlobalConfigPath())
 }
 
 func TestDoctorDaemonTLS(t *testing.T) {

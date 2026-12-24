@@ -471,7 +471,7 @@ func (a *CodexAgent) review(
 	// Use codex exec with --json for JSONL streaming output
 	// The prompt is piped via stdin using "-" to avoid command line length limits on Windows
 	if sandboxBroken && autoApprove {
-		log.Printf("codex: sandbox disabled via config, using %s", codexAutoApproveFlag)
+		log.Printf("codex: sandbox disabled via config, using %s", codexDangerousFlag)
 	}
 	args := runAgent.buildArgsWithSchema(
 		repoPath, agenticMode, autoApprove, sandboxBroken, schemaPath,

@@ -96,17 +96,6 @@ func TestCodexProviderProfiles(t *testing.T) {
 	assert.Equal(t, cfg.Providers, decoded.Providers)
 }
 
-func TestCodexOpenRouterProfileUsesManagedCatalog(t *testing.T) {
-	t.Setenv("ROBOREV_CODEX_OPENAI_CATALOG", "native.json")
-	t.Setenv("ROBOREV_CODEX_OPENROUTER_CATALOG", "managed.json")
-	args, err := (CodexConfig{}).ProviderOverrideArgs("openrouter")
-	require.NoError(t, err)
-	assert.Contains(t, args, `model_catalog_json="managed.json"`)
-	args, err = (CodexConfig{}).ProviderOverrideArgs("openai")
-	require.NoError(t, err)
-	assert.Contains(t, args, `model_catalog_json="native.json"`)
-}
-
 func TestCodexConfigOverrideArgsQuotesNonBareKeys(t *testing.T) {
 	cfg := CodexConfig{Config: map[string]any{
 		"model_providers": map[string]any{

@@ -33,13 +33,15 @@ test("the package ships only its supported source contract", () => {
   );
   expect(archives).toHaveLength(1);
 
-  const archive = archives[0]!;
-  const entries = execFileSync("tar", ["-tf", archive], {
-    cwd: destination,
-    encoding: "utf8",
-  })
+  const entries = execFileSync(
+    "tar",
+    ["-tf", join(destination, archives[0]!)],
+    {
+      encoding: "utf8",
+    },
+  )
     .trim()
-    .split(/\r?\n/)
+    .split("\n")
     .filter(Boolean)
     .sort();
 
@@ -77,8 +79,8 @@ test("the package ships only its supported source contract", () => {
   mkdirSync(unpacked);
   execFileSync(
     "tar",
-    ["-xf", archive, "-C", "unpacked"],
-    { cwd: destination, stdio: "pipe" },
+    ["-xf", join(destination, archives[0]!), "-C", unpacked],
+    { stdio: "pipe" },
   );
   renameSync(join(unpacked, "package"), join(packageScope, "roborev-ui"));
   writeFileSync(

@@ -16,6 +16,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -34,6 +35,7 @@ func insightsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "insights",
+		Args:  reportNoArgs,
 		Short: "Analyze review patterns and suggest guideline improvements",
 		Long: `Analyze failing code reviews to identify recurring patterns and suggest
 improvements to review guidelines.
@@ -59,6 +61,9 @@ Examples:
   roborev insights --agent gemini --wait    # Use specific agent, wait for result
   roborev insights --json                   # Output job info as JSON`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOutput && wait && cmd.Flags().Changed("wait") {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+			}
 			return runInsights(cmd.Context(), cmd, insightsOptions{
 				repoPath:   repoPath,
 				branch:     branch,
@@ -79,7 +84,7 @@ Examples:
 	cmd.Flags().StringVar(&model, "model", "", "model for agent")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough, maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", true, "wait for completion and display result")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON without waiting (incompatible with explicit --wait)")
 	registerAgentCompletion(cmd)
 	registerReasoningCompletion(cmd)
 
@@ -123,7 +128,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	// Parse --since duration
 	sinceTime, err := parseSinceDuration(opts.since)
 	if err != nil {
-		return fmt.Errorf("invalid --since value %q: %w", opts.since, err)
+		return validationErr(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
 	}
 
 	// Ensure daemon is running
@@ -135,7 +140,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		cmd.Printf("Queueing insights analysis since %s...\n", sinceTime.Format("2006-01-02"))
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:  repoPath,
 		GitRef:    "insights",
 		Branch:    opts.branch,
@@ -145,6 +150,9 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		Reasoning: opts.reasoning,
 		JobType:   storage.JobTypeInsights,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
 	resp, err := ep.APIClient(30*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
@@ -184,6 +192,10 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	var job storage.ReviewJob
 	if err := json.Unmarshal(body, &job); err != nil {
 		return fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	if strings.HasPrefix(prompt.InsightsPromptBody(job.Prompt), prompt.InsightsGuidelinesTruncated+"\n") {
+		cmd.PrintErrln("Warning: Your review guidelines are longer than 10% of max_prompt_size, so the agent will see only the beginning. Raise max_prompt_size to include more.")
 	}
 
 	// JSON output mode

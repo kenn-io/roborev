@@ -19,7 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil/fastdb"
 )
+
+// Every test process that uses this package gets fast databases.
+func init() { fastdb.DisableSync() }
 
 const (
 	GitUserName  = "Test"

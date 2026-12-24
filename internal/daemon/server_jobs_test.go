@@ -172,6 +172,27 @@ func TestHandleListJobsMultiRepoFilter(t *testing.T) {
 	})
 }
 
+// Reviews synced before cloning are stored under the remote URL, which the
+// repo picker sends back as a ?repo= path.
+func TestHandleListJobsSyncedURLRepoFilter(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+
+	local, _ := seedRepoWithJobs(t, db, filepath.Join(tmpDir, "clone"), 2, "clone")
+	const remote = "https://example.com/team/widgets.git"
+	id, err := db.GetOrCreateRepoByIdentity(remote, "remote")
+	require.NoError(t, err)
+	synced, err := db.GetRepoByID(id)
+	require.NoError(t, err)
+	require.Equal(t, remote, synced.RootPath)
+	testutil.CreateCompletedReview(t, db, id, "dirty", "test", "synced")
+
+	query := "repo=" + url.QueryEscape(remote)
+	assert.Len(fetchJobs(t, server, query).Jobs, 1)
+	query += "&repo=" + url.QueryEscape(local.RootPath)
+	assert.Len(fetchJobs(t, server, query).Jobs, 3)
+}
+
 func TestListJobsPagination(t *testing.T) {
 	server, db, _ := newTestServer(t)
 
@@ -1578,6 +1599,27 @@ func TestHandleListJobsRejectsUnknownStatus(t *testing.T) {
 	for _, status := range storage.JobStatusNames() {
 		t.Run(status, func(t *testing.T) {
 			fetchJobs(t, server, "status="+status)
+		})
+	}
+}
+
+func TestHandleListJobsRejectsUnknownJobType(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	for _, jobType := range []string{"reviews", "review,range", "Review"} {
+		t.Run(jobType, func(t *testing.T) {
+			rr := serveHuma(t, server, http.MethodGet, "/api/jobs?job_type="+url.QueryEscape(jobType), nil)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "unknown job type")
+			assert.Contains(t, rr.Body.String(), "synthesis")
+		})
+	}
+	for _, jobType := range []string{
+		storage.JobTypeReview, storage.JobTypeGoalReview, storage.JobTypeRange, storage.JobTypeDirty,
+		storage.JobTypeTask, storage.JobTypeInsights, storage.JobTypeCompact, storage.JobTypeFix,
+		storage.JobTypeClassify, storage.JobTypeSynthesis,
+	} {
+		t.Run(jobType, func(t *testing.T) {
+			fetchJobs(t, server, "job_type="+jobType)
 		})
 	}
 }

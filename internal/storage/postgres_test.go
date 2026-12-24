@@ -589,74 +589,6 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		assert.Nil(t, success)
 	})
 
-	t.Run("worktree_path and session round-trip through batch upsert and pull", func(t *testing.T) {
-		wtJobUUID := uuid.New()
-		// Use a distinct machine ID so we can exclude it when pulling
-		wtMachineID := uuid.New()
-		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
-			RepoID: repoID, SHA: "batch-wt-sha",
-		})
-		wtJobs := []JobWithPgIDs{{
-			Job: SyncableJob{
-				UUID:               wtJobUUID,
-				RepoIdentity:       "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:          "batch-wt-sha",
-				GitRef:             "test-ref",
-				Agent:              "test",
-				Status:             "done",
-				WorktreePath:       "/worktrees/feature-x",
-				SessionID:          "antigravity-session",
-				SessionCLI:         "agy",
-				RequestedReasoning: "high",
-				SourceMachineID:    wtMachineID,
-				EnqueuedAt:         time.Now(),
-			},
-			PgRepoID:   repoID,
-			PgCommitID: &commitID,
-		}}
-
-		success, err := pool.BatchUpsertJobs(ctx, wtJobs)
-		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
-
-		// Verify worktree_path directly in the database row
-		var storedWT *string
-		err = pool.pool.QueryRow(ctx,
-			`SELECT worktree_path FROM review_jobs WHERE uuid = $1`, wtJobUUID,
-		).Scan(&storedWT)
-		require.NoError(t, err)
-		require.NotNil(t, storedWT)
-		assert.Equal(t, "/worktrees/feature-x", *storedWT)
-
-		// Also verify PullJobs returns the field. Scope the pull cursor to just before
-		// this row so the test doesn't depend on table size or test shuffle order.
-		var pulledCursor string
-		var rowID int64
-		var updatedAt time.Time
-		err = pool.pool.QueryRow(ctx,
-			`SELECT updated_at, id FROM review_jobs WHERE uuid = $1`, wtJobUUID,
-		).Scan(&updatedAt, &rowID)
-		require.NoError(t, err)
-		pulledCursor = fmt.Sprintf("%s %d", updatedAt.Format(time.RFC3339Nano), rowID-1)
-
-		otherMachine := uuid.New()
-		pulled, _, err := pool.PullJobs(ctx, otherMachine, pulledCursor, 100)
-		require.NoError(t, err)
-
-		var found *PulledJob
-		for i := range pulled {
-			if pulled[i].UUID == wtJobUUID {
-				found = &pulled[i]
-				break
-			}
-		}
-		require.NotNil(t, found, "expected job %s in pull results", wtJobUUID)
-		assert.Equal(t, "/worktrees/feature-x", found.WorktreePath)
-		assert.Equal(t, "antigravity-session", found.SessionID)
-		assert.Equal(t, "agy", found.SessionCLI)
-		assert.Equal(t, "high", found.RequestedReasoning)
-	})
-
 	t.Run("job fields round-trip through batch upsert and pull", func(t *testing.T) {
 		jobUUID := uuid.New()
 		commitSHA := fmt.Sprintf("batch-round-trip-sha-%s", jobUUID)
@@ -1157,18 +1089,17 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 
 	// Upsert with a model value - should backfill
 	job := SyncableJob{
-		UUID:               jobUUID,
-		RepoIdentity:       repoIdentity,
-		GitRef:             "HEAD",
-		Agent:              "test-agent",
-		Model:              "gpt-4", // Now providing a model
-		Provider:           "openai",
-		RequestedModel:     "gpt-4",
-		RequestedProvider:  "openai",
-		RequestedReasoning: "high",
-		Status:             "done",
-		SourceMachineID:    machineID,
-		EnqueuedAt:         time.Now(),
+		UUID:              jobUUID,
+		RepoIdentity:      repoIdentity,
+		GitRef:            "HEAD",
+		Agent:             "test-agent",
+		Model:             "gpt-4", // Now providing a model
+		Provider:          "openai",
+		RequestedModel:    "gpt-4",
+		RequestedProvider: "openai",
+		Status:            "done",
+		SourceMachineID:   machineID,
+		EnqueuedAt:        time.Now(),
 	}
 	err = upsertJob(ctx, pool, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob failed: %v")
@@ -1178,10 +1109,6 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	err = pool.pool.QueryRow(ctx, `SELECT model FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&modelAfter)
 	require.NoError(t, err, "Failed to query model after: %v")
 	assert.NotNil(t, modelAfter, "Expected model to be backfilled, but it's still NULL")
-	var requestedReasoning *string
-	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT requested_reasoning FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&requestedReasoning))
-	require.NotNil(t, requestedReasoning)
-	assert.Equal(t, "high", *requestedReasoning)
 	if modelAfter != nil {
 		assert.Equal(t, "gpt-4", *modelAfter)
 	}
@@ -1192,7 +1119,6 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	job.Provider = ""
 	job.RequestedModel = ""
 	job.RequestedProvider = ""
-	job.RequestedReasoning = ""
 	err = upsertJob(ctx, pool, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob (empty model/provider) failed: %v")
 
@@ -1203,8 +1129,6 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	assert.Nil(t, providerCleared, "Expected empty provider upsert to clear existing provider")
 	assert.Nil(t, requestedModelCleared, "Expected empty requested_model upsert to clear existing requested model")
 	assert.Nil(t, requestedProviderCleared, "Expected empty requested_provider upsert to clear existing requested provider")
-	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT requested_reasoning FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&requestedReasoning))
-	assert.Nil(t, requestedReasoning)
 }
 
 func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema

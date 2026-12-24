@@ -45,6 +45,8 @@ next_cursor value from a previous export to resume strictly after that
 position. --cursor cannot be used with --since; --until and --limit still
 apply.
 
+An empty --since or --until, or a --since later than --until, is an error.
+
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its panel was removed or changed. Discard it and backfill with
 --since. Other cursor errors exit 1.
@@ -61,6 +63,9 @@ an ongoing feed. Legacy cursors cannot be resumed against a non-legacy
 export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
+			}
+			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
@@ -81,7 +86,7 @@ export, or vice versa.`),
 	}
 	cmd.Flags().StringVar(&opts.format, "format", "json", "output format")
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive posted_at lower bound (RFC3339 or YYYY-MM-DD)")
-	cmd.Flags().StringVar(&opts.until, "until", "", "exclusive posted_at upper bound (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "posted_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; cannot be used with --since")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of panels to emit")
 	cmd.Flags().BoolVar(&opts.legacy, "legacy", false,

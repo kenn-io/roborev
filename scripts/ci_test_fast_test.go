@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,16 +58,24 @@ func TestFastShards(t *testing.T) {
 	build.Dir = dir
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	converter, err := exec.CommandContext(t.Context(), "go", "tool", "-n", "test2json").Output()
-	require.NoError(t, err)
+	converter := filepath.Join(dir, "test2json")
+	output, err = exec.CommandContext(t.Context(), "go", "build", "-o", converter, "cmd/test2json").CombinedOutput()
+	require.NoError(t, err, "%s", output)
 
 	// run returns how often each test ran and the package's reported result.
 	run := func(t *testing.T, index int, env string, extra ...string) (map[string]int, string, error) {
 		t.Helper()
-		args := append([]string{"--shard", binary, "example.com/fixture", fmt.Sprint(index), "2", strings.TrimSpace(string(converter))}, extra...)
+		args := append([]string{"--shard", binary, "example.com/fixture", fmt.Sprint(index), "2", converter}, extra...)
 		cmd := exec.CommandContext(t.Context(), "./ci-test-fast.sh", args...)
 		cmd.Env = append(os.Environ(), env)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		out, runErr := cmd.Output()
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("shard %d %s: %v\nstdout:\n%s\nstderr:\n%s", index, env, runErr, out, &stderr)
+			}
+		})
 		ran, result := map[string]int{}, ""
 		for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {
 			var event struct{ Action, Test string }

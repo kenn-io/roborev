@@ -88,10 +88,11 @@ func getTestClassifierVerdict() (bool, string, bool) {
 func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, job *storage.ReviewJob) {
 	cfg := wp.cfgGetter.Config()
 
-	timeout := config.ResolveClassifierTimeout(job.RepoPath, cfg)
+	configPath := resolveEffectiveRepoPath(workerID, job)
+	timeout := config.ResolveClassifierTimeout(configPath, cfg)
 	classifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	maxBytes := config.ResolveClassifierMaxPromptSize(job.RepoPath, cfg)
+	maxBytes := config.ResolveClassifierMaxPromptSize(configPath, cfg)
 	jobLog := newJobLogWriter(job.ID)
 	closeJobLog := func() {
 		if jobLog == nil {
@@ -126,7 +127,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 	if jobHasExplicitAgent {
 		primary = storedAgent
 	} else {
-		primary, err = config.ResolveClassifyAgent("", job.RepoPath, cfg)
+		primary, err = config.ResolveClassifyAgent("", configPath, cfg)
 		if err != nil {
 			log.Printf("[%s] classifier config error for job %d: %v", workerID, job.ID, err)
 			closeJobLog()
@@ -134,15 +135,13 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			return
 		}
 	}
-	provider := strings.TrimSpace(job.Provider)
-	defaultedPrimary := provider == "" && !jobHasExplicitAgent && classifyAgentDefaulted(job.RepoPath, cfg)
-	backup, backupErr := config.ResolveBackupClassifyAgent(job.RepoPath, cfg)
+	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(configPath, cfg)
+	backup, backupErr := config.ResolveBackupClassifyAgent(configPath, cfg)
 	if backupErr != nil {
 		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
 		backup = ""
 	}
 
-	level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning(job.RequestedReasoning, job.RepoPath, cfg))
 	tryAgent := func(name, model string) (bool, string, string, error) {
 		// Explicit classify_agent values fail closed: do not silently
 		// route classifier input through an unrelated agent. The built-in
@@ -163,15 +162,13 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			resolvedName := agent.CanonicalName(selectedName)
 			switch {
 			case backup != "" && resolvedName == agent.CanonicalName(backup):
-				model = config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+				model = config.ResolveBackupClassifyModel(configPath, cfg)
 			case resolvedName != agent.CanonicalName(primary):
 				model = ""
 			}
 		}
-		configured, err := applyJobProvider(ag.WithReasoning(level), provider, cfg)
-		if err != nil {
-			return false, "", selectedName, err
-		}
+		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", configPath, cfg))
+		configured := ag.WithReasoning(level)
 		if model != "" {
 			configured = configured.WithModel(model)
 		}
@@ -193,7 +190,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return yes, reason, selectedName, err
 	}
 
-	primaryModel := config.ResolveClassifyModel("", job.RepoPath, cfg)
+	primaryModel := config.ResolveClassifyModel("", configPath, cfg)
 	if jobHasExplicitAgent {
 		primaryModel = strings.TrimSpace(job.Model)
 	}
@@ -202,13 +199,12 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		closeJobLog()
 		return
 	}
-	// A pinned provider belongs to the selected classifier.
-	if err != nil && provider == "" &&
+	if err != nil &&
 		proctrack.FromContext(ctx).Breach() == nil &&
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
-		backupModel := config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
 		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
 			workerID, primary, primaryModel, err, backup, backupModel)
 		yes, reason, _, err = tryAgent(backup, backupModel)
@@ -251,7 +247,7 @@ func (wp *WorkerPool) applyClassifyVerdictLocked(
 ) {
 	autoDesignMetrics.RecordClassifier(yes, false)
 	if yes {
-		designAgent, designModel := wp.resolveDesignFollowUp(job.RepoPath)
+		designAgent, designModel := wp.resolveDesignFollowUp(resolveEffectiveRepoPath(workerID, job))
 		if err := markJobLogForAppend(job.ID); err != nil {
 			log.Printf("[%s] Preserve classifier log for job %d: %v", workerID, job.ID, err)
 			discardJobLogAppendMarker(job.ID)

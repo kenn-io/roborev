@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestLocalSynthesisCheckoutSurvivesCallerRemoval(t *testing.T) {
@@ -107,4 +108,34 @@ func TestLocalSynthesisCheckoutSurvivesCallerRemoval(t *testing.T) {
 	assert.Zero(t, resumed)
 	assert.Equal(t, caller, got.WorktreePath)
 	assert.NoDirExists(t, path)
+}
+
+func TestUnsafeSynthesisRemovedWorktree(t *testing.T) {
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	agent.SetAllowUnsafeAgents(true)
+	tc := newWorkerTestContext(t, 1)
+	tc.Pool.cfgGetter.Config().IsolateReviews = false
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	var ran bool
+	const name = "removed-worktree-synthesis"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		ran = true
+		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
+	}})
+	run, members, _ := enqueuePanelRun(t, tc, "panel", []memberSpec{{name: "first", agent: "test"}, {name: "second", agent: "test"}})
+	setSynthesisAgent(t, tc, run, name)
+	completeMember(t, tc, members[0].ID, "test", "First finding")
+	completeMember(t, tc, members[1].ID, "test", "Second finding")
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET git_ref='dirty', worktree_path=? WHERE panel_run_uuid=?", caller, run)
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	synth := releaseAndClaimSynthesis(t, tc, run)
+	tc.Pool.processJob(testWorkerID, synth)
+	updated := tc.assertJobStatus(t, synth.ID, storage.JobStatusFailed)
+	assert.Zero(t, updated.RetryCount)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
+	assert.False(t, ran)
 }

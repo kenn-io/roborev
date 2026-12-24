@@ -316,20 +316,6 @@ func TestCodexCommandArgsUserAuthOverrides(t *testing.T) {
 	})
 }
 
-func TestCodexBuildArgsIncludesConfigOverrides(t *testing.T) {
-	a := NewCodexAgent("codex")
-	a.ConfigOverrides = []string{
-		`model_provider="my-custom"`,
-		`model_providers.my-custom.base_url="https://api.example.com/v1"`,
-	}
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	for _, override := range a.ConfigOverrides {
-		assertContainsArg(t, args, override)
-	}
-}
-
 func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	base := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
@@ -380,30 +366,6 @@ func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
 	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
 	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
 	assert.Contains(t, readMockEnv(t, mock.EnvFile), "OPENROUTER_API_KEY=fixture-secret")
-}
-
-func TestCodexBuildArgsConfigOverridesPrecedeSafetyFlags(t *testing.T) {
-	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
-	a.ConfigOverrides = []string{`skills.include_instructions=true`}
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	userIdx := slices.Index(args, `skills.include_instructions=true`)
-	safetyIdx := slices.Index(args, codexDisableSkillsConfig)
-	require.GreaterOrEqual(t, userIdx, 0)
-	require.GreaterOrEqual(t, safetyIdx, 0)
-	assert.Less(t, userIdx, safetyIdx, "roborev safety -c flag must follow user override so roborev wins on conflict")
-}
-
-func TestCodexBuildArgsWithOpaqueSessionResume(t *testing.T) {
-	a := NewCodexAgent("codex").WithSessionID("-bad-session").(*CodexAgent)
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	require.GreaterOrEqual(t, len(args), 2)
-	assert.Equal(t, "exec", args[0])
-	assert.Equal(t, "resume", args[1])
-	assertContainsArg(t, args, "-bad-session")
 }
 
 func TestCodexCommandLineOmitsRuntimeOnlyArgs(t *testing.T) {

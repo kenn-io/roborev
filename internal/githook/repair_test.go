@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -243,4 +244,71 @@ func TestHooksInsideGitDir(t *testing.T) {
 		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)
 	})
+}
+
+func TestIgnoredHooksWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, script string
+		linked, warn        bool
+	}{
+		{"local absolute", "local", "", false, false},
+		{"tracked relative", "local", "", true, false},
+		{"global relative", "global", "", true, true},
+		{"global invokes roborev", "global", "roborev post-commit", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+			repo := testutil.NewTestRepoWithCommit(t)
+			root := repo.Root
+			path := t.TempDir()
+			if tc.linked {
+				path = ".githooks"
+				repo.WriteFile(".githooks/post-commit", "#!/bin/sh\nexit 0\n")
+				repo.RunGit("add", ".githooks")
+				repo.RunGit("commit", "-m", "Track hook")
+				root = filepath.Join(t.TempDir(), "linked")
+				repo.RunGit("worktree", "add", "--detach", root)
+			}
+			installed := repo.HooksDir
+			switch tc.scope {
+			case "local":
+				repo.RunGit("config", "--local", "core.hooksPath", path)
+				installed = path
+				if tc.linked {
+					installed = filepath.Join(root, path)
+				}
+			case "global":
+				repo.RunGit("config", "--file", cfg, "core.hooksPath", path)
+				assert.Empty(t, IgnoredHooksWarning(t.Context(), root))
+				if tc.script != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "post-commit"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
+				}
+			}
+			require.NoError(t, os.MkdirAll(installed, 0o755))
+			hook := filepath.Join(installed, "post-commit")
+			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nroborev review HEAD\n"), 0o755))
+			require.NoError(t, os.Chmod(hook, 0o755))
+			warning := IgnoredHooksWarning(t.Context(), root)
+			if tc.warn {
+				// Git resolves symlinks in the hooks directory, but -C keeps the supplied root.
+				installed, err := filepath.EvalSymlinks(installed)
+				require.NoError(t, err)
+				assert.Contains(t, warning, "Reviews may not run")
+				assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(root), regexp.QuoteMeta(installed)), warning)
+			} else {
+				assert.Empty(t, warning)
+			}
+		})
+	}
+}
+
+func TestHooksPathCommand(t *testing.T) {
+	assert.Equal(t, `git -C "C:\my repo" config --local core.hooksPath "C:\my repo\hooks"`,
+		hooksPathCommand("windows", `C:\my repo`, `C:\my repo\hooks`))
+	assert.Equal(t, `& 'git' '-C' 'C:\$repo' 'config' '--local' 'core.hooksPath' 'C:\hooks'`,
+		hooksPathCommand("windows", `C:\$repo`, `C:\hooks`))
+	assert.Equal(t, "& 'git' '-C' 'C:\\repo' 'config' '--local' 'core.hooksPath' 'C:\\a`b'",
+		hooksPathCommand("windows", `C:\repo`, "C:\\a`b"))
+	assert.Equal(t, `git -C '/src/$repo' config --local core.hooksPath '/src/$repo/hooks'`,
+		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }

@@ -413,6 +413,19 @@ func setupFixJobFixture(
 	}
 }
 
+func TestFixWithoutLocalCheckoutDoesNotQueueJob(t *testing.T) {
+	t.Parallel()
+	server, db, _ := newTestServer(t)
+	id := completedSyncedJob(t, db)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: id}))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), noLocalCheckout)
+	jobs, err := db.ListJobs("", "", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, id, jobs[0].ID)
+}
+
 func TestHandleFixJobStaleValidation(t *testing.T) {
 	fixture := setupFixJobFixture(t, "repo-fix-val", "fix-val-abc")
 	server := fixture.server

@@ -42,6 +42,7 @@ func compactCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "compact",
+		Args:  cobra.NoArgs,
 		Short: "Verify and consolidate open review findings",
 		Long: `Verify and consolidate open review findings.
 

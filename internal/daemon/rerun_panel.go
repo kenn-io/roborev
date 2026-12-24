@@ -215,6 +215,11 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
+	for _, opts := range append(memberOpts, synthOpts) {
+		if err := validateRerunProvider(s.configWatcher.Config(), opts.Agent, opts.Provider, opts.Model); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+	}
 	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
 		if errors.Is(err, storage.ErrCIPanelActive) || errors.Is(err, storage.ErrCIPanelTargetMissing) {
@@ -279,7 +284,6 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID uuid.UUID, diff string, d
 		Provider:              m.Provider,
 		RequestedModel:        m.RequestedModel,
 		RequestedProvider:     m.RequestedProvider,
-		RequestedReasoning:    m.RequestedReasoning,
 		Reasoning:             m.Reasoning,
 		ReviewType:            m.ReviewType,
 		PatchID:               m.PatchID,
@@ -320,7 +324,6 @@ func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID uuid.UUID, diff str
 		Provider:              job.Provider,
 		RequestedModel:        job.RequestedModel,
 		RequestedProvider:     job.RequestedProvider,
-		RequestedReasoning:    job.RequestedReasoning,
 		Reasoning:             job.Reasoning,
 		ReviewType:            job.ReviewType,
 		PatchID:               job.PatchID,

@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -67,16 +65,12 @@ func TestWorkerPoolResolveDesignFollowUpGenericDefaultAgentCanAutoDetect(t *test
 func TestProcessClassifyJob_DesignPromotionUsesThoroughDesignAgentConfig(t *testing.T) {
 	tc := newWorkerTestContext(t, 0)
 
-	const primaryAgent = "classify-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-classify-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "classify-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tc.Repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "classify-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "classify-thorough-model"
 `), 0o644))
 
@@ -502,65 +496,42 @@ func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
 	}
 }
 
-func TestRerunPiClassifierUsesSavedExecutionOverrides(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake Pi command uses a POSIX shell")
+func TestProcessClassifyJobLinkedWorktree(t *testing.T) {
+	setupTestEnv(t)
+	tc := newWorkerTestContext(t, 1)
+	classifier := &fakeSchemaAgent{name: "linked-classifier"}
+	agent.RegisterForTest(t, classifier)
+	linked := filepath.Join(t.TempDir(), "linked")
+	tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+	tc.GitRepo.WriteFile(".roborev.toml", `classify_model = "main-model"`)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+classify_model = "linked-model"
+design_agent = "test"
+design_model = "linked-design-model"
+`), 0o644))
+	cfg := config.DefaultConfig()
+	cfg.ClassifyAgent = classifier.Name()
+	tc.reconfigurePool(cfg)
+	srv := &Server{db: tc.DB}
+	require.NoError(t, srv.enqueueClassifyJob(&storage.ReviewJob{
+		RepoID: tc.Repo.ID, GitRef: tc.GitRepo.HeadSHA(), WorktreePath: linked,
+	}))
+	job, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	classifier.classifyFn = func(context.Context) (jsontext.Value, error) {
+		running, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "linked-model", running.Model)
+		return []byte(`{"design_review":true,"reason":"new package"}`), nil
 	}
+	tc.Pool.processClassifyJob(t.Context(), testWorkerID, job)
+	after, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
 	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-	cfg := server.configWatcher.Config()
-	cfg.ClassifyReasoning = "fast"
-	cfg.DesignAgent, cfg.DesignModel = "test", "design-model"
-	cfg.PiCmd = filepath.Join(tmpDir, "pi")
-	argsPath := filepath.Join(tmpDir, "pi-args")
-	t.Setenv("ROBOREV_TEST_PI_ARGS", argsPath)
-	require.NoError(t, os.WriteFile(cfg.PiCmd, []byte(`#!/bin/sh
-printf '%s\n' "$@" > "$ROBOREV_TEST_PI_ARGS"
-while [ "$#" -gt 1 ]; do
-  if [ "$1" = "--json-output" ]; then
-    printf '%s\n' '{"design_review":true,"reason":"public interface change"}' > "$2"
-    exit
-  fi
-  shift
-done
-exit 1
-`), 0o755))
-	repo := testutil.NewGitRepo(t)
-	head := repo.CommitFile("file.txt", "target", "target")
-	record, err := db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-	jobID, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID: record.ID, GitRef: head, JobType: storage.JobTypeClassify, ReviewType: "design", Agent: "pi", Model: "old-model",
-	})
-	require.NoError(t, err)
-	job, err := db.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	require.Equal(t, jobID, job.ID)
-	skipped, err := db.SkipJob(t.Context(), jobID, testWorkerID, "classifier unavailable")
-	require.NoError(t, err)
-	require.True(t, skipped)
-
-	body := RerunJobRequest{JobID: jobID, Provider: new("openrouter"), Model: new("fixture-model"), Reasoning: new("high")}
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	job, err = db.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, job)
-	server.workerPool.processJob(testWorkerID, job)
-
-	args, err := os.ReadFile(argsPath)
-	require.NoError(t, err)
-	assert.Contains(string(args), "--provider\nopenrouter\n")
-	assert.Contains(string(args), "--model\nfixture-model\n")
-	assert.Contains(string(args), "--thinking\nhigh\n")
-	promoted, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobTypeReview, promoted.JobType)
-	assert.Equal(storage.JobStatusQueued, promoted.Status)
-	assert.Equal("design-model", promoted.Model)
-	assert.Equal("thorough", promoted.Reasoning)
-	assert.Empty(promoted.Provider)
-	assert.Empty(promoted.RequestedProvider)
-	assert.Empty(promoted.RequestedReasoning)
+	require.Equal(t, storage.JobStatusQueued, after.Status, "%s: %s", after.SkipReason, after.Error)
+	assert.Equal(storage.JobTypeReview, after.JobType)
+	assert.Equal("test", after.Agent)
+	assert.Equal("linked-design-model", after.Model)
+	assert.Equal(linked, after.WorktreePath)
 }

@@ -135,8 +135,9 @@ expanded to show its individual reviewers.
 
 The detail drawer shows the job's recorded reasoning level beside the agent and
 model. In an owner-local browser session, the Prompt tab shows the recorded
-agent command above the prompt; click it to copy. Remote token and proxy
-sessions omit command lines because agent arguments can contain credentials.
+agent command above the prompt; click it to copy. `web.auth_token` and proxy
+sessions omit command lines, even on the daemon's own computer, because agent
+arguments can contain credentials.
 
 With **Follow** enabled in the **Log** tab, the view stays at the bottom as new
 lines arrive. Scroll up to read earlier output without losing your place. Scroll
@@ -302,9 +303,10 @@ instructions are also added unless it sets `review_guidelines_supersede_global`.
 A value the daemon rejects, such as an unknown reasoning level, leaves the file
 unchanged and shows the daemon's message.
 
-Only a session on the daemon's own computer can save. Token and proxy sessions
-from another machine see the page read-only, because agent settings can grant
-tools to the agents that run reviews.
+To save, open the page directly on the daemon's own computer, without
+`web.auth_token` or a proxy. `web.auth_token` and proxy sessions are always
+read-only, even on that computer, because agent settings can grant tools to the
+agents that run reviews.
 
 ### Repositories
 
@@ -340,9 +342,10 @@ Pause and Remove are available only in Settings.
 
 The window can't add a checkout whose Git hooks folder is outside its `.git`
 folder, such as one set by a hook manager or shared by several checkouts, or one
-with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
-script. Run `roborev init` in those checkouts instead. As with the other
-settings, only a session on the daemon's own computer can make these changes.
+with a `post-commit`, `post-rewrite`, `post-applypatch`, or `pre-push` hook that
+isn't a shell script. Run `roborev init` in those checkouts instead. As with the
+other settings, these changes need a direct session on the daemon's own
+computer. `web.auth_token` and proxy sessions are always read-only, even there.
 
 ## Private Network Access
 

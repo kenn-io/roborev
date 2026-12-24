@@ -1520,8 +1520,6 @@ components:
           type: string
         requested_provider:
           type: string
-        requested_reasoning:
-          type: string
         resume_source_job_uuid:
           format: uuid
           type: string
@@ -4188,8 +4186,6 @@ components:
           type: string
         requested_provider:
           type: string
-        requested_reasoning:
-          type: string
         resume_source_job_uuid:
           format: uuid
           type: string
@@ -4943,12 +4939,6 @@ components:
         job_id:
           format: int64
           type: integer
-        model:
-          type: string
-        provider:
-          type: string
-        reasoning:
-          type: string
         request_id:
           format: uuid
           type: string
@@ -5296,8 +5286,6 @@ components:
         requested_model:
           type: string
         requested_provider:
-          type: string
-        requested_reasoning:
           type: string
         resume_source_job_uuid:
           format: uuid
@@ -6124,6 +6112,21 @@ components:
         - failures
         - cost
       type: object
+    SuppliedPanelCheck:
+      additionalProperties: false
+      properties:
+        model:
+          description: Codex model for the check and rewrite calls
+          type: string
+        pull_request:
+          $ref: "#/components/schemas/SuppliedPanelPullRequest"
+          description: Pull request text the rewrite may use as context
+        reasoning:
+          type: string
+        rewrite:
+          description: Restate the kept findings in plain words
+          type: boolean
+      type: object
     SuppliedPanelMember:
       additionalProperties: false
       properties:
@@ -6154,6 +6157,14 @@ components:
         - review_settings
         - agent
       type: object
+    SuppliedPanelPullRequest:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        title:
+          type: string
+      type: object
     SuppliedPanelSynthesis:
       additionalProperties: false
       properties:
@@ -6164,7 +6175,11 @@ components:
           type: string
         backup_model:
           type: string
+        check:
+          $ref: "#/components/schemas/SuppliedPanelCheck"
         instructions:
+          type: string
+        min_severity:
           type: string
         model:
           type: string
@@ -7116,6 +7131,13 @@ paths:
     get:
       operationId: list-branches
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Filter to branches in these repo paths
           explode: true
           in: query
@@ -7239,6 +7261,13 @@ paths:
     get:
       operationId: get-cost
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Repo root paths (repeatable)
           explode: true
           in: query
@@ -7644,12 +7673,12 @@ paths:
           schema:
             description: Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
             type: string
-        - description: Exact exported repo identifier filter
+        - description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
           explode: false
           in: query
           name: repo
           schema:
-            description: Exact exported repo identifier filter
+            description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
             type: string
         - description: Exact project display-name filter
           explode: false
@@ -9431,6 +9460,13 @@ paths:
     get:
       operationId: get-summary
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Include finding outcomes
           explode: false
           in: query
