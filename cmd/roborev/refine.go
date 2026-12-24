@@ -1541,10 +1541,6 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 	return true
 }
 
-func isRefineReview(job storage.ReviewJob) bool {
-	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview()
-}
-
 // findFailedReviewForBranch finds an open failed review for any of the given commits.
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
@@ -1556,7 +1552,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	}
 	byCommit := make(map[string][]int64)
 	for _, job := range slices.Backward(jobs) {
-		if isRefineReview(job) {
+		if daemon.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
 		}
 	}
@@ -1609,7 +1605,7 @@ func lookupRefineReview(ctx context.Context, client daemon.Client, repoPath, git
 	if err != nil {
 		return nil, nil, err
 	}
-	if review != nil && (review.Job == nil || !review.Job.IsCIReview()) {
+	if review != nil && (review.Job == nil || daemon.IsRefineReview(*review.Job)) {
 		return review, nil, nil
 	}
 
@@ -1617,10 +1613,6 @@ func lookupRefineReview(ctx context.Context, client daemon.Client, repoPath, git
 	if err != nil {
 		return nil, nil, err
 	}
-	if job == nil || !isRefineReview(*job) {
-		return nil, nil, nil
-	}
-
 	return nil, job, nil
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -321,4 +322,68 @@ func TestRefineIgnoresCIReviews(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	assert.Equal(t, local, job.ID)
+}
+
+func TestRefineBranchReviewWithNewerCI(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		local bool
+	}{
+		{"local failure", true}, {"CI only", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			ref := base + ".." + repo.CommitFile("next.go", "package source\n", "Feature")
+			db := testutil.OpenTestDB(t)
+			owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
+			require.NoError(t, err)
+			complete := func(source, output string) {
+				t.Helper()
+				job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeRange, Agent: "test", Source: source})
+				require.NoError(t, err)
+				_, err = db.ClaimJob("worker")
+				require.NoError(t, err)
+				require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
+			}
+			if tc.local {
+				complete("", "High: missing cancellation check")
+			}
+			complete(storage.JobSourceCI, "High: CI-only finding")
+			server := daemon.NewServer(db, config.DefaultConfig(), "")
+			t.Cleanup(func() { _ = server.Close() })
+			handler := server.Handler()
+			var enqueued []string
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/enqueue" {
+					var body struct {
+						GitRef string `json:"git_ref"`
+					}
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					enqueued = append(enqueued, body.GitRef)
+					http.Error(w, "stop after enqueue", http.StatusBadRequest)
+					return
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			var prompts []string
+			err = runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-branch-test",
+				ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+					prompts = append(prompts, prompt)
+					return "No changes needed", nil
+				},
+			})
+			if tc.local {
+				require.Len(t, prompts, 1, "%v", err)
+				assert.Contains(t, prompts[0], "missing cancellation check")
+				assert.NotContains(t, prompts[0], "CI-only finding")
+				assert.Empty(t, enqueued)
+			} else {
+				require.ErrorContains(t, err, "failed to enqueue branch review")
+				assert.Equal(t, []string{ref}, enqueued)
+				assert.Empty(t, prompts)
+			}
+		})
+	}
 }
