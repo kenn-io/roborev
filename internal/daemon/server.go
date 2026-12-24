@@ -3336,6 +3336,10 @@ func (s *Server) humaEnqueue(
 
 	if req.ReviewType == "" {
 		req.ReviewType = config.ReviewTypeDefault
+	} else if req.Panel == "" && req.Source == "" {
+		// default_panel members have their own types, so the panel could pass
+		// without running the review type the user asked for.
+		req.Panel = config.PanelNone
 	}
 
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)

@@ -115,15 +115,14 @@ Otherwise, present the review to the user:
 
 #### Panels (multi-reviewer reviews)
 
-If you pass `--panel <name>`, or a `default_panel` is configured for explicit
-reviews, the review fans out to a panel of reviewers. In that case the
-`Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
+If you pass `--panel <name>`, the review fans out to a panel of reviewers, whose
+members use their own review types. In that case the `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
 never an individual reviewer. `roborev job show` prints a one-line reviewers summary
-(e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
-forces a single-agent review, and automatic post-commit hook reviews stay
-single-agent regardless of `default_panel`.
+(e.g. `3 reviewers: bug P, security F`) for a synthesis job. Without
+`--panel`, the requested type runs as a single-agent review, even when
+`default_panel` is configured.
 
 ### 5. Offer next steps
 
