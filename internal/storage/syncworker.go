@@ -1204,9 +1204,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
 			success, err := pool.BatchUpsertJobs(ctx, preparedJobs)
-			if ctx.Err() == context.Canceled {
-				return stats, ctx.Err()
-			}
 			if err != nil {
 				if !syncDataError(err) || w.passError == nil {
 					w.passError = &syncSourceError{err}
@@ -1306,9 +1303,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if len(responses) > 0 {
 		success, err := pool.BatchInsertResponses(ctx, responses)
-		if ctx.Err() == context.Canceled {
-			return stats, ctx.Err()
-		}
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
 				w.passError = &syncSourceError{err}
@@ -1418,9 +1412,6 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		if !ok {
 			var err error
 			repoID, err = pool.GetOrCreateRepo(ctx, j.RepoIdentity)
-			if ctx.Err() == context.Canceled {
-				return nil
-			}
 			if err != nil {
 				if !syncDataError(err) || w.passError == nil {
 					w.passError = &syncSourceError{err}
@@ -1442,9 +1433,6 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		}
 	}
 	ids, success, err := pool.GetOrCreateCommits(ctx, commits)
-	if ctx.Err() == context.Canceled {
-		return nil
-	}
 	if err != nil {
 		if !syncDataError(err) || w.passError == nil {
 			w.passError = &syncSourceError{err}
