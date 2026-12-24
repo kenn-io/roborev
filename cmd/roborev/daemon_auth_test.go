@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -18,8 +16,6 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -48,203 +44,6 @@ func TestAuthDaemonRunRejectsBrokenConfig(t *testing.T) {
 	}
 }
 
-func TestAuthExplicitURLHelpers(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-	var recovered atomic.Bool
-	patchFixDaemonRetryForTest(t, func() error {
-		recovered.Store(true)
-		return errors.New("unexpected daemon recovery")
-	})
-	fixDaemonRecoveryWait = 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/review":
-			_, _ = w.Write([]byte(`{"job_id":23,"output":"review"}`))
-		case "/api/review/close":
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	clitest.PatchServerAddr(t, server.URL)
-	ctx := t.Context()
-	review, err := fetchReview(ctx, server.URL, 23)
-	require.NoError(t, err)
-	require.NotNil(t, review)
-	assert.EqualValues(t, 23, review.JobID)
-	require.NoError(t, markJobClosed(ctx, server.URL, 23))
-	assert.False(t, recovered.Load())
-}
-
-func TestAuthConfigDenialDoesNotRecoverDaemon(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = broken-secret`), 0o600))
-	var recovered atomic.Bool
-	patchFixDaemonRetryForTest(t, func() error {
-		recovered.Store(true)
-		return errors.New("unexpected daemon recovery")
-	})
-	fixDaemonRecoveryWait = 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
-	defer server.Close()
-	_, err := fetchReview(t.Context(), server.URL, 23)
-	require.Error(t, err)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	assert.NotContains(t, err.Error(), "access denied")
-	assert.False(t, recovered.Load())
-	assert.NotContains(t, err.Error(), "broken-secret")
-}
-
-func TestAuthConfigDenialStopsEnqueueProbe(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "bad key"`), 0o600))
-	patchFixDaemonRetryForTest(t, nil)
-	enqueueIfNeededProbeAttempts = 3
-	var sleepCalls atomic.Int32
-	fixDaemonSleep = func(time.Duration) { sleepCalls.Add(1) }
-	var probeCalls atomic.Int32
-	var enqueueCalls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/jobs":
-			probeCalls.Add(1)
-		case "/api/enqueue":
-			enqueueCalls.Add(1)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	repo := clitest.CreateTestRepo(t, map[string]string{"f.txt": "x"})
-	sha := repo.Run("rev-parse", "HEAD")
-	err := enqueueIfNeeded(t.Context(), server.URL, repo.Dir, sha)
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	assert.True(t, daemon.IsDaemonAccessError(err))
-	assert.Zero(t, sleepCalls.Load())
-	assert.Zero(t, probeCalls.Load())
-	assert.Zero(t, enqueueCalls.Load())
-}
-
-func TestAuthCloseAndCancelMapUnauthorized(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	for _, tc := range []struct {
-		name string
-		call func(string) error
-	}{
-		{"close", func(serverAddr string) error { return markJobClosed(t.Context(), serverAddr, 23) }},
-		{"cancel", func(serverAddr string) error { return session.CancelJob(serverAddr, 23) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":"daemon authentication required"}`))
-			}))
-			defer server.Close()
-			clitest.PatchServerAddr(t, server.URL)
-
-			err := tc.call(server.URL)
-			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-		})
-	}
-}
-
-func TestAuthOriginDenialIsNotAConnectionFailure(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	endpoint, err := daemon.ParseEndpoint("127.0.0.1:7373")
-	require.NoError(t, err)
-	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:7374/api/ping", nil)
-	require.NoError(t, err)
-	_, err = endpoint.HTTPClient(time.Second).Do(getRequest)
-	require.Error(t, err)
-	assert.False(t, isConnectionError(err))
-}
-
-func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		denyAt     int32
-		badConfig  bool
-		wantProbes int32
-		wantPosts  int32
-		wantWaits  int
-	}{
-		{name: "first probe", denyAt: 1, wantProbes: 1},
-		{name: "retry probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
-		{name: "enqueue", wantProbes: 1, wantPosts: 1},
-		{name: "config", badConfig: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			if tc.badConfig {
-				require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = broken-secret`), 0o600))
-			}
-			var recoveries, probes, posts atomic.Int32
-			patchFixDaemonRetryForTest(t, func() error {
-				recoveries.Add(1)
-				return errors.New("unexpected daemon recovery")
-			})
-			waits := 0
-			fixDaemonSleep = func(time.Duration) { waits++ }
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/jobs":
-					if probes.Add(1) == tc.denyAt {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					if tc.denyAt > 1 {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						return
-					}
-					_, _ = w.Write([]byte(`{"jobs":[]}`))
-				case "/api/enqueue":
-					posts.Add(1)
-					w.WriteHeader(http.StatusUnauthorized)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			clitest.PatchServerAddr(t, server.URL)
-			err := enqueueIfNeeded(t.Context(), server.URL, t.TempDir(), "abc123")
-			wantErr := daemon.ErrDaemonAccessDenied
-			if tc.badConfig {
-				wantErr = daemon.ErrClientConfig
-			}
-			require.ErrorIs(t, err, wantErr)
-			a := assert.New(t)
-			a.Equal(tc.wantProbes, probes.Load())
-			a.Equal(tc.wantPosts, posts.Load())
-			a.Equal(tc.wantWaits, waits)
-			a.Zero(recoveries.Load())
-		})
-	}
-}
-
-func TestAuthFixRecoveryStopsOnAccessErrors(t *testing.T) {
-	for _, accessErr := range []error{daemon.ErrDaemonAccessDenied, daemon.ErrClientConfig} {
-		t.Run(accessErr.Error(), func(t *testing.T) {
-			calls := 0
-			patchFixDaemonRetryForTest(t, func() error {
-				calls++
-				return accessErr
-			})
-			synctest.Test(t, func(t *testing.T) {
-				_, err := recoverFixDaemonAddr(t.Context())
-				require.ErrorIs(t, err, accessErr)
-				assert.Equal(t, 1, calls)
-			})
-		})
-	}
-}
-
 func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
 	repo.CommitFile("file.txt", "content", "initial")
@@ -268,54 +67,6 @@ func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 	t.Cleanup(func() { hookHTTPClient = original })
 	runPostCommit(t, "--repo", repo.Dir)
 	assert.True(t, received.Load())
-}
-
-func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
-	for _, mode := range []string{"batch", "direct"} {
-		for _, tc := range []struct {
-			name, path string
-			legacy     bool
-		}{
-			{"job", "/api/jobs", false},
-			{"review", "/api/review", false},
-			{"comments", "/api/comments", false},
-			{"legacy comments", "/api/comments", true},
-		} {
-			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-				require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-				repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == tc.path && (!tc.legacy || r.URL.Query().Get("commit_id") != "") {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					switch r.URL.Path {
-					case "/api/jobs":
-						_, _ = w.Write([]byte(`{"jobs":[{"id":23,"status":"done","agent":"test","commit_id":7}]}`))
-					case "/api/review":
-						_, _ = w.Write([]byte(`{"job_id":23,"output":"## Issues\n- A high severity bug."}`))
-					default:
-						_, _ = w.Write([]byte(`{"responses":[]}`))
-					}
-				}))
-				defer server.Close()
-				clitest.PatchServerAddr(t, server.URL)
-				tester := agent.NewTestAgent()
-				tracker := &fixSessionTracker{base: tester, out: io.Discard}
-				cmd, _ := clitest.NewTestCmd(t)
-				var err error
-				if mode == "batch" {
-					err = processFixBatch(t.Context(), cmd, currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}, []int64{23}, 0, fixOptions{agentName: "test", quiet: true}, tracker)
-				} else {
-					err = fixSingleJob(cmd, repo.Dir, 23, fixOptions{agentName: "test", quiet: true}, tracker)
-				}
-				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-				assert.Empty(t, tester.Calls())
-			})
-		}
-	}
 }
 
 func TestAuthStatusReportsConfigFailure(t *testing.T) {

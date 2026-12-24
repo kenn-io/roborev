@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/fix"
 	"go.kenn.io/roborev/cmd/roborev/session"
 )
 
@@ -51,12 +52,12 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(tuiCmd())
 	rootCmd.AddCommand(uiCmd())
 	rootCmd.AddCommand(mcpCmd())
-	rootCmd.AddCommand(refineCmd())
+	rootCmd.AddCommand(fix.RefineCmd())
 	rootCmd.AddCommand(runCmd())
-	rootCmd.AddCommand(analyzeCmd())
+	rootCmd.AddCommand(fix.AnalyzeCmd())
 	rootCmd.AddCommand(insightsCmd())
-	rootCmd.AddCommand(fixCmd())
-	rootCmd.AddCommand(compactCmd())
+	rootCmd.AddCommand(fix.FixCmd())
+	rootCmd.AddCommand(fix.CompactCmd())
 	rootCmd.AddCommand(promptCmd()) // hidden alias for backward compatibility
 	rootCmd.AddCommand(exportCmd())
 	rootCmd.AddCommand(repoCmd())
@@ -66,7 +67,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(agentHookCmd())
 	rootCmd.AddCommand(checkAgentsCmd())
 	rootCmd.AddCommand(doctorCmd())
-	rootCmd.AddCommand(kataCmd())
+	rootCmd.AddCommand(fix.KataCmd())
 	rootCmd.AddCommand(ciCmd())
 	rootCmd.AddCommand(logCmd())
 	rootCmd.AddCommand(summaryCmd())

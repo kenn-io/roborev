@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/fix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -43,7 +45,7 @@ func TestNormalizeListFile(t *testing.T) {
 		{name: "repo relative from subdirectory", file: "pkg/a.go", want: "pkg/a.go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, normalizeListFile(repoRoot, tc.file))
+			assert.Equal(t, tc.want, cli.NormalizeRepoFile(repoRoot, tc.file))
 		})
 	}
 }
@@ -552,7 +554,7 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	clitest.DaemonFromHandler(t, server.Handler())
+	md := clitest.DaemonFromHandler(t, server.Handler())
 	var seeds []storage.ReviewJob
 	for range 2 {
 		repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -569,11 +571,15 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 	for _, mode := range []string{"fix", "compact"} {
 		var stderr bytes.Buffer
 		out, err := clitest.RunWithOutput(t, outside, func(cmd *cobra.Command) error {
-			cmd.SetErr(&stderr)
+			root := clitest.NewRoot(fix.FixCmd(), fix.CompactCmd())
+			root.SetOut(cmd.OutOrStdout())
+			root.SetErr(&stderr)
+			args := []string{mode, "--all-branches"}
 			if mode == "fix" {
-				return runFixList(cmd, "", true, false, false, false)
+				args = append(args, "--list")
 			}
-			return runCompact(cmd, compactOptions{allBranches: true})
+			root.SetArgs(append(args, "--server", md.Server.URL))
+			return root.Execute()
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "No open jobs found.")

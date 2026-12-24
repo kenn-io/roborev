@@ -65,3 +65,19 @@ func IgnoredGlobalKeys(path string, cfg *config.Config) []string {
 	}
 	return filtered
 }
+
+func NormalizeRepoFile(repoRoot, file string) string {
+	clean := filepath.Clean(file)
+	if repoRoot != "" {
+		path := file
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(repoRoot, path)
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			if rel, err := RepoRelativePath(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
+				clean = rel
+			}
+		}
+	}
+	return filepath.ToSlash(clean)
+}

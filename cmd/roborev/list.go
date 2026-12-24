@@ -139,7 +139,7 @@ Examples:
 				}
 				params.AnalysisFile = make([]string, 0, len(analysisFiles))
 				for _, file := range analysisFiles {
-					params.AnalysisFile = append(params.AnalysisFile, normalizeListFile(basePath, file))
+					params.AnalysisFile = append(params.AnalysisFile, cli.NormalizeRepoFile(basePath, file))
 				}
 			}
 			if closed {
@@ -254,22 +254,6 @@ func (s *repeatCountedString) Set(v string) error {
 	s.value = v
 	s.count++
 	return nil
-}
-
-func normalizeListFile(repoRoot, file string) string {
-	clean := filepath.Clean(file)
-	if repoRoot != "" {
-		path := file
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(repoRoot, path)
-		}
-		if abs, err := filepath.Abs(path); err == nil {
-			if rel, err := cli.RepoRelativePath(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
-				clean = rel
-			}
-		}
-	}
-	return filepath.ToSlash(clean)
 }
 
 func listEmptyHint(ctx context.Context, cmd *cobra.Command, params generated.ListJobsQuery) {

@@ -4,10 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -68,4 +72,33 @@ func WriteFakeAgentBinary(t *testing.T, name string) string {
 	}
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	return dir
+}
+
+func SetupClaudeKeyRecorder(t *testing.T, result string) string {
+	t.Helper()
+	t.Setenv("CLAUDE_RESULT", strconv.Quote(result))
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a shell script")
+	}
+	dataDir := testenv.SetDataDir(t)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	originalKey := agent.AnthropicAPIKey()
+	agent.SetAnthropicAPIKey("")
+	t.Cleanup(func() { agent.SetAnthropicAPIKey(originalKey) })
+
+	keyFile := filepath.Join(dataDir, "received-key")
+	t.Setenv("CLAUDE_KEY_FILE", keyFile)
+	claude := filepath.Join(dataDir, "claude")
+	require.NoError(t, os.WriteFile(claude, []byte(`#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo 'usage: claude --tools --bare --dangerously-skip-permissions'
+  exit 0
+fi
+cat >/dev/null
+printf '%s' "$ANTHROPIC_API_KEY" > "$CLAUDE_KEY_FILE"
+printf '{"type":"result","result":%s}\n' "$CLAUDE_RESULT"
+`), 0o700))
+	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(
+		"claude_code_cmd = "+strconv.Quote(claude)+"\nanthropic_api_key = \"configured-test-key\"\n"), 0o600))
+	return keyFile
 }

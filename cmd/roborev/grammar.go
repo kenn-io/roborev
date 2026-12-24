@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/fix"
 )
 
 // Constructors give both spellings independent flag values, completion
@@ -23,7 +24,7 @@ var commandMoves = []struct {
 	{"cancel", "job cancel", cancelCmd},
 	{"stream", "job stream", streamCmd},
 	{"log", "job log", logCmd},
-	{"compact", "job compact", compactCmd},
+	{"compact", "job compact", fix.CompactCmd},
 	{"status", "daemon status", statusCmd},
 	{"pause", "daemon pause", pauseCmd},
 	{"unpause", "daemon resume", unpauseCmd},

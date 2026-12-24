@@ -609,7 +609,7 @@ func TestWaitFoldedFindings(t *testing.T) {
 			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { clitest.HandleJobsDone(w, r, storage.JobStatusDone) })
 			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { clitest.RespondJSON(w, http.StatusOK, review) })
 			result := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--all")
-			return result.stdout, result.err
+			return result.Stdout, result.Err
 		}},
 		{"wait", func(t *testing.T) (string, error) {
 			newWaitEnv(t, newWaitMockHandler(mockConfig{Jobs: []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}, Review: review}))

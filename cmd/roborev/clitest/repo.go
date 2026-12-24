@@ -211,3 +211,14 @@ func NewPlanTestRepo(t *testing.T, files map[string]string) *GitRepo {
 	repo.Run("config", "core.autocrlf", "false")
 	return repo
 }
+
+// ChdirToLinkedWorktree adds a linked worktree of repo, changes into it, and
+// returns its path.
+func ChdirToLinkedWorktree(t *testing.T, repo *testutil.TestRepo) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo.Run("worktree", "add", resolved, "-b", "wt")
+	Chdir(t, resolved)
+	return resolved
+}
