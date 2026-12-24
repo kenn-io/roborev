@@ -46,16 +46,16 @@ func TestApplyJobProvider(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	cfg := openRouterConfig()
 	base := agent.NewCodexAgent("codex").WithModel("openai/gpt-5-nano")
-	selected, err := applyJobProvider(base, "openrouter", cfg)
+	selected, err := applyJobProvider(base, "openrouter", "openai/gpt-5-nano", cfg)
 	require.NoError(t, err)
 	command := selected.CommandLine()
 	assert.Contains(t, command, `model_provider="openrouter"`)
 	assert.Contains(t, command, "openai/gpt-5-nano")
 	assert.NotContains(t, command, "fixture-secret")
-	pi, err := applyJobProvider(agent.NewPiAgent("pi"), "anthropic", cfg)
+	pi, err := applyJobProvider(agent.NewPiAgent("pi"), "anthropic", "", cfg)
 	require.NoError(t, err)
 	assert.Equal(t, "anthropic", pi.(*agent.PiAgent).Provider)
-	_, err = applyJobProvider(base, "unknown", cfg)
+	_, err = applyJobProvider(base, "unknown", "", cfg)
 	require.ErrorContains(t, err, "unknown Codex provider")
 }
 
@@ -84,6 +84,8 @@ func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
 	clearSignInOnSuccess("codex", "openrouter")
 	assert.True(t, agent.SignInNeeded("codex"))
 	clearSignInOnSuccess("codex", "openai")
+	assert.True(t, agent.SignInNeeded("codex"))
+	clearSignInOnSuccess("codex", "")
 	assert.False(t, agent.SignInNeeded("codex"))
 }
 
@@ -4669,6 +4671,7 @@ func TestCodexQuotaCooldownIsScopedToProvider(t *testing.T) {
 	tc.Pool.failOrRetryAgentContext(t.Context(), testWorkerID, primary, "codex", "resource exhausted: reset after 1h")
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openrouter")))
+	assert.False(t, tc.Pool.isAgentCoolingDown(providerCooldownKey("codex", "openai")))
 
 	router := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	router.Provider, router.RequestedProvider = "openrouter", "openrouter"
@@ -4700,7 +4703,7 @@ func TestValidateAlreadySelectedProvider(t *testing.T) {
 
 func openRouterConfig() *config.Config {
 	cfg := config.DefaultConfig()
-	cfg.Agent.Codex.Providers = map[string]config.CodexProviderProfile{"openrouter": {ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY"}}
+	cfg.Agent.Codex = testutil.OpenRouterConfig()
 	return cfg
 }
 
@@ -4712,12 +4715,12 @@ func TestWorkerPassesClaimedProviderToCodex(t *testing.T) {
 	cfg := openRouterConfig()
 	t.Setenv("OPENROUTER_API_KEY", "fixture-key")
 	t.Setenv("ARGS_FILE", filepath.Join(t.TempDir(), "args"))
-	cfg.CodexCmd = filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(cfg.CodexCmd, []byte(`#!/bin/sh
+	cfg.CodexCmd = "codex"
+	t.Cleanup(testutil.MockBinaryInPath(t, cfg.CodexCmd, `#!/bin/sh
 case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
 printf '%s\n' "$@" > "$ARGS_FILE"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}'
-`), 0o700))
+`))
 	c.reconfigurePool(cfg)
 	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", Model: "vendor/model", JobType: storage.JobTypeTask, GitRef: "task", Prompt: "Explain the project.", PromptPrebuilt: true})
 	require.NoError(t, err)

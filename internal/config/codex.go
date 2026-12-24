@@ -48,7 +48,7 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 		}
 	}
 	switch {
-	case provider == "openai" || profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio":
+	case provider == "openai" || profile.ModelProvider == "openai" || profile.ModelProvider == "ollama" || profile.ModelProvider == "lmstudio" || profile.ModelProvider == "amazon-bedrock":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q uses a reserved name or model_provider", provider)
 	case profile.BaseURL == "" || profile.WireAPI == "" || profile.EnvKey == "":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires base_url, wire_api, and env_key", provider)
@@ -60,6 +60,12 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
 	}
 	return profile, nil
+}
+
+// ReplacesOverride reports which daemon settings the selected profile supersedes.
+func (profile CodexProviderProfile) ReplacesOverride(override string) bool {
+	return strings.HasPrefix(override, "model_provider=") || (profile.BaseURL != "" &&
+		(strings.HasPrefix(override, "model_catalog_json=") || strings.HasPrefix(override, "model_providers."+tomlOverrideKeySegment(profile.ModelProvider)+".")))
 }
 
 // ProviderOverrideArgs generates Codex overrides without exposing credentials.

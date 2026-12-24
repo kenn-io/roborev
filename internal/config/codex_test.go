@@ -239,7 +239,7 @@ func TestProviderProfileRejectsUnusableSettings(t *testing.T) {
 	cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: "custom", BaseURL: "https://:443/v1", WireAPI: "responses", EnvKey: "KEY"}
 	_, err = cfg.ProviderProfile("custom")
 	require.ErrorContains(t, err, "invalid base_url")
-	for _, id := range []string{"openai", "ollama", "lmstudio"} {
+	for _, id := range []string{"openai", "ollama", "lmstudio", "amazon-bedrock"} {
 		cfg.Providers["custom"] = CodexProviderProfile{ModelProvider: id, BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "KEY"}
 		_, err = cfg.ProviderProfile("custom")
 		require.ErrorContains(t, err, "reserved", id)

@@ -93,7 +93,7 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 	clone := cloneAgent(a, func(*CodexAgent) {})
 	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
 	for _, override := range a.ConfigOverrides {
-		if !strings.HasPrefix(override, "model_provider=") && !strings.HasPrefix(override, "model_catalog_json=") {
+		if !profile.ReplacesOverride(override) {
 			clone.ConfigOverrides = append(clone.ConfigOverrides, override)
 		}
 	}

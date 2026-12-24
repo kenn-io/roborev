@@ -180,10 +180,7 @@ func validateExecutionProvider(selected agent.Agent, cfg *config.Config, agentNa
 	case *agent.PiAgent:
 		return nil
 	case *agent.CodexAgent:
-		_, err = applyJobProvider(selected, provider, cfg)
-		if err == nil && provider != "openai" && strings.TrimSpace(model) == "" {
-			return fmt.Errorf("a model is required for the selected provider")
-		}
+		_, err = applyJobProvider(selected, provider, model, cfg)
 		return err
 	default:
 		return fmt.Errorf("agent %q does not support provider selection", selected.Name())

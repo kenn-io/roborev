@@ -764,7 +764,7 @@ func (wp *WorkerPool) configureSynthesisAgentContext(
 		baseAgent.WithReasoning(reasoningLevel).WithAgentic(false).WithModel(model),
 		job, cfg,
 	)
-	a, err = applyJobProvider(a, job.Provider, cfg)
+	a, err = applyJobProvider(a, job.Provider, job.Model, cfg)
 	if err != nil {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
 		return nil, "", err

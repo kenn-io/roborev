@@ -346,8 +346,8 @@ roborev run --agent codex --provider openrouter --model <model> "Explain the arc
 ```
 
 - **Codex** accepts `openai` or a profile you define in
-    `~/.roborev/config.toml`. Every provider except `openai` needs `--model`,
-    and the job doesn't fall back to another agent. See
+    `~/.roborev/config.toml`. Codex must be available to queue the job.
+    Custom profiles require `--model` and disable fallback to another agent. See
     [Custom Codex Config](/docs/configuration/#custom-codex-config-model-providers)
     for profiles and credentials.
 - **Pi** accepts its own provider names, such as `anthropic`.

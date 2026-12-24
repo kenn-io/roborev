@@ -1690,7 +1690,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	a, err = applyJobProvider(a, job.Provider, cfg)
+	a, err = applyJobProvider(a, job.Provider, job.Model, cfg)
 	if err != nil {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
 		return
@@ -2390,13 +2390,13 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 
 func providerCooldownKey(agentName, provider string) string {
 	name := agent.CanonicalName(agentName)
-	if name == "codex" && provider != "" && provider != "openai" {
+	if name == "codex" && provider != "" {
 		return name + ":" + provider
 	}
 	return name
 }
 
-func applyJobProvider(a agent.Agent, provider string, cfg *config.Config) (agent.Agent, error) {
+func applyJobProvider(a agent.Agent, provider, model string, cfg *config.Config) (agent.Agent, error) {
 	if provider == "" {
 		return a, nil
 	}
@@ -2408,6 +2408,9 @@ func applyJobProvider(a agent.Agent, provider string, cfg *config.Config) (agent
 		if err != nil {
 			return a, err
 		}
+		if provider != "openai" && strings.TrimSpace(model) == "" {
+			return a, fmt.Errorf("a model is required for the selected provider")
+		}
 		return configured, nil
 	default:
 		// Older jobs and panel settings can carry unused provider names.
@@ -2416,7 +2419,7 @@ func applyJobProvider(a agent.Agent, provider string, cfg *config.Config) (agent
 }
 
 func clearSignInOnSuccess(agentName, provider string) {
-	if agent.CanonicalName(agentName) != "codex" || provider == "" || provider == "openai" {
+	if agent.CanonicalName(agentName) != "codex" || provider == "" {
 		agent.ClearSignInNeeded(agentName)
 	}
 }
@@ -2490,7 +2493,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	}
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
-		if agent.CanonicalName(agentName) == "codex" && job.Provider != "" && job.Provider != "openai" {
+		if agent.CanonicalName(agentName) == "codex" && job.Provider != "" {
 			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName,
 				fmt.Sprintf("Codex provider %q authentication failed; check the daemon credential", job.Provider))
 			return

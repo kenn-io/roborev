@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/sandbox"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func setupMockCodex(t *testing.T, unsafe bool, opts MockCLIOpts) (*CodexAgent, *MockCLIResult) {
@@ -319,8 +320,8 @@ func TestCodexCommandArgsUserAuthOverrides(t *testing.T) {
 func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
 	base := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
-	base.ConfigOverrides = []string{`model_provider="openai"`, `model_catalog_json="old-catalog.json"`, `skills.include_instructions=true`}
-	selected, err := base.WithProvider("openrouter", openRouterConfig())
+	base.ConfigOverrides = []string{`model_providers.openrouter.http_headers.X="old"`, `model_provider="openai"`, `model_catalog_json="old-catalog.json"`, `skills.include_instructions=true`}
+	selected, err := base.WithProvider("openrouter", testutil.OpenRouterConfig())
 	require.NoError(t, err)
 	selected = WithCodexSkillsDisabled(selected.WithModel("openai/gpt-5-nano"), true).(*CodexAgent)
 	args := selected.buildArgsWithSchema("/repo", false, true, false, "")
@@ -330,15 +331,19 @@ func TestCodexProviderProfileSurvivesCloningAndPrecedesSafetyFlags(t *testing.T)
 	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
 	assert.NotContains(t, args, `model_provider="openai"`)
 	assert.NotContains(t, args, `model_catalog_json="old-catalog.json"`)
+	assert.NotContains(t, args, `model_providers.openrouter.http_headers.X="old"`)
+	native, err := base.WithProvider("openai", config.CodexConfig{})
+	require.NoError(t, err)
+	assert.Contains(t, native.ConfigOverrides, `model_catalog_json="old-catalog.json"`)
 	assert.Less(t, slices.Index(args, `skills.include_instructions=true`), slices.Index(args, codexDisableSkillsConfig))
 	assert.NotContains(t, base.ConfigOverrides, `model_provider="openrouter"`)
 	assert.NotContains(t, strings.Join(args, " "), "fixture-secret")
 	_, err = base.WithProvider("unknown", config.CodexConfig{})
 	require.Error(t, err)
-	_, err = base.WithSandbox(&CodexSandbox{}).WithProvider("openrouter", openRouterConfig())
+	_, err = base.WithSandbox(&CodexSandbox{}).WithProvider("openrouter", testutil.OpenRouterConfig())
 	require.ErrorContains(t, err, "isolated credential route")
 	t.Setenv("OPENROUTER_API_KEY", "")
-	_, err = base.WithProvider("openrouter", openRouterConfig())
+	_, err = base.WithProvider("openrouter", testutil.OpenRouterConfig())
 	require.ErrorContains(t, err, "OPENROUTER_API_KEY")
 }
 
@@ -351,7 +356,7 @@ func TestCodexProviderProfileRunsWithFakeCodex(t *testing.T) {
 		StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`},
 	})
 	base = WithCodexUserConfigIgnored(base, true).(*CodexAgent)
-	selected, err := base.WithProvider("openrouter", openRouterConfig())
+	selected, err := base.WithProvider("openrouter", testutil.OpenRouterConfig())
 	require.NoError(t, err)
 	selected = selected.WithModel("openai/gpt-5-nano").(*CodexAgent)
 	var output bytes.Buffer
@@ -1494,8 +1499,4 @@ wait
 	case <-time.After(10 * time.Second):
 		t.Fatal("probe did not return after cancellation")
 	}
-}
-
-func openRouterConfig() config.CodexConfig {
-	return config.CodexConfig{Providers: map[string]config.CodexProviderProfile{"openrouter": {ModelProvider: "openrouter", BaseURL: "https://example.invalid", WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY"}}}
 }
