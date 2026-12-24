@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -489,10 +488,6 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		return fmt.Errorf("ensure response inserted_at index: %w", err)
 	}
 
-	// Repair a missing commit index after an interrupted v12 migration.
-	if _, err := p.pool.Exec(ctx, autoDesignCommitIndex); err != nil {
-		return fmt.Errorf("ensure auto-design dedup index: %w", err)
-	}
 	// v24 needs the column during archive restoration, but records its version
 	// only after restoration and the one-time attempt backfill both succeed.
 	if currentVersion < 24 {
@@ -512,10 +507,6 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 	}
 	return p.migrateJobColumns(ctx, currentVersion)
 }
-
-const autoDesignCommitIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup
-		ON review_jobs(repo_id, commit_id, review_type)
-		WHERE source = 'auto_design' AND git_ref <> 'dirty'`
 
 func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) error {
 	if currentVersion < 25 {
@@ -551,34 +542,15 @@ func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) erro
 		}
 	}
 	if currentVersion < 29 {
-		// Dirty reviews share a ref but each has its own patch. Keep the
-		// narrower index if existing duplicates prevent widening it.
+		// Each machine deduplicates its own jobs. Sync keeps distinct UUIDs
+		// even when two machines reviewed the same commit or range.
 		tx, err := p.pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		var dupes int
-		if err := tx.QueryRow(ctx, `
-		SELECT COUNT(*) FROM (
-			SELECT 1 FROM review_jobs WHERE source = 'auto_design' AND git_ref <> 'dirty'
-			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
-		) t
-	`).Scan(&dupes); err != nil {
-			return fmt.Errorf("count auto-design duplicates: %w", err)
-		}
-		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref, idx_review_jobs_auto_design_dedup; `+autoDesignCommitIndex); err != nil {
-			return fmt.Errorf("rebuild auto-design indexes: %w", err)
-		}
-		ddl := `CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
- ON review_jobs(repo_id, git_ref, review_type)
- WHERE source = 'auto_design' AND git_ref <> 'dirty'`
-		if dupes > 0 {
-			log.Printf("auto-design (postgres): %d duplicate groups; keeping narrow ref index", dupes)
-			ddl += " AND commit_id IS NULL"
-		}
-		if _, err = tx.Exec(ctx, ddl); err != nil {
-			return fmt.Errorf("create auto-design ref index: %w", err)
+		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref, idx_review_jobs_auto_design_dedup`); err != nil {
+			return fmt.Errorf("drop auto-design indexes: %w", err)
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO schema_version (version) VALUES (29) ON CONFLICT (version) DO NOTHING`); err != nil {
 			return fmt.Errorf("v29 schema version: %w", err)

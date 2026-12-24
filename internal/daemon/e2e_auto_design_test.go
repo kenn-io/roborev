@@ -546,7 +546,7 @@ trigger_message_patterns = ["^refactor: split parser"]
 		name, ref, diff, file, kind, status string
 	}{
 		{"small dirty", "dirty", "+b\n", "b.txt", "dirty", "skipped"},
-		{"range", root + ".." + head, "", "", "range", "queued"},
+		{"range", root + ".." + tip, "", "", "range", "queued"},
 		{"message", head + ".." + tip, "", "", "range", "queued"},
 		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "skipped"},
 	} {
