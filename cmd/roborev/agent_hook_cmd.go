@@ -195,6 +195,7 @@ func agentHookInstallCmd() *cobra.Command {
 					return fmt.Errorf("resolve roborev binary: %w", err)
 				}
 				opts.Executable = resolution.Path
+				opts.ReplaceMoved = hookBinary != ""
 				if name := strings.TrimSpace(hookBinary); name == "roborev" || name == "roborev.exe" {
 					opts.Executable = name
 				}
