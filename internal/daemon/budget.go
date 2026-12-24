@@ -106,7 +106,7 @@ func (r *BudgetRouter) ResolveAgent(configuredAgent string, repoCfg *config.Repo
 			(eligible != nil && !eligible(candidate)) {
 			continue
 		}
-		if r.coolingDown != nil && r.coolingDown(candidate.Name()) {
+		if r.coolingDown != nil && r.coolingDown(quotaPauseKey(candidate.Name(), "", cfg)) {
 			continue
 		}
 		cost := budget.AgentCosts[name]
