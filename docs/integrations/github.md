@@ -1284,6 +1284,8 @@ With this set:
     pushes supersede older reviews as usual.
 - If the PR changed target branch, newly queued reviews and retries leave out
     changes already on the new target.
+- If a retry after the merge still can't start 72 hours after the first attempt,
+    roborev posts an `error` status before it stops retrying.
 
 Closing a PR without merging still cancels its reviews and retries. A push that
 roborev had not picked up when the PR merged, or that was waiting out

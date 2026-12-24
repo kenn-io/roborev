@@ -3545,10 +3545,15 @@ func (p *CIPoller) retryDueReviewAttempt(
 		return false
 	}
 	if err != nil {
-		// ClaimDueReviewAttempt already CAS-claimed this attempt to 'pending'
-		// (incremented attempt, cleared next_attempt_at), so a failed re-enqueue
-		// leaves it 'pending' with no active panel; reconcileStuckAttempts
-		// (Task 10) re-arms such rows for a later sweep.
+		// Reconciliation re-arms pending attempts without a panel. Keep the
+		// attempt until GitHub accepts the terminal status.
+		if pr.Merged && reviewpkg.DefaultRetrySchedule.TransientExhausted(now.Sub(firstAttemptAt)) {
+			statusErr := p.callSetCommitStatus(ghRepo, pr.HeadRefOid, "error", "Review unavailable")
+			if statusErr == nil {
+				statusErr = p.db.DeleteReviewAttempt(ghRepo, pr.Number, pr.HeadRefOid)
+			}
+			err = errors.Join(err, statusErr)
+		}
 		log.Printf("CI poller: error re-enqueuing panel run for %s#%d@%s: %v",
 			ghRepo, attempt.PRNumber, gitpkg.ShortSHA(attempt.HeadSHA), err)
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)

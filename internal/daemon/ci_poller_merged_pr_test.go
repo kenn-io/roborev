@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -147,4 +148,41 @@ func TestMergedPanelCleanup(t *testing.T) {
 	attempt, err := h.DB.GetReviewAttempt(repo, 1, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
+}
+
+func TestMergedPanelRetryEnqueueFailureExpires(t *testing.T) {
+	const repo = "acme/api"
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration
+		statusErr error
+	}{
+		{"within window", time.Hour, nil},
+		{"expired", 73 * time.Hour, nil},
+		{"status unavailable", 73 * time.Hour, errors.New("status failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.CompleteMergedReviews = true
+			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+				return panelPostTarget{Merged: true, AuthorLogin: "alice", HeadSHA: "head", BaseSHA: "base", BaseRefName: "main"}, nil
+			}
+			h.Poller.gitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch failed") }
+			var posted bool
+			h.Poller.setCommitStatusFn = func(repo, sha, state, desc string) error {
+				assert.Equal(t, "error", state)
+				posted = true
+				return tc.statusErr
+			}
+			now := time.Now()
+			_, err := h.DB.ReserveReviewAttempt(repo, 7, "head", now.Add(-tc.age))
+			require.NoError(t, err)
+			require.NoError(t, h.DB.DeferReviewAttempt(repo, 7, "head", "transient", "unavailable", nil, now.Add(-time.Minute), false))
+			require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), repo, nil, h.Cfg))
+			attempt, err := h.DB.GetReviewAttempt(repo, 7, "head")
+			require.NoError(t, err)
+			assert.Equal(t, tc.age > 72*time.Hour, posted)
+			assert.Equal(t, posted && tc.statusErr == nil, attempt == nil)
+		})
+	}
 }
