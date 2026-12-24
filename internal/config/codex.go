@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -55,11 +56,21 @@ func (c CodexConfig) ProviderProfile(provider string) (CodexProviderProfile, err
 	case profile.WireAPI != "responses":
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q requires wire_api responses", provider)
 	}
-	endpoint, err := url.Parse(profile.BaseURL)
-	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+	if !validCodexBaseURL(profile.BaseURL) {
 		return CodexProviderProfile{}, fmt.Errorf("codex provider profile %q has an invalid base_url", provider)
 	}
 	return profile, nil
+}
+
+func validCodexBaseURL(raw string) bool {
+	endpoint, err := url.Parse(raw)
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return false
+	}
+	if port := endpoint.Port(); port != "" {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	return err == nil
 }
 
 // ReplacesOverride reports which daemon settings the selected profile supersedes.

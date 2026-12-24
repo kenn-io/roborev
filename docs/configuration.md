@@ -2967,7 +2967,7 @@ model_catalog_json = "/path/to/model-catalog.json"
 
 `env_key` names the environment variable containing the credential. Keep the
 credential value out of configuration and job requests. An explicit non-OpenAI
-Codex provider requires a model and does not fall back to another agent.
+Codex provider requires a model from `--model` or your config and does not fall back to another agent.
 
 #### Codex Login Storage
 

@@ -2736,9 +2736,7 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 // experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
-	provider := job.Provider
-	if job.Source == storage.JobSourceRebuttal ||
-		(agent.CanonicalName(job.Agent) == "codex" && provider != "" && provider != "openai") {
+	if job.Source == storage.JobSourceRebuttal || customCodexProvider(job.Agent, job.Provider) {
 		return ""
 	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI

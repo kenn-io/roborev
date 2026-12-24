@@ -128,7 +128,7 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	}
 	result := resolvedSingleAgent{selected: selected, Agent: agent.StorageNameFromConfig(selected.Name(), nil, in.cfg)}
 	result.Model = resolution.ModelForSelectedAgent(result.Agent, in.requestedModel)
-	if settings.BackupAgent != "" && !resolution.AgentMatches(result.Agent, settings.BackupAgent) {
+	if settings.BackupAgent != "" && !customCodexProvider(result.Agent, strings.TrimSpace(in.req.Provider)) && !resolution.AgentMatches(result.Agent, settings.BackupAgent) {
 		backup, err := agent.GetAvailableExactWithConfigFromConfig(nil, settings.BackupAgent, in.cfg)
 		if err != nil {
 			return resolvedSingleAgent{}, err
@@ -185,6 +185,10 @@ func validateExecutionProvider(selected agent.Agent, cfg *config.Config, agentNa
 	default:
 		return fmt.Errorf("agent %q does not support provider selection", selected.Name())
 	}
+}
+
+func customCodexProvider(name, provider string) bool {
+	return agent.CanonicalName(name) == "codex" && provider != "" && provider != "openai"
 }
 
 // Retain unused provider labels on older agents that never supported selection.

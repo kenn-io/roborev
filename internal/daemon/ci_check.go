@@ -140,7 +140,7 @@ func (wp *WorkerPool) ciCheckSandbox(job *storage.ReviewJob, sandboxJob sandbox.
 }
 
 func validateCICheckProvider(name, provider string) error {
-	if agent.CanonicalName(name) == "codex" && provider != "" && provider != "openai" {
+	if customCodexProvider(name, provider) {
 		return fmt.Errorf("CI checker does not support Codex provider %q", provider)
 	}
 	return nil

@@ -581,9 +581,6 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if err != nil {
 		return fmt.Errorf("get agent: %w", err)
 	}
-	if a.Name() == "codex" && provider != "" && provider != "openai" && strings.TrimSpace(model) == "" {
-		return errors.New("a model is required for the selected Codex provider")
-	}
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
@@ -592,6 +589,9 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
+	if a.Name() == "codex" && provider != "" && provider != "openai" && strings.TrimSpace(model) == "" {
+		return errors.New("a model is required for the selected Codex provider")
+	}
 	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	if provider != "" {

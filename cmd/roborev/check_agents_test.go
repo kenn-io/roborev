@@ -218,6 +218,12 @@ env_key = "OPENROUTER_API_KEY"
 	require.NoError(t, err)
 	assert.Contains(t, string(args), `model_provider="openrouter"`)
 	h = newReviewHarness(t)
+	require.NoError(t, os.WriteFile(filepath.Join(h.Dir, ".roborev.toml"), []byte(`review_model = "configured-model"`), 0o600))
+	require.NoError(t, h.runCmd("--local", "--repo", h.Dir, "--agent", "codex", "--provider", "openrouter"))
+	args, err = os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), "configured-model")
+	h = newReviewHarness(t)
 	err = h.runCmd("--local", "--repo", h.Dir, "--agent", "pi", "--provider", "openrouter")
 	require.ErrorContains(t, err, "a model is required")
 }

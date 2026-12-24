@@ -302,6 +302,18 @@ func TestSuppliedReviewSettingsSameAgentKeepsPrimaryModel(t *testing.T) {
 	assert.Empty(t, job.BackupAgent)
 }
 
+func TestSuppliedCodexProviderIgnoresUnavailableBackup(t *testing.T) {
+	cfg := openRouterConfig()
+	cfg.CodexCmd, cfg.PiCmd = "go", filepath.Join(t.TempDir(), "missing-pi")
+	result, err := resolveSuppliedReviewExecution(singleAgentInputs{
+		cfg: cfg, workflow: "review", requestedModel: "vendor/model",
+		req: EnqueueRequest{Agent: "codex", Provider: "openrouter", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "pi", BackupModel: "backup"}},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, result.BackupAgent)
+	assert.Empty(t, result.BackupModel)
+}
+
 func TestSuppliedCodexProviderDoesNotUsePiBackup(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	cfg := server.configWatcher.Config()

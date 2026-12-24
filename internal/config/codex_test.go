@@ -97,6 +97,9 @@ func TestCodexProviderProfiles(t *testing.T) {
 	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://user:secret@example.invalid", WireAPI: "responses", EnvKey: "KEY"}
 	_, err = cfg.ProviderProfile("bad")
 	require.ErrorContains(t, err, "invalid base_url")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid:65536", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderProfile("bad")
+	require.ErrorContains(t, err, "invalid base_url")
 	encoded, err := tomlv2.Marshal(cfg)
 	require.NoError(t, err)
 	var decoded CodexConfig
