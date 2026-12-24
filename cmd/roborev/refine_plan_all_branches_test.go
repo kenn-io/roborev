@@ -386,10 +386,13 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	head := repo.CommitFile("b", "b", "topic")
 	other := repo.CommitFile("b", "c", "later")
 	repo.Run("branch", "dirty", head)
+	repo.Run("tag", "-a", "v1.0", "-m", "release", head)
+	tagged := base + ".." + repo.Run("rev-parse", "v1.0")
 	repo.Run("checkout", "--detach", head)
 	chdir(t, repo.Dir)
 	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		writeJobs(w, []storage.ReviewJob{
+			{ID: 7, GitRef: tagged, Status: storage.JobStatusDone, JobType: storage.JobTypeRange, Verdict: new("F")},
 			{ID: 6, GitRef: "dirty", Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F")},
 			{ID: 5, GitRef: "dirty", Status: storage.JobStatusDone, JobType: storage.JobTypeDirty, Verdict: new("F")},
 			{ID: 4, GitRef: other, Status: storage.JobStatusDone, JobType: storage.JobTypeCompact, Verdict: new("F")},
@@ -403,6 +406,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	require.NoError(t, runRefineList(cmd, refineOptions{}))
 	assert.Contains(t, out.String(), "Job #2")
 	assert.Contains(t, out.String(), "Job #1")
+	assert.Contains(t, out.String(), "Job #7")
 	assert.NotContains(t, out.String(), "Job #4")
 	assert.NotContains(t, out.String(), "Job #5")
 	assert.NotContains(t, out.String(), "Job #6")
