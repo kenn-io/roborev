@@ -1495,6 +1495,11 @@ func TestRefineInterruptAtRelease(t *testing.T) {
 		require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
 		return
 	}
+	// Enable SIGHUP even when the child inherits an ignored signal.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
 	self, err := os.FindProcess(os.Getpid())
 	require.NoError(t, err)
 	_, release := holdSignals(t.Context())
