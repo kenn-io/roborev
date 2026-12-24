@@ -628,7 +628,7 @@ func resolveFixModel(
 }
 
 func reportAgentSwitch(out io.Writer, failed string, err error, backup string) {
-	fmt.Fprintf(out, "%s failed, switching to backup agent %s: %s\n", failed, backup, streamfmt.SanitizeBlock(strings.TrimSpace(err.Error())))
+	fmt.Fprintf(out, "%s failed, switching to backup agent %s: %s\n", failed, backup, strings.TrimSpace(err.Error()))
 }
 
 func foregroundBackup(ctx context.Context, stderr io.Writer, r agent.WorkflowConfig, failed string) agent.Agent {

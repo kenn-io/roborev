@@ -110,7 +110,7 @@ Examples:
 					for line := range strings.SplitSeq(err.Error(), "\n") {
 						line = strings.TrimSpace(line)
 						if line != "" {
-							fmt.Printf("    %s\n", sanitizeSearchSingleLine(line))
+							fmt.Printf("    %s\n", line)
 						}
 					}
 					failed++

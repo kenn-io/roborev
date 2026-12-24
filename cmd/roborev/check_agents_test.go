@@ -62,7 +62,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 				"for a in \"$@\"; do\n" +
 				"  if [ \"$a\" = --json-schema ]; then\n"
 			if tt.rejectSchema {
-				script += "    echo 'unk\u202enown option --json-schema' >&2\n    exit 1\n"
+				script += "    echo 'unknown option --json-schema' >&2\n    exit 1\n"
 			} else {
 				script += "    echo '{\"type\":\"result\",\"result\":\"{\\\"ok\\\":true}\"}'\n    exit 0\n"
 			}

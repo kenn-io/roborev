@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 const helpOnlyAnnotation = "roborev.help-only"
@@ -196,7 +195,7 @@ func renderCLIError(cmd *cobra.Command, args []string, err error) int {
 		// These hook failures were brief Cobra diagnostics before shared
 		// rendering. Only post-commit suppresses its returned errors.
 		if stableCommandPath(cmd) != "roborev post-commit" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "Error:", streamfmt.SanitizeBlock(err.Error()))
+			fmt.Fprintln(cmd.ErrOrStderr(), "Error:", err)
 		}
 		return code
 	}
@@ -219,7 +218,7 @@ func renderCLIError(cmd *cobra.Command, args []string, err error) int {
 		fmt.Fprintln(cmd.ErrOrStderr())
 		return code
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Error:", streamfmt.SanitizeBlock(err.Error()))
+	fmt.Fprintln(cmd.ErrOrStderr(), "Error:", err)
 	if hint != "" {
 		label := "hint:"
 		if cliBoolFlag(cmd, args, "agent") {

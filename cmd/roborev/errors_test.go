@@ -141,7 +141,7 @@ func TestCLIErrorSilenceAndFormats(t *testing.T) {
 	}{
 		{"runtime", nil, errors.New("failed"), 1, "hint: run 'example --help'", "Usage:"},
 		{"agent", []string{"--agent"}, errors.New("failed"), 1, "Hint:", "hint:"},
-		{"quiet", []string{"--quiet"}, invalidValue(errors.New("in\u202evalid")), 4, "Error: invalid", "hint:"},
+		{"quiet", []string{"--quiet"}, invalidValue(errors.New("invalid")), 4, "Error: invalid", "hint:"},
 		{"verdict", nil, &exitError{code: 1}, 1, "", "Error:"},
 		{"diagnostics already printed", []string{"--json"}, &exitError{code: 1, silent: true}, 1, "", "error"},
 		{"export reset", nil, &exitError{code: 3, cause: errors.New("reset cursor")}, 3, "Error: reset cursor", "Usage:"},
