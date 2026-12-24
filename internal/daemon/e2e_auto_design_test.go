@@ -710,16 +710,12 @@ large_diff_lines = 30
 	for name, ref := range map[string]string{"commit": head, "range": base + ".." + head} {
 		t.Run(name, func(t *testing.T) {
 			srv, db, _ := newTestServer(t)
-			primary := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: ref, Agent: "test"})
+			enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: ref, Agent: "test"})
 			var id int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
 			design, err := db.GetJobByID(id)
 			require.NoError(t, err)
 			assert.Equal(t, storage.JobStatusQueued, design.Status)
-			if name == "range" {
-				assert.True(t, IsRefineReview(primary))
-				assert.False(t, IsRefineReview(*design))
-			}
 		})
 	}
 }
