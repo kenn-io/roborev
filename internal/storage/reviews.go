@@ -73,8 +73,7 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 }
 
 const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
-		  AND COALESCE(j.panel_role, '') != 'member'
-		  AND NOT (COALESCE(j.source, '') = 'auto_design' AND j.status = 'skipped')`
+		  AND COALESCE(j.panel_role, '') != 'member'`
 
 const latestRefReviewSQL = refReviewSQL + ` AND COALESCE(j.source, '') != 'auto_design'`
 
