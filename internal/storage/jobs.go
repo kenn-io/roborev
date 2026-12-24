@@ -3203,29 +3203,31 @@ func (db *DB) RemapJobGitRef(
 // row, and updates git_ref — all in a single transaction to prevent
 // orphan commit rows or races between concurrent remaps.
 // Supplied-prompt reviews keep their original revision even for identical patches.
+// Running jobs keep oldSHA, which their prompt names. running counts them, so
+// the caller can remap again once they finish.
 func (db *DB) RemapJob(
 	repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
-) (int, error) {
+) (remapped, running int, err error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("begin remap tx: %w", err)
+		return 0, 0, fmt.Errorf("begin remap tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
 	var matchCount int
 	err = tx.QueryRow(`
-		SELECT COUNT(*) FROM review_jobs
+		SELECT COUNT(*) FILTER (WHERE status != 'running'), COUNT(*) FILTER (WHERE status = 'running')
+		FROM review_jobs
 		WHERE git_ref = ? AND repo_id = ?
-		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, oldSHA, repoID, JobSourceReviewPrompt, patchID).Scan(&matchCount)
+	`, oldSHA, repoID, JobSourceReviewPrompt, patchID).Scan(&matchCount, &running)
 	if err != nil {
-		return 0, fmt.Errorf("count matching jobs: %w", err)
+		return 0, 0, fmt.Errorf("count matching jobs: %w", err)
 	}
 	if matchCount == 0 {
-		return 0, nil
+		return 0, running, nil
 	}
 
 	// Create or find commit row for the new SHA
@@ -3241,11 +3243,11 @@ func (db *DB) RemapJob(
 		`, repoID, newSHA, author, subject,
 			timestamp.Format(time.RFC3339))
 		if insertErr != nil {
-			return 0, fmt.Errorf("create commit: %w", insertErr)
+			return 0, 0, fmt.Errorf("create commit: %w", insertErr)
 		}
 		commitID, _ = result.LastInsertId()
 	} else if err != nil {
-		return 0, fmt.Errorf("find commit: %w", err)
+		return 0, 0, fmt.Errorf("find commit: %w", err)
 	}
 
 	now := time.Now().Format(time.RFC3339)
@@ -3259,17 +3261,17 @@ func (db *DB) RemapJob(
 	`, newSHA, commitID, nullString(patchID), now,
 		oldSHA, repoID, JobSourceReviewPrompt, patchID)
 	if err != nil {
-		return 0, fmt.Errorf("remap job git_ref: %w", err)
+		return 0, 0, fmt.Errorf("remap job git_ref: %w", err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit remap tx: %w", err)
+		return 0, 0, fmt.Errorf("commit remap tx: %w", err)
 	}
-	return int(n), nil
+	return int(n), running, nil
 }
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.

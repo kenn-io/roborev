@@ -289,7 +289,7 @@ func TestSearchIntegrationLocalReviewResponseRevisionAndModelCutover(t *testing.
 	firstRemapHash := searchdoc.Render(*firstBeforeRemap).ContentHash
 	secondRemapHash := searchdoc.Render(*secondBeforeRemap).ContentHash
 	const remappedSHA = "fedcba9876543210"
-	remapped, err := db.RemapJob(
+	remapped, _, err := db.RemapJob(
 		job.RepoID, job.GitRef, remappedSHA, "", "Test", "remapped search integration", time.Now(),
 	)
 	require.NoError(t, err)

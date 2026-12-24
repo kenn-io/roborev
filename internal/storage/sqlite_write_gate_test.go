@@ -178,7 +178,7 @@ func TestRemapJobWaitsForPullWriter(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				count, err := h.db.RemapJob(h.repo.ID, "old-ref", "new-ref", "patch", "author", "subject", time.Now())
+				count, _, err := h.db.RemapJob(h.repo.ID, "old-ref", "new-ref", "patch", "author", "subject", time.Now())
 				done <- result{count, err}
 			}()
 			// The remap waits on the gate while SQLite holds the writer.

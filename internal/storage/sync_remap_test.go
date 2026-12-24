@@ -168,13 +168,14 @@ func TestRemapJob_RunningJob(t *testing.T) {
 
 	setJobStatus(t, db, job.ID, JobStatusRunning)
 
-	n, err := db.RemapJob(
+	n, running, err := db.RemapJob(
 		repo.ID, "rjrun-oldsha", "rjrun-newsha",
 		"patchRJRUN", "author", "subject", time.Now(),
 	)
 	require.NoError(t, err, "RemapJob: %v")
 
 	assert.Equal(t, 0, n)
+	assert.Equal(t, 1, running)
 
 	got, err := db.GetJobByID(job.ID)
 	require.NoError(t, err, "GetJobByID: %v")

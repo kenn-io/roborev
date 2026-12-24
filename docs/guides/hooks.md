@@ -505,8 +505,9 @@ SHA pairs and calls `roborev remap`. For each pair, roborev:
 1. If the patch content differs (the rebase modified the commit), leaves the
     review untouched
 
-This means reviews survive clean rebases automatically. If you rebase and
-resolve conflicts that change a commit's diff, the review for that commit is not
+This means reviews survive clean rebases automatically. A review that is still
+running moves to the new commit when it finishes. If you rebase and resolve
+conflicts that change a commit's diff, the review for that commit is not
 remapped (since the code it reviewed no longer matches).
 
 The hook runs silently. If `roborev` is not on `PATH` or the daemon is not

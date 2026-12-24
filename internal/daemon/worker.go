@@ -88,6 +88,7 @@ type WorkerPool struct {
 	runningJobs    map[int64]runningJobCancellation
 	workerJobs     map[string]int64 // worker ID -> claimed job ID or workerClaimingJobID
 	pendingCancels map[int64]bool   // job ID -> whether the caller broadcasts the event
+	pendingRemaps  []pendingRemap   // rebased commits whose review is still running
 	// updateInterruptTargets records attempts that must unwind without normal
 	// cancellation, retry, failover, hook, or panel-completion side effects.
 	// The daemon's update lease owns the lifetime of this set.
@@ -1133,6 +1134,7 @@ func (wp *WorkerPool) worker(id int) {
 		// Process the job
 		wp.activeWorkers.Add(1)
 		wp.processJob(workerID, job)
+		wp.applyPendingRemaps(job)
 		wp.runningJobsMu.Lock()
 		delete(wp.workerJobs, workerID)
 		wp.runningJobsMu.Unlock()
