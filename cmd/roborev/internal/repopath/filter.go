@@ -29,5 +29,5 @@ func absoluteRepoPath(path string) (string, error) {
 	if storage.IsWindowsAbsPath(path) && !filepath.IsAbs(path) {
 		return path, nil
 	}
-	return filepath.Abs(path)
+	return checkedAbs(path, false)
 }

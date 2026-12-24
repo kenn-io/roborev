@@ -702,3 +702,52 @@ func TestLinkedOnlyRepoFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoSymlinkParent(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	target, err := filepath.EvalSymlinks(testutil.InitTestRepo(t).Root)
+	require.NoError(t, err)
+	outer, err := filepath.EvalSymlinks(testutil.InitTestRepo(t).Root)
+	require.NoError(t, err)
+	sub := filepath.Join(target, "src")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	link := filepath.Join(outer, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Skip(err)
+	}
+	for ref, path := range map[string]string{"target": target, "outer": outer} {
+		repo, err := db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+	}
+	parent, err := os.Stat(link + "/..")
+	require.NoError(t, err)
+	root, err := os.Stat(target)
+	require.NoError(t, err)
+	if !os.SameFile(parent, root) {
+		t.Skip("filesystem cleans .. before following links")
+	}
+	t.Chdir(outer)
+	t.Run("list", func(t *testing.T) {
+		cmd := listCmd()
+		cmd.SetArgs([]string{"--repo", "link/..", "--all-branches", "--json"})
+		out := captureStdout(t, func() { assert.NoError(t, cmd.Execute()) })
+		var jobs []storage.ReviewJob
+		require.NoError(t, json.Unmarshal([]byte(out), &jobs))
+		require.Len(t, jobs, 1)
+		assert.Equal(t, "target", jobs[0].GitRef)
+	})
+	t.Run("delete", func(t *testing.T) {
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", link + "/.."})
+		assert.ErrorContains(t, cmd.Execute(), "pass the resolved path")
+		for _, path := range []string{target, outer} {
+			_, err := db.GetRepoByPath(path)
+			assert.NoError(t, err)
+		}
+	})
+}

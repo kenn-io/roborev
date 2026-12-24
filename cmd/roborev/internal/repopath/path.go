@@ -131,7 +131,7 @@ func LookupBare(ctx context.Context, api *roborevclient.Client, arg, pathCandida
 }
 
 func Root(ctx context.Context, arg string) (string, error) {
-	path, err := filepath.Abs(arg)
+	path, err := checkedAbs(arg, true)
 	if err != nil {
 		return "", err
 	}
@@ -163,7 +163,7 @@ func Lookup(ctx context.Context, api *roborevclient.Client, arg, root string) (*
 	if !filepath.IsAbs(root) {
 		return nil, nil
 	}
-	path, err := filepath.Abs(arg)
+	path, err := checkedAbs(arg, true)
 	if err != nil || path == root {
 		return nil, err
 	}
@@ -237,4 +237,31 @@ func checkMoveDirectory(path string) error {
 		return fmt.Errorf("new repository path %q is not a directory", path)
 	}
 	return nil
+}
+
+// checkedAbs preserves stored paths unless cleaning .. crosses a symlink.
+func checkedAbs(path string, repoCommand bool) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil || abs == path {
+		return abs, err
+	}
+	typed, err := os.Stat(path)
+	if err != nil {
+		return abs, nil // Removed checkouts can still have history.
+	}
+	if clean, err := os.Stat(abs); err == nil && os.SameFile(typed, clean) {
+		return abs, nil
+	}
+	if repoCommand {
+		return "", fmt.Errorf("cleaning %q changes its destination; pass the resolved path", path)
+	}
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		// Join would collapse link/.. before following the link.
+		path = cwd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
 }
