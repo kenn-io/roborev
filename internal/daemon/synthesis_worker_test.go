@@ -641,10 +641,12 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 		{name: "m1", agent: memberAgent, allowFailure: true},
 	})
 	setSynthesisAgent(t, tc, runUUID, synthAgent)
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET model = 'synthesis-model' WHERE panel_run_uuid = ? AND job_type = 'synthesis'", runUUID)
+	require.NoError(t, err)
 	const memberAOutput = "## Review\nNo issues found."
 	completeMember(t, tc, members[0].ID, memberAgent, memberAOutput)
 	failMember(t, tc, members[1].ID)
-	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1,token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0.01}`, members[0].ID)
+	_, err = tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1,token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0.01}`, members[0].ID)
 	require.NoError(t, err)
 
 	synth := releaseAndClaimSynthesis(t, tc, runUUID)
@@ -662,6 +664,28 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(parent.TokenUsage, "passthrough must not copy member usage into the no-agent parent")
 	assert.False(jobAgentInvoked(t, tc, synth.ID))
+	assert.Equal(synthAgent, parent.Agent)
+	assert.Equal("synthesis-model", parent.Model)
+
+	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithExcludePanelRole(storage.PanelRoleMember))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(memberAgent, jobs[0].Agent)
+	assert.Empty(jobs[0].Model)
+	page, err := tc.DB.ExportReviews(storage.ExportReviewsOptions{Profile: storage.ExportProfileContent})
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	assert.Equal(memberAgent, page.Reviews[0].Agent)
+	assert.Nil(page.Reviews[0].Model)
+	summary, err := tc.DB.GetSummary(storage.SummaryOptions{})
+	require.NoError(t, err)
+	require.Len(t, summary.Agents, 1)
+	stats := summary.Agents[0]
+	assert.Equal(memberAgent, stats.Agent)
+	assert.Equal(2, stats.Total)
+	assert.Equal(1, stats.Passed)
+	assert.Zero(stats.Failed)
+	assert.Equal(1, stats.Errors)
 }
 
 // TestSynthesisInstructionsRunAgentForSingleSuccess verifies a panel with

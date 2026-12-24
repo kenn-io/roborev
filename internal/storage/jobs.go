@@ -2814,7 +2814,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	query := `
 		SELECT ` + jobWithReviewSelectColumns(
 		jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}, structuredOutputExpr,
-	) + sortKeyColumns.String() + `
+	) + ", " + resultAgentExpr + ", " + resultModelExpr + sortKeyColumns.String() + `
 		FROM ` + jobsTable + `
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -2927,6 +2927,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 		var review jobReviewScanFields
 		j.SortKey = make([]any, sortKeyCount)
 		destinations := jobWithReviewScanDestinations(&j, &fields, &review)
+		destinations = append(destinations, &j.Agent, &fields.Model)
 		for i := range j.SortKey {
 			destinations = append(destinations, &j.SortKey[i])
 		}

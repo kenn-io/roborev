@@ -2,6 +2,18 @@ package storage
 
 import "database/sql"
 
+// A panel with one source and no synthesis instructions copies the member's
+// review. Its configured synthesis model never ran. Keep the stored settings
+// for callers that rerun the job.
+const (
+	panelPassthroughExpr = `CASE WHEN j.job_type = 'synthesis' THEN
+		COALESCE(json_array_length(NULLIF(rv.structured_output, ''), '$.source_labels') = 1
+			AND COALESCE(json_extract(NULLIF(j.panel_member_config_json, ''), '$.instructions'), '') = '', 0)
+		ELSE 0 END`
+	resultAgentExpr = `CASE WHEN ` + panelPassthroughExpr + ` THEN COALESCE(NULLIF(rv.agent, ''), j.agent) ELSE j.agent END`
+	resultModelExpr = `CASE WHEN ` + panelPassthroughExpr + ` THEN NULL ELSE j.model END`
+)
+
 // Job rows are read through exactly two column lists: jobSelectColumns for a
 // job on its own and jobWithReviewSelectColumns for a job joined with its
 // review summary. Every query that hydrates a ReviewJob uses one of them with
