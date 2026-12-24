@@ -81,22 +81,6 @@ func TestAgentReferences(t *testing.T) {
 	}, refs)
 }
 
-func TestAgentReferencesPanelFallbacks(t *testing.T) {
-	cfg := &Config{Review: ReviewConfig{
-		Subagents: map[string]SubagentSpec{
-			"sec": {Fallbacks: []FallbackTarget{{Agent: "codex"}, {Agent: "acp.reveiw"}}},
-		},
-		Panels: map[string]PanelSpec{
-			"team": {SynthesisFallbacks: []FallbackTarget{{Agent: "acp.synth"}}},
-		},
-	}}
-	assert.ElementsMatch(t, []AgentReference{
-		{Key: "review.subagents.sec.fallbacks[0].agent", Name: "codex"},
-		{Key: "review.subagents.sec.fallbacks[1].agent", Name: "acp.reveiw"},
-		{Key: "review.panels.team.synthesis_fallbacks[0].agent", Name: "acp.synth"},
-	}, AgentReferences(cfg))
-}
-
 func TestValidateReasoningAgentReferences(t *testing.T) {
 	require.ErrorContains(t, (&RepoConfig{FixAgentFast: "codx"}).Validate(), "fix_agent_fast")
 	require.ErrorContains(t, (&Config{ReviewAgentXHigh: "codx"}).Validate(), "review_agent_xhigh")

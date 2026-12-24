@@ -564,19 +564,6 @@ func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
 	agent.MarkSignInNeeded("claude-code", "claude")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
 	for _, tc := range []struct{ name, body, wantError string }{
-		{"member fallback", `[review.subagents.one]
-agent = "claude-code"
-fallbacks = [{agent = "test"}]
-[review.panels.p]
-members = ["one"]`, ""},
-		{"synthesis fallback", `[review.subagents.one]
-agent = "test"
-[review.subagents.two]
-agent = "test"
-[review.panels.p]
-members = ["one", "two"]
-synthesis_agent = "gemini"
-synthesis_fallbacks = [{agent = "test"}]`, ""},
 		{"member", `[review.subagents.one]
 agent = "claude-code"
 model = "model@http://127.0.0.1:1"
@@ -617,14 +604,6 @@ synthesis_backup_model = "native"`, "claude auth login"},
 			require.NoError(t, err)
 			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
 			assert.Empty(t, panel.Error)
-			switch tc.name {
-			case "member fallback":
-				require.Len(t, panel.Members, 1)
-				assert.Equal(t, "test", panel.Members[0].Agent, "name the reviewer that will run")
-			case "synthesis fallback":
-				assert.Equal(t, "test", panel.Synthesis.Name, "name the agent that will run")
-				assert.True(t, panel.Synthesis.Available)
-			}
 			if tc.wantError == "" {
 				assert.Empty(t, panel.Synthesis.Error)
 			} else {
@@ -632,24 +611,4 @@ synthesis_backup_model = "native"`, "claude auth login"},
 			}
 		})
 	}
-}
-
-func TestDoctorPanelMissingPrimary(t *testing.T) {
-	dir := t.TempDir()
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = filepath.Join(dir, "missing")
-	cfg.ClaudeCodeCmd = writeFakeBinary(t, "claude")
-	agent.MarkSignInNeeded("claude-code", "claude")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
-[review.subagents.one]
-agent = "codex"
-fallbacks = [{agent = "claude-code"}]
-[review.panels.p]
-members = ["one"]
-`), 0o600))
-	repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
-	require.NoError(t, err)
-	panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
-	assert.Contains(t, panel.Error, "codex")
 }

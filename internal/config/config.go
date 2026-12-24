@@ -625,22 +625,22 @@ func isAgentKey(tag string) bool {
 // agent settings (including reasoning overrides), "agents" slices, and the keys of
 // "reviews" maps. The path is the dotted TOML key that holds the name.
 func walkAgentReferences(value reflect.Value, path string, visit func(path, name string) error) error {
-	for value.Kind() == reflect.Pointer {
-		value = value.Elem()
+	if !value.IsValid() {
+		return nil
 	}
-	if value.Kind() == reflect.Slice && value.Type().Elem().Kind() == reflect.Struct {
-		for i := range value.Len() {
-			if err := walkAgentReferences(value.Index(i), fmt.Sprintf("%s[%d]", path, i), visit); err != nil {
-				return err
-			}
+	if value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return nil
 		}
+		return walkAgentReferences(value.Elem(), path, visit)
 	}
 	if value.Kind() != reflect.Struct {
 		return nil
 	}
 
+	typeOfValue := value.Type()
 	for i := range value.NumField() {
-		fieldType := value.Type().Field(i)
+		fieldType := typeOfValue.Field(i)
 		tag, _, _ := strings.Cut(fieldType.Tag.Get("toml"), ",")
 		if tag == "" || tag == "-" {
 			continue

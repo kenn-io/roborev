@@ -237,13 +237,6 @@ func ResolveDoctorPanels(
 	return panels, nil
 }
 
-func doctorMemberProblem(o storage.EnqueueOpts) string {
-	if agent.SignInNeededForModel(o.Agent, o.Model) {
-		return signInNeededMarker + agent.SignInMessage(o.Agent)
-	}
-	return fmt.Sprintf("%s is unavailable and no fallback or backup can run", o.Agent)
-}
-
 // planDoctorPanel plans one panel with planPanelRun and resolves its
 // synthesis agent with the worker's resolution.
 func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
@@ -253,31 +246,11 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		p.Error = err.Error()
 		return p
 	}
-	// firstTarget probes sign-ins and returns the target the job will start on:
-	// the primary, or the first listed fallback that can run in its place.
-	firstTarget := func(o storage.EnqueueOpts) signInProbeTarget {
-		primary := signInProbeTarget{o.Agent, o.Model}
-		fallbacks := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: o.PanelMemberConfigJSON}).Fallbacks
-		targets := []signInProbeTarget{primary, {o.BackupAgent, o.BackupModel}}
-		for _, f := range fallbacks {
-			targets = append(targets, signInProbeTarget{f.Agent, f.Model})
-		}
-		probeSignInIfRelevant(ctx, repoCfg, cfg, targets...)
-		if backupCanRun(repoCfg, o.Agent, o.Model, cfg) {
-			return primary
-		}
-		for _, f := range fallbacks {
-			if backupCanRun(repoCfg, f.Agent, f.Model, cfg) {
-				return signInProbeTarget{f.Agent, f.Model}
-			}
-		}
-		return primary
-	}
 	for _, o := range plan.memberOpts {
-		target := firstTarget(o)
-		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: target.name})
-		if !backupCanRun(repoCfg, target.name, target.model, cfg) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
-			p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, doctorMemberProblem(o))
+		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
+		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
+		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}
 	}
@@ -297,7 +270,8 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	p.Synthesis = doctorSynthesis(ctx, repo, firstTarget(plan.synthOpts), signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
+	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
+	p.Synthesis = doctorSynthesis(ctx, repo, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
 	return p
 }
 
