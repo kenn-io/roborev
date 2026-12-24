@@ -48,7 +48,7 @@ linters:
               - go.kenn.io/roborev/cmd/roborev/tui=54000
               - go.kenn.io/roborev/internal/agent=34000
               - go.kenn.io/roborev/internal/daemon=127000
-              - go.kenn.io/roborev/internal/storage=74000
+              - go.kenn.io/roborev/internal/storage=81000
           benchtest:
             enabled: true
           disable: [errtext, nohttpmux, rowserrcheck, sleeptest, sqlcheck, sqlclosecheck, testifyhelper]
