@@ -65,40 +65,26 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	})
 }
 
-func TestPagedPullYieldsToWritersAndJobTransitions(t *testing.T) {
+func TestPagedPullYieldsToWriters(t *testing.T) {
 	t.Parallel()
-	for _, jobs := range []bool{false, true} {
-		name := "writer"
-		if jobs {
-			name = "job transition"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				db := openTestDB(t)
-				s, err := db.newPullSession(t.Context())
-				require.NoError(t, err)
-				defer s.close()
-				require.NoError(t, s.begin(t.Context(), jobs))
-				require.NoError(t, s.finishRow(t.Context(), true, nil))
-				require.True(t, s.active, "keep an uncontended page together")
-				require.NoError(t, s.begin(t.Context(), jobs))
-				done := make(chan error, 1)
-				go func() {
-					if jobs {
-						db.attempts.mu.RLock()
-						db.attempts.mu.RUnlock()
-						done <- nil
-						return
-					}
-					done <- db.SetSyncState("foreground", "value")
-				}()
-				synctest.Wait()
-				require.NoError(t, s.finishRow(t.Context(), true, nil))
-				require.False(t, s.active, "yield at the next row boundary")
-				require.NoError(t, <-done)
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		db := openTestDB(t)
+		s, err := db.newPullSession(t.Context())
+		require.NoError(t, err)
+		defer s.close()
+		require.NoError(t, s.begin(t.Context(), false))
+		require.NoError(t, s.finishRow(t.Context(), true, nil))
+		require.True(t, s.active, "keep an uncontended page together")
+		require.NoError(t, s.begin(t.Context(), false))
+		done := make(chan error, 1)
+		go func() {
+			done <- db.SetSyncState("foreground", "value")
+		}()
+		synctest.Wait()
+		require.NoError(t, s.finishRow(t.Context(), true, nil))
+		require.False(t, s.active, "yield at the next row boundary")
+		require.NoError(t, <-done)
+	})
 }
 
 func TestPullSessionRollbackReleasesLocks(t *testing.T) {

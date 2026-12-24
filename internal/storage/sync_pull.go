@@ -120,8 +120,7 @@ func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) er
 		return err
 	}
 	s.changed = s.changed || changed
-	// Yield at the next row boundary when a writer needs either lock.
-	if s.db.writeGate.waiting.Load() > 0 || (s.jobs && s.db.attempts.mu.hasWaiters()) {
+	if s.db.writeGate.waiting.Load() > 0 {
 		return s.commit(ctx)
 	}
 	return nil

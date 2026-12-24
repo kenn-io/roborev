@@ -473,13 +473,6 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 	return nil
 }
 
-func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssignment) error {
-	_, err := pullOne(db, false, func(ctx context.Context, s *pullSession) (struct{}, error) {
-		return struct{}{}, s.upsertPulledExperimentAssignment(ctx, assignment)
-	})
-	return err
-}
-
 func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
 	if err := validateExperimentAssignment(
 		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
