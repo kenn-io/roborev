@@ -75,7 +75,7 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker     = "post-commit hook v7"
+	PostCommitVersionMarker     = "post-commit hook v8"
 	PostRewriteVersionMarker    = "post-rewrite hook v4"
 	PostApplypatchVersionMarker = "post-applypatch hook v1"
 	PrePushVersionMarker        = "pre-push hook v4"
@@ -424,9 +424,10 @@ type hookTemplate struct {
 	endMarker      string
 }
 
-// Mirror git.IsRebaseInProgress before starting roborev for each replayed commit.
+// Skip replays, but allow git am when post-applypatch links to post-commit.
 const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) ||
-    { [ ! -d "$_roborev_git_dir/rebase-merge" ] && [ ! -d "$_roborev_git_dir/rebase-apply" ]; }; then
+    { [ ! -d "$_roborev_git_dir/rebase-merge" ] &&
+      { [ ! -d "$_roborev_git_dir/rebase-apply" ] || [ -f "$_roborev_git_dir/rebase-apply/applying" ]; }; }; then
     "$ROBOREV" post-commit
 fi`
 

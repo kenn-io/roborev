@@ -146,6 +146,8 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 				assert.Equal(t, "existing\n", run(embedded))
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".git", state, "applying"), nil, 0o644))
 				assert.Equal(t, "post-commit\n", run(standalone))
+				// post-applypatch can point to post-commit.
+				assert.Equal(t, "post-commit\n", run(GeneratePostCommitWithBinary(fake)))
 				assert.Equal(t, "post-commit\nexisting\n", run(embedded))
 			}
 		})
