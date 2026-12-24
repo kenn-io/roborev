@@ -1534,6 +1534,7 @@ func runFixStep(
 		flush()
 		if !opts.quiet {
 			reportAgentSwitch(cmd.OutOrStdout(), agentName, err, backup.Name())
+			warnUncommittedFixChanges(ctx, p.RepoRoot, "Warning: The working tree has uncommitted changes.", cmd.OutOrStderr())
 		}
 		p.Agent, agentName = backup, backup.Name()
 		startOutput()
@@ -2201,7 +2202,7 @@ func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
 	if !r.NoChanges && !r.EnqueueFailed {
 		return ""
 	}
-	if r.NoChanges && config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput) {
+	if !r.EnqueueFailed && r.NoChanges && config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput) {
 		return ""
 	}
 	if job.Closed != nil && *job.Closed {

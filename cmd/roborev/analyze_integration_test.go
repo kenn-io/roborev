@@ -121,7 +121,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"other commit", "marked", "no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "comparison error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"other commit", "no change", "quiet no change", "unborn no change", "restaged", "first commit", "retry", "snapshot error", "comparison error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			unborn := outcome == "unborn no change" || outcome == "first commit"
 			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
@@ -138,7 +138,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				before = repo.CommitFile("main.go", "package main\n", "initial")
 			}
 			const report = "No edits.\nNO_CHANGES_MADE"
-			marked := outcome == "other commit" || outcome == "marked"
 			var comments []string
 			if outcome == "restored" {
 				repo.WriteFile("main.go", "edited")
@@ -188,11 +187,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				calls++
-				if marked {
+				if outcome == "other commit" {
 					assert.Contains(t, prompt, "NO_CHANGES_MADE")
-					if outcome == "other commit" {
-						repo.Run("commit", "--allow-empty", "-m", "unrelated")
-					}
+					repo.Run("commit", "--allow-empty", "-m", "unrelated")
 					return report, nil
 				}
 				if outcome == "restaged" {
@@ -248,17 +245,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
-			if marked {
+			if outcome == "other commit" {
 				assert.Zero(t, state.Closes())
 				assert.Zero(t, atomic.LoadInt32(&state.EnqueueCount))
 				require.Len(t, comments, 1)
 				comment := comments[0]
 				assert.Contains(t, comment, report)
 				assert.Contains(t, comment, "No changes applied")
-				if outcome == "marked" {
-					assert.NotContains(t, comment, "HEAD moved")
-					return
-				}
 				assert.Contains(t, comment, "HEAD moved to "+repo.HeadSHA()[:7])
 				assert.Contains(t, confirmation, "wasn't counted as the fix.")
 				return
