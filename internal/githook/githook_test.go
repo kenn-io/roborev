@@ -207,6 +207,21 @@ func TestHookReplaysStdinToFollowingCommands(t *testing.T) {
 	}
 }
 
+func TestUninstallStandaloneRewriteV3(t *testing.T) {
+	path := filepath.Join(t.TempDir(), hookPostRewrite)
+	user := "ROBOREV=/custom/path\nreturn 0\nroborev remap\n"
+	old := `#!/bin/sh
+# roborev post-rewrite hook v3 - remaps reviews after rebase/amend
+ROBOREV="/usr/local/bin/roborev"
+"$ROBOREV" remap --quiet 2>/dev/null
+` + user
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o755))
+	require.NoError(t, Uninstall(path))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "#!/bin/sh\n"+user, string(data))
+}
+
 func TestInstallUpgradeRewriteV3(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, hookPostRewrite)

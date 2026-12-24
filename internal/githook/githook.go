@@ -733,8 +733,8 @@ func Uninstall(hookPath string) error {
 		}
 		if isRoborevSnippetLine(trimmed) {
 			blockEnd = i
-			// Legacy wrappers end with the call, even if user lines look like ours.
-			if trimmed == "_roborev_hook" || trimmed == "_roborev_remap" || trimmed == "_roborev_flush" {
+			// Legacy hooks end with the call, even if user lines look like ours.
+			if trimmed == "_roborev_hook" || trimmed == "_roborev_remap" || trimmed == "_roborev_flush" || !inFuncBlock && trimmed == `"$ROBOREV" remap --quiet 2>/dev/null` {
 				break
 			}
 			if strings.HasPrefix(trimmed, "if ") {
