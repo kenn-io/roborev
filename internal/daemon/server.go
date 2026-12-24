@@ -4524,7 +4524,7 @@ func (s *Server) humaSyncStatus(
 	}
 	resp := &SyncStatusOutput{}
 	cfg := s.configWatcher.Config()
-	resp.Body.Interval = cfg.Sync.Interval
+	resp.Body.Interval, _ = cfg.Sync.EffectiveInterval()
 	resp.Body.MachineName = cfg.Sync.MachineName
 	resp.Body.Warnings = cfg.Sync.Validate()
 	if s.syncWorker == nil {

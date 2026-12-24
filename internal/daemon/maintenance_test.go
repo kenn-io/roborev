@@ -486,6 +486,31 @@ func TestMaintenanceCleanJobLogs(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestSyncStatusReportsIntervalInEffect(t *testing.T) {
+	for _, tc := range []struct{ configured, want string }{
+		{"", "1h"},
+		{"soon", "1h"},
+		{"-5m", "1h"},
+		{"90s", "90s"},
+	} {
+		t.Run(tc.configured, func(t *testing.T) {
+			server, _, _ := newTestServer(t)
+			cfg := config.DefaultConfig()
+			cfg.Sync.Enabled = true
+			cfg.Sync.Interval = tc.configured
+			server.configWatcher.cfgMu.Lock()
+			server.configWatcher.cfg = cfg
+			server.configWatcher.cfgMu.Unlock()
+
+			response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result SyncStatusOutput
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
+			assert.Equal(t, tc.want, result.Body.Interval)
+		})
+	}
+}
+
 func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server, db, dir := newTestServer(t)
 	cfg := config.DefaultConfig()

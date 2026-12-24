@@ -287,10 +287,7 @@ func (w *SyncWorker) Start() error {
 	}
 
 	// Parse sync interval
-	interval, err := time.ParseDuration(w.cfg.Interval)
-	if err != nil || interval <= 0 {
-		interval = time.Hour // Default
-	}
+	_, interval := w.cfg.EffectiveInterval()
 
 	// Parse connect timeout
 	connectTimeout, err := time.ParseDuration(w.cfg.ConnectTimeout)
