@@ -212,6 +212,22 @@ func identifierFTSQuery(query string) string {
 	return "{identifiers} : " + prepared.Match
 }
 
+// unspacedExcerpt keeps 80 characters before word, or starts at the top for
+// identifier-only hits. A word only case or accent folding finds in the text
+// gets the full-text snippet.
+func unspacedExcerpt(word string) sqlquery.Predicate {
+	around := fmt.Sprintf(`CASE WHEN instr(lower(mates.content), lower(?)) > 81 THEN '… ' ELSE '' END ||
+    substr(mates.content, max(1, instr(lower(mates.content), lower(?)) - 80), %d)`, excerptRuneLimit)
+	args := []any{word, word}
+	if fold := foldFTSQuery(word); fold != "" {
+		around = `COALESCE(CASE WHEN instr(lower(mates.content), lower(?)) = 0 THEN (
+    SELECT snippet(review_fts, 1, '', '', ' … ', 32) FROM review_fts
+     WHERE rowid = mates.rid AND review_fts MATCH ?) END, ` + around + `)`
+		args = append([]any{word, "{content} : (" + fold + ")"}, args...)
+	}
+	return sqlquery.Predicate{SQL: around, Args: args}
+}
+
 // lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
 // groups. It then loads every matching member of the selected groups.
 func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, window int) sqlquery.Query {
@@ -241,10 +257,8 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	}
 	if match == "" {
 		source, members, score = "review_mirror AS d", "mates", "0"
-		// Keep 80 characters of context, or start at the top for identifier-only hits.
-		excerpt = fmt.Sprintf(`CASE WHEN instr(lower(mates.content), lower(?)) > 81 THEN '… ' ELSE '' END ||
-    substr(mates.content, max(1, instr(lower(mates.content), lower(?)) - 80), %d)`, excerptRuneLimit)
-		hits.Args = append([]any{words[0], words[0]}, hits.Args...)
+		around := unspacedExcerpt(words[0])
+		excerpt, hits.Args = around.SQL, append(around.Args, hits.Args...)
 	}
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
                 ` + score + ` AS score

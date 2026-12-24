@@ -526,3 +526,14 @@ func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
 	assert.Equal(t, docs[6].DocKey, hits[0].DocKey)
 	assert.Equal(t, docs[0].DocKey, hits[1].DocKey)
 }
+
+func TestSearchLexicalExcerptShowsAFoldedOnlyMatch(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "long", strings.Repeat("filler ", 200)+"café超时 end", queryDocOptions{})
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	hits, err := flatten(index.SearchLexical(t.Context(), "cafe超时", SearchFilters{}, 10))
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Contains(t, hits[0].Excerpt, "café超时")
+}
