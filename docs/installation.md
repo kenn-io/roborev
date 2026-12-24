@@ -55,8 +55,8 @@ script. On macOS or Linux, use `export` so that `bash` receives them:
 | Environment Variable | Platforms | Description |
 | --- | --- | --- |
 | `ROBOREV_INSTALL_DIR` | All | Install to this folder instead of the default |
-| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` to leave PATH unchanged. On macOS and Linux, the script prints the line to add yourself |
-| `ROBOREV_SKIP_CHECKSUM` | Windows | Set to `1`, `true`, or `yes` to skip checksum verification (not recommended) |
+| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` on macOS and Linux, or to any non-empty value on Windows, to leave PATH unchanged. On macOS and Linux, the script prints the line to add yourself |
+| `ROBOREV_SKIP_CHECKSUM` | Windows | Set to any non-empty value to skip checksum verification (not recommended) |
 
 ## Python (PyPI)
 

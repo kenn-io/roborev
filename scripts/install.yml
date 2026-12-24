@@ -29,3 +29,4 @@ unix:
         case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
 windows:
   skip_checksum: true
+  any_value_switches: true

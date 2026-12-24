@@ -80,6 +80,7 @@ fallback() {
 }
 
 install_release() {
+    tmpdir=$(mktemp -d) || return 1
     version=
     if [ -z "$version" ]; then
         fetch "$releases/latest" /dev/null latest || return 1
@@ -192,9 +193,10 @@ configure_path() {
 
 resolve_install_dir() {
     install_dir="${ROBOREV_INSTALL_DIR:-}"
+    if [ -z "$install_dir" ] && [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
     if [ -z "$install_dir" ]; then
+        [ -n "$HOME" ] || fail "Set HOME or ROBOREV_INSTALL_DIR to choose an install directory."
         install_dir="$HOME/.local/bin"
-        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
     elif [ "$os" = windows ]; then
         case "$install_dir" in
             /*) ;;
@@ -223,8 +225,7 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged=
-    tmpdir=$(mktemp -d) || fail "Cannot create a temporary directory"
+    pid= staged= tmpdir=
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if ! install_release && ! fallback; then

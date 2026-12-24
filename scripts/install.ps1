@@ -10,7 +10,7 @@ function Install-roborev {
 
     function Test-EnvBool([string]$Name) {
         $value = [Environment]::GetEnvironmentVariable($Name)
-        return $value -match '^(1|true|yes)$'
+        return [bool]$value
     }
 
     function Get-Architecture {
