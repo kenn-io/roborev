@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/data"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/tui"
 	"go.kenn.io/roborev/internal/daemon"
@@ -109,13 +110,13 @@ func resolveTUIFilters(cmd *cobra.Command, repoFilter, branchFilter string) (str
 	var repo, branch string
 	var err error
 	if flags.Changed("repo") {
-		repo, err = resolveRepoFlag(cmd.Context(), repoFilter)
+		repo, err = data.ResolveRepoFlag(cmd.Context(), repoFilter)
 		if err != nil {
 			return "", "", fmt.Errorf("--repo: %w", err)
 		}
 	}
 	if flags.Changed("branch") {
-		branch, err = resolveBranchFlag(cmd.Context(), branchFilter, repoFilter)
+		branch, err = data.ResolveBranchFlag(cmd.Context(), branchFilter, repoFilter)
 		if err != nil {
 			return "", "", fmt.Errorf("--branch: %w", err)
 		}

@@ -47,3 +47,12 @@ func NewRoot() *cobra.Command {
 	_ = rootCmd.PersistentFlags().MarkHidden("from-skill")
 	return rootCmd
 }
+
+// Run executes a root command as the roborev binary does and returns its exit
+// status. Usage reports still in flight get a bounded wait.
+func Run(root *cobra.Command, args []string) int {
+	SnapshotCLIConsent()
+	code := cli.Execute(root, args)
+	WaitCLIUse()
+	return code
+}

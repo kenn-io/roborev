@@ -6,7 +6,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/data"
 	"go.kenn.io/roborev/cmd/roborev/fix"
+	"go.kenn.io/roborev/cmd/roborev/hooks"
+	"go.kenn.io/roborev/cmd/roborev/jobs"
+	"go.kenn.io/roborev/cmd/roborev/report"
+	"go.kenn.io/roborev/cmd/roborev/review"
+	"go.kenn.io/roborev/cmd/roborev/service"
+	"go.kenn.io/roborev/cmd/roborev/setup"
 )
 
 // Constructors give both spellings independent flag values, completion
@@ -15,31 +22,31 @@ var commandMoves = []struct {
 	legacy, canonical string
 	newCommand        func() *cobra.Command
 }{
-	{"list", "job list", listCmd},
-	{"show", "job show", showCmd},
-	{"wait", "job wait", waitCmd},
-	{"search", "job search", searchCmd},
-	{"comment", "job comment", commentCmd},
-	{"close", "job close", closeCmd},
-	{"cancel", "job cancel", cancelCmd},
-	{"stream", "job stream", streamCmd},
-	{"log", "job log", logCmd},
+	{"list", "job list", jobs.ListCmd},
+	{"show", "job show", jobs.ShowCmd},
+	{"wait", "job wait", jobs.WaitCmd},
+	{"search", "job search", jobs.SearchCmd},
+	{"comment", "job comment", jobs.CommentCmd},
+	{"close", "job close", jobs.CloseCmd},
+	{"cancel", "job cancel", jobs.CancelCmd},
+	{"stream", "job stream", jobs.StreamCmd},
+	{"log", "job log", jobs.LogCmd},
 	{"compact", "job compact", fix.CompactCmd},
-	{"status", "daemon status", statusCmd},
-	{"pause", "daemon pause", pauseCmd},
-	{"unpause", "daemon resume", unpauseCmd},
-	{"install-hook", "hook install", installHookCmd},
-	{"uninstall-hook", "hook uninstall", uninstallHookCmd},
-	{"check-agents", "agent check", checkAgentsCmd},
-	{"skills", "agent skills", skillsCmd},
-	{"agent-hook", "agent hook", agentHookCmd},
-	{"snooze", "agent hook snooze", snoozeCmd},
-	{"summary", "report summary", summaryCmd},
-	{"cost", "report cost", costCmd},
-	{"insights", "report insights", insightsCmd},
-	{"backfill-tokens", "storage backfill-tokens", backfillTokensCmd},
-	{"backfill-verdicts", "storage backfill-verdicts", backfillVerdictsCmd},
-	{"legacy-reviews", "storage legacy-reviews", legacyReviewsCmd},
+	{"status", "daemon status", service.StatusCmd},
+	{"pause", "daemon pause", service.PauseCmd},
+	{"unpause", "daemon resume", service.UnpauseCmd},
+	{"install-hook", "hook install", setup.InstallHookCmd},
+	{"uninstall-hook", "hook uninstall", setup.UninstallHookCmd},
+	{"check-agents", "agent check", review.CheckAgentsCmd},
+	{"skills", "agent skills", setup.SkillsCmd},
+	{"agent-hook", "agent hook", hooks.AgentHookCmd},
+	{"snooze", "agent hook snooze", jobs.SnoozeCmd},
+	{"summary", "report summary", report.SummaryCmd},
+	{"cost", "report cost", report.CostCmd},
+	{"insights", "report insights", report.InsightsCmd},
+	{"backfill-tokens", "storage backfill-tokens", data.BackfillTokensCmd},
+	{"backfill-verdicts", "storage backfill-verdicts", data.BackfillVerdictsCmd},
+	{"legacy-reviews", "storage legacy-reviews", data.LegacyReviewsCmd},
 	{"signing-init", "signing init", signingInitCmd},
 }
 
@@ -54,8 +61,8 @@ func applyCommandGrammar(root *cobra.Command) {
 	} {
 		root.AddCommand(&cobra.Command{Use: group.name, Short: group.short, Long: group.long, Example: group.example})
 	}
-	cli.DirectCommand(root, "agent").AddCommand(agentSetupCmd())
-	cli.DirectCommand(root, "report").AddCommand(reportExperimentCmd())
+	cli.DirectCommand(root, "agent").AddCommand(setup.AgentSetupCmd())
+	cli.DirectCommand(root, "report").AddCommand(report.ReportExperimentCmd())
 	for _, move := range commandMoves {
 		legacy := cli.DirectCommand(root, move.legacy)
 		if legacy == nil {

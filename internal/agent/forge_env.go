@@ -14,7 +14,7 @@ import (
 // published, even for agents launched without shell access.
 //
 // roborev resolves these credentials in its own process (see
-// cmd/roborev/ci.go and internal/{github,gitlab}), so filtering the child
+// cmd/roborev/ci/ci.go and internal/{github,gitlab}), so filtering the child
 // environment does not affect comment posting or any other API call.
 //
 // The strip happens at the choke points in process.go — configureSubprocess

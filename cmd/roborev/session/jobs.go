@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
@@ -36,4 +38,13 @@ func CancelJob(serverAddr string, jobID int64) error {
 	}
 	defer resp.Body.Close()
 	return CheckDaemonResponse(resp, "cancel failed")
+}
+
+func ExperimentReportPath(id string) *generated.GetExperimentReportPath {
+	id = url.PathEscape(id)
+	// ServeMux cleans literal dot segments before routing.
+	if id == "." || id == ".." {
+		id = strings.ReplaceAll(id, ".", "%2E")
+	}
+	return &generated.GetExperimentReportPath{ID: id}
 }
