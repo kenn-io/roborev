@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
@@ -49,7 +50,7 @@ func agentSetupCmd() *cobra.Command {
 			}
 			address := ""
 			if cmd.Flags().Changed("server") {
-				address = serverAddr
+				address = lifecycle.ServerAddr
 			}
 			return []agentsetup.Item{agentsetup.MCP(name, "roborev", mcpconfig.Server(mcpconfig.Options{Executable: binary.Path, Server: address}))}, nil
 		}
@@ -59,7 +60,7 @@ func agentSetupCmd() *cobra.Command {
 		}
 		var server *string
 		if cmd.Flags().Changed("server") && !check {
-			server = &serverAddr
+			server = &lifecycle.ServerAddr
 		}
 		return agentSetupItems(name, selected, server, false, approveCodexHooks, cmd.ErrOrStderr())
 	}}

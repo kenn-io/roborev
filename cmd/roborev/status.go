@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
@@ -40,7 +41,7 @@ func managedRecoveryStatus(err error) statusJSONResult {
 	web := discoverWebUI(func() (*daemon.RuntimeInfo, error) { return info, discoverErr })
 	running := discoverErr == nil
 	if !running {
-		runtimes, _ := liveDaemonRuntimes()
+		runtimes, _ := lifecycle.LiveDaemonRuntimes()
 		running = len(runtimes) > 0
 	}
 	return unavailableStatus(err, running, web)
@@ -81,15 +82,15 @@ func statusCmd() *cobra.Command {
 				return nil
 			}
 
-			ep, err := resolveDaemonEndpoint()
-			if err == nil && serverAddr != "" {
+			ep, err := lifecycle.ResolveDaemonEndpoint()
+			if err == nil && lifecycle.ServerAddr != "" {
 				_, err = daemon.ProbeDaemon(ep, 2*time.Second)
 			}
 			if err != nil {
 				if errors.Is(err, daemon.ErrClientConfig) {
-					return cli.WithHint(err, clientConfigHint())
+					return cli.WithHint(err, lifecycle.ClientConfigHint())
 				}
-				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
+				if lifecycle.ServerAddr == "" && errors.Is(err, lifecycle.ErrDaemonNotRunning) {
 					if result := managedRecoveryStatus(err); result.Running {
 						result.Error += "; run 'roborev doctor' to diagnose the daemon"
 						return writeStatusUnavailable(result)
@@ -113,24 +114,24 @@ func statusCmd() *cobra.Command {
 					fmt.Println(message)
 					return nil
 				}
-				if serverAddr == "" && !errors.Is(err, ErrDaemonNotRunning) {
+				if lifecycle.ServerAddr == "" && !errors.Is(err, lifecycle.ErrDaemonNotRunning) {
 					return err
 				}
 				if jsonOutput {
 					return writeJSONResult(statusJSONResult{Running: false})
 				}
 				fmt.Println("Daemon: not running")
-				if log := stoppedDaemonLog(); log != "" {
+				if log := lifecycle.StoppedDaemonLog(); log != "" {
 					fmt.Printf("Startup log: %s\n", log)
 				}
 				fmt.Println()
-				_, advice := daemonStartAdvice()
+				_, advice := lifecycle.DaemonStartAdvice()
 				fmt.Printf("hint: %s\n", advice)
 				return nil
 			}
 			webStatus = discoverWebUI(statusDiscover)
 
-			client := ep.APIClient(statusRequestTimeout)
+			client := ep.APIClient(lifecycle.StatusRequestTimeout)
 			resp, err := client.GetStatusRaw(cmd.Context())
 			if err != nil {
 				return writeStatusUnavailable(unavailableStatus(err, true, webStatus))

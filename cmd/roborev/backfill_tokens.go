@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -19,10 +20,10 @@ When available, agentsview is also queried to recover cost estimates.
 This is best-effort: jobs whose session files have been deleted
 will be skipped.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			report, err := getDaemonEndpoint().APIClient(0).ScanTokenUsage(cmd.Context(), &generated.ScanTokenUsageRequestOptions{
+			report, err := lifecycle.GetDaemonEndpoint().APIClient(0).ScanTokenUsage(cmd.Context(), &generated.ScanTokenUsageRequestOptions{
 				Body: &generated.ScanTokenUsageBody{DryRun: dryRun},
 			})
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/pathenv"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -118,7 +119,7 @@ func checkDoctorAgentReach(env *doctorEnv) []doctorCheck {
 		if _, err := pathenv.LookPath(name); err != nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(env.ctx, daemonStartTimeout+10*time.Second)
+		ctx, cancel := context.WithTimeout(env.ctx, lifecycle.DaemonStartTimeout+10*time.Second)
 		worst, details := agentReadiness(ctx, name, false)
 		cancel()
 		check := doctorCheck{ID: "agents.reach." + name, Category: "agents", Status: doctorOK, Summary: name + " integration readiness", Details: details, Fix: worst.NextStep}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -58,10 +58,10 @@ func TestAuthCLIJobLookup(t *testing.T) {
 		_, _ = w.Write([]byte(`{"jobs":[{"id":23,"status":"done"}]}`))
 	}))
 	defer server.Close()
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr = strings.TrimPrefix(server.URL, "http://")
-	parsedServerEndpoint = nil
-	t.Cleanup(func() { serverAddr = oldAddr; parsedServerEndpoint = oldEndpoint })
+	oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr = strings.TrimPrefix(server.URL, "http://")
+	lifecycle.ParsedServerEndpoint = nil
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr; lifecycle.ParsedServerEndpoint = oldEndpoint })
 	job, err := findJobForCommit(t.Context(), t.TempDir(), "abc123")
 	require.NoError(t, err)
 	require.NotNil(t, job)
@@ -283,9 +283,9 @@ func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 	defer other.Close()
 	original := hookHTTPClient
 	hookHTTPClient = func(endpoint daemon.DaemonEndpoint, timeout time.Duration) *http.Client {
-		oldAddr, oldParsed := serverAddr, parsedServerEndpoint
-		serverAddr, parsedServerEndpoint = strings.TrimPrefix(other.URL, "http://"), nil
-		defer func() { serverAddr, parsedServerEndpoint = oldAddr, oldParsed }()
+		oldAddr, oldParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = strings.TrimPrefix(other.URL, "http://"), nil
+		defer func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed }()
 		return original(endpoint, timeout)
 	}
 	t.Cleanup(func() { hookHTTPClient = original })
@@ -339,23 +339,6 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestAuthStartUsesAuthenticatedDiscovery(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		assert.Equal(t, "Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", r.Header.Get("Authorization"))
-		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
-	}))
-	defer server.Close()
-	ep, err := daemon.ParseEndpoint(server.Listener.Addr().String())
-	require.NoError(t, err)
-	require.NoError(t, daemon.WriteRuntime(ep, nil, "test-version", nil))
-	require.NoError(t, startDaemon())
-	assert.EqualValues(t, 1, requests.Load())
 }
 
 func TestAuthStatusReportsConfigFailure(t *testing.T) {

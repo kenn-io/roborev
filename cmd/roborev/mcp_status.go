@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -62,8 +63,8 @@ func discoverMCPListeners(timeout time.Duration) ([]mcpListenerStatus, error) {
 		expectedPID int
 	}
 	var targets []target
-	if serverAddr != "" {
-		ep := getDaemonEndpoint()
+	if lifecycle.ServerAddr != "" {
+		ep := lifecycle.GetDaemonEndpoint()
 		targets = append(targets, target{endpoints: []daemon.DaemonEndpoint{ep}, backend: ep})
 	} else {
 		runtimes, err := mcpStatusListRuntimes()

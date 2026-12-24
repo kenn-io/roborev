@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/update"
@@ -41,13 +42,13 @@ var (
 // including when its PID now belongs to another process. The record in memory
 // still answers this after the daemon deletes its runtime file.
 func previousPIDExited(previous *daemon.RuntimeInfo) bool {
-	return previous.PID <= 0 || runtimeStale(previous)
+	return previous.PID <= 0 || lifecycle.RuntimeStale(previous)
 }
 
 // replacementRuntimePID returns a live daemon PID from runtime files, or 0 if
 // none are found. Call it after the previous daemon has exited.
 func replacementRuntimePID() int {
-	runtimes, err := liveDaemonRuntimes()
+	runtimes, err := lifecycle.LiveDaemonRuntimes()
 	if err != nil {
 		return 0
 	}
@@ -67,25 +68,17 @@ func replacementRuntimePID() int {
 // daemon: update could otherwise stop a daemon outside that service and start
 // its replacement detached, in this shell's environment.
 func managedUpdateNoRestart(out io.Writer, noRestart bool) bool {
-	if _, managed := managedDaemon(); managed && !noRestart {
+	if _, managed := lifecycle.ManagedDaemon(); managed && !noRestart {
 		fmt.Fprintln(out, "Daemon is managed externally (daemon_managed or ROBOREV_NO_AUTOSTART); updating as with --no-restart. Restart it through its service manager.")
 		return true
 	}
 	return noRestart
 }
 
-func updatedRoborevBinary(binDir string) string {
-	newBinary := filepath.Join(binDir, "roborev")
-	if runtime.GOOS == "windows" {
-		newBinary += ".exe"
-	}
-	return newBinary
-}
-
 type repairHookRunner func(opts repairHookOptions) error
 
 func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repairHookRunner) error {
-	newBinary := updatedRoborevBinary(binDir)
+	newBinary := lifecycle.UpdatedRoborevBinary(binDir)
 	if run == nil {
 		run = func(opts repairHookOptions) error {
 			cmd := exec.CommandContext(
@@ -128,7 +121,7 @@ func updateSkillsAfterUpdateResult(ctx context.Context, binDir string) error {
 	if !installedSkillsNeedUpdate() {
 		return nil
 	}
-	newBinary := updatedRoborevBinary(binDir)
+	newBinary := lifecycle.UpdatedRoborevBinary(binDir)
 	cmd := exec.CommandContext(ctx, newBinary, "skills", "update")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -213,7 +206,7 @@ func printUpdateSummary(out io.Writer, info *update.UpdateInfo, installPath stri
 	fmt.Fprintf(out, "  Version  %s -> %s\n", info.CurrentVersion, info.LatestVersion)
 	fmt.Fprintf(out, "  Package  %s (%s)\n", info.AssetName, update.FormatSize(info.Size))
 	fmt.Fprintf(out, "  Install  %s\n", installPath)
-	if verbose {
+	if cli.Verbose {
 		fmt.Fprintf(out, "  URL      %s\n", info.DownloadURL)
 		if info.Checksum != "" {
 			fmt.Fprintf(out, "  SHA256   %s\n", info.Checksum)
@@ -248,7 +241,7 @@ func runControlledUpdate(
 	}
 
 	if runningDaemon != nil {
-		status, err := fetchDaemonStatus(ctx, runningDaemon.Endpoint())
+		status, err := lifecycle.FetchDaemonStatus(ctx, runningDaemon.Endpoint())
 		if err != nil {
 			return err
 		}
@@ -306,7 +299,7 @@ func runControlledUpdate(
 			_, _ = session.release(releaseCtx)
 		}
 	}()
-	var serviceOwner *daemonService
+	var serviceOwner *lifecycle.DaemonService
 	var releaseRecovery func()
 	defer func() {
 		if releaseRecovery != nil {
@@ -314,9 +307,9 @@ func runControlledUpdate(
 		}
 	}()
 	prepareDaemon := func(info *daemon.RuntimeInfo, installed bool) error {
-		if restartThroughService {
+		if lifecycle.RestartThroughService {
 			var err error
-			serviceOwner, _, releaseRecovery, err = restartService(operationCtx, func() ([]*daemon.RuntimeInfo, error) {
+			serviceOwner, _, releaseRecovery, err = lifecycle.RestartService(operationCtx, func() ([]*daemon.RuntimeInfo, error) {
 				current, err := discoverDaemonForUpdate()
 				if err != nil {
 					return nil, err
@@ -412,15 +405,15 @@ func runControlledUpdate(
 			if policy == "" {
 				policy = policyWait
 			}
-			if restartThroughService {
+			if lifecycle.RestartThroughService {
 				// The install replaced the binary after the CLI captured its identity.
-				installed, err := os.Stat(updatedRoborevBinary(binDir))
+				installed, err := os.Stat(lifecycle.UpdatedRoborevBinary(binDir))
 				if err != nil {
 					return installedUpdateInterruption(session, err)
 				}
-				previousIdentity := cliExecutableInfo
-				cliExecutableInfo = func() (os.FileInfo, error) { return installed, nil }
-				defer func() { cliExecutableInfo = previousIdentity }()
+				previousIdentity := lifecycle.CLIExecutableInfo
+				lifecycle.CLIExecutableInfo = func() (os.FileInfo, error) { return installed, nil }
+				defer func() { lifecycle.CLIExecutableInfo = previousIdentity }()
 			}
 			if err := prepareDaemon(runningDaemon, true); err != nil {
 				return installedUpdateInterruption(session, err)
@@ -493,11 +486,11 @@ func runControlledUpdate(
 }
 
 func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
-	info, probeErr := getAnyRunningDaemon()
+	info, probeErr := lifecycle.GetAnyRunningDaemon()
 	if probeErr == nil {
 		return info, nil
 	}
-	runtimes, listErr := listAllRuntimes()
+	runtimes, listErr := lifecycle.ListAllRuntimes()
 	if listErr != nil {
 		return nil, fmt.Errorf("inspect daemon runtimes: %w", listErr)
 	}
@@ -505,7 +498,7 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 		if runtimeInfo == nil || runtimeInfo.PID <= 0 {
 			continue
 		}
-		if !runtimeStale(runtimeInfo) {
+		if !lifecycle.RuntimeStale(runtimeInfo) {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
 		}
 		if runtimeInfo.SourcePath != "" {

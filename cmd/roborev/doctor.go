@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -116,7 +117,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			env := loadDoctorEnv(cmd.Context(), repoPath, newDoctorDaemon(getDaemonEndpoint()))
+			env := loadDoctorEnv(cmd.Context(), repoPath, newDoctorDaemon(lifecycle.GetDaemonEndpoint()))
 			report := buildDoctorReport(env)
 
 			out := cmd.OutOrStdout()
@@ -268,7 +269,7 @@ func plural(n int, noun string) string {
 }
 
 // liveDoctorDaemon reads the daemon through the generated API client. Unlike
-// other commands it never calls ensureDaemon: diagnosing must not start or
+// other commands it never calls EnsureDaemon: diagnosing must not start or
 // restart the daemon, so a daemon that is down is reported, not started.
 type liveDoctorDaemon struct {
 	ep daemon.DaemonEndpoint

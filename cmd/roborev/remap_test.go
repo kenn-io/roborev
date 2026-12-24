@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -103,11 +104,11 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 	newSHA := repo.Run("rev-parse", "HEAD")
 	pair := oldSHA + " " + newSHA
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	cleanupZombieDaemons = func() int { return 0 }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.CleanupZombieDaemons = func() int { return 0 }
 	requests := make(chan daemon.RemapRequest, 1)
 	starts := 0
-	startDaemonForEnsure = func() error {
+	lifecycle.StartDaemonForEnsure = func() error {
 		starts++
 		mux := http.NewServeMux()
 		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {

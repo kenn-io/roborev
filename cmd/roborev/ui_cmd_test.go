@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -163,13 +164,13 @@ func TestUICmdOpenerErrorIncludesManualURL(t *testing.T) {
 }
 
 func TestUICmdMatchesExplicitServerToItsRuntime(t *testing.T) {
-	originalServerAddr := serverAddr
-	originalParsed := parsedServerEndpoint
+	originalServerAddr := lifecycle.ServerAddr
+	originalParsed := lifecycle.ParsedServerEndpoint
 	originalList := uiListAllRuntimes
 	originalDiscover := uiGetAnyRunningDaemon
 	originalProbe := uiProbeDaemon
-	serverAddr = "127.0.0.1:7474"
-	parsedServerEndpoint = nil
+	lifecycle.ServerAddr = "127.0.0.1:7474"
+	lifecycle.ParsedServerEndpoint = nil
 	uiListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{
 			{Address: "127.0.0.1:7373", WebOrigin: "https://other.example.com"},
@@ -183,8 +184,8 @@ func TestUICmdMatchesExplicitServerToItsRuntime(t *testing.T) {
 		return &daemon.PingInfo{OK: true, Service: "roborev", Version: "test"}, nil
 	}
 	t.Cleanup(func() {
-		serverAddr = originalServerAddr
-		parsedServerEndpoint = originalParsed
+		lifecycle.ServerAddr = originalServerAddr
+		lifecycle.ParsedServerEndpoint = originalParsed
 		uiListAllRuntimes = originalList
 		uiGetAnyRunningDaemon = originalDiscover
 		uiProbeDaemon = originalProbe
@@ -213,24 +214,24 @@ func TestUICmdMatchesEquivalentLoopbackServerToProbedDaemonPID(t *testing.T) {
 	}))
 	t.Cleanup(probe.Close)
 
-	originalServerAddr := serverAddr
-	originalParsed := parsedServerEndpoint
+	originalServerAddr := lifecycle.ServerAddr
+	originalParsed := lifecycle.ParsedServerEndpoint
 	originalList := uiListAllRuntimes
 	originalOpen := openBrowserURL
 	runtimeAddress := strings.TrimPrefix(probe.URL, "http://")
-	serverAddr = strings.Replace(runtimeAddress, "127.0.0.1", "localhost", 1)
-	parsedServerEndpoint = nil
+	lifecycle.ServerAddr = strings.Replace(runtimeAddress, "127.0.0.1", "localhost", 1)
+	lifecycle.ParsedServerEndpoint = nil
 	uiListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{
-			{PID: 111, Address: serverAddr, WebOrigin: "https://stale.example.com"},
+			{PID: 111, Address: lifecycle.ServerAddr, WebOrigin: "https://stale.example.com"},
 			{PID: livePID, Address: runtimeAddress, WebOrigin: "https://live.example.com"},
 		}, nil
 	}
 	var opened string
 	openBrowserURL = func(target string) error { opened = target; return nil }
 	t.Cleanup(func() {
-		serverAddr = originalServerAddr
-		parsedServerEndpoint = originalParsed
+		lifecycle.ServerAddr = originalServerAddr
+		lifecycle.ParsedServerEndpoint = originalParsed
 		uiListAllRuntimes = originalList
 		openBrowserURL = originalOpen
 	})
@@ -268,10 +269,10 @@ func withUICommandDependencies(
 	originalEnsure := uiEnsureDaemon
 	originalDiscover := uiGetAnyRunningDaemon
 	originalOpen := openBrowserURL
-	originalServerAddr := serverAddr
-	originalParsed := parsedServerEndpoint
-	serverAddr = ""
-	parsedServerEndpoint = nil
+	originalServerAddr := lifecycle.ServerAddr
+	originalParsed := lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr = ""
+	lifecycle.ParsedServerEndpoint = nil
 	uiEnsureDaemon = ensure
 	uiGetAnyRunningDaemon = discover
 	openBrowserURL = open
@@ -279,7 +280,7 @@ func withUICommandDependencies(
 		uiEnsureDaemon = originalEnsure
 		uiGetAnyRunningDaemon = originalDiscover
 		openBrowserURL = originalOpen
-		serverAddr = originalServerAddr
-		parsedServerEndpoint = originalParsed
+		lifecycle.ServerAddr = originalServerAddr
+		lifecycle.ParsedServerEndpoint = originalParsed
 	})
 }

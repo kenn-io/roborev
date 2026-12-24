@@ -12,6 +12,7 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
@@ -65,7 +66,7 @@ func postRebuttalAPI[O any](ctx context.Context, call rawDaemonCall[O], body, re
 
 func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message string, o rebuttalOptions) error {
 	ctx := cmd.Context()
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	api := ep.APIClient(30 * time.Second)
 	var job storage.ReviewJob
 	if err := postRebuttalAPI(ctx, api.RebuttalRaw, daemon.RebuttalRequest{

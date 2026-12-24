@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -69,7 +69,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 		t.Run(tc.outcome, func(t *testing.T) {
 			stubServiceRecovery(t)
 			var progress bytes.Buffer
-			cli.LifecycleOut, verbose = &progress, false
+			cli.LifecycleOut, cli.Verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			if tc.skipVersionCheck {
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "1")
@@ -92,11 +92,11 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				t.Cleanup(server.Close)
 				original.Address = strings.TrimPrefix(server.URL, "http://")
 				original.Version = "v-old"
-				pendingStartPause = &tc.paused
+				lifecycle.PendingStartPause = &tc.paused
 			}
-			oldProbe := probeDaemonForEnsure
-			t.Cleanup(func() { probeDaemonForEnsure = oldProbe })
-			probeDaemonForEnsure = func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+			oldProbe := lifecycle.ProbeDaemonForEnsure
+			t.Cleanup(func() { lifecycle.ProbeDaemonForEnsure = oldProbe })
+			lifecycle.ProbeDaemonForEnsure = func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
 				assert.Equal(t, original.Endpoint(), ep)
 				if tc.reprobeFails {
 					return nil, errors.New("repeat probe failed")
@@ -122,27 +122,27 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			} else if tc.outcome == "unreadable" {
 				executable = filepath.Join(t.TempDir(), "missing")
 			}
-			owner := func(pid int) *daemonService {
-				service := &daemonService{unit: "fixture.service", executable: executable, mainPID: pid, serviceType: "notify"}
+			owner := func(pid int) *lifecycle.DaemonService {
+				service := &lifecycle.DaemonService{Unit: "fixture.service", Executable: executable, MainPID: pid, ServiceType: "notify"}
 				if strings.HasPrefix(tc.outcome, "child") {
-					service.unit = "roborev.service"
+					service.Unit = "roborev.service"
 				}
 				switch tc.outcome {
 				case "remain after exit":
-					service.remainAfterExit = true
+					service.RemainAfterExit = true
 				case "transient":
-					service.transient = true
+					service.Transient = true
 				case "forking", "forking failed":
-					service.serviceType = "forking"
+					service.ServiceType = "forking"
 				}
 				if strings.HasPrefix(tc.outcome, "child") {
-					service.mainPID = 9999
+					service.MainPID = 9999
 				}
 				return service
 			}
 			started := false
 			lookups := 0
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				lookups++
 				if lookups == 1 {
 					assert.Equal(t, original.PID, pid)
@@ -155,17 +155,17 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				case tc.outcome == "vanished owned":
 					return nil, os.ErrNotExist
 				case strings.HasPrefix(tc.outcome, "uncertain"):
-					return nil, &managedRecoveryError{"fixture.service", errors.New("properties unavailable")}
+					return nil, &lifecycle.ManagedRecoveryError{Unit: "fixture.service", Cause: errors.New("properties unavailable")}
 				}
 				return owner(pid), nil
 			}
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 				if !started && (tc.probeErr != nil && !tc.queueCommand && !tc.recheckCurrent || tc.failDiscovery || tc.outcome == "vanished owned") || started && tc.outcome == "readiness failure" {
 					return nil, os.ErrNotExist
 				}
 				return current, nil
 			}
-			serviceMainPID = func(_ context.Context, unit string) (int, error) {
+			lifecycle.ServiceMainPID = func(_ context.Context, unit string) (int, error) {
 				assert.Equal(t, "fixture.service", unit)
 				if tc.outcome == "wrong PID" {
 					return 9999, nil
@@ -173,8 +173,8 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				return current.PID, nil
 			}
 			stops, starts, detached := 0, 0, 0
-			startDaemonForEnsure = func() error { detached++; return nil }
-			drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
+			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 				stops++
 				if tc.queueCommand {
 					events = append(events, "drain")
@@ -185,7 +185,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 				}
 				return nil
 			}
-			startDaemonService = func(_ context.Context, unit string) error {
+			lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
 				assert.Equal(t, "fixture.service", unit)
 				starts++
 				started = true
@@ -198,15 +198,15 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			var err error
 			if tc.outcome == "readiness failure" || tc.outcome == "wrong PID" {
 				// Readiness polls until its startup budget expires.
-				synctest.Test(t, func(*testing.T) { err = recoverDaemon(original, tc.probeErr, false) })
+				synctest.Test(t, func(*testing.T) { err = lifecycle.RecoverDaemon(original, tc.probeErr, false) })
 			} else {
-				err = recoverDaemon(original, tc.probeErr, false)
+				err = lifecycle.RecoverDaemon(original, tc.probeErr, false)
 			}
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.wantError)
-				var managed *managedRecoveryError
+				var managed *lifecycle.ManagedRecoveryError
 				require.ErrorAs(t, err, &managed)
 			}
 			if tc.outcome == "readiness failure" {
@@ -226,10 +226,10 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			assert.Equal(t, tc.stops, stops)
 			assert.Equal(t, tc.starts, starts)
 			if tc.pauseNotFound {
-				oldRestart := serviceRestartCommand
-				t.Cleanup(func() { serviceRestartCommand = oldRestart })
-				serviceRestartCommand = "launchctl kickstart -k"
-				require.ErrorContains(t, pauseServiceBeforeRecovery(t.Context(), original, "gui/501/com.example.daemon"), "run launchctl kickstart -k gui/501/com.example.daemon and retry roborev pause")
+				oldRestart := lifecycle.ServiceRestartCommand
+				t.Cleanup(func() { lifecycle.ServiceRestartCommand = oldRestart })
+				lifecycle.ServiceRestartCommand = "launchctl kickstart -k"
+				require.ErrorContains(t, lifecycle.PauseServiceBeforeRecovery(t.Context(), original, "gui/501/com.example.daemon"), "run launchctl kickstart -k gui/501/com.example.daemon and retry roborev pause")
 			}
 			if reason := map[string]string{
 				"uncertain":          "properties unavailable",
@@ -268,36 +268,36 @@ func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
 			var progress bytes.Buffer
-			cli.LifecycleOut, verbose = &progress, false
+			cli.LifecycleOut, cli.Verbose = &progress, false
 			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{original}, nil }
-			oldProbe := probeDaemonForEnsure
-			t.Cleanup(func() { probeDaemonForEnsure = oldProbe })
-			probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{original}, nil }
+			oldProbe := lifecycle.ProbeDaemonForEnsure
+			t.Cleanup(func() { lifecycle.ProbeDaemonForEnsure = oldProbe })
+			lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 				return &daemon.PingInfo{Version: "v-old"}, nil
 			}
-			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 				if tc.probeErr != nil {
 					return nil, os.ErrNotExist
 				}
 				return original, nil
 			}
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				assert.Equal(t, original.PID, pid)
-				return &daemonService{unit: tc.unit, mainPID: 9999, executable: "/proc/self/exe", serviceType: "notify"}, nil
+				return &lifecycle.DaemonService{Unit: tc.unit, MainPID: 9999, Executable: "/proc/self/exe", ServiceType: "notify"}, nil
 			}
 			var drained []int
-			drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+			lifecycle.DrainManagedDaemon = func(info *daemon.RuntimeInfo) error {
 				drained = append(drained, info.PID)
 				return nil
 			}
 			detached := 0
-			startDaemonForEnsure = func() error { detached++; return nil }
+			lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
 			serviceStarts := 0
-			startDaemonService = func(context.Context, string) error { serviceStarts++; return nil }
-			require.NoError(t, recoverDaemon(original, tc.probeErr, false))
+			lifecycle.StartDaemonService = func(context.Context, string) error { serviceStarts++; return nil }
+			require.NoError(t, lifecycle.RecoverDaemon(original, tc.probeErr, false))
 			assert.Equal(t, []int{original.PID}, drained)
 			assert.Equal(t, 1, detached)
 			assert.Zero(t, serviceStarts)
@@ -320,9 +320,9 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stubServiceRecovery(t)
-				oldRun := runSystemctl
-				t.Cleanup(func() { runSystemctl = oldRun })
-				runSystemctl = func(_ context.Context, args ...string) ([]byte, error) {
+				oldRun := lifecycle.RunSystemctl
+				t.Cleanup(func() { lifecycle.RunSystemctl = oldRun })
+				lifecycle.RunSystemctl = func(_ context.Context, args ...string) ([]byte, error) {
 					assert.Equal(t, []string{"show", "--property=Version"}, args)
 					if tc.managerUnavailable {
 						return nil, errors.New("user manager unavailable")
@@ -331,14 +331,14 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 				}
 				original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 				started := time.Now()
-				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 					if pid == original.PID {
-						return nil, &managedRecoveryError{"unknown", os.ErrNotExist}
+						return nil, &lifecycle.ManagedRecoveryError{Unit: "unknown", Cause: os.ErrNotExist}
 					}
 					assert.Equal(t, 5678, pid)
-					return &daemonService{unit: "fixture.service", mainPID: pid, executable: "/proc/self/exe", serviceType: "notify"}, nil
+					return &lifecycle.DaemonService{Unit: "fixture.service", MainPID: pid, Executable: "/proc/self/exe", ServiceType: "notify"}, nil
 				}
-				getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+				lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 					// Model the user manager's RestartSec gap after the old PID exits.
 					if !tc.replacementAppears || time.Since(started) < time.Second {
 						return nil, os.ErrNotExist
@@ -346,14 +346,14 @@ func TestRecoverDaemonWaitsForVanishedOwner(t *testing.T) {
 					return &daemon.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}, nil
 				}
 				detached, starts, drains := 0, 0, 0
-				startDaemonForEnsure = func() error { detached++; return nil }
-				startDaemonService = func(context.Context, string) error { starts++; return nil }
-				drainManagedDaemon = func(*daemon.RuntimeInfo) error { drains++; return nil }
-				err := recoverDaemon(original, os.ErrNotExist, tc.outsideService)
+				lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
+				lifecycle.StartDaemonService = func(context.Context, string) error { starts++; return nil }
+				lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error { drains++; return nil }
+				err := lifecycle.RecoverDaemon(original, os.ErrNotExist, tc.outsideService)
 				if tc.managerUnavailable || tc.outsideService {
 					require.NoError(t, err)
 					assert.Equal(t, 1, detached, "request ordinary startup for a daemon no user service could restart")
-					assert.Less(t, time.Since(started), daemonStartTimeout)
+					assert.Less(t, time.Since(started), lifecycle.DaemonStartTimeout)
 				} else if tc.replacementAppears {
 					require.NoError(t, err)
 					assert.GreaterOrEqual(t, time.Since(started), time.Second)
@@ -375,54 +375,54 @@ func TestManagedRecoveryBlocksCompetingColdStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubServiceRecovery(t)
 		var progress bytes.Buffer
-		cli.LifecycleOut, verbose = &progress, false
+		cli.LifecycleOut, cli.Verbose = &progress, false
 		old := &daemon.RuntimeInfo{PID: os.Getpid(), Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
 		var current atomic.Pointer[daemon.RuntimeInfo]
 		current.Store(old)
 		drained, resume := make(chan struct{}), make(chan struct{})
 		finishDrain := make(chan struct{})
-		findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-			return &daemonService{unit: "fixture.service", executable: "/proc/self/exe", mainPID: pid, serviceType: "notify"}, nil
+		lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
+			return &lifecycle.DaemonService{Unit: "fixture.service", Executable: "/proc/self/exe", MainPID: pid, ServiceType: "notify"}, nil
 		}
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
 			if current.Load() == nil {
 				return nil, os.ErrNotExist
 			}
 			return current.Load(), nil
 		}
-		serviceMainPID = func(context.Context, string) (int, error) { return current.Load().PID, nil }
+		lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return current.Load().PID, nil }
 		drains := 0
-		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+		lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error {
 			drains++
 			current.Store(nil)
 			close(drained)
 			<-finishDrain
-			time.Sleep(daemonStartTimeout + time.Minute)
+			time.Sleep(lifecycle.DaemonStartTimeout + time.Minute)
 			return nil
 		}
-		startDaemonService = func(ctx context.Context, _ string) error {
+		lifecycle.StartDaemonService = func(ctx context.Context, _ string) error {
 			assert.NoError(t, ctx.Err(), "startup gets a fresh budget after draining") //nolint:testifylint // Keep running so the goroutine sends its recovery result.
 			<-resume
 			current.Store(&daemon.RuntimeInfo{PID: 5678, Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"})
 			return nil
 		}
 		detached := 0
-		startDaemonDetached = func(context.Context, detachedDaemonOptions) error { detached++; return nil }
+		lifecycle.StartDaemonDetached = func(context.Context, lifecycle.DetachedDaemonOptions) error { detached++; return nil }
 		recovery, coldStart := make(chan error, 1), make(chan error, 1)
 		competingRecovery := make(chan error, 1)
-		go func() { recovery <- recoverDaemon(old, nil, false) }()
+		go func() { recovery <- lifecycle.RecoverDaemon(old, nil, false) }()
 		<-drained
 		synctest.Wait()
 		assert.Contains(t, progress.String(), "Waiting for daemon shutdown; no new reviews will start, and any running reviews will finish first...\n")
 		assert.Empty(t, recovery, "recovery must remain blocked while reviews drain")
 		progress.Reset()
-		go func() { coldStart <- startDaemon() }()
-		go func() { competingRecovery <- recoverDaemon(old, nil, false) }()
+		go func() { coldStart <- lifecycle.StartDaemon() }()
+		go func() { competingRecovery <- lifecycle.RecoverDaemon(old, nil, false) }()
 		synctest.Wait()
 		assert.Contains(t, progress.String(), "Waiting for daemon recovery lock; another command may be waiting for running reviews to finish...\n")
 		assert.Empty(t, coldStart, "cold start must wait while the unit replaces its daemon")
 		assert.Zero(t, detached)
-		time.Sleep(daemonStartTimeout + time.Minute)
+		time.Sleep(lifecycle.DaemonStartTimeout + time.Minute)
 		require.ErrorIs(t, <-coldStart, context.DeadlineExceeded)
 		synctest.Wait()
 		assert.Empty(t, recovery, "the owning recovery must keep waiting for the active review")
@@ -441,34 +441,34 @@ func TestEnsureDaemonReadsOwnershipBeforeProbe(t *testing.T) {
 		isolateDaemonSelection(t)
 		stubServiceRecovery(t)
 		t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
-		oldRun := runSystemctl
-		t.Cleanup(func() { runSystemctl = oldRun })
+		oldRun := lifecycle.RunSystemctl
+		t.Cleanup(func() { lifecycle.RunSystemctl = oldRun })
 		// The user manager answers, so only the earlier cgroup read can rule out a service.
-		runSystemctl = func(context.Context, ...string) ([]byte, error) { return nil, nil }
+		lifecycle.RunSystemctl = func(context.Context, ...string) ([]byte, error) { return nil, nil }
 		discovered := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-		getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return discovered, nil }
-		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+		lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return discovered, nil }
+		lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 		var events []string
-		daemonCgroupUnit = func(pid int) (string, error) {
+		lifecycle.DaemonCgroupUnit = func(pid int) (string, error) {
 			assert.Equal(t, discovered.PID, pid)
 			events = append(events, "cgroup")
 			return "", nil
 		}
-		probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+		lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 			events = append(events, "probe")
 			return nil, errors.New("daemon exited")
 		}
 		// The PID is gone by the time recovery looks up its owner.
-		findDaemonService = func(context.Context, int) (*daemonService, error) {
-			return nil, &managedRecoveryError{"unknown", os.ErrNotExist}
+		lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) {
+			return nil, &lifecycle.ManagedRecoveryError{Unit: "unknown", Cause: os.ErrNotExist}
 		}
 		detached := 0
-		startDaemonForEnsure = func() error { detached++; return nil }
+		lifecycle.StartDaemonForEnsure = func() error { detached++; return nil }
 		started := time.Now()
-		require.NoError(t, ensureDaemon())
+		require.NoError(t, lifecycle.EnsureDaemon())
 		assert.Equal(t, []string{"cgroup", "probe"}, events)
 		assert.Equal(t, 1, detached)
-		assert.Less(t, time.Since(started), daemonStartTimeout, "an unmanaged daemon must not wait for a service replacement")
+		assert.Less(t, time.Since(started), lifecycle.DaemonStartTimeout, "an unmanaged daemon must not wait for a service replacement")
 	})
 }
 
@@ -481,11 +481,11 @@ func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 	defer release()
 	foreign := filepath.Join(t.TempDir(), "roborev")
 	require.NoError(t, os.WriteFile(foreign, []byte("another installation"), 0o700))
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-		return &daemonService{unit: "fixture.service", executable: foreign, mainPID: pid, serviceType: "notify"}, nil
+	lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
+		return &lifecycle.DaemonService{Unit: "fixture.service", Executable: foreign, MainPID: pid, ServiceType: "notify"}, nil
 	}
 	done := make(chan error, 1)
-	go func() { done <- recoverDaemon(&daemon.RuntimeInfo{PID: 1234, Version: "v-old"}, nil, false) }()
+	go func() { done <- lifecycle.RecoverDaemon(&daemon.RuntimeInfo{PID: 1234, Version: "v-old"}, nil, false) }()
 	// Wall clock: a regression blocks on the start lock file, which synctest cannot observe.
 	select {
 	case err := <-done:
@@ -496,169 +496,28 @@ func TestRecoverDaemonKeepsUnreplaceableServiceWithoutLock(t *testing.T) {
 	assert.Contains(t, progress.String(), "Daemon recovery skipped; systemd service fixture.service uses another installation")
 }
 
-// stubServiceProcesses serves /proc files and systemctl output for lookups.
-func stubServiceProcesses(t *testing.T, cgroup string, parents map[int]int, show string, showErr error) *[][]string {
-	t.Helper()
-	oldRead, oldRun := readServiceProcessFile, runSystemctl
-	t.Cleanup(func() { readServiceProcessFile, runSystemctl = oldRead, oldRun })
-	readServiceProcessFile = func(path string) ([]byte, error) {
-		var pid int
-		if _, err := fmt.Sscanf(path, "/proc/%d/cgroup", &pid); err == nil {
-			return []byte("0::" + cgroup + "\n"), nil
-		}
-		_, err := fmt.Sscanf(path, "/proc/%d/stat", &pid)
-		require.NoError(t, err, path)
-		return fmt.Appendf(nil, "%d (roborev daemon) S %d 1 1", pid, parents[pid]), nil
-	}
-	var calls [][]string
-	runSystemctl = func(_ context.Context, args ...string) ([]byte, error) {
-		calls = append(calls, args)
-		return []byte(show), showErr
-	}
-	return &calls
-}
-
-func TestLookupDaemonService(t *testing.T) {
-	userCgroup := fmt.Sprintf("/user.slice/user-%d.slice/user@%d.service/app.slice/fixture.service", os.Getuid(), os.Getuid())
-	t.Run("cgroup read failure", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, nil, "", nil)
-		readServiceProcessFile = func(path string) ([]byte, error) {
-			assert.Equal(t, "/proc/1234/cgroup", path)
-			return nil, os.ErrNotExist
-		}
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		assert.Nil(t, owner)
-		require.ErrorIs(t, err, os.ErrNotExist)
-		var managed *managedRecoveryError
-		require.ErrorAs(t, err, &managed)
-		assert.Equal(t, "unknown", managed.unit)
-	})
-	for _, cgroup := range []string{
-		"/system.slice/cron.service",
-		fmt.Sprintf("/user.slice/user-%d.slice/user@%d.service/app.slice/fixture.service", os.Getuid()+1, os.Getuid()+1),
-	} {
-		t.Run(cgroup, func(t *testing.T) {
-			calls := stubServiceProcesses(t, cgroup, nil, "", nil)
-			owner, err := lookupDaemonService(t.Context(), 1234)
-			require.NoError(t, err)
-			assert.Nil(t, owner)
-			assert.Empty(t, *calls)
-		})
-	}
-	t.Run("manager unavailable", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, nil, "", errors.New("connection refused"))
-		_, err := lookupDaemonService(t.Context(), 1234)
-		require.ErrorContains(t, err, "connection refused")
-		var managed *managedRecoveryError
-		require.ErrorAs(t, err, &managed)
-		assert.Equal(t, "fixture.service", managed.unit)
-	})
-	t.Run("direct", func(t *testing.T) {
-		assert := assert.New(t)
-		calls := stubServiceProcesses(t, userCgroup, nil, "MainPID=1234\nType=notify\nRemainAfterExit=yes\nTransient=no\nExecStart={ path=/opt/roborev current/bin/roborev ; argv[]=/opt/roborev current/bin/roborev daemon run ; ignore_errors=no ; }\n", nil)
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		require.NoError(t, err)
-		require.NotNil(t, owner)
-		assert.Equal([][]string{{"show", "--property=MainPID,Type,RemainAfterExit,Transient,ExecStart", "--", "fixture.service"}}, *calls)
-		assert.Equal(&daemonService{unit: "fixture.service", executable: "/opt/roborev current/bin/roborev", mainPID: 1234, serviceType: "notify", remainAfterExit: true}, owner)
-	})
-	t.Run("wrapper child", func(t *testing.T) {
-		oldRule := unitRunsRoborev
-		t.Cleanup(func() { unitRunsRoborev = oldRule })
-		unitRunsRoborev = func(string) bool { return true }
-		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200, 1200: 1100}, "MainPID=1100\nType=exec\nRemainAfterExit=no\nTransient=no\nExecStart={ path=/opt/roborev current/bin/roborev ; argv[]=/opt/roborev current/bin/roborev daemon run ; ignore_errors=no ; }\n", nil)
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		require.NoError(t, err)
-		require.NotNil(t, owner)
-		assert.Equal(t, 1100, owner.mainPID)
-		require.NoError(t, owner.supported())
-	})
-	t.Run("foreign unit wrapper child with unreadable parent", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200}, "MainPID=1100\nType=exec\nExecStart=\n", nil)
-		base := readServiceProcessFile
-		readServiceProcessFile = func(path string) ([]byte, error) {
-			if path == "/proc/1200/stat" {
-				return nil, os.ErrPermission
-			}
-			return base(path)
-		}
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		require.NoError(t, err)
-		assert.False(t, serviceOwnsDaemon(owner, 1234))
-	})
-	t.Run("foreign unit daemon vanished", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, nil, "MainPID=1100\nType=exec\nExecStart=\n", nil)
-		base := readServiceProcessFile
-		readServiceProcessFile = func(path string) ([]byte, error) {
-			if path == "/proc/1234/stat" {
-				return nil, os.ErrNotExist
-			}
-			return base(path)
-		}
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		assert.Nil(t, owner)
-		require.ErrorIs(t, err, os.ErrNotExist)
-	})
-	t.Run("foreign unit wrapper child without ExecStart", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1100}, "MainPID=1100\nType=exec\nExecStart=\n", nil)
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		require.NoError(t, err)
-		assert.False(t, serviceOwnsDaemon(owner, 1234))
-	})
-	t.Run("roborev unit wrapper child with unreadable parent still fails", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200}, "MainPID=1100\n", nil)
-		oldRule := unitRunsRoborev
-		t.Cleanup(func() { unitRunsRoborev = oldRule })
-		unitRunsRoborev = func(string) bool { return true }
-		base := readServiceProcessFile
-		readServiceProcessFile = func(path string) ([]byte, error) {
-			if path == "/proc/1200/stat" {
-				return nil, os.ErrPermission
-			}
-			return base(path)
-		}
-		_, err := lookupDaemonService(t.Context(), 1234)
-		require.ErrorIs(t, err, os.ErrPermission)
-	})
-	t.Run("unrelated process in service cgroup", func(t *testing.T) {
-		stubServiceProcesses(t, userCgroup, map[int]int{1234: 900, 900: 1}, "MainPID=1100\nType=exec\nRemainAfterExit=no\nTransient=no\nExecStart={ path=/opt/roborev current/bin/roborev ; argv[]=/opt/roborev current/bin/roborev daemon run ; ignore_errors=no ; }\n", nil)
-		owner, err := lookupDaemonService(t.Context(), 1234)
-		require.NoError(t, err)
-		assert.Nil(t, owner)
-	})
-}
-
-func TestUserServiceCommandsNeverRestart(t *testing.T) {
-	calls := stubServiceProcesses(t, "", nil, "MainPID=5678\n", nil)
-	require.NoError(t, startUserService(t.Context(), "fixture.service"))
-	mainPID, err := userServiceMainPID(t.Context(), "fixture.service")
-	require.NoError(t, err)
-	assert.Equal(t, 5678, mainPID)
-	assert.Equal(t, [][]string{{"start", "--", "fixture.service"}, {"show", "--property=MainPID", "--", "fixture.service"}}, *calls)
-}
-
 func TestSystemdRestartThroughUnit(t *testing.T) {
 	stubServiceRecovery(t)
 	info := &daemon.RuntimeInfo{PID: os.Getpid()}
-	oldList := listAllRuntimes
-	t.Cleanup(func() { listAllRuntimes = oldList })
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+	oldList := lifecycle.ListAllRuntimes
+	t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
 	owner := ownedDaemonService(t)
-	owner.unit = "fixture.service"
-	findDaemonService = func(context.Context, int) (*daemonService, error) { return owner, nil }
+	owner.Unit = "fixture.service"
+	lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) { return owner, nil }
 	var calls []string
-	drainManagedDaemon = func(got *daemon.RuntimeInfo) error {
+	lifecycle.DrainManagedDaemon = func(got *daemon.RuntimeInfo) error {
 		assert.Same(t, info, got)
 		calls = append(calls, "drain")
 		return nil
 	}
-	startDaemonService = func(_ context.Context, unit string) error {
-		assert.Equal(t, owner.unit, unit)
+	lifecycle.StartDaemonService = func(_ context.Context, unit string) error {
+		assert.Equal(t, owner.Unit, unit)
 		calls = append(calls, "start")
 		return nil
 	}
-	serviceMainPID = func(context.Context, string) (int, error) { return 200, nil }
-	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
+	lifecycle.ServiceMainPID = func(context.Context, string) (int, error) { return 200, nil }
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
 	withDaemonCommandDependencies(t,
 		func() error { calls = append(calls, "ensure"); return nil },
 		func() error { calls = append(calls, "detached stop"); return nil },
@@ -680,33 +539,33 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 		{name: "child of another unit restarts detached", unit: "terminal.service", wrapper: true, wantCalls: []string{"drain", "ensure"}},
 		{name: "roborev wrapper child is refused", unit: "roborev.service", wrapper: true, wantError: "child process; run systemctl --user restart roborev.service"},
 		{name: "unsupported type names the command once", unit: "roborev.service", forking: true, wantError: "Type=forking; run systemctl --user restart roborev.service"},
-		{name: "unreadable roborev unit is refused", unit: "roborev.service", lookupErr: &managedRecoveryError{"roborev.service", errors.New("show failed")}, wantError: "systemd service roborev.service: show failed"},
-		{name: "unreadable unrelated unit restarts detached", unit: "terminal.service", lookupErr: &managedRecoveryError{"terminal.service", errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
-		{name: "unreadable unit of another name restarts detached", unit: "roborev-work.service", lookupErr: &managedRecoveryError{"roborev-work.service", errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
+		{name: "unreadable roborev unit is refused", unit: "roborev.service", lookupErr: &lifecycle.ManagedRecoveryError{Unit: "roborev.service", Cause: errors.New("show failed")}, wantError: "systemd service roborev.service: show failed"},
+		{name: "unreadable unrelated unit restarts detached", unit: "terminal.service", lookupErr: &lifecycle.ManagedRecoveryError{Unit: "terminal.service", Cause: errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
+		{name: "unreadable unit of another name restarts detached", unit: "roborev-work.service", lookupErr: &lifecycle.ManagedRecoveryError{Unit: "roborev-work.service", Cause: errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
 			info := &daemon.RuntimeInfo{PID: os.Getpid()}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+			oldList := lifecycle.ListAllRuntimes
+			t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+			lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
 			owner := ownedDaemonService(t)
-			owner.unit = tc.unit
+			owner.Unit = tc.unit
 			if tc.wrapper {
-				owner.mainPID = os.Getppid()
+				owner.MainPID = os.Getppid()
 			}
 			if tc.forking {
-				owner.serviceType = "forking"
+				owner.ServiceType = "forking"
 			}
-			findDaemonService = func(context.Context, int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(context.Context, int) (*lifecycle.DaemonService, error) {
 				if tc.lookupErr != nil {
 					return nil, tc.lookupErr
 				}
 				return owner, nil
 			}
 			var calls []string
-			drainManagedDaemon = func(*daemon.RuntimeInfo) error { calls = append(calls, "drain"); return nil }
-			startDaemonService = func(context.Context, string) error { calls = append(calls, "start"); return nil }
+			lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error { calls = append(calls, "drain"); return nil }
+			lifecycle.StartDaemonService = func(context.Context, string) error { calls = append(calls, "start"); return nil }
 			withDaemonCommandDependencies(t,
 				func() error { calls = append(calls, "ensure"); return nil },
 				func() error { calls = append(calls, "detached stop"); return nil },
@@ -729,48 +588,48 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		self      func(*testing.T) *daemonService
-		holder    *daemonService
+		self      func(*testing.T) *lifecycle.DaemonService
+		holder    *lifecycle.DaemonService
 		wantDrain bool
 	}{
 		{
 			name: "holder wrapper child of accepted unit is owned", self: ownedDaemonService,
-			holder: &daemonService{unit: "roborev-work.service", mainPID: -1},
+			holder: &lifecycle.DaemonService{Unit: "roborev-work.service", MainPID: -1},
 		},
-		{name: "self wrapper child of accepted unit proceeds", self: func(t *testing.T) *daemonService {
+		{name: "self wrapper child of accepted unit proceeds", self: func(t *testing.T) *lifecycle.DaemonService {
 			s := ownedDaemonService(t)
-			s.unit, s.mainPID, s.serviceType = "roborev-work.service", -1, "exec"
+			s.Unit, s.MainPID, s.ServiceType = "roborev-work.service", -1, "exec"
 			return s
-		}, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
+		}, holder: &lifecycle.DaemonService{Unit: "terminal.service", MainPID: -1}, wantDrain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stubServiceRecovery(t)
-				unitRunsRoborev = func(unit string) bool {
+				lifecycle.UnitRunsRoborev = func(unit string) bool {
 					return unit == "roborev.service" || unit == "roborev-work.service"
 				}
-				oldList := listAllRuntimes
-				t.Cleanup(func() { listAllRuntimes = oldList })
-				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				oldList := lifecycle.ListAllRuntimes
+				t.Cleanup(func() { lifecycle.ListAllRuntimes = oldList })
+				lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 					return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
 				}
-				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 					if pid == os.Getpid() {
 						return tc.self(t), nil
 					}
 					return tc.holder, nil
 				}
 				drained := false
-				drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+				lifecycle.DrainManagedDaemon = func(*daemon.RuntimeInfo) error {
 					drained = true
 					return nil
 				}
-				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+				err := lifecycle.TakeOverUnmanagedDaemons(t.Context(), lifecycle.DrainManagedDaemon)
 				if tc.wantDrain {
 					require.NoError(t, err)
 				} else {
 					require.Error(t, err)
-					assert.Contains(t, err.Error(), tc.holder.unit)
+					assert.Contains(t, err.Error(), tc.holder.Unit)
 				}
 				assert.Equal(t, tc.wantDrain, drained)
 			})

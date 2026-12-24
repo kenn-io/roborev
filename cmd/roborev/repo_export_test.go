@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
 var (
@@ -29,5 +30,5 @@ var (
 func KnownRepo(t *testing.T, path string) (string, error) {
 	cmd := listCmd()
 	cmd.SetContext(t.Context())
-	return resolveKnownRepo(cmd, getDaemonEndpoint(), path)
+	return resolveKnownRepo(cmd, lifecycle.GetDaemonEndpoint(), path)
 }

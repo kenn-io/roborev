@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -22,18 +23,18 @@ func assertSuspendedManagedDaemon(t *testing.T, original *daemon.RuntimeInfo, un
 	require.NoError(t, process.Signal(syscall.SIGSTOP))
 	defer func() { require.NoError(t, process.Signal(syscall.SIGCONT)) }()
 
-	oldStart := startDaemonForEnsure
-	defer func() { startDaemonForEnsure = oldStart }()
+	oldStart := lifecycle.StartDaemonForEnsure
+	defer func() { lifecycle.StartDaemonForEnsure = oldStart }()
 	starts := 0
-	startDaemonForEnsure = func() error { starts++; return nil }
-	var managed *managedRecoveryError
-	require.ErrorAs(t, ensureDaemon(), &managed)
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return nil }
+	var managed *lifecycle.ManagedRecoveryError
+	require.ErrorAs(t, lifecycle.EnsureDaemon(), &managed)
 	assert.Zero(t, starts)
 	runtimes, err := daemon.ListJudgedRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 	assert.Equal(t, record, runtimes[0])
-	pid, err := userServiceMainPID(t.Context(), unit)
+	pid, err := lifecycle.UserServiceMainPID(t.Context(), unit)
 	require.NoError(t, err)
 	assert.Equal(t, mainPID, pid)
 	require.NoError(t, process.Signal(syscall.SIGCONT))

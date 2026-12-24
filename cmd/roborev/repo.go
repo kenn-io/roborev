@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -538,8 +539,8 @@ Examples:
 }
 
 func repoAPIClient() (*roborevclient.Client, error) {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
 	}
-	return getDaemonEndpoint().APIClient(0), nil
+	return lifecycle.GetDaemonEndpoint().APIClient(0), nil
 }

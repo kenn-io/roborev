@@ -15,6 +15,7 @@ import (
 
 	kitagenthook "go.kenn.io/kit/agenthook"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -24,7 +25,7 @@ import (
 
 var (
 	postAgentHook         = postAgentHookRequest
-	agentHookEnsureDaemon = ensureDaemon
+	agentHookEnsureDaemon = lifecycle.EnsureDaemon
 )
 
 //go:embed agent_hook_fix_reason.md.gotmpl
@@ -210,7 +211,7 @@ func doAgentHookRequest(
 
 func agentHookEndpoint(addr string) (daemon.DaemonEndpoint, error) {
 	if strings.TrimSpace(addr) == "" {
-		return getDaemonEndpoint(), nil
+		return lifecycle.GetDaemonEndpoint(), nil
 	}
 	ep, err := daemon.ParseEndpoint(addr)
 	if err != nil {

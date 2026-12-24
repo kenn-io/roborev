@@ -11,22 +11,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestNewMockDaemonReplacesEndpointFromEarlierServerFlag(t *testing.T) {
-	origServerAddr, origParsedServerEndpoint := serverAddr, parsedServerEndpoint
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = origServerAddr, origParsedServerEndpoint })
+	origServerAddr, origParsedServerEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	t.Cleanup(func() {
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = origServerAddr, origParsedServerEndpoint
+	})
 	// An earlier command run with --server leaves its parsed endpoint behind.
 	root := newRootCmd()
 	root.SetArgs([]string{"--server", "http://127.0.0.1:1", "version"})
 	require.NoError(t, root.Execute())
-	require.NotNil(t, parsedServerEndpoint)
+	require.NotNil(t, lifecycle.ParsedServerEndpoint)
 
 	md := NewMockDaemon(t, MockRefineHooks{})
 
-	assert.Equal(t, md.Server.URL, getDaemonEndpoint().BaseURL())
+	assert.Equal(t, md.Server.URL, lifecycle.GetDaemonEndpoint().BaseURL())
 }
 
 type MockDaemonBuilder struct {

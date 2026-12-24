@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"os"
@@ -11,13 +11,13 @@ import (
 func TestParseLaunchctlService(t *testing.T) {
 	raw, err := os.ReadFile("testdata/launchctl-print-wrapper.txt")
 	require.NoError(t, err)
-	service, jobType, err := parseLaunchctlService(raw)
+	service, jobType, err := ParseLaunchctlService(raw)
 	require.NoError(t, err)
 	check := assert.New(t)
 	check.Equal("LaunchAgent", jobType)
-	check.Equal("/bin/sh", service.executable)
-	check.Equal(16118, service.mainPID)
-	check.Equal("simple", service.serviceType)
+	check.Equal("/bin/sh", service.Executable)
+	check.Equal(16118, service.MainPID)
+	check.Equal("simple", service.ServiceType)
 	for _, tc := range []struct {
 		name, output string
 		wantPID      int
@@ -28,13 +28,13 @@ func TestParseLaunchctlService(t *testing.T) {
 		{name: "missing type", output: "\tprogram = /example/roborev\n\tpid = 42\n", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service, _, err := parseLaunchctlService([]byte(tc.output))
+			service, _, err := ParseLaunchctlService([]byte(tc.output))
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantPID, service.mainPID)
+			assert.Equal(t, tc.wantPID, service.MainPID)
 		})
 	}
 }

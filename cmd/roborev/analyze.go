@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -338,7 +339,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	}
 
 	// Ensure daemon is running
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
@@ -346,7 +347,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	cfg, _ := cli.LoadConfig()
 	maxPromptSize := config.ResolveMaxPromptSize(repoRoot, cfg)
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 
 	// Per-file mode: create one job per file
 	if opts.perFile {
@@ -826,7 +827,7 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("waiting for job: %w", ctx.Err())
-		case <-time.After(pollStartInterval):
+		case <-time.After(lifecycle.PollStartInterval):
 		}
 	}
 }
@@ -929,7 +930,7 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	})
 
 	_, err := withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
-		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := newDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err != nil {
 			return struct{}{}, err
 		}

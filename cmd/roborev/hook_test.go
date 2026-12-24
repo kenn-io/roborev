@@ -1,13 +1,10 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -327,38 +325,6 @@ func TestInstallHookRepairCmdWithRegistered(t *testing.T) {
 	}
 }
 
-func TestIsTransportError(t *testing.T) {
-	t.Run("url.Error wrapping OpError is transport error", func(t *testing.T) {
-		err := &url.Error{Op: "Post", URL: "http://127.0.0.1:7373", Err: &net.OpError{
-			Op: "dial", Net: "tcp", Err: errors.New("connection refused"),
-		}}
-		assert.True(t, isTransportError(err))
-	})
-
-	t.Run("url.Error without OpError is not transport error", func(t *testing.T) {
-		err := &url.Error{Op: "Post", URL: "http://127.0.0.1:7373", Err: errors.New("some non-transport error")}
-		assert.False(t, isTransportError(err))
-	})
-
-	t.Run("registerRepoError is not transport error", func(t *testing.T) {
-		err := &registerRepoError{StatusCode: 500, Body: "internal error"}
-		assert.False(t, isTransportError(err))
-	})
-
-	t.Run("plain error is not transport error", func(t *testing.T) {
-		err := fmt.Errorf("something else")
-		assert.False(t, isTransportError(err))
-	})
-
-	t.Run("wrapped url.Error with OpError is transport error", func(t *testing.T) {
-		inner := &url.Error{Op: "Post", URL: "http://127.0.0.1:7373", Err: &net.OpError{
-			Op: "dial", Net: "tcp", Err: errors.New("connection refused"),
-		}}
-		err := fmt.Errorf("register failed: %w", inner)
-		assert.True(t, isTransportError(err))
-	})
-}
-
 // initNoDaemonSetup prepares the environment for init --no-daemon tests:
 // isolated HOME, fake roborev binary, and chdir to a test repo.
 func initNoDaemonSetup(t *testing.T) *testutil.TestRepo {
@@ -398,9 +364,9 @@ func setupMockServer(t *testing.T, handler http.HandlerFunc) {
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 
-	oldAddr := serverAddr
-	serverAddr = ts.URL
-	t.Cleanup(func() { serverAddr = oldAddr })
+	oldAddr := lifecycle.ServerAddr
+	lifecycle.ServerAddr = ts.URL
+	t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 }
 
 func TestInitExplainsGitUnavailable(t *testing.T) {
@@ -625,9 +591,9 @@ func TestInitNoDaemon(t *testing.T) {
 				setupMockServer(t, tt.serverHandler)
 			} else {
 				// Simulate connection error
-				oldAddr := serverAddr
-				serverAddr = "http://127.0.0.1:1"
-				t.Cleanup(func() { serverAddr = oldAddr })
+				oldAddr := lifecycle.ServerAddr
+				lifecycle.ServerAddr = "http://127.0.0.1:1"
+				t.Cleanup(func() { lifecycle.ServerAddr = oldAddr })
 			}
 
 			output := captureStdout(t, func() {
@@ -651,9 +617,9 @@ func TestInitNoDaemon(t *testing.T) {
 
 func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 	initNoDaemonSetup(t)
-	oldAddr, oldParsed := serverAddr, parsedServerEndpoint
-	serverAddr, parsedServerEndpoint = "", nil
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldParsed })
+	oldAddr, oldParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
+	t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldParsed })
 
 	output := captureStdout(t, func() {
 		require.NoError(t, runInit("--no-daemon"))

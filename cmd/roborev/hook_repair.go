@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -142,10 +143,10 @@ func hookRepairRoots(ctx context.Context, opts repairHookOptions) ([]string, err
 }
 
 func registeredHookRepos(ctx context.Context) ([]string, error) {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return nil, err
 	}
-	repos, err := getDaemonEndpoint().APIClient(0).ListRepos(ctx, &generated.ListReposRequestOptions{})
+	repos, err := lifecycle.GetDaemonEndpoint().APIClient(0).ListRepos(ctx, &generated.ListReposRequestOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list registered repositories: %w", err)
 	}

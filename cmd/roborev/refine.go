@@ -21,6 +21,7 @@ import (
 	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -431,7 +432,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	}
 
 	// 2. Connect to daemon (only after all validation passes)
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
@@ -820,7 +821,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		if refineJob == nil && currentFailedReview.JobID > 0 {
 			refineJob = &storage.ReviewJob{ID: currentFailedReview.JobID}
 		}
-		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), refineJob, currentFailedReview)
+		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), refineJob, currentFailedReview)
 		builder := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(repoPath, 0).WithKataDiscussion(kataDiscussion)
 		addressPrompt, err := builder.BuildAddressPrompt(currentFailedReview, previousAttempts, minSev)
 		if err != nil {
@@ -1360,7 +1361,7 @@ func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.Rev
 func runRefineList(
 	cmd *cobra.Command, opts refineOptions,
 ) error {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 	ctx := cmd.Context()
@@ -1408,7 +1409,7 @@ func runRefineList(
 
 	fmt.Fprintf(out, "Found %d failed review(s) to refine:\n\n", len(failed))
 
-	refineListAddr := getDaemonEndpoint().BaseURL()
+	refineListAddr := lifecycle.GetDaemonEndpoint().BaseURL()
 	for _, job := range failed {
 		review, err := fetchReview(ctx, refineListAddr, job.ID)
 		if err != nil {
@@ -1478,7 +1479,7 @@ func runRefineAllBranches(
 		)
 	}
 
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 

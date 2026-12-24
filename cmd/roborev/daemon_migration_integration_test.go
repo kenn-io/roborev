@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
 func TestWindowsV056DaemonMigrationRefusesUnsafeReplacement(t *testing.T) {
@@ -70,7 +72,7 @@ func TestWindowsV056DaemonMigrationRefusesUnsafeReplacement(t *testing.T) {
 	}), "v0.56 daemon never published legacy runtime. Output:\n%s", legacyOutput.String())
 
 	// Leave time for Windows process discovery and report the replacement's exit.
-	startCtx, cancelStart := context.WithTimeout(context.Background(), daemonStartTimeout+30*time.Second)
+	startCtx, cancelStart := context.WithTimeout(context.Background(), lifecycle.DaemonStartTimeout+30*time.Second)
 	defer cancelStart()
 	startCmd := exec.CommandContext(startCtx, currentBin, "--verbose", "daemon", "start")
 	startCmd.Dir = "."

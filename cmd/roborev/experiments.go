@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -43,12 +44,12 @@ func checkStoredExperiments(ctx context.Context, global *config.Config, repo *co
 				continue
 			}
 			seen[id] = true
-			ep, err := resolveDaemonEndpoint()
+			ep, err := lifecycle.ResolveDaemonEndpoint()
 			if err != nil || ep.IsRemote() {
 				return nil
 			}
 			// Exclude all review cohorts; only the stored definition matters.
-			resp, err := ep.APIClient(statusRequestTimeout).GetExperimentReportRaw(ctx, &generated.GetExperimentReportRequestOptions{
+			resp, err := ep.APIClient(lifecycle.StatusRequestTimeout).GetExperimentReportRaw(ctx, &generated.GetExperimentReportRequestOptions{
 				PathParams: experimentReportPath(id), Query: &generated.GetExperimentReportQuery{Until: new("1970-01-01T00:00:00Z")},
 			})
 			if err != nil {
@@ -75,7 +76,7 @@ Time bounds select assignment cohorts, not historical snapshots of results.
 Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 		Example: "  roborev report experiment review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)
 			}
 			query := generated.GetExperimentReportQuery{MinSubjects: new(strconv.Itoa(minSubjects))}
@@ -86,7 +87,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if cmd.Flags().Changed("until") {
 				query.Until = new(until)
 			}
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			resp, err := ep.APIClient(0).GetExperimentReportRaw(cmd.Context(), &generated.GetExperimentReportRequestOptions{
 				// The generated runtime substitutes path parameters without escaping.
 				PathParams: experimentReportPath(args[0]), Query: &query,
