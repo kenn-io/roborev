@@ -178,6 +178,8 @@ type = "kata"
 | `auto_design` | Design reviews that roborev added automatically |
 | `review_prompt` | Reviews that automation queued with a [supplied review prompt](/docs/automation/supplied-review-prompts/) |
 | `scheduled` | Scheduled analysis jobs |
+| `goal_watch` | Goal reviews that the daemon queued because a [watched](/docs/integrations/goal-review/#automatic-review) spec, plan, or open Kata graph was new or had changed |
+| `goal_gate` | Goal reviews requested through [`POST /api/goal-review`](/docs/integrations/goal-review/#candidate-gate-for-downstream-integrations) |
 
 Reviews you start yourself, such as `roborev review`, have no source. A hook
 with a non-empty `sources` list never runs for them.
