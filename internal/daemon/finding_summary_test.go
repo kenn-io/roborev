@@ -17,6 +17,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -65,7 +66,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("retry.go", "package retry\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -170,7 +171,7 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("sync.go", "package sync\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	originServer.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -241,7 +242,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("cutoff.go", "package cutoff\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}

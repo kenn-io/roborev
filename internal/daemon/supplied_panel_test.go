@@ -23,6 +23,9 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/hookrun"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -45,7 +48,7 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 		cfg.Hooks = append(cfg.Hooks, config.HookConfig{Event: "review." + event, Command: daemontest.TouchCmd(filepath.Join(hookDir, "global-{job_id}-"+event))})
 		repoHooks += fmt.Sprintf("\n[[hooks]]\nevent = %q\ncommand = %q\n", "review."+event, daemontest.TouchCmd(filepath.Join(hookDir, "repo-{job_id}-"+event)))
 	}
-	runner := hookrun.NewHookRunner(daemontest.NewStaticConfig(cfg), server.workerPool.broadcaster, nil)
+	runner := hookrun.NewHookRunner(daemontest.NewStaticConfig(cfg), server.workerPool.Broadcaster, nil)
 	t.Cleanup(runner.Stop)
 	var executed []int64
 	repoPolicy := "exclude_patterns = ['file.txt']\nreview_min_severity = 'high'\nmodel = 'checkout-model'\nmax_prompt_size = 1\nsnapshot_dir = 'checkout-snapshots'\n" + repoHooks
@@ -100,14 +103,14 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 	require.Len(t, panel.MemberJobIds, 2)
 	for run := range 2 {
 		for range 2 {
-			job, err := db.ClaimJob(testWorkerID)
+			job, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, job)
 			require.Equal(t, storage.PanelRoleMember, job.PanelRole)
 			assert.Equal(t, "caller-model", job.Model)
 			assert.Equal(t, "review-target", job.Branch)
 			executed = append(executed, job.ID)
-			server.workerPool.processJob(testWorkerID, job)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 			finished, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
@@ -120,18 +123,18 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 			require.Len(t, reports, 1)
 			assert.Equal(t, "succeeded", reports[0].Status)
 		}
-		job, err := db.ClaimJob(testWorkerID)
+		job, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		assert.Nil(t, job)
 		w := requestSynthesis(t, server, panel.PanelRunUUID)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		job, err = db.ClaimJob(testWorkerID)
+		job, err = db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		assert.Equal(t, "synthesis-model", job.Model)
 		assert.Equal(t, "review-target", job.Branch)
 		executed = append(executed, job.ID)
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		finished, err := db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
@@ -178,9 +181,9 @@ func TestSuppliedPanelPreparesSynthesisTools(t *testing.T) {
 		return string(testutil.ReviewFixtureJSON("## Findings\n- [P1] Missing validation")), nil
 	}})
 	calls := 0
-	agent.RegisterForTest(t, &strictWorkerTestAgent{
-		structuredWorkerTestAgent: &structuredWorkerTestAgent{name: "strict-panel-synthesis", result: jsontext.Value(testutil.ReviewFixtureJSON("No issues found."))},
-		onReview: func(path string) {
+	agent.RegisterForTest(t, &jobtest.StrictWorkerTestAgent{
+		StructuredWorkerTestAgent: &jobtest.StructuredWorkerTestAgent{NameValue: "strict-panel-synthesis", Result: jsontext.Value(testutil.ReviewFixtureJSON("No issues found."))},
+		OnReview: func(path string) {
 			calls++
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -195,10 +198,10 @@ func TestSuppliedPanelPreparesSynthesisTools(t *testing.T) {
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	for range 2 {
-		job, err := db.ClaimJob(testWorkerID)
+		job, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		finished, err := db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
@@ -218,8 +221,8 @@ func TestSuppliedPanelChecksFindingsAtThreshold(t *testing.T) {
 			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Build breaks.","fix":"Fix it.","file":null,"start_line":null,"end_line":null},` +
 			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Data loss.","fix":"Keep it.","file":null,"start_line":null,"end_line":null}]}`, nil
 	}})
-	var checks []ciCheckConfig
-	server.workerPool.ciCheck = func(_ context.Context, _ *storage.ReviewJob, cfg ciCheckConfig, doc structuredreview.Document, _ []string, _ io.Writer) (structuredreview.Document, error) {
+	var checks []reviewplan.CiCheckConfig
+	server.workerPool.CiCheck = func(_ context.Context, _ *storage.ReviewJob, cfg reviewplan.CiCheckConfig, doc structuredreview.Document, _ []string, _ io.Writer) (structuredreview.Document, error) {
 		checks = append(checks, cfg)
 		doc.Findings = doc.Findings[1:]
 		return doc, nil
@@ -245,10 +248,10 @@ func TestSuppliedPanelChecksFindingsAtThreshold(t *testing.T) {
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 		var synthesisID int64
 		for range 2 {
-			job, err := db.ClaimJob(testWorkerID)
+			job, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, job)
-			server.workerPool.processJob(testWorkerID, job)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 			synthesisID = job.ID
 		}
 		require.Len(t, checks, tc.checks, tc.minSeverity)
@@ -277,8 +280,8 @@ func TestSuppliedPanelNamesFailedReviewerAfterCheckDropsFindings(t *testing.T) {
 		return `{"schema_version":4,"summary":"One problem","verdict":"fail","findings":[` +
 			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Build breaks.","fix":"Fix it.","file":null,"start_line":null,"end_line":null}]}`, nil
 	}})
-	server.workerPool.ciCheck = func(_ context.Context, _ *storage.ReviewJob, _ ciCheckConfig, doc structuredreview.Document, _ []string, out io.Writer) (structuredreview.Document, error) {
-		return applyCICheck(doc, jsontext.Value(`{"verdicts":[{"finding":1,"keep":false,"evidence":"go build succeeded","reason":"It builds."}]}`), out)
+	server.workerPool.CiCheck = func(_ context.Context, _ *storage.ReviewJob, _ reviewplan.CiCheckConfig, doc structuredreview.Document, _ []string, out io.Writer) (structuredreview.Document, error) {
+		return workerpool.ApplyCICheck(doc, jsontext.Value(`{"verdicts":[{"finding":1,"keep":false,"evidence":"go build succeeded","reason":"It builds."}]}`), out)
 	}
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", map[string]any{
@@ -292,17 +295,17 @@ func TestSuppliedPanelNamesFailedReviewerAfterCheckDropsFindings(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var synthesisID int64
 	for range 3 {
-		job, err := db.ClaimJob(testWorkerID)
+		job, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		if job.PanelMemberName == "security" {
-			failed, err := db.FailJob(job.ID, testWorkerID, "boom")
+			failed, err := db.FailJob(job.ID, jobtest.TestWorkerID, "boom")
 			require.NoError(t, err)
 			require.True(t, failed)
 			require.NoError(t, db.MaybeReleasePanelSynthesis(*job.PanelRunUUID))
 			continue
 		}
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		synthesisID = job.ID
 	}
 	review, err := db.GetReviewByJobID(synthesisID)
@@ -349,12 +352,12 @@ func TestSuppliedPanelRestoresPrimaryAgentsAfterFailover(t *testing.T) {
 			{"synthesis-primary", "synthesis-primary-model"},
 			{"synthesis-backup", "synthesis-backup-model"},
 		} {
-			job, err := db.ClaimJob(testWorkerID)
+			job, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, job)
 			require.Equal(t, step.agent, job.Agent)
 			assert.Equal(t, step.model, job.Model)
-			server.workerPool.processJob(testWorkerID, job)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		}
 		finished, err := db.GetJobByID(panel.ID)
 		require.NoError(t, err)
@@ -386,8 +389,8 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 			server, db, _ := newTestServer(t)
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target", "target")
-			primary := &synthesisEntrypointTestAgent{name: "available-primary", result: string(testutil.ReviewFixtureJSON("No issues found."))}
-			backup := &synthesisEntrypointTestAgent{name: "available-backup", result: primary.result}
+			primary := &jobtest.SynthesisEntrypointTestAgent{NameValue: "available-primary", Result: string(testutil.ReviewFixtureJSON("No issues found."))}
+			backup := &jobtest.SynthesisEntrypointTestAgent{NameValue: "available-backup", Result: primary.Result}
 			agent.RegisterForTest(t, primary)
 			agent.RegisterForTest(t, backup)
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "availability-member", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
@@ -397,43 +400,43 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 			server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", map[string]any{
 				"repo_path": repo.Path(), "git_ref": head,
 				"members":   []any{map[string]any{"name": "reviewer", "agent": "availability-member", "review_prompt": "Review.", "review_settings": map[string]any{}}},
-				"synthesis": map[string]any{"agent": primary.name, "model": "primary-model", "backup_agent": backup.name, "backup_model": backupModel, "instructions": "Verify."},
+				"synthesis": map[string]any{"agent": primary.NameValue, "model": "primary-model", "backup_agent": backup.NameValue, "backup_model": backupModel, "instructions": "Verify."},
 			}))
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 			var panel daemonapi.PanelEnqueueResponse
 			testutil.DecodeJSON(t, w, &panel)
 			// Enqueue resolved an available primary; execution now finds its command missing.
-			agent.Register(&unavailableSynthesisCommandAgent{name: primary.name, command: filepath.Join(t.TempDir(), "missing-agent")})
+			agent.Register(&jobtest.UnavailableSynthesisCommandAgent{NameValue: primary.NameValue, Command: filepath.Join(t.TempDir(), "missing-agent")})
 			for run := range 2 {
 				for range 2 {
-					job, err := db.ClaimJob(testWorkerID)
+					job, err := db.ClaimJob(jobtest.TestWorkerID)
 					require.NoError(t, err)
 					require.NotNil(t, job)
-					server.workerPool.processJob(testWorkerID, job)
+					server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 				}
 				stored, err := db.GetJobByID(panel.ID)
 				require.NoError(t, err)
 				require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
-				assert.Equal(primary.name, stored.Agent, "fallback must not rewrite the configured agent")
+				assert.Equal(primary.NameValue, stored.Agent, "fallback must not rewrite the configured agent")
 				assert.Equal("primary-model", stored.Model, "reruns retain their primary model")
 				reports, err := db.ListReviewInvocations(t.Context(), panel.ID)
 				require.NoError(t, err)
 				require.Len(t, reports, 1)
 				assert.Equal("succeeded", reports[0].Status)
 				if run == 0 {
-					assert.True(backup.reviewCalled)
-					assert.False(primary.reviewCalled)
-					assert.Equal(backupModel, backup.model, "execution uses the backup's model, including an empty default")
-					assert.Equal(backup.name, reports[0].Agent)
+					assert.True(backup.ReviewCalled)
+					assert.False(primary.ReviewCalled)
+					assert.Equal(backupModel, backup.Model, "execution uses the backup's model, including an empty default")
+					assert.Equal(backup.NameValue, reports[0].Agent)
 					assert.Equal(backupModel, reports[0].Model, "history must describe the model used for this call")
 					agent.Register(primary)
 					rerun, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 					require.NoError(t, err)
 					panel.ID = rerun.Body.JobID
 				} else {
-					assert.True(primary.reviewCalled)
-					assert.Equal("primary-model", primary.model)
-					assert.Equal(primary.name, reports[0].Agent)
+					assert.True(primary.ReviewCalled)
+					assert.Equal("primary-model", primary.Model)
+					assert.Equal(primary.NameValue, reports[0].Agent)
 					assert.Equal("primary-model", reports[0].Model)
 				}
 			}
@@ -500,7 +503,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			t.Cleanup(testutil.MockBinaryInPath(t, "claude", script))
 			server, db, _ := newTestServer(t)
 			sessionLookups := 0
-			server.workerPool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
+			server.workerPool.TokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
 				sessionLookups++
 				return nil, tokens.ErrUsageProviderUnavailable
 			}
@@ -519,20 +522,20 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			var panel daemonapi.PanelEnqueueResponse
 			testutil.DecodeJSON(t, w, &panel)
 			for range 2 {
-				job, err := db.ClaimJob(testWorkerID)
+				job, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, job)
 				if failed && job.IsSynthesisJob() {
-					for range maxRetries {
-						retried, err := db.RetryJob(job.ID, testWorkerID, maxRetries, 0)
+					for range workerpool.MaxRetries {
+						retried, err := db.RetryJob(job.ID, jobtest.TestWorkerID, workerpool.MaxRetries, 0)
 						require.NoError(t, err)
 						require.True(t, retried)
-						job, err = db.ClaimJob(testWorkerID)
+						job, err = db.ClaimJob(jobtest.TestWorkerID)
 						require.NoError(t, err)
 						require.NotNil(t, job)
 					}
 				}
-				server.workerPool.processJob(testWorkerID, job)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 			}
 			stored, err := db.GetJobByID(panel.ID)
 			require.NoError(t, err)
@@ -553,7 +556,7 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.Equal(t, int64(100), reports[0].Usage.InputTokens)
 			assert.Equal(t, int64(20), reports[0].Usage.OutputTokens)
 			assert.InDelta(t, 0.25, reports[0].Usage.CostUSD, 1e-9)
-			assertStrictClaudeUsage(t, stored)
+			jobtest.AssertStrictClaudeUsage(t, stored)
 			assert.Zero(t, sessionLookups, "restricted Claude must not need a saved session for usage")
 			assert.Empty(t, stored.SessionID)
 			assert.Empty(t, tokens.ParseJSON(stored.TokenUsage).ThreadID)

@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -219,7 +220,7 @@ func TestSetupFinishedTelemetrySkipsLaterClaims(t *testing.T) {
 	waitSetupFinished(t, client)
 	assert.Equal(t, 1, claimAttempts())
 	server.captureSetupFinishedTelemetry()
-	server.workerPool.captureSetupFinished()
+	server.workerPool.CaptureSetupFinished()
 	assert.Equal(t, 1, claimAttempts())
 	require.NoError(t, server.Close())
 
@@ -230,7 +231,7 @@ func TestSetupFinishedTelemetrySkipsLaterClaims(t *testing.T) {
 	// Wall-clock wait: startup reads the persisted SQLite marker.
 	require.Eventually(t, restarted.setupFinishedClaimed.Load, time.Second, time.Millisecond)
 	restarted.captureSetupFinishedTelemetry()
-	restarted.workerPool.captureSetupFinished()
+	restarted.workerPool.CaptureSetupFinished()
 	assert.Equal(t, 1, claimAttempts())
 	assert.Equal(t, []string{"setup_finished"}, client.recordedEvents())
 }
@@ -365,11 +366,11 @@ func TestSetupFinishedTelemetryCompletionPaths(t *testing.T) {
 			require.NoError(t, err)
 			client := &fakeTelemetryClient{enabled: true}
 			server.SetTelemetry(client)
-			captureSetupFinished := server.workerPool.captureSetupFinished
+			captureSetupFinished := server.workerPool.CaptureSetupFinished
 			require.NotNil(t, captureSetupFinished)
-			server.workerPool.captureSetupFinished = func() {
-				require.True(t, server.workerPool.attemptTransitionsMu.TryLock(), "setup capture must follow the attempt transition")
-				server.workerPool.attemptTransitionsMu.Unlock()
+			server.workerPool.CaptureSetupFinished = func() {
+				require.True(t, server.workerPool.AttemptTransitionsMu.TryLock(), "setup capture must follow the attempt transition")
+				server.workerPool.AttemptTransitionsMu.Unlock()
 				captureSetupFinished()
 			}
 			var job *storage.ReviewJob
@@ -377,18 +378,18 @@ func TestSetupFinishedTelemetryCompletionPaths(t *testing.T) {
 			case "review":
 				job, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: testutil.GetHeadSHA(t, tmpDir), Agent: "test"})
 				require.NoError(t, err)
-				claimed, err := db.ClaimJob(testWorkerID)
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			case "panel":
 				tc := &workerTestContext{DB: db, TmpDir: tmpDir, GitRepo: gitRepo, Repo: repo, Pool: server.workerPool, Broadcaster: server.broadcaster}
-				run, members, _ := enqueuePanelRun(t, tc, "setup-panel", []memberSpec{{name: "first", agent: "test"}})
-				claimed, err := db.ClaimJob(testWorkerID)
+				run, members, _ := enqueuePanelRun(t, tc, "setup-panel", []jobtest.MemberSpec{{Name: "first", Agent: "test"}})
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
 				require.Equal(t, members[0].ID, claimed.ID)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 				member, err := db.GetJobByID(claimed.ID)
 				require.NoError(t, err)
 				require.Equal(t, storage.JobStatusDone, member.Status)
@@ -397,19 +398,19 @@ func TestSetupFinishedTelemetryCompletionPaths(t *testing.T) {
 				waitSetupFinished(t, client)
 				require.Equal(t, []string{"setup_finished"}, client.recordedEvents())
 				job = releaseAndClaimSynthesis(t, tc, run)
-				server.workerPool.processSynthesisJob(t.Context(), testWorkerID, job)
+				server.workerPool.ProcessSynthesisJob(t.Context(), jobtest.TestWorkerID, job)
 			case "goal":
-				registerGoalReviewPi(t, server.configWatcher.Config())
+				jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 				snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
 				job, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Agent: "pi", ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
 				require.NoError(t, err)
-				server.workerPool.goalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
+				server.workerPool.GoalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
 					return nil, nil
 				})
-				claimed, err := db.ClaimJob(testWorkerID)
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			}
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)

@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
@@ -49,16 +50,16 @@ func requestSynthesis(t *testing.T, server *Server, run uuid.UUID) *httptest.Res
 func finishHeldMembers(t *testing.T, server *Server, panel daemonapi.PanelEnqueueResponse) {
 	t.Helper()
 	for range panel.MemberJobIDs {
-		job, err := server.db.ClaimJob(testWorkerID)
+		job, err := server.db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		require.Equal(t, storage.PanelRoleMember, job.PanelRole)
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		finished, err := server.db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
 	}
-	job, err := server.db.ClaimJob(testWorkerID)
+	job, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "member completion must not release held synthesis")
 }
@@ -79,7 +80,7 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, restarted.Close()) })
 	restarted.sweepStuckPanels(t.Context())
-	job, err := reopened.ClaimJob(testWorkerID)
+	job, err := reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "the recovery sweep must preserve the hold")
 
@@ -96,20 +97,20 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	job, err = reopened.ClaimJob(testWorkerID)
+	job, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.Equal(t, panel.ID, job.ID)
 	none, err := reopened.ClaimJob("another-worker")
 	require.NoError(t, err)
 	assert.Nil(t, none)
-	restarted.workerPool.processJob(testWorkerID, job)
+	restarted.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 	finished, err := reopened.GetJobByID(panel.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
 	w := requestSynthesis(t, restarted, panel.PanelRunUUID)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	none, err = reopened.ClaimJob(testWorkerID)
+	none, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, none, "replaying the request must not rerun synthesis")
 
@@ -124,7 +125,7 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 	finishHeldMembers(t, restarted, next)
 	w = requestSynthesis(t, restarted, next.PanelRunUUID)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	job, err = reopened.ClaimJob(testWorkerID)
+	job, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	assert.Equal(t, rerun.Body.JobID, job.ID)
@@ -139,7 +140,7 @@ func TestManualSynthesisDoesNotReviveCanceledPanel(t *testing.T) {
 	w = requestSynthesis(t, server, panel.PanelRunUUID)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	server.sweepStuckPanels(t.Context())
-	job, err := db.ClaimJob(testWorkerID)
+	job, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job)
 	w = requestSynthesis(t, server, uuid.New())

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -111,7 +112,7 @@ func TestAgentHookEventUsesDatabaseReviewState(t *testing.T) {
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: storedRepo.ID, CommitID: commit.ID, GitRef: repo.HeadSHA(), Branch: "main", Agent: "test"})
 	require.NoError(t, err)
-	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "review", "- High — unsafe query construction"))
 	request := agenthook.Request{
 		Event:     agenthook.Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"},
@@ -423,7 +424,7 @@ func TestAgentHookReusesReviewAcrossCheckouts(t *testing.T) {
 			assert.Equal(t, storage.JobStatusQueued, jobs[0].Status)
 		}
 	}
-	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "review", "High: missing error check"))
 	response := event("Stop")
 	assert.Contains(t, response.Reason, fmt.Sprintf("Review job IDs: %d.", job.ID))

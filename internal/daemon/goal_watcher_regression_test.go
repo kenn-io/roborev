@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -61,11 +63,11 @@ func TestGoalWatchCancellationTracksAutomaticJob(t *testing.T) {
 
 func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
-	registerGoalReviewPi(t, tc.Pool.cfgGetter.Config())
+	jobtest.RegisterGoalReviewPi(t, tc.Pool.CfgGetter.Config())
 	calls := 0
-	tc.Pool.goalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	tc.Pool.GoalReviewRunner = goalReviewTestRunner(func(context.Context, goalreview.Snapshot, prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		calls++
-		if calls <= maxRetries+1 {
+		if calls <= workerpool.MaxRetries+1 {
 			return nil, errors.New("provider unavailable")
 		}
 		return nil, nil
@@ -73,7 +75,7 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
 	earlier, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
 	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.Equal(t, earlier.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, claimed.ID, "pi", claimed.Prompt, "No issues found."))
@@ -97,23 +99,23 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
 	var failedID int64
-	for range maxRetries + 1 {
-		job, err := tc.DB.ClaimJob(testWorkerID)
+	for range workerpool.MaxRetries + 1 {
+		job, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		failedID = job.ID
 		require.Equal(t, pending.id, failedID)
-		tc.Pool.processJob(testWorkerID, job)
+		tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
 	}
 	tc.assertJobStatus(t, failedID, storage.JobStatusFailed)
 	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`, time.Now().Add(-3*time.Minute).Format(time.RFC3339), failedID)
 	require.NoError(t, err)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
-	job, err := tc.DB.ClaimJob(testWorkerID)
+	job, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.NotEqual(t, failedID, job.ID)
-	tc.Pool.processJob(testWorkerID, job)
+	tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
 	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))

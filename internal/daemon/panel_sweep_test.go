@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -78,7 +80,7 @@ func TestPanelSweepRecoversOrphanedMember(t *testing.T) {
 			assert := assert.New(t)
 			tc := newWorkerTestContext(t, 1)
 			errorLog := events.NewMemoryErrorLog()
-			tc.Pool.errorLog = errorLog
+			tc.Pool.ErrorLog = errorLog
 			runUUID := uuid.Nil()
 			eventType := "review.failed"
 			worktreePath := ""
@@ -97,7 +99,7 @@ func TestPanelSweepRecoversOrphanedMember(t *testing.T) {
 				})
 				require.NoError(t, err)
 			} else {
-				runUUID, _, _ = enqueuePanelRun(t, tc, "sweep-panel", []memberSpec{{name: "m0", agent: "test"}})
+				runUUID, _, _ = enqueuePanelRun(t, tc, "sweep-panel", []jobtest.MemberSpec{{Name: "m0", Agent: "test"}})
 			}
 			claimed, err := tc.DB.ClaimJob("worker-a")
 			require.NoError(t, err)
@@ -142,19 +144,19 @@ func TestPanelSweepClaimOwnership(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			tc := newWorkerTestContext(t, 1)
-			runUUID, _, _ := enqueuePanelRun(t, tc, "sweep-panel", []memberSpec{{name: "m0", agent: "test"}})
-			tc.Pool.runningJobsMu.Lock()
-			tc.Pool.workerJobs["worker-a"] = workerClaimingJobID
-			tc.Pool.runningJobsMu.Unlock()
+			runUUID, _, _ := enqueuePanelRun(t, tc, "sweep-panel", []jobtest.MemberSpec{{Name: "m0", Agent: "test"}})
+			tc.Pool.RunningJobsMu.Lock()
+			tc.Pool.WorkerJobs["worker-a"] = workerpool.WorkerClaimingJobID
+			tc.Pool.RunningJobsMu.Unlock()
 			claimed, err := tc.DB.ClaimJob("worker-a")
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			tc.Pool.runningJobsMu.Lock()
+			tc.Pool.RunningJobsMu.Lock()
 			if test.pendingRequeue {
-				delete(tc.Pool.workerJobs, "worker-a")
-				tc.Pool.failedUpdateRequeues[claimed.ID] = "worker-a"
+				delete(tc.Pool.WorkerJobs, "worker-a")
+				tc.Pool.FailedUpdateRequeues[claimed.ID] = "worker-a"
 			}
-			tc.Pool.runningJobsMu.Unlock()
+			tc.Pool.RunningJobsMu.Unlock()
 			if test.clockRollback {
 				_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE id = ?`, time.Now().Add(-time.Hour).Format(time.RFC3339Nano), claimed.ID)
 				require.NoError(t, err)
@@ -198,9 +200,9 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 					}
 				},
 			})
-			_, members, synth := enqueuePanelRun(t, tc, "sweep-panel", []memberSpec{{name: "m0", agent: agentName}})
+			_, members, synth := enqueuePanelRun(t, tc, "sweep-panel", []jobtest.MemberSpec{{Name: "m0", Agent: agentName}})
 			if test.err != nil {
-				_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, members[0].ID)
+				_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, workerpool.MaxRetries, members[0].ID)
 				require.NoError(t, err)
 			}
 			_, err := tc.DB.ExecContext(t.Context(), "CREATE TRIGGER reject_worker_write "+fmt.Sprintf(test.trigger, members[0].ID)+" BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END")
@@ -228,7 +230,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			// A later job on the single worker proves the rejected attempt returned.
 			probe := tc.createJob(t, members[0].GitRef)
 			releaseAgent()
-			tc.Pool.wake() // the probe went straight into the database
+			tc.Pool.Wake() // the probe went straight into the database
 			for {
 				// Wall-clock wait: the worker processes the probe job with git and SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
@@ -258,7 +260,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			require.NotEmpty(t, events, "the sweep announces the failure before returning")
 			event := <-events
 			assert.Equal(job.ID, event.JobID)
-			tc.Pool.wake() // the pool's own check for the released job comes every two seconds
+			tc.Pool.Wake() // the pool's own check for the released job comes every two seconds
 			for {
 				// Wall-clock wait: the worker runs the released synthesis job with SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
@@ -280,7 +282,7 @@ func TestPanelSweepPreservesReclaimedAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assert := assert.New(t)
 		tc := newWorkerTestContext(t, 1)
-		runUUID, _, _ := enqueuePanelRun(t, tc, "sweep-panel", []memberSpec{{name: "m0", agent: "test"}})
+		runUUID, _, _ := enqueuePanelRun(t, tc, "sweep-panel", []jobtest.MemberSpec{{Name: "m0", Agent: "test"}})
 		claimed, err := tc.DB.ClaimJob("worker-a")
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
@@ -323,14 +325,14 @@ func TestStopPanelSweepWaitsForInFlightSweep(t *testing.T) {
 		}
 		entered := make(chan daemonapi.Event)
 		release := make(chan struct{})
-		b := &observingBroadcaster{Broadcaster: tc.Broadcaster, observe: func(event daemonapi.Event) {
+		b := &jobtest.ObservingBroadcaster{Broadcaster: tc.Broadcaster, Observe: func(event daemonapi.Event) {
 			entered <- event
 			<-release
 		}}
-		tc.Pool.broadcaster = b
+		tc.Pool.Broadcaster = b
 		server := &Server{
 			db: tc.DB, workerPool: tc.Pool, broadcaster: b,
-			configWatcher: events.NewConfigWatcher("", tc.Pool.cfgGetter.Config(), b, nil),
+			configWatcher: events.NewConfigWatcher("", tc.Pool.CfgGetter.Config(), b, nil),
 		}
 		server.startPanelSweep(t.Context())
 		time.Sleep(panelSweepInterval)
@@ -384,11 +386,11 @@ func TestStopCancelsPanelSweepBeforeWorkerDrain(t *testing.T) {
 					require.NotNil(t, claimed)
 					require.Equal(t, orphan.ID, claimed.ID)
 					// The sweep announces failures through the pool's broadcaster.
-					observer := &observingBroadcaster{Broadcaster: server.broadcaster, observe: func(daemonapi.Event) {
+					observer := &jobtest.ObservingBroadcaster{Broadcaster: server.broadcaster, Observe: func(daemonapi.Event) {
 						notifyEntered()
 						<-release
 					}}
-					server.workerPool = NewWorkerPool(db, server.configWatcher, 1, observer, nil, nil)
+					server.workerPool = workerpool.NewWorkerPool(db, server.configWatcher, 1, observer, nil, nil)
 				}
 				server.workerPool.Start()
 				defer server.workerPool.Stop()
@@ -400,7 +402,7 @@ func TestStopCancelsPanelSweepBeforeWorkerDrain(t *testing.T) {
 					<-entered
 				} else {
 					server.startPanelSweep(t.Context())
-					server.workerPool.wg.Go(func() { <-release })
+					server.workerPool.Wg.Go(func() { <-release })
 					require.NoError(t, server.beginShutdownDrain())
 				}
 				sweepDone := server.sweepDone
@@ -410,12 +412,12 @@ func TestStopCancelsPanelSweepBeforeWorkerDrain(t *testing.T) {
 				// Wait for cancellation itself, not for synctest quiescence while
 				// that external database operation may still be in progress.
 				select {
-				case <-server.workerPool.stopCtx.Done():
+				case <-server.workerPool.StopCtx.Done():
 				case err := <-stopped:
 					require.NoError(t, err)
 				}
 				synctest.Wait()
-				require.ErrorIs(t, server.workerPool.stopCtx.Err(), context.Canceled)
+				require.ErrorIs(t, server.workerPool.StopCtx.Err(), context.Canceled)
 				if test.blockedSweep {
 					queued, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, Agent: "test", GitRef: "deadbeef"})
 					require.NoError(t, err)

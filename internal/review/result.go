@@ -187,7 +187,7 @@ func truncateFold(body string, fold *CommentFold, limit int, suffix string) stri
 
 // QuotaErrorPrefix is prepended to error messages when a review
 // fails due to agent quota exhaustion rather than a real error.
-// Matches the prefix set by internal/daemon/worker.go.
+// Matches the prefix set by internal/daemon/workerpool/worker.go.
 const QuotaErrorPrefix = "quota: "
 
 // OutageErrorPrefix is prepended to error messages when a review failed due to

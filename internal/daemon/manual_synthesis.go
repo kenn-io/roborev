@@ -35,7 +35,7 @@ func (s *Server) humaStartPanelSynthesis(ctx context.Context, input *StartPanelS
 	if err != nil {
 		return nil, huma.Error500InternalServerError("start panel synthesis", err)
 	}
-	s.workerPool.wake()
+	s.workerPool.Wake()
 	job, err := s.db.GetJobByIDContext(ctx, id)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("read synthesis job", err)
