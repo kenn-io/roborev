@@ -697,7 +697,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				} else {
 					// Check the exact range after pending jobs so we also catch
 					// a review that finished between the two lookups.
-					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
+					latest, err := client.FindJobForCommit(ctx, repoPath, rangeRef)
+					if err == nil && latest != nil && latest.Status == storage.JobStatusDone {
+						review, err = client.GetReviewByJobID(ctx, latest.ID)
+					}
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
 					}
@@ -1537,10 +1540,6 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 	return true
 }
 
-func isRefineReview(job storage.ReviewJob) bool {
-	return job.IsReadableReview() && !job.IsGoalReviewJob() && !job.IsCIReview()
-}
-
 // findFailedReviewForBranch finds an open failed review for any of the given commits.
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
@@ -1552,7 +1551,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	}
 	byCommit := make(map[string][]int64)
 	for _, job := range slices.Backward(jobs) {
-		if isRefineReview(job) {
+		if daemon.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
 		}
 	}
@@ -1599,25 +1598,14 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 }
 
 // resolvePendingReviewRef recovers a review before another branch review can
-// replace the pending fix's stall chain. The SHA lookup catches completed
-// results; the job lookup covers queued, running, and completed reviews.
+// replace the pending fix's stall chain.
 func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	if review != nil {
-		return review, nil, nil
-	}
-
 	job, err := client.FindJobForCommit(ctx, repoPath, gitRef)
-	if err != nil {
+	if err != nil || job == nil {
 		return nil, nil, err
 	}
-	if job == nil || !job.IsReadableReview() {
-		return nil, nil, nil
-	}
 
+	var review *storage.Review
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
 		// The review may not be stored yet even when the job is done.
