@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -284,6 +285,7 @@ Examples:
 }
 
 type fixOptions struct {
+	openOnly      bool
 	agentName     string
 	model         string
 	reasoning     string
@@ -773,10 +775,10 @@ func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen ma
 //
 // branch is used for the API query filter (current branch, explicit
 // --branch, or "" for --all-branches). allBranches controls local
-// filtering: when true, filterReachableJobs is skipped entirely.
+// filtering: when true, review.FilterReachableJobs is skipped entirely.
 // When false and the user passed --branch, the explicit branch is
 // forwarded as a branchOverride for branch-field matching. When false
-// and no --branch was passed, "" is used so filterReachableJobs falls
+// and no --branch was passed, "" is used so review.FilterReachableJobs falls
 // back to commit-graph reachability.
 //
 // explicitBranch should be true when the caller set --branch (as
@@ -796,6 +798,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 		return err
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 
 	for {
@@ -828,6 +831,16 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	}
 }
 
+func (opts fixOptions) skipClosed(cmd *cobra.Command, id int64, closed bool) bool {
+	if !opts.openOnly || !closed {
+		return false
+	}
+	if !opts.quiet {
+		cmd.Printf("Skipping job %d (review closed)\n", id)
+	}
+	return true
+}
+
 // discoverOpenJobIDs returns the IDs of open fix candidates for the current
 // repository that are not in seen, oldest first unless newestFirst.
 func discoverOpenJobIDs(
@@ -836,7 +849,7 @@ func discoverOpenJobIDs(
 ) ([]int64, error) {
 	// When the branch was auto-resolved (not passed via --branch), skip the
 	// API-level branch filter so jobs from merged branches are included.
-	// filterReachableJobs then uses commit-graph reachability for SHA/range
+	// review.FilterReachableJobs then uses commit-graph reachability for SHA/range
 	// refs; with --branch X it uses branch-field matching (cross-branch from
 	// a worktree). --all-branches skips only the branch filter.
 	filterBranch := ""
@@ -848,7 +861,7 @@ func discoverOpenJobIDs(
 		return nil, err
 	}
 	if !allBranches {
-		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+		jobs = review.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
 	}
 	jobs, err = dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	if err != nil {
@@ -923,142 +936,6 @@ func otherCloneJobApplies(
 	}
 	_, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
 	return err == nil, nil
-}
-
-// filterReachableJobs returns only those jobs relevant to the current worktree
-// by matching the job's stored Branch field against the current (or overridden)
-// branch. In the default current-branch path, branchless jobs are also included
-// when they are dirty or their reviewed ref belongs to the current branch
-// lineage, matching the agent hook's commit-scoped actionable-review check.
-// Branchless compact results are a broader exception the hook does not share:
-// they belong to the whole repository, so they are included on any branch and
-// on a detached HEAD.
-// branchOverride is the explicit --branch value for non-mutating flows (e.g.
-// --list). Mutating flows (fix, --batch) pass "" so that the current branch is
-// auto-detected. Callers that want all branches (--all-branches) skip this
-// function entirely.
-func filterReachableJobs(
-	ctx context.Context,
-	worktreeRoot, branchOverride string,
-	jobs []storage.ReviewJob,
-) []storage.ReviewJob {
-	matchBranch := branchOverride
-	if matchBranch == "" {
-		matchBranch = gitrepo.CurrentBranch(ctx, worktreeRoot)
-	}
-	allowBranchlessLineage := branchOverride == "" && matchBranch != ""
-	var lineageMatcher *git.BranchLineageMatcher
-	lineageMatcherLoaded := false
-	lineageMatches := func(ref string) bool {
-		if !lineageMatcherLoaded {
-			lineageMatcherLoaded = true
-			lineageMatcher, _ = git.NewBranchLineageMatcherCtx(ctx, worktreeRoot, matchBranch, "HEAD")
-			refs := make([]string, 0, len(jobs))
-			for _, j := range jobs {
-				refs = append(refs, j.GitRef)
-			}
-			if lineageMatcher != nil && lineageMatcher.ResolveRefs(ctx, refs) != nil {
-				lineageMatcher = nil
-			}
-		}
-		return lineageMatcher != nil && lineageMatcher.Matches(ref)
-	}
-	var detachedRefs map[string]struct{}
-	if matchBranch == "" {
-		detachedRefs = detachedHeadReviewRefs(ctx, worktreeRoot)
-	}
-	var filtered []storage.ReviewJob
-	for _, j := range jobs {
-		if branchMatch(matchBranch, j.Branch) {
-			filtered = append(filtered, j)
-			continue
-		}
-		if allowBranchlessLineage && branchlessJobMatchesCurrentLineage(j, lineageMatches) {
-			filtered = append(filtered, j)
-			continue
-		}
-		if len(detachedRefs) > 0 && jobMatchesDetachedRef(ctx, worktreeRoot, detachedRefs, j) {
-			filtered = append(filtered, j)
-		}
-	}
-	return filtered
-}
-
-// branchMatch returns true when a job's branch matches the target.
-// Both must be known and equal. Branchless lineage matching is handled
-// separately for the default current-branch path.
-func branchMatch(matchBranch, jobBranch string) bool {
-	if matchBranch == "" || jobBranch == "" {
-		return false
-	}
-	return jobBranch == matchBranch
-}
-
-func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches func(string) bool) bool {
-	if strings.TrimSpace(job.Branch) != "" {
-		return false
-	}
-	if job.JobType == storage.JobTypeCompact {
-		return true
-	}
-	ref := strings.TrimSpace(job.GitRef)
-	if ref == "" || ref == "dirty" {
-		return true
-	}
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = strings.TrimSpace(end)
-	}
-	if ref == "" {
-		return false
-	}
-	return lineageMatches != nil && lineageMatches(ref)
-}
-
-func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string]struct{} {
-	head, err := gitrepo.Resolve(ctx, worktreeRoot, "HEAD")
-	if err != nil {
-		return nil
-	}
-
-	refs := make(map[string]struct{})
-	seen := make(map[string]struct{})
-	stack := []string{head}
-	for len(stack) > 0 {
-		sha := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if _, ok := seen[sha]; ok {
-			continue
-		}
-		seen[sha] = struct{}{}
-		refs[sha] = struct{}{}
-		if git.GetBranchName(worktreeRoot, sha) != "" {
-			continue
-		}
-		parents, err := git.GetCommitParents(worktreeRoot, sha)
-		if err == nil {
-			stack = append(stack, parents...)
-		}
-	}
-	return refs
-}
-
-func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob) bool {
-	if job.JobType == storage.JobTypeCompact && job.Branch == "" {
-		return true
-	}
-	if job.GitRef == "" || job.GitRef == "dirty" {
-		return false
-	}
-	ref := job.GitRef
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = end
-	}
-	sha, err := gitrepo.Resolve(ctx, worktreeRoot, ref)
-	if err != nil {
-		return false
-	}
-	_, ok := refs[sha]
-	return ok
 }
 
 func queryOpenJobs(
@@ -1358,6 +1235,9 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return fmt.Errorf("fetch review: %w", err)
 	}
 
+	if opts.skipClosed(cmd, jobID, review.Closed) {
+		return nil
+	}
 	if review.IncompletePanel() {
 		if !opts.quiet {
 			cmd.Println(incompletePanelMessage(jobID))
@@ -1624,6 +1504,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 		return processFixBatch(ctx, cmd, roots, jobIDs, batchSize, opts, tracker)
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 	for {
 		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
@@ -1714,6 +1595,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			continue
 		}
+		if opts.skipClosed(cmd, id, review.Closed) {
+			continue
+		}
 		if review.IncompletePanel() {
 			if !opts.quiet {
 				cmd.Println(incompletePanelMessage(id))
@@ -1797,6 +1681,22 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 	}
 
 	for i, batch := range batches {
+		if opts.openOnly {
+			open := batch[:0]
+			for _, entry := range batch {
+				review, err := fetchReview(ctx, batchAddr, entry.jobID)
+				if err != nil {
+					return fmt.Errorf("fetch review %d: %w", entry.jobID, err)
+				}
+				if !opts.skipClosed(cmd, entry.jobID, review.Closed) {
+					open = append(open, entry)
+				}
+			}
+			batch = open
+			if len(batch) == 0 {
+				continue
+			}
+		}
 		batchJobIDs := make([]int64, len(batch))
 		for j, e := range batch {
 			batchJobIDs[j] = e.jobID
@@ -2359,6 +2259,12 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		return ctx.Err()
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
+
+	client := daemon.NewHTTPClient(getDaemonEndpoint())
+	job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
+	if job != nil {
+		return nil
+	}
 
 	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath: repoPath,

@@ -1292,6 +1292,30 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 	return eligible, nil
 }
 
+// A detached HEAD has no branch to select by, so only reviews of commits in its
+// history apply.
+func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.ReviewJob, error) {
+	jobs, err := queryRefineFailures(ctx, root, "")
+	if err != nil {
+		return nil, err
+	}
+	matcher, err := git.NewHeadAncestryMatcherCtx(ctx, root, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		refs = append(refs, job.GitRef)
+	}
+	// A range ending at an annotated tag stores the tag's ID, not the commit's.
+	if err := matcher.ResolveRefs(ctx, refs); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+		return job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
+	}), nil
+}
+
 // runRefineList lists reviews that would be refined, without running.
 // Filters to failed verdicts only (refine only cares about failures).
 func runRefineList(
@@ -1317,9 +1341,17 @@ func runRefineList(
 	} else if branch == "" {
 		branch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch)
-	if err != nil {
-		return err
+	var failed []storage.ReviewJob
+	if !opts.allBranches && branch == "" {
+		failed, err = queryRefineHistoryFailures(ctx, worktreeRoot)
+		if err != nil {
+			return err
+		}
+	} else {
+		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Reverse for oldest-first by default (API returns newest first)

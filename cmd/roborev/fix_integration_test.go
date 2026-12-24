@@ -40,11 +40,13 @@ func TestEnqueueIfNeeded(t *testing.T) {
 			if tc.hook {
 				repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
 			}
-			var checks, enqueues atomic.Int32
+			var shaChecks, enqueues atomic.Int32
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/jobs":
-					checks.Add(1)
+					if r.URL.Query().Get("git_ref") == sha {
+						shaChecks.Add(1)
+					}
 					writeJobs(w, []storage.ReviewJob{})
 				case "/api/enqueue":
 					enqueues.Add(1)
@@ -61,7 +63,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 			patchServerAddr(t, ts.URL)
 
 			require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), sha))
-			assert.EqualValues(t, 1, checks.Load())
+			assert.EqualValues(t, 1, shaChecks.Load())
 			assert.EqualValues(t, 1, enqueues.Load())
 		})
 	}
