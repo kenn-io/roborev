@@ -2090,6 +2090,9 @@ otherwise, instead of silently omitting the application. The older
 `roborev status` spelling remains a hidden compatibility command with identical
 stdout.
 
+The MCP tool `roborev_snooze` accepts any directory in the checkout as
+`worktree_path`. It snoozes or resumes reminders for the branch in that checkout.
+
 When Agent Hook reminders are snoozed, `roborev daemon status` lists every
 active scope with its repository, exact worktree, branch, and local expiry time.
 The section is omitted when no snoozes are active. JSON output exposes the same

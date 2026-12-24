@@ -2508,7 +2508,7 @@ func (s *Server) humaResolveRepo(
 }
 
 func (s *Server) humaSetAgentHookSnooze(
-	_ context.Context, input *AgentHookSnoozeInput,
+	ctx context.Context, input *AgentHookSnoozeInput,
 ) (*AgentHookSnoozeOutput, error) {
 	req := input.Body
 	if strings.TrimSpace(req.RepoPath) == "" ||
@@ -2518,6 +2518,11 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
+	root, err := gitrepo.Root(ctx, req.WorktreePath)
+	if err != nil {
+		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
+	}
+	req.WorktreePath = root
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
 		err := s.db.ClearAgentHookSnooze(
