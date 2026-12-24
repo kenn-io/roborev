@@ -436,7 +436,8 @@ Check the rows that apply to your installation:
 
 1. If you used the install script on macOS, Linux, or Git Bash and nothing else
     uses the install folder, delete the line naming that folder from your bash,
-    zsh (`.zshenv`, `.zshrc`, and `.zlogin`), or fish (`config.fish`) startup files.
+    zsh (`.zshenv`, `.zshrc`, and `.zlogin`), or fish (`config.fish`) startup
+    files.
 
 These steps leave:
 
