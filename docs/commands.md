@@ -425,9 +425,9 @@ verdict.
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
 [same repository](guides/repository-management.md#multiple-clones), ignoring
-decisions about whether to run an
-[automatic design review](/docs/configuration/#auto-design-review). Use `--job`
-to select a specific run.
+[automatic design reviews](/docs/configuration/#auto-design-review) and the
+decisions about whether to run them. Use `--job` to select a specific run,
+including either of those.
 
 `roborev job list` includes committed reviews from those checkouts. Pass
 `--repo <path>` to list only jobs from one checkout. The list filters to the
