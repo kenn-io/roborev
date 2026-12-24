@@ -29,12 +29,12 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 			} else {
 				raw, err := json.Marshal(config.ResolvedMember{Agent: "pi", Model: "a", Fallbacks: targets})
 				require.NoError(t, err)
-				opts = storage.EnqueueOpts{Agent: "pi", Model: "a", BackupAgent: "opencode", BackupModel: "d", PanelRole: role, PanelMemberConfigJSON: string(raw)}
+				opts = storage.EnqueueOpts{Agent: "pi", Model: "a", Provider: "first", BackupAgent: "pi", BackupModel: "d", PanelRole: role, PanelMemberConfigJSON: string(raw)}
 			}
 			opts.RepoID, opts.GitRef = tc.Repo.ID, "abc1234"
 			job, err := tc.DB.EnqueueJob(opts)
 			require.NoError(t, err)
-			for i, want := range []config.FallbackTarget{targets[0], targets[1], {Agent: "opencode", Model: "d"}} {
+			for i, want := range []config.FallbackTarget{targets[0], targets[1], {Agent: opts.BackupAgent, Provider: opts.Provider, Model: "d"}} {
 				claimed, err := tc.DB.ClaimJob(testWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
@@ -55,7 +55,7 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 				}
 				assert.Equal(t, "pi", rerun.Agent)
 				assert.Equal(t, "a", rerun.Model)
-				assert.Empty(t, rerun.Provider)
+				assert.Equal(t, opts.Provider, rerun.Provider)
 				assert.False(t, tc.Pool.jobCoolingDown(&storage.ReviewJob{Agent: rerun.Agent, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON}, rerun.Agent))
 				assert.Equal(t, opts.PanelMemberConfigJSON, rerun.PanelMemberConfigJSON)
 			}
@@ -97,11 +97,6 @@ func TestUnavailablePanelPrimaryKeepsFallbackOrder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "codex", got)
 			assert.Equal(t, "primary", model)
-			if backup == got {
-				assert.Empty(t, last)
-				assert.Empty(t, lastModel)
-				continue
-			}
 			assert.Equal(t, backup, last)
 			assert.Equal(t, "last", lastModel)
 		}
@@ -204,4 +199,11 @@ func TestWorkflowBackupWithoutFallbacksUsesReviewModel(t *testing.T) {
 	cfg := tc.Pool.cfgGetter.Config()
 	cfg.ReviewAgent, cfg.ReviewBackupAgent, cfg.ReviewModel = "test", "test", "configured"
 	assert.Equal(t, "configured", tc.Pool.resolveBackupModel(&storage.ReviewJob{Agent: "pi"}))
+}
+
+func TestRerunSynthesisWithOnlyFallbackProgress(t *testing.T) {
+	job := &storage.ReviewJob{Agent: "pi", Model: "backup", PanelMemberConfigJSON: `{"fallback_progress":{"primary":{"agent":"pi","model":"original"},"next":1}}`}
+	opts := panelRerunSynthesisOpts(job, uuid.New(), "", nil, "")
+	assert.Equal(t, "original", opts.Model)
+	assert.Equal(t, "{}", opts.PanelMemberConfigJSON)
 }

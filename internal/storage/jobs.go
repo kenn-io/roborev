@@ -2148,16 +2148,6 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 	return rows > 0, nil
 }
 
-// FailoverJob atomically switches a running job to the given backup agent
-// and requeues it. When backupModel is non-empty the job's model is set
-// to that value; otherwise model is cleared (NULL) so the backup agent
-// uses its CLI default. Returns false if the job is not in running state,
-// the worker doesn't own the job, or the backup agent is the same as the
-// current agent.
-func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string) (bool, error) {
-	return db.FailoverJobToTarget(context.Background(), jobID, workerID, backupAgent, backupModel, "", "")
-}
-
 // FailoverJobToTarget stores panel progress in the same update that transfers
 // the job. Only an explicit panel target may switch models on the same agent.
 func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot string) (bool, error) {

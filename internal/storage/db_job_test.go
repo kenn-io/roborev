@@ -1032,7 +1032,7 @@ func TestFailoverJob(t *testing.T) {
 		require.NoError(t, err)
 
 		// Failover should succeed
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.True(t, ok)
@@ -1066,7 +1066,7 @@ func TestFailoverJob(t *testing.T) {
 		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, future, job.ID)
 		require.NoError(t, err)
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 		require.NoError(t, err)
 		require.True(t, ok)
 
@@ -1095,7 +1095,7 @@ func TestFailoverJob(t *testing.T) {
 
 		claimJob(t, db, "worker-1")
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.True(t, ok)
@@ -1123,7 +1123,7 @@ func TestFailoverJob(t *testing.T) {
 
 		claimJob(t, db, "worker-1")
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "claude-sonnet")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "claude-sonnet", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.True(t, ok)
@@ -1141,7 +1141,7 @@ func TestFailoverJob(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/failover-nobackup", "fo-no-backup")
 		claimJob(t, db, "worker-1")
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.False(t, ok)
@@ -1163,7 +1163,7 @@ func TestFailoverJob(t *testing.T) {
 
 		claimJob(t, db, "worker-1")
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "codex", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "codex", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.False(t, ok, "Expected failover to return false when backup == agent")
@@ -1184,7 +1184,7 @@ func TestFailoverJob(t *testing.T) {
 		})
 		require.NoError(t, err, "EnqueueJob: %v")
 
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.False(t, ok)
@@ -1207,13 +1207,13 @@ func TestFailoverJob(t *testing.T) {
 		claimJob(t, db, "worker-1")
 
 		// First failover: primary -> backup
-		db.FailoverJob(job.ID, "worker-1", "backup", "")
+		db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 
 		// Reclaim, now agent is "backup"
 		claimJob(t, db, "worker-1")
 
 		// Second failover with same backup agent should fail (agent == backup)
-		ok, err := db.FailoverJob(job.ID, "worker-1", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "backup", "", "", "")
 		require.NoError(t, err, "FailoverJob second attempt: %v")
 
 		assert.False(t, ok, "Expected second failover to return false (agent already is backup)")
@@ -1236,7 +1236,7 @@ func TestFailoverJob(t *testing.T) {
 		claimJob(t, db, "worker-1")
 
 		// A different worker should not be able to failover this job
-		ok, err := db.FailoverJob(job.ID, "worker-2", "backup", "")
+		ok, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-2", "backup", "", "", "")
 		require.NoError(t, err, "FailoverJob: %v")
 
 		assert.False(t, ok)

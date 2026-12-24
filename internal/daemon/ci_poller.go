@@ -1548,9 +1548,18 @@ func backupExecutionForSelectedAgent(
 	cfg *config.Config,
 ) (string, string) {
 	backupAgent := strings.TrimSpace(resolution.BackupAgent)
-	if backupAgent == "" || resolution.AgentMatches(selectedAgent, backupAgent) {
+	if resolution.AgentMatches(selectedAgent, backupAgent) {
 		return "", ""
 	}
+	return workflowBackupExecution(resolution, repoCfg, cfg)
+}
+
+func workflowBackupExecution(resolution agent.WorkflowConfig, repoCfg *config.RepoConfig, cfg *config.Config) (string, string) {
+	backupAgent := strings.TrimSpace(resolution.BackupAgent)
+	if backupAgent == "" {
+		return "", ""
+	}
+	resolution.PreferredAgent = ""
 	return agent.StorageNameFromConfig(backupAgent, repoCfg, cfg),
 		resolution.ModelForSelectedAgent(backupAgent, "")
 }

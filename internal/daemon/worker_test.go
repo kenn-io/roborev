@@ -3135,9 +3135,7 @@ func TestCIMemberFailoverUsesSnapshottedACPBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
-	failedOver, err := tc.DB.FailoverJob(
-		job.ID, testWorkerID, "acp.goose", "backup-model",
-	)
+	failedOver, err := tc.DB.FailoverJobToTarget(t.Context(), job.ID, testWorkerID, "acp.goose", "backup-model", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
 	failedOverJob, err := tc.DB.GetJobByID(job.ID)

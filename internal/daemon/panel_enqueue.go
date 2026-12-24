@@ -839,6 +839,10 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
+	if len(m.Fallbacks) > 0 {
+		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
+		return selectedName, model, backupAgent, backupModel, nil
+	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, selectedName, repoCfg, cfg)
 	return selectedName, model, backupAgent, backupModel, nil
 }

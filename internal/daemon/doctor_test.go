@@ -564,6 +564,19 @@ func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
 	agent.MarkSignInNeeded("claude-code", "claude")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
 	for _, tc := range []struct{ name, body, wantError string }{
+		{"member fallback", `[review.subagents.one]
+agent = "claude-code"
+fallbacks = [{agent = "test"}]
+[review.panels.p]
+members = ["one"]`, ""},
+		{"synthesis fallback", `[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.p]
+members = ["one", "two"]
+synthesis_agent = "gemini"
+synthesis_fallbacks = [{agent = "test"}]`, ""},
 		{"member", `[review.subagents.one]
 agent = "claude-code"
 model = "model@http://127.0.0.1:1"

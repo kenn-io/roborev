@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -3174,33 +3173,24 @@ func jobFallbacks(job *storage.ReviewJob) fallbackSnapshot {
 // Update only the cursor so frozen settings survive both failover and rerun.
 func (s fallbackSnapshot) encode() (string, error) {
 	// Session reuse compares the serialized settings byte for byte.
-	dec := jsontext.NewDecoder(strings.NewReader(s.raw))
-	if _, err := dec.ReadToken(); err != nil {
+	const key = `"fallback_progress":`
+	body := strings.TrimSuffix(s.raw, "}")
+	if i := strings.LastIndex(body, ","+key); i >= 0 {
+		body = body[:i]
+	} else if strings.HasPrefix(body, "{"+key) {
+		body = "{"
+	}
+	if s.Progress == nil {
+		return body + "}", nil
+	}
+	raw, err := json.Marshal(s.Progress)
+	if err != nil {
 		return "", err
 	}
-	var fields []string
-	for dec.PeekKind() == '"' {
-		start := dec.InputOffset()
-		key, err := dec.ReadToken()
-		if err != nil {
-			return "", err
-		}
-		keep := key.String() != "fallback_progress"
-		if err := dec.SkipValue(); err != nil {
-			return "", err
-		}
-		if keep {
-			fields = append(fields, strings.TrimPrefix(s.raw[start:dec.InputOffset()], ","))
-		}
+	if body != "{" {
+		body += ","
 	}
-	if s.Progress != nil {
-		raw, err := json.Marshal(s.Progress)
-		if err != nil {
-			return "", err
-		}
-		fields = append(fields, `"fallback_progress":`+string(raw))
-	}
-	return "{" + strings.Join(fields, ",") + "}", nil
+	return body + key + string(raw) + "}", nil
 }
 
 func (wp *WorkerPool) handleAgentSelectionError(ctx context.Context, workerID string, job *storage.ReviewJob, err error) {
@@ -3254,7 +3244,7 @@ func (wp *WorkerPool) tryFailoverLocked(workerID string, job *storage.ReviewJob,
 		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
 			return false
 		}
-		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job)}
+		target = config.FallbackTarget{Agent: backup, Model: wp.resolveBackupModel(job), Provider: s.Progress.Primary.Provider}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
 		if len(s.Fallbacks) == 0 && target.Agent == current.Agent && target.Model == current.Model {

@@ -246,10 +246,24 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		p.Error = err.Error()
 		return p
 	}
+	probe := func(o storage.EnqueueOpts) bool {
+		fallbacks := jobFallbacks(&storage.ReviewJob{PanelMemberConfigJSON: o.PanelMemberConfigJSON}).Fallbacks
+		targets := []signInProbeTarget{{o.Agent, o.Model}, {o.BackupAgent, o.BackupModel}}
+		for _, f := range fallbacks {
+			targets = append(targets, signInProbeTarget{f.Agent, f.Model})
+		}
+		probeSignInIfRelevant(ctx, repoCfg, cfg, targets...)
+		for _, f := range fallbacks {
+			if backupCanRun(repoCfg, f.Agent, f.Model, cfg) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, o := range plan.memberOpts {
-		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
+		hasFallback := probe(o)
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+		if agent.SignInNeededForModel(o.Agent, o.Model) && !hasFallback && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}
@@ -270,8 +284,12 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
+	hasFallback := probe(plan.synthOpts)
 	p.Synthesis = doctorSynthesis(ctx, repo, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
+	if hasFallback && !p.Synthesis.Available {
+		p.Synthesis.Available = true
+		p.Synthesis.Error = ""
+	}
 	return p
 }
 

@@ -544,7 +544,7 @@ func TestCostAggregateDroppedAttempt(t *testing.T) {
 				changed, err = db.RequeueUpdateInterruptedJob(id, "worker")
 				require.True(t, changed)
 			case "failover":
-				changed, err = db.FailoverJob(id, "worker", "backup", "")
+				changed, err = db.FailoverJobToTarget(t.Context(), id, "worker", "backup", "", "", "")
 				require.True(t, changed)
 			case "usage only":
 				// Older jobs recorded usage without an invocation mark.
