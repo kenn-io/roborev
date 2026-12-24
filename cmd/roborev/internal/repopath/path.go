@@ -246,14 +246,14 @@ func checkedAbs(path string, repoCommand bool) (string, error) {
 		return abs, err
 	}
 	typed, err := os.Stat(path)
-	if err != nil {
+	if err != nil && !git.HasParentComponent(path) {
 		return abs, nil // Removed checkouts can still have history.
 	}
-	if clean, err := os.Stat(abs); err == nil && os.SameFile(typed, clean) {
+	if clean, err := os.Stat(abs); typed != nil && err == nil && os.SameFile(typed, clean) {
 		return abs, nil
 	}
 	if repoCommand {
-		return "", fmt.Errorf("cleaning %q changes its destination; pass the resolved path", path)
+		return "", fmt.Errorf("cannot verify the destination of %q; pass the resolved path", path)
 	}
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()

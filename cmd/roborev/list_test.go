@@ -750,4 +750,14 @@ func TestRepoSymlinkParent(t *testing.T) {
 			assert.NoError(t, err)
 		}
 	})
+	for _, path := range []string{outer + "/missing/..", link + "/../removed"} {
+		clean := filepath.Clean(path)
+		_, err := db.GetOrCreateRepo(clean)
+		require.NoError(t, err)
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", path})
+		assert.ErrorContains(t, cmd.Execute(), "pass the resolved path")
+		_, err = db.GetRepoByPath(clean)
+		assert.NoError(t, err)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
 )
@@ -15,6 +16,11 @@ type RepoConflictError struct {
 
 func (e *RepoConflictError) Error() string {
 	return fmt.Sprintf("stored repository %q is now inside registered repository %q", e.Stored, e.Enclosing)
+}
+
+// HasParentComponent reports whether cleaning path can skip a filesystem traversal.
+func HasParentComponent(path string) bool {
+	return strings.Contains("/"+filepath.ToSlash(path)+"/", "/../")
 }
 
 // ResolveRepoFilter returns the registered root, or "" when lookup finds none.
@@ -37,21 +43,20 @@ func ResolveRepoFilter(ctx context.Context, abs, path string, lookup func(string
 // RegisteredRoot checks the stored path before following links or using Git's root.
 // Repo commands leave an unmatched path to the caller and check dot for split histories.
 func RegisteredRoot(ctx context.Context, abs string, dot, repoCommand bool, lookup func(string) (string, error)) (string, error) {
+	if HasParentComponent(abs) {
+		target, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return "", nil
+		}
+		abs = target
+	}
 	root, _ := gitrepo.Root(ctx, abs)
 	var exact string
 	var err error
 	if abs != root || (dot && repoCommand) {
-		exact, err = lookup(abs)
+		exact, err = lookupStoredPath(abs, root, lookup)
 		if err != nil {
 			return "", err
-		}
-		if exact == "" {
-			if target, linkErr := filepath.EvalSymlinks(abs); linkErr == nil && target != abs && target != root {
-				exact, err = lookup(target)
-				if err != nil {
-					return "", err
-				}
-			}
 		}
 	}
 	if root == "" {
@@ -85,4 +90,15 @@ func RegisteredRoot(ctx context.Context, abs string, dot, repoCommand bool, look
 		return "", &RepoConflictError{Stored: exact, Enclosing: enclosing, Worktree: worktree}
 	}
 	return exact, nil
+}
+
+func lookupStoredPath(abs, root string, lookup func(string) (string, error)) (string, error) {
+	exact, err := lookup(abs)
+	if err != nil || exact != "" {
+		return exact, err
+	}
+	if target, err := filepath.EvalSymlinks(abs); err == nil && target != abs && target != root {
+		return lookup(target)
+	}
+	return "", nil
 }

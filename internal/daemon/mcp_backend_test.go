@@ -675,6 +675,18 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	require.NoError(t, os.Mkdir(sub, 0o755))
 	nested := filepath.Join(repo.Root, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o755))
+	missing := []string{filepath.Join(repo.Root, "missing")}
+	link := filepath.Join(registeredRoot, "link")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, link); err == nil {
+		parent, err := os.Stat(link + "/..")
+		require.NoError(t, err)
+		target, err := os.Stat(filepath.Dir(outside))
+		require.NoError(t, err)
+		if os.SameFile(parent, target) {
+			missing = append(missing, link + "/..")
+		}
+	}
 	conflicts := []string{nested}
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(nested, alias); err == nil {
@@ -720,9 +732,11 @@ func TestMCPJobRepoPaths(t *testing.T) {
 					require.True(t, conflict.IsError)
 					assert.Contains(t, conflict.Content[0].(*mcp.TextContent).Text, "inside registered repository")
 				}
-				failure := list(tool, filepath.Join(repo.Root, "missing"))
-				require.True(t, failure.IsError)
-				assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
+				for _, path := range missing {
+					failure := list(tool, path)
+					assert.True(t, failure.IsError, "%s %q", tool, path)
+					assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
+				}
 			}
 			if transport == "http" {
 				for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
