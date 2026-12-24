@@ -411,20 +411,20 @@ func (m model) renderPatchView() string {
 		metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245")) // gray
 
 		for _, line := range lines[start:end] {
-			display := line
+			line = sanitizeForDisplay(line)
 			switch {
 			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-				display = addStyle.Render(line)
+				line = addStyle.Render(line)
 			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-				display = delStyle.Render(line)
+				line = delStyle.Render(line)
 			case strings.HasPrefix(line, "@@"):
-				display = hdrStyle.Render(line)
+				line = hdrStyle.Render(line)
 			case strings.HasPrefix(line, "diff ") || strings.HasPrefix(line, "index ") ||
 				strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++"):
-				display = metaStyle.Render(line)
+				line = metaStyle.Render(line)
 			}
 			b.WriteString("  ")
-			b.WriteString(display)
+			b.WriteString(line)
 			b.WriteString("\x1b[K\n")
 		}
 

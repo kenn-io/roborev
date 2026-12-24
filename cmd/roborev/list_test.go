@@ -128,6 +128,11 @@ func TestListCommand(t *testing.T) {
 
 	tests := []listTestCase{
 		{
+			name:       "clean repository and file names",
+			handler:    jobsHandler([]storage.ReviewJob{{RepoName: "my\u202erepo", AnalysisFiles: []string{"a\u202e.go"}}}, false),
+			wantOutput: []string{"myrepo", "a.go"},
+		},
+		{
 			name:       "tabular output shows jobs",
 			args:       []string{},
 			handler:    jobsHandler(testJobs, false),

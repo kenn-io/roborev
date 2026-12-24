@@ -12,9 +12,17 @@ import (
 	"go.kenn.io/kit/tui/termtext"
 )
 
+// ansiEscapePattern matches ANSI escape sequences (colors, cursor
+// movement, etc.). Handles CSI sequences (\x1b[...X) and OSC
+// sequences terminated by BEL (\x07) or ST (\x1b\\).
+var ansiEscapePattern = regexp.MustCompile(
+	`\x1b\[[0-9;?]*[a-zA-Z]` +
+		`|\x1b\]([^\x07\x1b]|\x1b[^\\])*(\x07|\x1b\\)`,
+)
+
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
-	return termtext.StripANSI(s)
+	return ansiEscapePattern.ReplaceAllString(s, "")
 }
 
 // SanitizeBlock prepares untrusted multiline text for terminal display.

@@ -388,7 +388,7 @@ func TestBuildPromptWithContext(t *testing.T) {
 
 func TestShowPromptResult(t *testing.T) {
 	t.Run("displays result without verdict exit code", func(t *testing.T) {
-		review := stubReview(123, "test-agent", "Paris")
+		review := stubReview(123, "test-\u202eagent", "Paris")
 		server := newRunTestServer(t, mockServerConfig{review: &review})
 
 		cmd, out := newTestCmd(t)

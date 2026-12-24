@@ -631,3 +631,15 @@ func TestAcceptedReviewStartsFolded(t *testing.T) {
 	assert.Contains(t, m.reviewContentString(&other), "1 nit hidden")
 	assert.Equal(t, "expand", m.foldHint())
 }
+
+func TestReviewAndPatchDisplayControls(t *testing.T) {
+	t.Parallel()
+	job := makeJob(1)
+	job.RepoName, job.RepoPath = "my\u202erepo", "/src/my\u202erepo"
+	m := initTestModel(withDimensions(120, 30), withReview(makeReview(1, &job)))
+	out := m.renderReviewView()
+	assert.NotContains(t, out, "\u202e")
+	assert.Contains(t, out, "/src/myrepo")
+	m.patchText = "+exe.\u202epng"
+	assert.Contains(t, m.renderPatchView(), "+exe.png")
+}

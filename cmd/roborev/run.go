@@ -380,7 +380,7 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 		if doneMsg != "" {
 			cmd.Print(doneMsg)
 		}
-		cmd.Printf("Result (by %s)\n", review.Agent)
+		cmd.Printf("Result (by %s)\n", sanitizeSearchSingleLine(review.Agent))
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 	}

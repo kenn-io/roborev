@@ -412,9 +412,9 @@ Examples:
 
 			// Avoid redundant "job X (job X, ...)" output
 			if strings.HasPrefix(displayRef, "job ") {
-				fmt.Printf("Review for %s (by %s)\n", displayRef, review.Agent)
+				fmt.Printf("Review for %s (by %s)\n", displayRef, sanitizeSearchSingleLine(review.Agent))
 			} else {
-				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, review.Agent)
+				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, sanitizeSearchSingleLine(review.Agent))
 			}
 			if review.Job != nil {
 				if id := storage.RubricID(review.Job.ReviewType, review.Job.RubricSHA256); id != "" {

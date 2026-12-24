@@ -824,7 +824,7 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 			resetCLIUse(t)
 			md, rec := newCLIUseDaemon(t, MockRefineHooks{}, nil)
 			job := &storage.ReviewJob{ID: 1, JobType: storage.JobTypeCompact}
-			md.State.reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Output: "Consolidated findings", VerdictBool: new(1), Job: job}
+			md.State.reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Agent: "co\u202edex", Output: "Consolidated findings", VerdictBool: new(1), Job: job}
 			ep := mustParseEndpoint(t, md.Server.URL)
 			cliUseEndpoint.Store(&ep)
 			stdout, stderr := captureStdoutStderr(t, func() {
@@ -836,6 +836,7 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 				require.NoError(t, showReview(cmd, ep, 1, false, false))
 			})
 			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "Review (by codex)")
 			assert.Contains(t, stderr, "Consolidated findings")
 			if stdoutTerminal {
 				drainCLIReports()

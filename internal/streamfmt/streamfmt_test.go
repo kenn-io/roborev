@@ -742,3 +742,7 @@ func TestLooksLikeJSON(t *testing.T) {
 		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
 	}
 }
+
+func TestStripANSIPreservesNonANSIBytes(t *testing.T) {
+	require.Equal(t, "a\xffb", StripANSI("a\xff\x1b[31mb"))
+}
