@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
@@ -32,6 +33,7 @@ func cliWarningWriter(fallback io.Writer) io.Writer {
 func loadClientConfig() (*config.Config, error) {
 	cfg, err := config.LoadGlobal()
 	if err == nil {
+		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 		for _, warning := range cfg.DaemonConfigWarnings() {
 			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
 			if _, loaded := clientConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {

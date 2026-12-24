@@ -105,26 +105,25 @@ func TestStripKiroOutput(t *testing.T) {
 }
 
 func TestKiroBuildArgs(t *testing.T) {
-	args := kiroBuildArgs(false)
+	a := NewKiroAgent("kiro-cli")
+	args := kiroBuildArgs(a, false)
 	assertContainsArg(t, args, "chat")
 	assertContainsArg(t, args, "--no-interactive")
 	assertNotContainsArg(t, args, "--trust-all-tools")
 
-	args = kiroBuildArgs(true)
+	args = kiroBuildArgs(a, true)
 	assertContainsArg(t, args, "chat")
 	assertContainsArg(t, args, "--no-interactive")
 	assertContainsArg(t, args, "--trust-all-tools")
 }
 
 func TestKiroCommandLine(t *testing.T) {
-	cl := NewKiroAgent("kiro-cli").CommandLine()
+	a := NewKiroAgent("kiro-cli")
+	cl := a.CommandLine()
 	assert.Contains(t, cl, "-- <prompt>")
 	assert.Contains(t, cl, "--no-interactive")
-}
-
-func TestKiroWithModelIsNoop(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-	assert.Equal(t, a, a.WithModel("some-model"))
+	assert.NotContains(t, cl, "--model")
+	assert.Contains(t, a.WithModel("some-model").CommandLine(), "--model some-model -- <prompt>")
 }
 
 func TestKiroReview(t *testing.T) {

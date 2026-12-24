@@ -1253,3 +1253,16 @@ func TestACPReviewRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestACPConfiguredReviewMode(t *testing.T) {
+	for _, tt := range []struct{ mode, want string }{{"ask", "ask"}, {"auto-approve", "plan"}} {
+		t.Run(tt.mode, func(t *testing.T) {
+			a := NewACPAgentFromConfig("custom", &config.ACPAgentConfig{Mode: tt.mode})
+			assert.Equal(t, tt.want, a.Mode)
+			assert.Equal(t, tt.want, a.WithAgentic(false).(*ACPAgent).Mode)
+			fix := a.WithAgentic(true).(*ACPAgent)
+			assert.Equal(t, "auto-approve", fix.Mode)
+			assert.Equal(t, tt.want, fix.withPlanningMode().Mode)
+		})
+	}
+}
