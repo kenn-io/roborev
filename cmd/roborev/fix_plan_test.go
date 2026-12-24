@@ -276,7 +276,7 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 	var calls []string
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
 		calls = append(calls, p)
-		return "Fix both cancellation paths", nil
+		return "Fix both\ncan\u202ecellation paths", nil
 	}}
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +305,7 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 	assert.Contains(t, calls[0], "historical cancellation path eight")
 	assert.Less(t, strings.Index(calls[0], "Job 7"), strings.Index(calls[0], "Scope comment 7"))
 	assert.Less(t, strings.Index(calls[0], "Scope comment 7"), strings.Index(calls[0], "Job 8"))
-	assert.Contains(t, out, "Fix both cancellation paths")
+	assert.Contains(t, out, "Fix both\ncancellation paths")
 	assert.Empty(t, repo.Run("status", "--porcelain"))
 }
 

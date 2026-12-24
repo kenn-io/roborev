@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/tokens"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -434,9 +435,9 @@ Examples:
 			}
 			fmt.Println(strings.Repeat("-", 60))
 			if showPrompt {
-				fmt.Println(review.Prompt)
+				fmt.Println(streamfmt.SanitizeBlock(review.Prompt))
 			} else {
-				fmt.Println(reviewText(&review, all, ep))
+				fmt.Println(streamfmt.SanitizeBlock(reviewText(&review, all, ep)))
 			}
 
 			// Fetch and display comments (including legacy commit-based)
@@ -449,7 +450,7 @@ Examples:
 				for _, r := range allComments {
 					ts := r.CreatedAt.Format("Jan 02 15:04")
 					fmt.Printf("\n[%s] %s:\n", ts, r.Responder)
-					fmt.Println(r.Response)
+					fmt.Println(streamfmt.SanitizeBlock(r.Response))
 				}
 			}
 
