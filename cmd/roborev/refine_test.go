@@ -125,9 +125,9 @@ func (m *mockDaemonClient) FindJobForCommit(ctx context.Context, repoPath, sha s
 	return nil, nil
 }
 
-func (m *mockDaemonClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string, eligible func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+func (m *mockDaemonClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {
 	for _, job := range m.jobs {
-		if job.GitRef == gitRef && (eligible == nil || eligible(*job)) {
+		if job.GitRef == gitRef {
 			if job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning {
 				return job, nil
 			}
@@ -164,10 +164,9 @@ func (m *mockDaemonClient) WithReview(sha string, jobID int64, output string, cl
 
 func (m *mockDaemonClient) WithJob(id int64, gitRef string, status storage.JobStatus) *mockDaemonClient {
 	m.jobs[id] = &storage.ReviewJob{
-		JobType: storage.JobTypeReview,
-		ID:      id,
-		GitRef:  gitRef,
-		Status:  status,
+		ID:     id,
+		GitRef: gitRef,
+		Status: status,
 	}
 	return m
 }
@@ -429,14 +428,6 @@ func TestFindPendingJobForBranch(t *testing.T) {
 		commits   []string
 		wantJobID int64
 	}{
-		{
-			name: "skips CI reviews",
-			setup: func(c *mockDaemonClient) {
-				c.WithJob(3, "ci", storage.JobStatusQueued)
-				c.jobs[3].Source = storage.JobSourceCIBranch
-			},
-			commits: []string{"ci"},
-		},
 		{
 			name: "finds running job",
 			setup: func(c *mockDaemonClient) {

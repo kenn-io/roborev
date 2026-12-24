@@ -48,8 +48,8 @@ type Client interface {
 	// FindJobForCommit finds a job for a specific commit in a repo
 	FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error)
 
-	// FindPendingJobForRef finds the first queued or running job matching eligible (nil accepts all).
-	FindPendingJobForRef(ctx context.Context, repoPath, gitRef string, eligible func(storage.ReviewJob) bool) (*storage.ReviewJob, error)
+	// FindPendingJobForRef finds a queued or running job for any git ref
+	FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error)
 
 	// FindPostCommitRangeReviewForHead finds a post-commit range review for the
 	// named branch whose range ends at headSHA or HEAD.
@@ -452,7 +452,8 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	return nil, nil
 }
 
-func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string, eligible func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {
+	// Normalize repo path to main repo root
 	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
 		normalizedRepo = resolved
@@ -461,6 +462,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 		normalizedRepo = abs
 	}
 
+	// Use server-side status filtering to find pending jobs.
+	// Query for queued first, then running - this avoids pagination issues.
 	for _, status := range []string{"queued", "running"} {
 		resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
 			OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
@@ -468,7 +471,7 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 			Repo:          []string{normalizedRepo},
 			SharedHistory: new(true),
 			Status:        &status,
-			Limit:         new(int64(0)),
+			Limit:         new(int64(1)),
 		}})
 		if err != nil {
 			return nil, err
@@ -488,10 +491,8 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 		}
 		resp.Body.Close()
 
-		for i, job := range result.Jobs {
-			if eligible == nil || eligible(job) {
-				return &result.Jobs[i], nil
-			}
+		if len(result.Jobs) > 0 {
+			return &result.Jobs[0], nil
 		}
 	}
 

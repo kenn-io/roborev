@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -383,11 +382,8 @@ func TestFindJobForCommit(t *testing.T) {
 }
 
 func TestFindPendingJobForRef(t *testing.T) {
-	eligible := func(job storage.ReviewJob) bool { return job.Source != storage.JobSourceCIBranch }
-	ci := storage.ReviewJob{ID: 2, GitRef: "abc123..def456", Status: storage.JobStatusQueued, Source: storage.JobSourceCIBranch}
 	tests := []struct {
 		name                 string
-		eligible             func(storage.ReviewJob) bool
 		mockResponses        map[string][]storage.ReviewJob
 		expectJobID          int64
 		expectStatus         storage.JobStatus
@@ -395,20 +391,8 @@ func TestFindPendingJobForRef(t *testing.T) {
 		expectedRequestOrder []string
 	}{
 		{
-			name:     "returns queued job behind CI",
-			eligible: eligible,
+			name: "returns running job",
 			mockResponses: map[string][]storage.ReviewJob{
-				"queued": {ci, {ID: 1, GitRef: "abc123..def456", Status: storage.JobStatusQueued}},
-			},
-			expectJobID:          1,
-			expectStatus:         storage.JobStatusQueued,
-			expectedRequestOrder: []string{"queued"},
-		},
-		{
-			name:     "returns running job after skipping queued CI",
-			eligible: eligible,
-			mockResponses: map[string][]storage.ReviewJob{
-				"queued":  {ci},
 				"running": {{ID: 1, GitRef: "abc123..def456", Status: storage.JobStatusRunning}},
 			},
 			expectJobID:          1,
@@ -460,13 +444,10 @@ func TestFindPendingJobForRef(t *testing.T) {
 				if !ok {
 					jobs = []storage.ReviewJob{}
 				}
-				if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && limit > 0 && limit < len(jobs) {
-					jobs = jobs[:limit]
-				}
 				writeTestJSON(t, w, map[string]any{"jobs": jobs})
 			})
 
-			job, err := client.FindPendingJobForRef(t.Context(), "/test/repo", "abc123..def456", tc.eligible)
+			job, err := client.FindPendingJobForRef(t.Context(), "/test/repo", "abc123..def456")
 			require.NoError(err, "FindPendingJobForRef failed")
 
 			if tc.expectNotFound {

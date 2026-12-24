@@ -339,15 +339,20 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
 			s.mu.Lock()
-			defer s.mu.Unlock()
+			var job *storage.ReviewJob
 			for _, j := range s.jobs {
-				if j.GitRef == gitRef && (q.Get("status") == "" || q.Get("status") == string(j.Status)) {
-					writeJobs(w, []storage.ReviewJob{*j})
-					return true
+				if j.GitRef == gitRef {
+					job = j
+					break
 				}
 			}
-			writeJobs(w, nil)
-			return true
+			if job != nil {
+				jobCopy := *job
+				s.mu.Unlock()
+				writeJobs(w, []storage.ReviewJob{jobCopy})
+				return true
+			}
+			s.mu.Unlock()
 		}
 		return false // fall through to base handler
 	}
@@ -390,7 +395,6 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 		ID:       1,
 		GitRef:   commitSHA,
 		Agent:    "test",
-		JobType:  storage.JobTypeReview,
 		Status:   storage.JobStatusRunning, // Starts as pending
 		RepoPath: repoDir,
 	}

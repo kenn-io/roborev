@@ -27,7 +27,6 @@ import (
 // refineHistoryDaemon supplies real HTTP comment persistence and a failed
 // re-review after each fix, without running an external reviewer.
 type refineHistoryDaemon struct {
-	jobs                              map[int64]storage.ReviewJob
 	reviews                           map[int64]*storage.Review
 	addReview                         func(int64, string, string)
 	comments                          map[int64][]storage.Response
@@ -69,7 +68,6 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 	t.Helper()
 	jobs := map[int64]storage.ReviewJob{}
 	d := &refineHistoryDaemon{
-		jobs:             jobs,
 		reviews:          map[int64]*storage.Review{},
 		comments:         map[int64][]storage.Response{},
 		posted:           map[int64][]storage.Response{},
@@ -221,8 +219,9 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 					}
 				}
 				for k, job := range jobs {
-					if job.GitRef == sha && job.Status == storage.JobStatusDone && k > id {
+					if job.GitRef == sha && job.Status == storage.JobStatusDone {
 						id = k
+						break
 					}
 				}
 			}
@@ -329,8 +328,7 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 	})
 	var unreachable *daemon.DaemonUnreachableError
 	require.ErrorAs(t, err, &unreachable)
-	require.EqualValues(t, 9, unreachable.JobID)
-	assert.Equal(t, base+".."+repo.HeadSHA(), d.jobs[unreachable.JobID].GitRef)
+	assert.EqualValues(t, 10, unreachable.JobID)
 	assert.NotContains(t, err.Error(), "branch review failed")
 }
 
@@ -618,43 +616,4 @@ func TestIncompletePanelRefine(t *testing.T) {
 	assert.Equal(t, 1, d.enqueues)
 	assert.Empty(t, d.posted)
 	assert.False(t, d.reviews[7].Closed)
-}
-
-func TestRefineFailuresDuringPassingBranchReview(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		sameRange bool
-	}{
-		{name: "completed commit"},
-		{name: "older failure on the same range", sameRange: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-			base := repo.HeadSHA()
-			head := repo.CommitFile("next.go", "package source\n", "Add next source")
-			d := newRefineHistoryDaemon(t, head)
-			d.reviews[7].Closed = true
-			d.allowBranchReview = true
-			d.onReview = func(r *storage.Review) {
-				if r.JobID == 8 {
-					r.VerdictBool = new(1)
-					if tc.sameRange {
-						d.addReview(6, r.Job.GitRef, "High: late cancellation failure")
-						return
-					}
-					d.addReview(100, head, "High: late cancellation failure")
-				}
-			}
-			var prompt string
-			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
-				NameStr: "refine-late-failure",
-				ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
-					prompt = p
-					return "No changes", nil
-				},
-			})
-			require.ErrorContains(t, err, "max iterations")
-			assert.Contains(t, prompt, "late cancellation failure")
-		})
-	}
 }
