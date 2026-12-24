@@ -512,6 +512,20 @@ func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "review", "underlying cause should remain accessible")
 }
 
+func TestWaitBareRepository(t *testing.T) {
+	env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+		Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+	}))
+	bare := t.TempDir()
+	env.repo.Run("clone", "--bare", env.repo.Dir, bare)
+	t.Chdir(bare)
+	for _, args := range [][]string{{}, {"--sha", "HEAD"}} {
+		_, err := runWait(t, args...)
+		assert.NoError(t, err, "args: %v", args)
+	}
+}
+
 func TestWaitLookupNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
