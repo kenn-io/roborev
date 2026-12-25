@@ -89,7 +89,7 @@ func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
 	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
 		{ID: 1, GitRef: base, Branch: "main", Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")},
 		{ID: 2, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
-	}).Build()
+	}).WithReview(1, "Missing validation").WithReview(2, "Missing bounds check").Build()
 	name := "refine-all-branches-default-test"
 	agent.Register(&agent.FakeAgent{NameStr: name})
 	t.Cleanup(func() { agent.Unregister(name) })
@@ -104,6 +104,12 @@ func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
 	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
 	assert.Contains(t, output, "refine main with `roborev refine --since <commit>^`")
+
+	listCmd, listed := newTestCmd(t)
+	listCmd.SetContext(t.Context())
+	require.NoError(t, runRefineList(listCmd, refineOptions{allBranches: true}))
+	assert.Contains(t, listed.String(), "Job #1\n")
+	assert.Contains(t, listed.String(), "for default-branch reviews: roborev refine --since <commit>^")
 }
 
 func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {

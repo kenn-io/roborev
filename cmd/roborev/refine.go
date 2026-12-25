@@ -1445,7 +1445,7 @@ func runRefineList(
 		cmd.Println()
 	}
 
-	cmd.Println("To refine: roborev refine")
+	cmd.Println("To refine: roborev refine (for default-branch reviews: roborev refine --since <commit>^)")
 	return nil
 }
 
