@@ -100,7 +100,8 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				require.ErrorContains(t, err, "close failed")
 			} else if valid {
 				require.NoError(t, err)
-				assert.Contains(t, stdout+stderr, "Verified the caller")
+				assert.Contains(t, stdout, "Verified the caller")
+				assert.Contains(t, stderr, "queued")
 				assert.Equal(t, []string{"rebuttal", "assessment", "close"}, actions)
 			} else {
 				require.Error(t, err)

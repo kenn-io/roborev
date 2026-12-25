@@ -164,6 +164,27 @@ func mockWaitableReview(
 }
 
 func TestEnqueueCmdPositionalArg(t *testing.T) {
+	t.Run("dirty names a commit", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		first := repo.CommitFile("dirty", "first", "initial")
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.ErrorContains(t, err, "no such ref")
+		assert.Empty(t, reqCh)
+
+		repo.Run("branch", "dirty")
+		second := repo.CommitFile("file.txt", "second", "advance HEAD")
+
+		_, _, err = executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, first, (<-reqCh).GitRef)
+
+		repo.Run("tag", "dirty")
+		_, _, err = executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, second, (<-reqCh).GitRef)
+	})
+
 	t.Run("positional arg overrides default HEAD", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
@@ -397,11 +418,14 @@ func (m *mockJobPoller) HandleJobs(
 }
 
 func TestReviewFlagValidation(t *testing.T) {
+	baseRequiresBranch := []string{"--base requires --branch", "use --branch --base <branch>"}
 	tests := []struct {
 		name string
 		args []string
 		want []string
 	}{
+		{"base without branch", []string{"--base", "main"}, baseRequiresBranch},
+		{"empty base without branch", []string{"--base="}, baseRequiresBranch},
 		{
 			"since and branch exclusive",
 			[]string{"--since", "abc123", "--branch"},
@@ -485,6 +509,47 @@ func TestReviewSinceFlag(t *testing.T) {
 }
 
 func TestReviewBranchFlag(t *testing.T) {
+	t.Run("default and explicit bases prefer a branch over a tag", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		initial := repo.CommitFile("file.txt", "initial", "initial")
+		repo.Run("tag", "main")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.CheckoutNewBranch("release")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=release", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
+
+		for ref, want := range map[string]string{"main": base, "refs/tags/main": initial, initial: initial} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=release", "--base", ref, "--quiet")
+			require.NoError(t, err)
+			assert.Equal(t, want+".."+tip, (<-reqCh).GitRef, ref)
+		}
+	})
+
+	t.Run("short and qualified names select the local tip over a tag", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		repo.CommitFile("file.txt", "initial", "initial")
+		repo.CheckoutNewBranch("feature/parse")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.Run("branch", "baseline")
+		repo.Run("tag", "feature/parse")
+		repo.SetBranchConfig("feature/parse", "base", "baseline")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.Run("checkout", "main")
+
+		for _, name := range []string{"feature/parse", "refs/heads/feature/parse", "heads/feature/parse"} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--quiet")
+			require.NoError(t, err)
+			req := <-reqCh
+			assert.Equal(t, base+".."+tip, req.GitRef)
+			assert.Equal(t, "feature/parse", req.Branch)
+		}
+	})
+
 	t.Run("branch on default branch fails", func(t *testing.T) {
 		repo, _ := setupTestEnvironment(t)
 
@@ -696,6 +761,27 @@ func TestReviewFastFlag(t *testing.T) {
 	})
 }
 
+func TestReviewInclusiveEndpoints(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	first := repo.CommitFile("one", "one", "first")
+	second := repo.CommitFile("two", "two", "second")
+	third := repo.CommitFile("three", "three", "third")
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"HEAD~2", "HEAD"}, first + "^.." + third},
+		{[]string{"HEAD~1", "HEAD"}, second + "^.." + third},
+		{[]string{"HEAD", "HEAD"}, third + "^.." + third},
+	} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir, "--quiet"}, tc.args...)...)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, (<-reqCh).GitRef)
+	}
+}
+
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
@@ -707,8 +793,36 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--dirty")
-	require.ErrorContains(t, err, "cannot use --branch with --dirty")
+	first := repo.CommitFile("one", "one", "first")
+	repo.CheckoutNewBranch("sibling", first)
+	repo.CommitFile("other", "other", "sibling")
+	repo.CheckoutNewBranch("topic", first)
+	repo.CommitFile("two", "two", "second")
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Dir, ".git", "rebase-merge"), 0o755))
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
+		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
+		{[]string{"--sha", "HEAD~1", "HEAD"}, "cannot specify commits with --sha"},
+		{[]string{"--dirty", "--sha=HEAD"}, "cannot specify commits with --dirty"},
+		{[]string{"--branch", "--sha=HEAD"}, "cannot specify commits with --branch"},
+		{[]string{"--since=HEAD~1", "--sha=HEAD"}, "cannot specify commits with --since"},
+		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
+		{[]string{"--since="}, "--since requires a commit"},
+		{[]string{"--branch="}, "--branch= requires a branch name"},
+		{[]string{"--local", "--agent=test", "--sha="}, "commit argument cannot be empty"},
+		{[]string{"HEAD~1", ""}, "commit argument cannot be empty"},
+		{[]string{"--local", "", "HEAD"}, "commit argument cannot be empty"},
+		{[]string{""}, "commit argument cannot be empty"},
+		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
+		{[]string{"sibling", "HEAD"}, "sibling is not an ancestor of HEAD"},
+		{[]string{"--branch", "--base="}, "--base requires a branch name"},
+	} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
+		require.ErrorContains(t, err, tc.want)
+	}
 
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, statErr := os.Stat(
@@ -716,6 +830,9 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		)
 		require.ErrorIs(t, statErr, os.ErrNotExist, "%s should not exist after invalid args", name)
 	}
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "HEAD")
+	require.NoError(t, err)
 }
 
 func writeRoborevConfig(t *testing.T, repo *TestGitRepo, content string) {
@@ -785,7 +902,9 @@ func TestTryBranchReview(t *testing.T) {
 	t.Run("uses baseBranch override", func(t *testing.T) {
 		repo := newTestGitRepo(t)
 		repo.SetHeadBranch("develop")
-		developSHA := repo.CommitFile("file.txt", "content", "initial")
+		repo.CommitFile("file.txt", "content", "initial")
+		repo.Run("tag", "develop")
+		developSHA := repo.CommitFile("file.txt", "updated", "update develop")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
 		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)

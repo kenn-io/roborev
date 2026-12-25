@@ -81,12 +81,12 @@ func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any
 	}
 	args = append(args, ref)
 	if !rangeFallback {
-		return filter + " AND j.git_ref = ? AND " + refReviewSQL, args
+		return filter + " AND j.git_ref = ? AND " + latestRefReviewSQL, args
 	}
 	return `j.id IN (
 		WITH exact AS (
 			SELECT j.id FROM review_jobs j INDEXED BY idx_review_jobs_git_ref
-			WHERE ` + filter + ` AND j.git_ref = ? AND ` + refReviewSQL + `
+			WHERE ` + filter + ` AND j.git_ref = ? AND ` + latestRefReviewSQL + `
 		)
 		SELECT id FROM exact
 		UNION ALL
@@ -94,12 +94,16 @@ func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any
 		CROSS JOIN review_jobs j
 		WHERE ` + filter + ` AND j.job_type IN ('range','synthesis')
 		  AND COALESCE(j.panel_role, '') != 'member'
-		  AND substr(j.git_ref, instr(j.git_ref, '..')) = '..' || ?
+		  AND substr(j.git_ref, instr(j.git_ref, '..')) = '..' || ?` + notAutoDesignSQL + `
 	)`, append(args, args...)
 }
 
 const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
 		  AND COALESCE(j.panel_role, '') != 'member'`
+
+const notAutoDesignSQL = ` AND COALESCE(j.source, '') != 'auto_design'`
+
+const latestRefReviewSQL = refReviewSQL + notAutoDesignSQL
 
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest

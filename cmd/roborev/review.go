@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +160,59 @@ Examples:
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
 				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
+			hasCommit := len(args) > 0 || cmd.Flags().Changed("sha")
+			switch {
+			case cmd.Flags().Changed("base") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			case cmd.Flags().Changed("base") && baseBranch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires a branch name"))
+			case len(args) > 2:
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
+			case dirty && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
+			case cmd.Flags().Changed("since") && since == "":
+				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
+			case cmd.Flags().Changed("branch") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
+			case branch != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
+			case branch != "" && since != "":
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
+			case since != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
+			case branch != "" && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
+			case since != "" && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
+			case len(args) > 0 && cmd.Flags().Changed("sha"):
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --sha"))
+			case slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == ""):
+				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+			}
+
+			gitRef := sha
+			switch len(args) {
+			case 1:
+				gitRef = args[0]
+			case 2:
+				start, err := git.ResolveCommitCtx(ctx, root, args[0])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[0], err))
+				}
+				end, err := git.ResolveCommitCtx(ctx, root, args[1])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[1], err))
+				}
+				ancestor, err := git.IsAncestor(root, start, end)
+				if err != nil {
+					return err
+				}
+				if !ancestor {
+					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first; both must be on the same line of history)", args[0], args[1]))
+				}
+				// Include the first commit by starting at its parent.
+				gitRef = start + "^.." + end
+			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
 			if git.IsRebaseInProgress(root) {
@@ -166,23 +220,6 @@ Examples:
 					cmd.Println("Skipping: rebase in progress")
 				}
 				return nil // Intentional skip, exit 0
-			}
-
-			// Validate mutually exclusive options
-			if branch != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
-			}
-			if branch != "" && since != "" {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
-			}
-			if since != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
-			}
-			if branch != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
-			}
-			if since != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
 			}
 
 			// Validate --type against the effective global and repository config.
@@ -221,20 +258,20 @@ Examples:
 				}
 			}
 
-			var gitRef string
 			var diffContent string
 			var dirtyFiles []string
+			branchName := gitrepo.CurrentBranch(ctx, root)
 
 			if branch != "" {
 				// Branch review - review all commits since diverging from base
 				targetRef := "HEAD"
-				targetLabel := gitrepo.CurrentBranch(ctx, root)
+				targetTip := targetRef
 				if branch != "HEAD" {
-					targetRef = branch
-					targetLabel = branch
-					if _, err := gitrepo.Resolve(ctx, root, targetRef); err != nil {
+					targetRef, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
+					if err != nil {
 						return fmt.Errorf("cannot resolve branch %q: %w", branch, err)
 					}
+					branchName = strings.TrimPrefix(targetRef, "refs/heads/")
 				}
 
 				base := baseBranch
@@ -276,21 +313,18 @@ Examples:
 				// With UpstreamIsTrunk gating, `base` is either the user's --base
 				// override, a trunk-shaped upstream, or GetDefaultBranch — never a
 				// self-counterpart, so this check fires only for true trunk cases.
-				if targetRef == "HEAD" {
-					currentBranch := gitrepo.CurrentBranch(ctx, root)
-					if git.IsOnBaseBranch(root, currentBranch, base) {
-						return fmt.Errorf("already on %s - create a feature branch first", currentBranch)
-					}
+				if targetRef == "HEAD" && git.IsOnBaseBranch(root, branchName, base) {
+					return fmt.Errorf("already on %s - create a feature branch first", branchName)
 				}
 
 				// Get merge-base
-				mergeBase, err := git.GetMergeBase(root, base, targetRef)
+				mergeBase, err := branchMergeBase(ctx, root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
 
 				// Validate has commits
-				rangeRef := mergeBase + ".." + targetRef
+				rangeRef := mergeBase + ".." + targetTip
 				commits, err := git.GetRangeCommitsCtx(ctx, root, rangeRef)
 				if err != nil {
 					return fmt.Errorf("cannot get commits: %w", err)
@@ -303,7 +337,7 @@ Examples:
 
 				if !quiet {
 					cmd.Printf("Reviewing branch %q: %d commits since %s\n",
-						targetLabel, len(commits), base)
+						branchName, len(commits), base)
 				}
 			} else if since != "" {
 				// Review commits since a specific commit (exclusive)
@@ -360,21 +394,14 @@ Examples:
 				}
 
 				gitRef = "dirty"
-			} else if len(args) >= 2 {
-				// Range: START END -> START^..END (inclusive)
-				gitRef = args[0] + "^.." + args[1]
-			} else if len(args) == 1 {
-				// Single commit
-				gitRef = args[0]
-			} else {
-				gitRef = sha
 			}
 
-			// Get branch name for tracking. When --branch=<name> targets
-			// a different branch, use that name instead of the checked-out branch.
-			branchName := gitrepo.CurrentBranch(ctx, root)
-			if branch != "" && branch != "HEAD" {
-				branchName = branch
+			// Only --dirty may send the daemon's working-tree sentinel.
+			if !dirty && gitRef == "dirty" {
+				gitRef, err = git.ResolveCommitCtx(ctx, root, gitRef)
+				if err != nil {
+					return fmt.Errorf("no such ref dirty: %w", err)
+				}
 			}
 
 			// Handle --local mode: run agent directly without daemon
@@ -535,7 +562,7 @@ func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config
 }
 
 // runLocalReview runs a review directly without the daemon
-func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
+func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
 	if !dirty {
@@ -687,6 +714,9 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if !quiet {
 		fmt.Fprintln(out) // Final newline
 	}
+	if !result.Passed() {
+		return silentExit(cmd, 1)
+	}
 	return nil
 }
 
@@ -707,6 +737,14 @@ func findChildGitRepos(dir string) []string {
 		}
 	}
 	return repos
+}
+
+func branchMergeBase(ctx context.Context, root, base, tip string) (string, error) {
+	_, sha, err := git.ResolveBranchTarget(ctx, root, base)
+	if err != nil {
+		return "", err
+	}
+	return git.GetMergeBase(root, sha, tip)
 }
 
 // tryBranchReviewForRef checks the repo config for
@@ -753,7 +791,7 @@ func tryBranchReviewForRef(
 		return "", false
 	}
 
-	mergeBase, err := git.GetMergeBase(root, base, headRef)
+	mergeBase, err := branchMergeBase(ctx, root, base, headRef)
 	if err != nil {
 		return "", false
 	}

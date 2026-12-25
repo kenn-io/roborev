@@ -2518,7 +2518,7 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
 		if o.gitRef != "" && !o.rangeFallback {
-			conditions = append(conditions, refReviewSQL)
+			conditions = append(conditions, latestRefReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
 			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','synthesis')))`)

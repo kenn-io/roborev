@@ -1,4 +1,4 @@
-package main
+package clihelp
 
 // Entries add concepts and prerequisites that are absent from existing command
 // descriptions. Commands with substantial descriptions retain their own text.
@@ -6,7 +6,7 @@ var roborevCommandHelp = map[string]struct{ long, example string }{
 	"review": {long: `Enqueue a background code review for HEAD, another commit, a range, or
 uncommitted changes. The daemon records a job ID before running the configured
 agent. Use wait and show with that ID to retrieve the result; --local instead
-runs without the daemon. --wait exits 1 when the completed review fails.`},
+runs without the daemon. --wait and --local exit 1 when the review fails.`},
 	"status": {long: `Inspect the daemon, queue, browser UI and Agent Hook reminders. This is
 the same status view as daemon status; use doctor for setup diagnosis.`, example: `  roborev status
   roborev status --json`},

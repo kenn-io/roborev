@@ -83,7 +83,7 @@ Or interactively:
 
 ```bash
 roborev job comment <review-id>
-# Opens your $EDITOR for multi-line input
+# Opens $VISUAL or $EDITOR for multi-line input
 ```
 
 A comment on a commit also shows with that commit's panel review, and

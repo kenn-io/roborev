@@ -443,7 +443,7 @@ for details.
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
 | `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see above) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
-| `EDITOR` | Editor used by `roborev job comment` when no message is supplied |
+| `VISUAL`, `EDITOR` | Editor used by `roborev job comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands |
 | `ROBOREV_COLOR_MODE` | TUI color theme: `auto` (default), `dark`, `light`, `none` |

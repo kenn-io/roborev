@@ -278,13 +278,11 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	for _, ref := range []struct{ sha, branch string }{{"0123456789012345678901234567890123456789", "feature"}, {head, "missing"}, {head, "main"}} {
 		completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: ref.sha, Branch: ref.branch, JobType: storage.JobTypeReview}, "High: missing cancellation check")
 	}
-	for _, all := range []bool{false, true} {
-		cmd, out := newTestCmd(t)
-		cmd.SetContext(t.Context())
-		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
-		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
-		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", manual))
-		assert.Contains(t, out.String(), "Found 2 failed review")
+	for _, args := range [][]string{{"--list"}, {"--list", "--all-branches"}} {
+		out := runForStdout(t, refineCmd(), args...)
+		assert.Contains(t, out, fmt.Sprintf("Job #%d\n", want))
+		assert.Contains(t, out, fmt.Sprintf("Job #%d\n", manual))
+		assert.Contains(t, out, "Found 2 failed review")
 	}
 	const name = "refine-shared-test"
 	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, sha, _ string, _ io.Writer) (string, error) {

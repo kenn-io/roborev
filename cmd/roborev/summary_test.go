@@ -284,19 +284,18 @@ func TestSummaryFindingRequest(t *testing.T) {
 	parsedServerEndpoint = nil
 	t.Cleanup(func() { parsedServerEndpoint = old })
 	cmd := summaryCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--all", "--findings", "--by", "agent", "--min-samples", "2"})
-	require.NoError(t, cmd.Execute())
+	out, stderr := captureStdoutStderr(t, func() { require.NoError(t, cmd.Execute()) })
+	assert.Empty(t, stderr)
+	assert.Contains(t, out, "Overview")
 	query := <-queries
 	assert.Contains(t, query, "findings=true")
 	assert.Contains(t, query, "by=agent")
 	assert.Contains(t, query, "min_samples=2")
-	assert.Contains(t, out.String(), "Finding outcomes by agent")
+	assert.Contains(t, out, "Finding outcomes by agent")
 
 	cmd = summaryCmd()
-	out.Reset()
-	cmd.SetOut(&out)
+	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetArgs([]string{"--all", "--findings"})
 	require.NoError(t, cmd.Execute())
 	query = <-queries

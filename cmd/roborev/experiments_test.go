@@ -202,6 +202,10 @@ func TestExperimentsReport(t *testing.T) {
 			t.Cleanup(srv.Close)
 			patchServerAddr(t, srv.URL)
 			cmd := reportExperimentCmd()
+			if tc.name == "human" {
+				assert.Equal(t, formatExperimentReport(experimentReportFixture()), runForStdout(t, cmd, "example-v1"))
+				return
+			}
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)

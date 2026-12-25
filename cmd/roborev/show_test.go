@@ -342,12 +342,12 @@ func TestShowCommandArgParsing(t *testing.T) {
 			name: "numeric ref resolvable in repo treated as SHA not job ID",
 			args: []string{"12345"},
 			setupRepo: func(r *TestGitRepo) {
-				r.Run("tag", "12345")
+				r.Run("tag", "-a", "12345", "-m", "release")
 			},
 			wantQueryHas: []string{"sha="},
 			wantQueryNot: []string{"job_id="},
 			validate: func(t *testing.T, repo *TestGitRepo, query string) {
-				tagSHA := repo.Run("rev-parse", "12345")
+				tagSHA := repo.Run("rev-parse", "12345^{commit}")
 				assert.Contains(t, query, tagSHA[:7])
 			},
 		},
