@@ -1114,7 +1114,7 @@ func reviewMDFromRef(ctx context.Context, repoPath, ref string) string {
 		}
 		return ""
 	}
-	return reviewMDText(data)
+	return reviewMDText(ctx, data)
 }
 
 // reviewMDFromDisk reads REVIEW.md from the working tree, for the same
@@ -1124,11 +1124,12 @@ func reviewMDFromDisk(repoPath string) string {
 	if err != nil {
 		return ""
 	}
-	return reviewMDText(data)
+	// The local guideline loaders have no caller context yet.
+	return reviewMDText(context.Background(), data)
 }
 
-func reviewMDText(data []byte) string {
-	text, err := readText(bytes.NewReader(data))
+func reviewMDText(ctx context.Context, data []byte) string {
+	text, err := readText(ctx, bytes.NewReader(data))
 	if err != nil {
 		log.Printf("prompt: failed to decode %s: %v", reviewMDFile, err)
 		return ""

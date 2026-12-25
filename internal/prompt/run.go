@@ -11,7 +11,7 @@ import (
 )
 
 // ReadRunTask appends piped input to the task supplied on the command line.
-func ReadRunTask(args []string, stdin *os.File) (string, error) {
+func ReadRunTask(ctx context.Context, args []string, stdin *os.File) (string, error) {
 	task := strings.Join(args, " ")
 	stat, err := stdin.Stat()
 	if err != nil {
@@ -26,7 +26,7 @@ func ReadRunTask(args []string, stdin *os.File) (string, error) {
 		}
 		return "", fmt.Errorf("no prompt provided - pass as argument or pipe via stdin")
 	}
-	data, err := readText(stdin)
+	data, err := readText(ctx, stdin)
 	if err != nil {
 		return "", fmt.Errorf("reading stdin: %w", err)
 	}
@@ -41,8 +41,8 @@ func ReadRunTask(args []string, stdin *os.File) (string, error) {
 
 // readText reads text a person saved, including Windows PowerShell's UTF-8 and
 // UTF-16 marks and Windows-1252, as UTF-8 without the mark.
-func readText(src io.Reader) (string, error) {
-	r, _, err := textdecode.NewReader(context.Background(), src, "", false)
+func readText(ctx context.Context, src io.Reader) (string, error) {
+	r, _, err := textdecode.NewReader(ctx, src, "", false)
 	if err != nil {
 		return "", err
 	}

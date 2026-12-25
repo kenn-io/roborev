@@ -27,7 +27,7 @@ func TestTextSavedByWindows(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, w.Close())
 
-				task, err := ReadRunTask(nil, r)
+				task, err := ReadRunTask(t.Context(), nil, r)
 				require.NoError(t, err)
 				assert.Equal(t, want, task)
 			})
