@@ -1668,6 +1668,69 @@ func TestGetDirtyDiffSymlink(t *testing.T) {
 	assert.NotContains(t, diff, "private contents")
 }
 
+func TestGetDirtyDiffSymlinkToDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	target := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(target, "null"), []byte("private contents\n"), 0o644))
+	require.NoError(t, os.Symlink(target, filepath.Join(repo.Dir, "link")))
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "diff --git a/link b/link\nnew file mode 120000\n")
+	assert.Contains(t, diff, "+"+target+"\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffSparseCheckout(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("sparse-checkout", "set", "kept")
+	repo.WriteFile("outside/new.txt", "outside cone\n")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+outside cone")
+}
+
+func TestGetDirtyDiffLinkedWorktree(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			repo := &TestRepo{T: t, Dir: t.TempDir()}
+			repo.Run("init", "--object-format="+format)
+			repo.Run("-c", "user.name=Test", "-c", "user.email=test@example.com",
+				"commit", "--allow-empty", "-m", "initial")
+			worktree := repo.AddWorktree("linked")
+			worktree.WriteFile("new.txt", "from worktree\n")
+
+			diff, err := GetDirtyDiff(worktree.Dir)
+			require.NoError(t, err)
+			assert.Contains(t, diff, "+from worktree")
+			assert.Equal(t, "?? new.txt", strings.TrimSpace(worktree.Run("status", "--porcelain")))
+		})
+	}
+}
+
+func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("new.txt", "content\n")
+	objects := filepath.Join(repo.Dir, ".git", "objects")
+	require.NoError(t, os.Chmod(objects, 0o555))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
+	if f, err := os.CreateTemp(objects, "probe"); err == nil {
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Remove(f.Name()))
+		t.Skip("current user can write to read-only directories")
+	}
+
+	_, err := GetDirtyDiff(repo.Dir)
+	require.ErrorContains(t, err, "git add --intent-to-add")
+}
+
 func TestGetDirtyDiffModes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix modes and symlinks")

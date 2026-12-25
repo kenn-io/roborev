@@ -1964,62 +1964,88 @@ func GetDirtyDiff(
 		return "", fmt.Errorf("git ls-files: %w", err)
 	}
 
-	// 3. For each untracked file, create a diff-style "new file" entry
-	if len(untrackedOut) == 0 {
-		return result.String(), nil
-	}
-	config := newGitCmd("config", "--type=bool", "--default=true", "core.filemode")
-	config.Dir = repoPath
-	fileMode, err := gitOutput(config)
+	// 3. Let git write the "new file" entries for the untracked files.
+	patch, err := untrackedDiff(ctx, repoPath, string(untrackedOut))
 	if err != nil {
-		return "", fmt.Errorf("git config core.filemode: %w", err)
+		return "", err
 	}
-	trustMode := strings.TrimSpace(string(fileMode)) != "false"
-	untrackedFiles := strings.SplitSeq(string(untrackedOut), "\x00")
-	for file := range untrackedFiles {
+	result.Write(patch)
+
+	return result.String(), nil
+}
+
+// untrackedDiff returns new-file patches for the NUL-separated paths that
+// ls-files reported. It records them as intent-to-add in an empty temporary
+// index, so the user's index is never touched.
+func untrackedDiff(ctx context.Context, repoPath, list string) ([]byte, error) {
+	var paths strings.Builder
+	for file := range strings.SplitSeq(list, "\x00") {
+		// A trailing slash marks a nested repository.
 		if file == "" || strings.HasSuffix(file, "/") {
 			continue
 		}
-
-		path := file
-		if file == "-" {
-			// Even after --, Git reads a bare dash from stdin.
-			path = "./-"
-		}
-		patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff", "--no-index", "--", "/dev/null", path})
+		// One unreadable file would fail the whole diff.
+		readable, err := isReadable(filepath.Join(repoPath, file))
 		if err != nil {
-			// --no-index exits with 1 when the paths differ.
-			if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 1 {
-				// Check permissions only on failure, without parsing Git's localized stderr.
-				fullPath := filepath.Join(repoPath, file)
-				if info, statErr := os.Lstat(fullPath); statErr == nil && info.Mode().IsRegular() {
-					f, openErr := os.Open(fullPath)
-					if errors.Is(openErr, os.ErrPermission) {
-						continue
-					}
-					if openErr == nil {
-						f.Close()
-					}
-				}
-				return "", fmt.Errorf("git diff --no-index %q: %w", file, err)
-			}
+			return nil, fmt.Errorf("read untracked file %q: %w", file, err)
 		}
-		if len(patch) == 0 {
-			continue
+		if readable {
+			paths.WriteString(file)
+			paths.WriteByte(0)
 		}
-		if file == "-" {
-			// Remove the extra prefix only from Git's headers.
-			header, _, _ := bytes.Cut(patch, []byte("\n@@"))
-			patch = append(bytes.ReplaceAll(header, []byte("./-"), []byte("-")), patch[len(header):]...)
-		}
-		if !trustMode {
-			// Unlike git add, --no-index always uses the filesystem mode.
-			patch = bytes.Replace(patch, []byte("\nnew file mode 100755\n"), []byte("\nnew file mode 100644\n"), 1)
-		}
-		result.Write(patch)
+	}
+	if paths.Len() == 0 {
+		return nil, nil
 	}
 
-	return result.String(), nil
+	indexEnv, removeIndex, err := tempIndex()
+	if err != nil {
+		return nil, fmt.Errorf("create temporary index: %w", err)
+	}
+	defer removeIndex()
+
+	// --sparse admits paths outside a sparse checkout, and the literal
+	// pathspecs keep names such as ":(glob)x" from being read as patterns.
+	add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--intent-to-add", "--sparse",
+		"--pathspec-from-file=-", "--pathspec-file-nul")
+	add.Dir = repoPath
+	add.Env = append(add.Environ(), indexEnv)
+	add.Stdin = strings.NewReader(paths.String())
+	if _, err := gitOutput(add); err != nil {
+		return nil, fmt.Errorf("git add --intent-to-add: %w", err)
+	}
+
+	patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff"}, indexEnv)
+	if err != nil {
+		return nil, fmt.Errorf("git diff untracked files: %w", err)
+	}
+	return patch, nil
+}
+
+// isReadable reports whether git can read an untracked path. Only regular
+// files are opened: opening another type, such as a FIFO, could block.
+func isReadable(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode().IsRegular() {
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			err = f.Close()
+		}
+	}
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// tempIndex returns a GIT_INDEX_FILE entry naming a new, empty index, and the
+// function that removes it.
+func tempIndex() (env string, remove func(), err error) {
+	dir, err := os.MkdirTemp("", "roborev-index-")
+	if err != nil {
+		return "", nil, err
+	}
+	return "GIT_INDEX_FILE=" + filepath.Join(dir, "index"), func() { _ = os.RemoveAll(dir) }, nil
 }
 
 // excludedPathPatterns contains pathspec patterns for generated or mechanical
@@ -2246,11 +2272,14 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 	return err
 }
 
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out []byte, err error) {
+func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
 	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
 	err = runReviewDiff(args, func(args []string) error {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
+		if len(env) > 0 {
+			cmd.Env = append(cmd.Environ(), env...)
+		}
 		out, err = gitOutput(cmd)
 		return err
 	})
@@ -3295,21 +3324,20 @@ func (r *BlobReader) Close() error {
 
 // BinaryAttributes finds paths marked -diff in the selected commit's attributes.
 func BinaryAttributes(ctx context.Context, repoPath, sha string, paths []string) (map[string]bool, error) {
-	dir, err := os.MkdirTemp("", "roborev-attributes-")
+	indexEnv, removeIndex, err := tempIndex()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	index := filepath.Join(dir, "index")
+	defer removeIndex()
 	readTree := newGitCmdContext(ctx, "read-tree", sha)
 	readTree.Dir = repoPath
-	readTree.Env = append(readTree.Environ(), "GIT_INDEX_FILE="+index, "GIT_NO_LAZY_FETCH=1")
+	readTree.Env = append(readTree.Environ(), indexEnv, "GIT_NO_LAZY_FETCH=1")
 	if out, err := readTree.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("read attributes tree: %s: %w", out, err)
 	}
 	cmd := newGitCmdContext(ctx, "check-attr", "--cached", "-z", "--stdin", "diff")
 	cmd.Dir = repoPath
-	cmd.Env = append(cmd.Environ(), "GIT_INDEX_FILE="+index, "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(cmd.Environ(), indexEnv, "GIT_NO_LAZY_FETCH=1")
 	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
 	out, err := cmd.Output()
 	if err != nil {
