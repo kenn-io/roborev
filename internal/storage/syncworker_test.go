@@ -790,6 +790,39 @@ func TestSyncNowCanceledWhileWaitingForPull(t *testing.T) {
 	})
 }
 
+func TestSyncNowCanceledDuringConnect(t *testing.T) {
+	t.Parallel()
+	pool, accepted, _ := newSyncHealthPool(t, &atomic.Bool{})
+	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: pool.pool.Config().ConnString()})
+	worker.running = true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.SyncNowWithProgress(ctx, nil)
+		done <- err
+	}()
+	// Wait for the stalled TCP handshake, which synctest can't observe.
+	require.Eventually(t, func() bool { return accepted.Load() > 0 }, 5*time.Second, time.Millisecond)
+	cancel()
+	require.Eventually(t, func() bool { return len(done) == 1 }, 3*time.Second, time.Millisecond)
+	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+func TestSyncNowCanceledWhileWaitingForConnect(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		worker := NewSyncWorker(nil, testSyncConfig())
+		worker.running = true
+		require.NoError(t, worker.connectMu.Acquire(t.Context(), 1))
+		defer worker.connectMu.Release(1)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := worker.SyncNowWithProgress(ctx, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
 func TestSyncNowCanceledDuringConnectKeepsAuthError(t *testing.T) {
 	t.Parallel()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
