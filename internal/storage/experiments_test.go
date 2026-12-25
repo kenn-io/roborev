@@ -160,7 +160,7 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 			SourceMachineID: testUUID("machine-a"),
 		},
 	} {
-		require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+		require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 	}
 
 	original := SyncableExperimentAssignment{
@@ -207,7 +207,7 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
 		SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 
 	_, err = db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, GitRef: "review-sha", Agent: "codex",

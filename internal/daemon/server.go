@@ -907,10 +907,9 @@ func (s *Server) stopOnce0() error {
 		s.hookRunner.Shutdown()
 	}
 	if s.syncWorker != nil {
-		if err := s.syncWorker.FinalPush(); err != nil {
+		if err := s.syncWorker.StopWithFinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
 		}
-		s.syncWorker.Stop()
 	}
 
 	// Clean up Unix domain sockets after the server stops accepting requests.
@@ -4976,7 +4975,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(
+			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
 				func(p storage.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -5005,7 +5004,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNow()
+		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)
