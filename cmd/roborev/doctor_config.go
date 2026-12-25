@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -30,10 +31,7 @@ func checkDoctorGlobalConfig(env *doctorEnv) []doctorCheck {
 		c.Fix = "fix the error, then run 'roborev config validate --global'"
 		return []doctorCheck{c}
 	default:
-		err := env.global.Validate()
-		if err == nil {
-			err = config.ValidateExperimentConfigs(env.global, nil, nil, nil)
-		}
+		err := cmp.Or(env.global.Validate(), config.CheckReasoningAgents(env.global), config.ValidateExperimentConfigs(env.global, nil, nil, nil))
 		if err != nil {
 			c.Status = doctorFail
 			c.Summary = "global config has invalid values"
@@ -105,10 +103,7 @@ func checkDoctorRepoConfig(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "no .roborev.toml; this repository uses global settings"
 	default:
-		err := config.ValidateEffectiveReviewConfig(env.global, env.repoCfg)
-		if err == nil {
-			err = config.ValidateExperimentConfigs(env.global, env.repoCfg, env.repoRaw, nil)
-		}
+		err := cmp.Or(config.ValidateEffectiveReviewConfig(env.global, env.repoCfg), config.CheckReasoningAgents(env.repoCfg), config.ValidateExperimentConfigs(env.global, env.repoCfg, env.repoRaw, nil))
 		if err != nil {
 			c.Status = doctorFail
 			c.Summary = "repository config is invalid when merged with global config"
