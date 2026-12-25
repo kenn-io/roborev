@@ -131,6 +131,25 @@ func TestCheckAgentsDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
 	assert.Contains(t, output, "1 skipped")
 }
 
+func TestCheckAgentsAlignsWideNames(t *testing.T) {
+	// Each Japanese character fills two terminal columns, so the name fills 10
+	// of the 14 in its column.
+	setupConfigEnv(t, "[acp.\"日本語\"]\ncommand = 'wide-acp'\n", "")
+	check := func() string {
+		cmd := checkAgentsCmd()
+		cmd.SetArgs([]string{"--agent", "acp.日本語", "--timeout", "1"})
+		return captureOutput(t, func() error {
+			_ = cmd.Execute() // the fake agent fails its health check
+			return nil
+		})
+	}
+
+	assert.Contains(t, check(), "  - acp.日本語     agent ")
+
+	t.Cleanup(testutil.MockExecutable(t, "wide-acp", 1))
+	assert.Contains(t, check(), "  ? acp.日本語     wide-acp (")
+}
+
 func mockCodexArgs(t *testing.T, response string) string {
 	t.Helper()
 	log := filepath.Join(t.TempDir(), "args")
