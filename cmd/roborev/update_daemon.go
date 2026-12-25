@@ -415,9 +415,11 @@ func waitForDaemonExitContext(
 		info, discoverErr := getAnyRunningDaemon()
 		if discoverErr != nil {
 			if previousPIDExited(previous) {
-				return replacementRuntimePID(previous.PID), nil
+				return replacementRuntimePID(), nil
 			}
-		} else if info.PID != previous.PID && previousPIDExited(previous) {
+		} else if previousPIDExited(previous) && !runtimeStale(info) {
+			// info may be the previous daemon answering just before it
+			// exited, or a replacement that reuses its PID.
 			return info.PID, nil
 		}
 		timer := time.NewTimer(updateRestartPollInterval)

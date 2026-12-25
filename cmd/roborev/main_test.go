@@ -554,8 +554,9 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return nil, nil
 	}
-	runtimeStale = func(*daemon.RuntimeInfo) bool {
-		return true
+	// Default: the previous daemon, PID 100, has exited.
+	runtimeStale = func(info *daemon.RuntimeInfo) bool {
+		return info.PID == 100
 	}
 
 	s := &restartStubs{}
@@ -651,6 +652,42 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 	assert.Equal(t, 200, newPID)
 }
 
+func TestWaitForDaemonExitAcceptsReplacementWithPreviousPID(t *testing.T) {
+	stubRestartVars(t)
+
+	previous := &daemon.RuntimeInfo{PID: 100}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{PID: 100}, nil
+	}
+	runtimeStale = func(info *daemon.RuntimeInfo) bool {
+		return info == previous
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	newPID, err := waitForDaemonExitContext(ctx, previous)
+	require.NoError(t, err)
+	assert.Equal(t, 100, newPID)
+}
+
+func TestWaitForDaemonExitIgnoresAnswerFromExitedDaemon(t *testing.T) {
+	stubRestartVars(t)
+
+	// The daemon answers one last probe and exits before it is checked.
+	probes := 0
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		probes++
+		if probes == 1 {
+			return &daemon.RuntimeInfo{PID: 100}, nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
+	require.NoError(t, err)
+	assert.Equal(t, 0, newPID)
+}
+
 func TestReplacementRuntimePID(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -659,7 +696,7 @@ func TestReplacementRuntimePID(t *testing.T) {
 		want     int
 	}{
 		{
-			name: "lowest live PID other than the previous one",
+			name: "lowest live PID",
 			runtimes: []*daemon.RuntimeInfo{
 				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
 			},
@@ -676,12 +713,12 @@ func TestReplacementRuntimePID(t *testing.T) {
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return tc.runtimes, tc.listErr
 			}
-			// 150 is a stale runtime file whose process is gone.
+			// 100 and 150 are stale runtime files whose processes are gone.
 			runtimeStale = func(info *daemon.RuntimeInfo) bool {
-				return info.PID == 150
+				return info.PID == 100 || info.PID == 150
 			}
 
-			assert.Equal(t, tc.want, replacementRuntimePID(100))
+			assert.Equal(t, tc.want, replacementRuntimePID())
 		})
 	}
 }

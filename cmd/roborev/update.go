@@ -43,16 +43,16 @@ func previousPIDExited(previous *daemon.RuntimeInfo) bool {
 	return previous.PID <= 0 || runtimeStale(previous)
 }
 
-// replacementRuntimePID returns a live daemon PID from runtime files
-// that differs from previousPID, or 0 if none are found.
-func replacementRuntimePID(previousPID int) int {
+// replacementRuntimePID returns a live daemon PID from runtime files, or 0 if
+// none are found. Call it after the previous daemon has exited.
+func replacementRuntimePID() int {
 	runtimes, err := liveDaemonRuntimes()
 	if err != nil {
 		return 0
 	}
 	best := 0
 	for _, info := range runtimes {
-		if info.PID <= 0 || info.PID == previousPID {
+		if info.PID <= 0 {
 			continue
 		}
 		if best == 0 || info.PID < best {
