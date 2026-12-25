@@ -121,15 +121,16 @@ func lexicalTerms(words []string) (string, []any) {
 	return `terms AS MATERIALIZED (SELECT value AS word FROM json_each(?)), `, []any{string(data)}
 }
 
-// lexicalPredicate matches review_fts rows. Its text and the words are folded.
+// lexicalPredicate matches review_fts rows against folded words. lower keeps
+// rows that are not yet rewritten folded matching without regard to case.
 func lexicalPredicate(match string) sqlquery.Predicate {
 	if match != "" {
 		return sqlquery.Predicate{SQL: "review_fts MATCH ?", Args: []any{match}}
 	}
 	return sqlquery.Predicate{SQL: `NOT EXISTS (
 		SELECT 1 FROM terms AS w
-		 WHERE instr(review_fts.content, w.word) = 0
-		   AND instr(review_fts.identifiers, w.word) = 0
+		 WHERE instr(lower(review_fts.content), w.word) = 0
+		   AND instr(lower(review_fts.identifiers), w.word) = 0
 	)`}
 }
 
@@ -202,8 +203,8 @@ func identifierFTSQuery(query string) string {
 // unspacedExcerpt keeps 80 characters before word, or starts at the top for
 // identifier-only hits.
 func unspacedExcerpt(word string) sqlquery.Predicate {
-	around := fmt.Sprintf(`CASE WHEN instr(review_fts.content, ?) > 81 THEN '… ' ELSE '' END ||
-    substr(review_fts.content, max(1, instr(review_fts.content, ?) - 80), %d)`, excerptRuneLimit)
+	around := fmt.Sprintf(`CASE WHEN instr(lower(review_fts.content), ?) > 81 THEN '… ' ELSE '' END ||
+    substr(review_fts.content, max(1, instr(lower(review_fts.content), ?) - 80), %d)`, excerptRuneLimit)
 	return sqlquery.Predicate{SQL: around, Args: []any{word, word}}
 }
 

@@ -14,6 +14,7 @@ var errStartFixSession = errors.New("could not start fix in the requested sessio
 // fixSessionTracker selects the session for each implementation call.
 type fixSessionTracker struct {
 	workflow          agent.WorkflowConfig
+	firstFailure      error
 	enabled           bool        // --resume or --resume-session passed
 	base              agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
 	last              string      // supplied session ID or latest non-empty captured ID
@@ -22,6 +23,13 @@ type fixSessionTracker struct {
 	warnedUnresumable bool        // emit "agent X cannot resume session" only once
 	quiet             bool        // suppress warnings under --quiet
 	out               io.Writer   // where to write the unsupported-agent warning
+}
+
+// Keep the first recoverable failure across discovery queries.
+func (t *fixSessionTracker) recordFailure(err error) {
+	if t.firstFailure == nil {
+		t.firstFailure = err
+	}
 }
 
 // NextAgent selects an agent for the next implementation call in dir. The

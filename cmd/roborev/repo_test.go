@@ -299,6 +299,20 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 	}
 }
 
+func setTestStdin(t *testing.T, data string) {
+	t.Helper()
+	input, err := os.CreateTemp(t.TempDir(), "stdin")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = input.Close() })
+	_, err = input.WriteString(data)
+	require.NoError(t, err)
+	_, err = input.Seek(0, 0)
+	require.NoError(t, err)
+	original := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = original })
+}
+
 func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 	for _, action := range []string{"delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
@@ -322,16 +336,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 					return true
 				},
 			})
-			input, err := os.CreateTemp(t.TempDir(), "confirmation")
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = input.Close() })
-			_, err = input.WriteString("n\n")
-			require.NoError(t, err)
-			_, err = input.Seek(0, 0)
-			require.NoError(t, err)
-			original := os.Stdin
-			os.Stdin = input
-			t.Cleanup(func() { os.Stdin = original })
+			setTestStdin(t, "n\n")
 			command := repoCmd()
 			args := []string{action, "source"}
 			if action == "merge" {

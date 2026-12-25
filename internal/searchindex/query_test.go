@@ -528,6 +528,24 @@ func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
 	}
 }
 
+func TestSearchLexicalUnspacedWordsInRowsNotYetFolded(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "old", strings.Repeat("a ", 100)+"Call GetUser for 李小龙", queryDocOptions{})
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	// An index written by an earlier release holds the original capitals.
+	_, err = index.db.ExecContext(t.Context(), `UPDATE review_fts SET (content, identifiers) =
+		(SELECT content, identifiers FROM review_mirror WHERE review_mirror.rowid = review_fts.rowid)`)
+	require.NoError(t, err)
+
+	for _, query := range []string{"GetUser 小龙", "小龙 getuser"} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Contains(t, hits[0].Excerpt, "GetUser for 李小龙", query)
+	}
+}
+
 func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
 	index := openGenerationTestIndex(t)
 	var docs []searchdoc.Document

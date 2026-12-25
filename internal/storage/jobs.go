@@ -2470,7 +2470,7 @@ func WithExcludePanelRole(role string) ListJobsOption {
 // already ignores ASCII case, so roborev_fold, which is slow over many rows,
 // runs only on text with more bytes than characters.
 func foldedColumn(column string) string {
-	return fmt.Sprintf("CASE WHEN octet_length(%[1]s) = length(%[1]s) THEN %[1]s ELSE roborev_fold(%[1]s) END", column)
+	return fmt.Sprintf("CASE WHEN octet_length(%[1]s) > length(%[1]s) THEN roborev_fold(%[1]s) ELSE %[1]s END", column)
 }
 
 // escapeLike escapes SQL LIKE wildcards (% and _) in a literal string.
@@ -2632,12 +2632,13 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "("+clause+")")
 	}
 	if o.search != "" {
-		escaped := escapeLike(textmatch.Fold(o.search))
+		folded := textmatch.Fold(o.search)
+		escaped := escapeLike(folded)
 		ref, branch := foldedColumn("j.git_ref"), foldedColumn("j.branch")
 		clause := "(" + ref + " LIKE ? ESCAPE '!' OR " + ref + ` LIKE ? ESCAPE '!'
 			OR ` + branch + ` LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
-		if pr := searchPRNumber(o.search); pr > 0 {
+		if pr := searchPRNumber(folded); pr > 0 {
 			// Uncorrelated subqueries read the PR tables once per search. A
 			// correlated EXISTS here scans them again for every job.
 			clause += `

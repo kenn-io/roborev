@@ -509,8 +509,11 @@ This means reviews survive clean rebases automatically. If you rebase and
 resolve conflicts that change a commit's diff, the review for that commit is not
 remapped (since the code it reviewed no longer matches).
 
-The hook runs silently. If `roborev` is not on `PATH` or the daemon is not
-running, the hook exits without error and does not block git operations.
+The hook runs silently and starts the daemon if it is not running. It does not
+start a daemon that a service manager runs. If that daemon is stopped during the
+rebase or amend, the reviews stay on the old commits. If `roborev` is not on
+`PATH` or the daemon can't start, the hook exits without error and git finishes
+normally.
 
 ## Debugging
 

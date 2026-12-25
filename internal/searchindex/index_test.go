@@ -53,7 +53,7 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	index, err := Open(ctx, path)
 	require.NoError(t, err)
-	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term")}
+	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term ОТЧЁТ Straße")}
 	localSource := docs[0].Source
 	localSource.ReviewUUID = ""
 	local := searchdoc.Render(localSource)
@@ -86,6 +86,13 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	err = index.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'review_mirror_job_id' AND tbl_name = 'review_mirror'`).Scan(&jobIndex)
 	require.NoError(t, err)
 	assert.Equal(t, 1, jobIndex)
+	// The upgrade folds, so accented text matches before any reconcile.
+	for _, query := range []string{"отчет", "strasse"} {
+		matches, err := flatten(index.SearchLexical(ctx, query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, matches, 1, query)
+		assert.Equal(t, docs[1].DocKey, matches[0].DocKey)
+	}
 	for _, key := range []string{local.DocKey, docs[0].DocKey, docs[1].DocKey} {
 		var ftsRowID, mirrorRowID int64
 		err = index.db.QueryRowContext(ctx, `SELECT rowid FROM review_fts WHERE doc_key = ?`, key).Scan(&ftsRowID)

@@ -479,6 +479,7 @@ func TestListJobsWithSearch(t *testing.T) {
 		{name: "panel PR with hash", query: "#42", want: []int64{synth.ID}},
 		{name: "panel PR spelled out", query: "PR 42", want: []int64{synth.ID}},
 		{name: "number matches PR and ref prefix", query: "42", want: []int64{synth.ID, ids["4200aaa"]}},
+		{name: "panel PR in full-width digits", query: "#４２", want: []int64{synth.ID}},
 		{name: "legacy CI review PR", query: "#7", want: []int64{ids["abd5678"]}},
 		{name: "branch substring ignores case", query: "parser", want: []int64{branchJob.ID}},
 		{name: "full branch name", query: "feature/Parser-fix", want: []int64{branchJob.ID}},
