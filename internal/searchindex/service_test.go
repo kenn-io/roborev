@@ -226,6 +226,28 @@ func TestServiceUnspacedExcerptKeepsFlagsWholeWhenTextShrinks(t *testing.T) {
 	}
 }
 
+// The index splits words at marks, so a snippet can end inside a character.
+func TestServiceWordExcerptKeepsLettersAndTheirMarksWhole(t *testing.T) {
+	for name, word := range map[string]string{"hindi": "क्ष", "thai": "น้ำ"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "needle "+strings.Repeat(word+" ", 100), queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "needle", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt, cut := strings.CutSuffix(result.Hits[0].Excerpt, " … ")
+			assert.True(t, cut, "excerpt: %q", excerpt)
+			assert.True(t, strings.HasSuffix(strings.TrimSpace(excerpt), word), "excerpt: %q", excerpt)
+		})
+	}
+}
+
 func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
 	want := strings.Repeat("界", excerptRuneLimit)
 	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))

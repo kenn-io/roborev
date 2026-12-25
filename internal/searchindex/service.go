@@ -744,7 +744,8 @@ func originalExcerpt(content, excerpt string) string {
 	case start < 0:
 		return excerpt
 	case cut:
-		return head + content[start:end] + " … "
+		whole := textcut.PrefixBytes(content, end)
+		return head + whole[min(start, len(whole)):] + " … "
 	}
 	return head + content[start:]
 }
