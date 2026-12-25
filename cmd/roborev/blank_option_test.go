@@ -16,10 +16,6 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{})
 	t.Chdir(testutil.NewTestRepo(t).Root)
 	isolateCLIErrorGlobals(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("CODEX_HOME", home)
 
 	for _, tc := range []struct {
 		args []string
@@ -53,5 +49,12 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 			assert.Contains(t, diagnostics, "invalid "+flag+": blank value", "%q", args)
 			assert.Empty(t, out, "%q", args)
 		}
+	}
+
+	for _, list := range []string{",", ", "} {
+		code, _, diagnostics := executeCLISearch("init", "gh-action", "--agent", list)
+
+		assert.Equal(t, 4, code, "%q", list)
+		assert.Contains(t, diagnostics, "invalid --agent: blank value", "%q", list)
 	}
 }

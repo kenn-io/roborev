@@ -178,9 +178,9 @@ output.
 | 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
-A blank option that could make a command change or upload the wrong thing exits
-with code 4, such as `--min-severity="$LEVEL"` with `LEVEL` unset. To use the
-default, omit the option.
+A blank value that would widen what a command changes or uploads is refused,
+such as `--min-severity="$LEVEL"` with `LEVEL` unset. Leave the option off to
+get its default.
 
 ### Environment
 
