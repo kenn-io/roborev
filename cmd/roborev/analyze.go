@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -390,6 +389,10 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 		return err
 	}
 
+	if job.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+	}
+
 	// JSON output mode
 	if opts.jsonOutput {
 		sort.Strings(relPaths)
@@ -474,6 +477,17 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			return fmt.Errorf("enqueue job for %s: %w", fileName, err)
 		}
 
+		if job.skip.Skipped {
+			if len(jobInfos) == 0 {
+				return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+			}
+			if !opts.quiet {
+				cmd.PrintErrln(job.skip.Reason)
+			}
+			fileNames = fileNames[:i]
+			break
+		}
+
 		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
 
 		if !opts.quiet && !opts.jsonOutput {
@@ -544,10 +558,10 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 }
 
 // enqueueAnalysisJob sends a job to the daemon
-func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*storage.ReviewJob, error) {
+func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*enqueueResult, error) {
 	branch := gitrepo.CurrentBranch(ctx, repoRoot)
 	if opts.branch != "" && opts.branch != "HEAD" {
-		branch = opts.branch
+		branch = strings.TrimPrefix(opts.branch, "refs/heads/")
 	}
 
 	reviewType := analyze.ReviewType(label)
@@ -585,11 +599,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
-	if err != nil {
-		return nil, err
-	}
-	return &job, nil
+	return decodeEnqueueResponse(resp)
 }
 
 // stateBeforeFix returns HEAD, which is empty before the first commit, and the
@@ -692,13 +702,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	// If no commit was created, check for uncommitted changes and retry with commit instructions
 	if !commitCreated {
 		after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
-		if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
+		if changed := autofix.ChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
 			if !opts.quiet {
 				cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 				cmd.Println()
 			}
 
-			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
+			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, autofix.FormatCommitScope(before, changed))
 			if _, err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
 				if !opts.quiet {
 					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
@@ -712,7 +722,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				commitCreated = true
 			} else {
 				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
-				if snapshotErr == nil && len(agentChangedFiles(before, after)) > 0 {
+				if snapshotErr == nil && len(autofix.ChangedFiles(before, after)) > 0 {
 					return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
 				}
 			}
@@ -833,7 +843,7 @@ func buildFixPromptWithMetadata(
 	sb.WriteString("2. Run any relevant tests to ensure nothing is broken\n")
 	sb.WriteString("3. Create a git commit with a descriptive message summarizing the changes\n")
 	sb.WriteString(config.NoChangesInstruction)
-	sb.WriteString(formatFixCommitMetadataInstructions(metadata))
+	sb.WriteString(autofix.FormatCommitMetadataInstructions(metadata))
 	return sb.String()
 }
 
@@ -854,7 +864,7 @@ func buildCommitPromptWithMetadata(
 	fmt.Fprintf(&sb, "- Reference the '%s' analysis that prompted the changes\n", analysisType.Name)
 	sb.WriteString("- Summarize what was changed and why\n")
 	sb.WriteString("- Be concise but informative\n")
-	sb.WriteString(formatFixCommitMetadataInstructions(metadata))
+	sb.WriteString(autofix.FormatCommitMetadataInstructions(metadata))
 	return sb.String()
 }
 

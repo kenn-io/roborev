@@ -582,7 +582,7 @@ func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string)
 	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
 
 	// Make a new commit in the worktree so HEAD differs from main
-	wtRepo := &TestGitRepo{Dir: wtDir, t: t}
+	wtRepo := &TestGitRepo{Dir: wtDir, T: t}
 	wtSHA = wtRepo.CommitFile("wt-file.txt", "worktree content", "commit in worktree")
 
 	assert.NotEqual(t, mainSHA, wtSHA)

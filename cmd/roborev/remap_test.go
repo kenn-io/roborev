@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemon"
 )
 
 func TestRemapStdinParsing(t *testing.T) {
@@ -87,4 +92,45 @@ func TestGitSHAValidation(t *testing.T) {
 			assert.Equal(t, got, tt.valid)
 		})
 	}
+}
+
+func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
+	repo := newTestGitRepo(t)
+	t.Chdir(repo.Dir)
+	repo.CommitFile("base", "base", "base")
+	oldSHA := repo.CommitFile("file", "change", "original")
+	repo.Run("commit", "--amend", "-m", "rewritten")
+	newSHA := repo.Run("rev-parse", "HEAD")
+	pair := oldSHA + " " + newSHA
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	requests := make(chan daemon.RemapRequest, 1)
+	starts := 0
+	startDaemonForEnsure = func() error {
+		starts++
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.RemapRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			requests <- req
+			_, _ = io.WriteString(w, `{"remapped":1}`)
+		})
+		daemonFromHandler(t, mux)
+		return nil
+	}
+	setTestStdin(t, pair)
+	var err error
+	cmd := remapCmd()
+	cmd.SetArgs([]string{"--quiet"})
+	stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
+	require.NoError(t, err)
+	assert.Empty(t, stdout)
+	assert.Empty(t, stderr)
+	assert.Equal(t, 1, starts)
+	require.Len(t, requests, 1)
+	req := <-requests
+	require.Len(t, req.Mappings, 1)
+	assert.Equal(t, oldSHA, req.Mappings[0].OldSHA)
+	assert.Equal(t, newSHA, req.Mappings[0].NewSHA)
 }

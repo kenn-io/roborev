@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func commentCmd() *cobra.Command {
@@ -55,7 +56,7 @@ Examples:
 
 			// Check if ref is a job ID (numeric) or SHA
 			var jobID int64
-			var sha string
+			var sha, repoPath string
 
 			if forceJobID || rebuttalOpts.enabled || rebuttalOpts.close {
 				id, err := strconv.ParseInt(ref, 10, 64)
@@ -80,8 +81,9 @@ Examples:
 				jobID = id
 			} else {
 				// A numeric ref can also be a Git object.
-				if root, err := gitrepo.Root(ctx, "."); err == nil {
-					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
+				if roots, err := resolveCurrentRepoRoots(ctx); err == nil && roots.inRepo {
+					repoPath = roots.mainRepoRoot
+					if resolved, err := gitrepo.Resolve(ctx, roots.worktreeRoot, ref); err == nil {
 						sha = resolved
 					}
 				}
@@ -169,8 +171,11 @@ Examples:
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
 
+			if ep.IsRemote() || jobID != 0 {
+				repoPath = ""
+			}
 			reqBody, err := json.Marshal(daemon.AddCommentRequest{
-				JobID: jobID, SHA: sha, Commenter: commenter, Comment: message,
+				JobID: jobID, SHA: sha, RepoPath: repoPath, Commenter: commenter, Comment: message,
 				ExpectedReviewUUID: expectedReviewUUID,
 			})
 			if err != nil {
@@ -182,11 +187,15 @@ Examples:
 			}
 			defer resp.Body.Close()
 
-			if resp.StatusCode == http.StatusConflict {
+			if resp.StatusCode == http.StatusConflict && jobID > 0 {
 				return fmt.Errorf("review for job %d changed; neither the comment nor the close was applied", jobID)
 			}
 			if resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
+				var problem generated.ErrorModel
+				if json.Unmarshal(body, &problem) == nil && problem.Detail != nil {
+					return daemonRequestError("failed to add comment", problem)
+				}
 				return fmt.Errorf("failed to add comment: %s", body)
 			}
 
