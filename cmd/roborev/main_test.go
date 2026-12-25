@@ -636,14 +636,16 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 	assert.Equal(t, 200, newPID)
 }
 
-// The previous daemon has exited and a probe answers with its PID.
+// A probe answers with the previous daemon's PID.
 func TestWaitForDaemonExitAcceptsOnlyLiveAnswerWithPreviousPID(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		answerStale bool
-		want        int
+		name         string
+		answerStale  bool
+		otherProgram bool
+		want         int
 	}{
 		{name: "the previous daemon's last answer", answerStale: true, want: 0},
+		{name: "the previous daemon under another binary name", otherProgram: true, want: 0},
 		{name: "a replacement reusing the PID", want: 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -660,6 +662,9 @@ func TestWaitForDaemonExitAcceptsOnlyLiveAnswerWithPreviousPID(t *testing.T) {
 			}
 			runtimeStale = func(info *daemon.RuntimeInfo) bool {
 				return info != answer || tc.answerStale
+			}
+			runtimeOtherProgram = func(info *daemon.RuntimeInfo) bool {
+				return info == answer && tc.otherProgram
 			}
 
 			newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
@@ -679,7 +684,7 @@ func TestReplacementRuntimePID(t *testing.T) {
 		{
 			name: "lowest live PID",
 			runtimes: []*daemon.RuntimeInfo{
-				{PID: 150}, {PID: 300}, {PID: 200},
+				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
 			},
 			want: 200,
 		},
@@ -694,9 +699,13 @@ func TestReplacementRuntimePID(t *testing.T) {
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return tc.runtimes, tc.listErr
 			}
-			// 150 is a stale runtime file whose process is gone.
+			// 150 is a stale runtime file whose process is gone, and another
+			// program holds the PID of the leftover record 100.
 			runtimeStale = func(info *daemon.RuntimeInfo) bool {
 				return info.PID == 150
+			}
+			runtimeOtherProgram = func(info *daemon.RuntimeInfo) bool {
+				return info.PID == 100
 			}
 
 			assert.Equal(t, tc.want, replacementRuntimePID())

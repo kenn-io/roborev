@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -333,29 +333,35 @@ func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 }
 
 func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
-	stubUpdateCommand(t)
-	oldStale := runtimeStale
-	t.Cleanup(func() { runtimeStale = oldStale })
-	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
-	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, errors.New("probe failed")
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 42, SourcePath: runtimePath}}, nil
-	}
-	runtimeStale = func(*daemon.RuntimeInfo) bool { return true }
+	for _, tc := range []struct {
+		name string
+		pid  int
+	}{
+		{name: "dead PID", pid: math.MaxInt32},
+		// The test binary holds the PID, and the record saved no identity.
+		{name: "another program holds the PID", pid: os.Getpid()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubUpdateCommand(t)
+			testenv.SetDataDir(t)
+			path, err := daemon.RuntimeStore().Write(kitdaemon.RuntimeRecord{
+				PID: tc.pid, Network: "tcp", Address: "127.0.0.1:1",
+			})
+			require.NoError(t, err)
+			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+				return nil, errors.New("probe failed")
+			}
+			listAllRuntimes = daemon.ListAllRuntimes
 
-	info, err := discoverDaemonForUpdate()
+			info, err := discoverDaemonForUpdate()
 
-	require.NoError(t, err)
-	assert.Nil(t, info)
-	_, err = os.Stat(runtimePath)
-	require.ErrorIs(t, err, os.ErrNotExist)
+			require.NoError(t, err)
+			assert.Nil(t, info)
+			assert.NoFileExists(t, path)
+		})
+	}
 }
 
-// A replacement that reuses the old PID can publish its record after update
-// listed the old one.
 func TestDiscoverDaemonForUpdateKeepsRecordPublishedAfterListing(t *testing.T) {
 	stubUpdateCommand(t)
 	testenv.SetDataDir(t)
@@ -388,26 +394,6 @@ func TestDiscoverDaemonForUpdateKeepsRecordPublishedAfterListing(t *testing.T) {
 
 	require.ErrorContains(t, err, "not responsive")
 	assert.FileExists(t, path)
-}
-
-func TestDiscoverDaemonForUpdateRemovesRecordHeldByAnotherProgram(t *testing.T) {
-	stubUpdateCommand(t)
-	testenv.SetDataDir(t)
-	// The test binary holds the PID, and the record saved no identity.
-	path, err := daemon.RuntimeStore().Write(kitdaemon.RuntimeRecord{
-		PID: os.Getpid(), Network: "tcp", Address: "127.0.0.1:1",
-	})
-	require.NoError(t, err)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, errors.New("probe failed")
-	}
-	listAllRuntimes = daemon.ListAllRuntimes
-
-	info, err := discoverDaemonForUpdate()
-
-	require.NoError(t, err)
-	assert.Nil(t, info)
-	assert.NoFileExists(t, path)
 }
 
 func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {

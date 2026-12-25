@@ -19,7 +19,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -236,40 +235,11 @@ func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 // program can take its PID, here this test binary.
 func TestUpdateWaitWhenAnotherProgramHoldsPreviousPID(t *testing.T) {
 	stubRestartVars(t)
-	testenv.SetDataDir(t)
 	runtimeStale, runtimeOtherProgram = (*daemon.RuntimeInfo).Stale, (*daemon.RuntimeInfo).OtherProgram
-	listAllRuntimes = daemon.ListAllRuntimes
-	// The old daemon was killed, so its record is still there.
-	_, err := daemon.RuntimeStore().Write(kitdaemon.RuntimeRecord{
-		PID: os.Getpid(), Network: "tcp", Address: "127.0.0.1:1",
-	})
-	require.NoError(t, err)
-	runtimes, err := daemon.ListAllRuntimes()
-	require.NoError(t, err)
-	require.Len(t, runtimes, 1)
-	previous := runtimes[0]
-
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	require.NoError(t, waitForLegacyDaemonExit(ctx, previous))
-	replacementPID, err := waitForDaemonExitContext(ctx, previous)
-	require.NoError(t, err)
-	assert.Zero(t, replacementPID, "the leftover record is not a replacement")
 
-	// While the previous record still answers, it is not a replacement either.
-	answering, stop := context.WithCancel(t.Context())
-	probes := 0
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		if probes++; probes == 3 {
-			stop()
-		}
-		return previous, nil
-	}
-	_, err = waitForDaemonExitContext(answering, previous)
-	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, waitForLegacyDaemonExit(ctx, &daemon.RuntimeInfo{PID: os.Getpid()}))
 }
 
 func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {

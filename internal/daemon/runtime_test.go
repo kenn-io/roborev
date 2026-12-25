@@ -108,19 +108,25 @@ func otherProcessIdentity(t *testing.T) kitdaemon.ProcessIdentity {
 	return identity
 }
 
-// A daemon started from a renamed build fails the command-line check, so its
-// saved identity must keep that check from running.
+// A daemon started from a renamed build fails the command-line check, so a saved
+// identity or an answered ping must keep that check from running. A daemon that
+// saved no identity and misses its ping is asked to stop when its command line
+// shows it is a daemon.
 func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		uncomparable bool
+		name     string
+		identity string // "" keeps the matching one
+		pings    bool
+		command  processIdentity
 	}{
-		{name: "matching identity"},
-		{name: "uncomparable identity", uncomparable: true},
+		{name: "matching identity", command: processNotRoborev},
+		{name: "uncomparable identity", identity: "other-format", pings: true, command: processNotRoborev},
+		{name: "no identity, answers ping", identity: "none", pings: true, command: processNotRoborev},
+		{name: "no identity, roborev command line, misses ping", identity: "none", command: processIsRoborev},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testenv.SetDataDir(t)
-			mockIdentifyProcess(t, func(int) processIdentity { return processNotRoborev })
+			mockIdentifyProcess(t, func(int) processIdentity { return tc.command })
 			addr, mux := startMockDaemon(t)
 			var shutdowns atomic.Int32
 			mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, _ *http.Request) {
@@ -130,9 +136,14 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 			rec := kitdaemon.NewRuntimeRecord(
 				daemonServiceName, "test", DaemonEndpoint{Network: "tcp", Address: addr}.kitEndpoint(),
 			)
-			if tc.uncomparable {
-				rec.ProcessIdentity, rec.ProcessIdentityV2 = "other-format", ""
-				// Without a matching identity, only its ping proves the PID.
+			switch tc.identity {
+			case "":
+			case "none":
+				rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
+			default:
+				rec.ProcessIdentity, rec.ProcessIdentityV2 = kitdaemon.ProcessIdentity(tc.identity), ""
+			}
+			if tc.pings {
 				mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 				})
@@ -140,6 +151,11 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 			path, err := runtimeStore().Write(rec)
 			require.NoError(t, err)
 
+			if tc.pings {
+				found, err := GetAnyRunningDaemon()
+				require.NoError(t, err)
+				assert.Equal(t, os.Getpid(), found.PID)
+			}
 			assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
 			runtimes, err := ListAllRuntimes()
 			require.NoError(t, err)
@@ -180,25 +196,6 @@ func startWithCommandLine(t *testing.T, args ...string) (int, func()) {
 		<-exited
 	})
 	return cmd.Process.Pid, stop
-}
-
-// A renamed build whose record saved no identity fails the roborev name check,
-// so its ping decides.
-func TestRenamedDaemonWithoutIdentityKeepsRecord(t *testing.T) {
-	testenv.SetDataDir(t)
-	pid, _ := startWithCommandLine(t, "rr", "daemon", "run")
-	addr, mux := startMockDaemon(t)
-	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, pid)
-	})
-	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: pid, Network: "tcp", Address: addr})
-	require.NoError(t, err)
-
-	found, err := GetAnyRunningDaemon()
-	require.NoError(t, err)
-	assert.Equal(t, pid, found.PID)
-	assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
-	assert.FileExists(t, path)
 }
 
 // Another program that also takes "daemon run" can hold a leftover record's
@@ -256,24 +253,6 @@ func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
 
 	require.NoError(t, KillDaemon(&RuntimeInfo{PID: pid, Network: "tcp", Address: addr}))
 	assert.False(t, kitdaemon.ProcessAlive(pid), "returned while the daemon was still running")
-	assert.EqualValues(t, 1, shutdowns.Load())
-}
-
-// A daemon that saved no identity and misses its ping is still asked to stop
-// when its command line shows it is a daemon.
-func TestKillDaemonSendsShutdownToUnresponsiveLegacyDaemon(t *testing.T) {
-	testenv.SetDataDir(t)
-	mockIdentifyProcess(t, func(int) processIdentity { return processIsRoborev })
-	addr, mux := startMockDaemon(t)
-	var shutdowns atomic.Int32
-	mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, _ *http.Request) {
-		shutdowns.Add(1)
-		w.WriteHeader(http.StatusUnauthorized)
-	})
-
-	err := KillDaemon(&RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: addr})
-
-	require.ErrorIs(t, err, ErrDaemonAccessDenied)
 	assert.EqualValues(t, 1, shutdowns.Load())
 }
 
