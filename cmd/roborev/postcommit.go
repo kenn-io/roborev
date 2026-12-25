@@ -84,6 +84,14 @@ func postCommitCmd() *cobra.Command {
 				return nil
 			}
 
+			// roborev copies an agent's changes out of its temporary worktree as
+			// a patch, so a commit made there never reaches a branch. A flush
+			// names a real branch, whatever checkout it runs from.
+			if !flush && flushBranch == "" && git.IsAgentWorktree(root) {
+				hookLog(root, "skip", "temporary agent worktree")
+				return nil
+			}
+
 			// The rebase guard suppresses per-commit enqueues while a rebase
 			// replays commits. Pre-push flushes carry an explicit branch and
 			// pushed SHA that a rebase in this worktree cannot corrupt, and

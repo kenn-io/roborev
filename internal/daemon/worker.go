@@ -1831,6 +1831,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				log.Printf("[%s] Warning: remove worktree for fix job %d: %v", workerID, job.ID, err)
 			}
 		}()
+		// Without the marker the job still works; a commit by the agent only
+		// queues a needless review.
+		if err := gitpkg.MarkAgentWorktree(wt.Dir); err != nil {
+			log.Printf("[%s] Warning: mark worktree for fix job %d: %v", workerID, job.ID, err)
+		}
 		fixWorktree = wt
 		reviewRepoPath = wt.Dir
 		log.Printf("[%s] Fix job %d: running agent in worktree %s", workerID, job.ID, wt.Dir)
