@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-24
 title: Review History Search
 description: Search completed reviews by keyword, meaning, repository, branch, time, verdict, and state
 ---
@@ -83,6 +83,13 @@ also matches commit SHA prefixes case-insensitively. An ambiguous prefix can
 return more than one result within the requested limit.
 
 A short SHA also matches either end of a reviewed range.
+
+Lexical search finds words in scripts written without spaces, such as Chinese
+and Japanese, inside longer text. For example, `検索` finds a review containing
+`全文検索機能`. When a query contains any such word, its other words, including
+English ones, are also found inside longer text: `API 超时` finds a review
+containing `调用API超时`. Lexical results for these queries are listed newest first,
+after exact identifier matches.
 
 ### Panel results
 
