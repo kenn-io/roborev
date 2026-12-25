@@ -11,7 +11,7 @@
       "name": "@kenn-io/roborev-ui",
       "version": "0.1.0",
       "dependencies": {
-        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#81d0fc156313f9d8e054f5aa4dfbbb0f9e97a403",
+        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#64a4b746b87a0f355a90873e40cbe780acea0f30",
         "dompurify": "3.5.0",
         "marked": "18.0.5",
         "mermaid": "12.3.0",
@@ -33,7 +33,7 @@
       "name": "@kenn-io/roborev-web",
       "version": "0.0.0",
       "dependencies": {
-        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#81d0fc156313f9d8e054f5aa4dfbbb0f9e97a403",
+        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#64a4b746b87a0f355a90873e40cbe780acea0f30",
         "@kenn-io/roborev-ui": "workspace:*",
         "@lucide/svelte": "1.23.0",
         "dompurify": "3.5.0",
@@ -219,7 +219,7 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@kenn-io/kit-ui": ["@kenn-io/kit-ui@github:kenn-io/kit-ui#81d0fc1", { "peerDependencies": { "@lucide/svelte": ">=1.0.0", "@pierre/diffs": "^1.6.0", "@playwright/test": ">=1.45.0", "@videojs/html": "^10.1.0", "dompurify": "^3.2.0", "marked": "^18.0.0", "mermaid": "12.3.0", "shiki": "^4.0.0", "svelte": "^5.29.0" }, "optionalPeers": ["@pierre/diffs", "@playwright/test", "mermaid"], "bin": { "kit-ui-check": "./bin/kit-ui-check.mjs" } }, "kenn-io-kit-ui-81d0fc1", "sha512-49jqRGTrcI58Xk844DaWvDXyqtgKI+AXyohW/Y0DYjUrj7wb44lYJSo1vvR7i+eg2gi93VhybEwoozUavZeL4A=="],
+    "@kenn-io/kit-ui": ["@kenn-io/kit-ui@github:kenn-io/kit-ui#64a4b74", { "dependencies": { "github-slugger": "^2.0.0" }, "peerDependencies": { "@lucide/svelte": ">=1.0.0", "@pierre/diffs": "^1.6.0", "@playwright/test": ">=1.45.0", "@videojs/html": "^10.1.0", "dompurify": "^3.2.0", "marked": "^18.0.0", "mermaid": "12.3.0", "shiki": "^4.0.0", "svelte": "^5.29.0" }, "optionalPeers": ["@pierre/diffs", "@playwright/test", "mermaid"], "bin": { "kit-ui-check": "./bin/kit-ui-check.mjs" } }, "kenn-io-kit-ui-64a4b74", "sha512-NLOUIl2MlRZDsuiwNnQG9MrzY/Ypdo8bAssnMG9fHNNG0tgS5gERjxP7TUK8+s1v5WDJWB9yd9Xs71ETJT/gnA=="],
 
     "@kenn-io/roborev-ui": ["@kenn-io/roborev-ui@workspace:packages/roborev-ui"],
 
@@ -718,6 +718,8 @@
     "get-stream": ["get-stream@9.0.1", "", { "dependencies": { "@sec-ant/readable-stream": "^0.4.1", "is-stream": "^4.0.1" } }, "sha512-kVCxPF3vQM/N0B1PmoqVUqgHP+EeVjmZSQn+1oCRPxd2P21P2F19lIgbR3HBosbB1PUhOAoctJnfEn2GbN2eZA=="],
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
+
+    "github-slugger": ["github-slugger@2.0.0", "", {}, "sha512-IaOQ9puYtjrkq7Y0Ygl9KDZnrf/aiUJYUpVf89y8kyaxbRG7Y1SrX/jaumrv81vc61+kiMempujsM3Yw7w5qcw=="],
 
     "glob-parent": ["glob-parent@6.0.2", "", { "dependencies": { "is-glob": "^4.0.3" } }, "sha512-XxwI8EOhVQgWp6iDL+3b0r86f4d6AX6zSU55HfB4ydCEuXLXc5FcYeOu+nnGftS4TEju/11rt4KJPTMgbfmv4A=="],
 
