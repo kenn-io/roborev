@@ -16,6 +16,10 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{})
 	t.Chdir(testutil.NewTestRepo(t).Root)
 	isolateCLIErrorGlobals(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", home)
 
 	for _, tc := range []struct {
 		args []string
@@ -29,6 +33,9 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"refine"}, "min-severity"},
 		{[]string{"refine", "--plan-only"}, "min-severity"},
 		{[]string{"mcp", "install"}, "agent"},
+		{[]string{"mcp", "install", "--agent", "codex"}, "config"},
+		{[]string{"init", "gh-action"}, "agent"},
+		{[]string{"analyze", "refactor", "--branch", "--fix"}, "base"},
 		{[]string{"legacy-reviews", "convert"}, "db"},
 		{[]string{"legacy-reviews", "convert"}, "postgres-url"},
 		{[]string{"ci", "review"}, "agent"},
