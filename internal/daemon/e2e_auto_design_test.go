@@ -588,7 +588,7 @@ func TestE2EAutoDesign_HTTP_ClassifierSubjects(t *testing.T) {
 	for _, kind := range []string{"dirty", "range"} {
 		t.Run(kind, func(t *testing.T) {
 			e := newAutoDesignE2E(t)
-			ref, diff := "dirty", strings.Repeat("+line\n", 30)
+			ref, diff := "dirty", "@@ -0,0 +1,30 @@\n"+strings.Repeat("+line\n", 30)
 			var files []string
 			if kind == "range" {
 				base := e.repo.HeadSHA()
