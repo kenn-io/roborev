@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package processcheck
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
-// isPIDAliveForUpdateDefault returns true when pid exists.
+// IsDaemonAlive returns true when pid exists.
 // Uses the Win32 API for the existence check; spawning tasklist here would
 // flash a console window on every update wait-loop poll.
-func isPIDAliveForUpdateDefault(pid int) bool {
+func IsDaemonAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}

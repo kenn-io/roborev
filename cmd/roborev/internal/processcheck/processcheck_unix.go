@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package processcheck
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-// isPIDAliveForUpdateDefault reports whether pid could still be a live roborev daemon.
-func isPIDAliveForUpdateDefault(pid int) bool {
+// IsDaemonAlive reports whether pid could still be a live roborev daemon.
+func IsDaemonAlive(pid int) bool {
 	if !kitdaemon.ProcessAlive(pid) {
 		return false
 	}
