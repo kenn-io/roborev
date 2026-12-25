@@ -797,6 +797,44 @@ func TestDeleteRepo(t *testing.T) {
 
 func TestMergeRepos(t *testing.T) {
 	t.Parallel()
+	t.Run("shared commit preserves reviews and comments", func(t *testing.T) {
+		db, target := setupDBAndRepo(t, "target")
+		source := createRepo(t, db, filepath.Join(t.TempDir(), "twin"))
+		dst := createCommit(t, db, target.ID, "shared")
+		src := createCommit(t, db, source.ID, "shared")
+		for _, c := range []*Commit{dst, src} {
+			enqueueJob(t, db, c.RepoID, c.ID, c.SHA)
+			job := claimJob(t, db, "worker")
+			require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", job.UUID.String()))
+			_, err := db.AddCommentToJob(job.ID, "author", job.UUID.String())
+			require.NoError(t, err)
+		}
+		_, err := db.AddComment(src.ID, "author", "legacy")
+		require.NoError(t, err)
+
+		moved, err := db.MergeRepos(source.ID, target.ID)
+		require.NoError(t, err)
+		assert := assert.New(t)
+		assert.EqualValues(1, moved)
+		jobs, err := db.ListJobs("", target.RootPath, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, jobs, 2)
+		for _, job := range jobs {
+			assert.Equal(&dst.ID, job.CommitID)
+			review, err := db.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			assert.Contains(review.Output, job.UUID.String())
+			comments, err := db.GetCommentsForJob(job.ID)
+			require.NoError(t, err)
+			require.Len(t, comments, 1)
+			assert.Equal(job.UUID.String(), comments[0].Response)
+		}
+		comments, err := db.GetCommentsForCommit(dst.ID)
+		require.NoError(t, err)
+		require.Len(t, comments, 1)
+		assert.Equal("legacy", comments[0].Response)
+	})
+
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
 
@@ -1307,15 +1345,20 @@ func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 	}
 	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeDirty, GitRef: "dirty", DiffContent: "example diff"})
 	require.NoError(t, err)
+	compact, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeCompact, Prompt: "verify findings"})
+	require.NoError(t, err)
 	for _, id := range clones {
 		jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(clones), WithHistoryCheckout(id))
 		require.NoError(t, err)
+		want := []int64{compact.ID}
 		if id == dirty.RepoID {
-			require.Len(t, jobs, 1)
-			assert.Equal(t, dirty.ID, jobs[0].ID)
-		} else {
-			assert.Empty(t, jobs)
+			want = append(want, dirty.ID)
 		}
+		var got []int64
+		for _, job := range jobs {
+			got = append(got, job.ID)
+		}
+		assert.ElementsMatch(t, want, got)
 	}
 }
 

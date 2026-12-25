@@ -1487,7 +1487,11 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 			return pool.PullExperimentAssignments(ctx, machineID, cursor, pullPageSize)
 		},
 		func(assignment SyncableExperimentAssignment) error {
-			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
+			if err := session.begin(ctx, false); err != nil {
+				return err
+			}
+			err := session.upsertPulledExperimentAssignment(ctx, assignment)
+			if err := session.finishRow(false, err); err != nil {
 				return fmt.Errorf("store experiment assignment %s/%s: %w",
 					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
 			}
@@ -1540,7 +1544,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 const pullPageSize = 100
 
 // pullCursorPages applies every page pulled after the cursor stored under key.
-// Each page commits before its cursor is saved, so a row that fails to apply
+// Save the cursor with the final batch so a row that fails to apply
 // leaves the cursor in place and the next sync retries it. cursors maps the
 // stored cursor to the query cursor and the lowest cursor it may save.
 func pullCursorPages[T any](
@@ -1567,13 +1571,13 @@ func pullCursorPages[T any](
 				return err
 			}
 		}
-		if err := session.commit(ctx); err != nil {
-			return fmt.Errorf("save %s: %w", name, err)
-		}
 		cursor = next
 		maxCursor = maxTimestampIDCursor(maxCursor, next)
-		if err := w.db.SetSyncState(key, maxCursor); err != nil {
+		if err := setSyncState(ctx, session.conn, key, maxCursor); err != nil {
 			return fmt.Errorf("save %s cursor: %w", name, err)
+		}
+		if err := session.commit(ctx); err != nil {
+			return fmt.Errorf("save %s: %w", name, err)
 		}
 		if len(rows) < pullPageSize {
 			return nil
@@ -1708,12 +1712,17 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 	if err != nil {
 		return &syncSourceError{err}
 	}
-	for _, id := range identities {
+	for i, id := range identities {
+		if i > 0 && i%pullPageSize == 0 {
+			if err := s.commit(ctx); err != nil {
+				return err
+			}
+		}
 		if err := s.begin(ctx, false); err != nil {
 			return err
 		}
 		_, err := s.observePlaceholder(ctx, id)
-		if err := s.finishRow(ctx, false, err); err != nil {
+		if err := s.finishRow(false, err); err != nil {
 			return err
 		}
 	}
@@ -1728,11 +1737,11 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 	var owner int64
 	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&owner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return s.finishRow(ctx, false, fmt.Errorf("find job owner: %w", err))
+		return s.finishRow(false, fmt.Errorf("find job owner: %w", err))
 	}
 	repoID, err := s.resolvePulledRepo(ctx, newRepoIdentity(j.RepoIdentity, j.RepoIdentitySource), owner)
 	if err != nil {
-		return s.finishRow(ctx, false, fmt.Errorf("get or create repo: %w", err))
+		return s.finishRow(false, fmt.Errorf("get or create repo: %w", err))
 	}
 
 	// Get or create commit if we have one
@@ -1740,14 +1749,14 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 	if j.CommitSHA != "" {
 		id, changed, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp)
 		if err != nil {
-			return s.finishRow(ctx, false, fmt.Errorf("get or create commit: %w", err))
+			return s.finishRow(false, fmt.Errorf("get or create commit: %w", err))
 		}
 		commitID = &id
 		s.changed = s.changed || changed
 	}
 
 	changed, err := s.upsertPulledJob(ctx, j, repoID, commitID)
-	return s.finishRow(ctx, changed, err)
+	return s.finishRow(changed, err)
 }
 
 func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
@@ -1755,7 +1764,7 @@ func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review Pull
 		return err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
-	return s.finishRow(ctx, changed, err)
+	return s.finishRow(changed, err)
 }
 
 func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {
@@ -1763,7 +1772,7 @@ func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response 
 		return err
 	}
 	changed, err := s.upsertPulledResponse(ctx, response)
-	return s.finishRow(ctx, changed, err)
+	return s.finishRow(changed, err)
 }
 
 // HealthCheck returns the health status of the sync worker

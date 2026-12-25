@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -67,7 +69,7 @@ type listBranchesOutput struct {
 }
 
 type listJobsInput struct {
-	RepoPath string `json:"repo_path,omitempty" jsonschema:"repository root_path from roborev_list_repos"`
+	RepoPath string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
 	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
 	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
 	JobType  string `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
@@ -375,10 +377,52 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 	return listReposOutput{Repos: repos}, nil
 }
 
+func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) && !storage.IsWindowsAbsPath(path) {
+		repo, err := s.backend.GetRepo(ctx, path)
+		if errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path {
+			return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	return s.registeredCheckout(ctx, path)
+}
+
+func (s *Server) lookupRepoRoot(ctx context.Context, candidate string) (string, error) {
+	repo, err := s.backend.GetRepo(ctx, candidate)
+	if errorCode(err) == ErrorCodeNotFound {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return repo.RootPath, nil
+}
+
+func (s *Server) registeredCheckout(ctx context.Context, path string) (string, error) {
+	root, err := git.ResolveRepoFilter(ctx, path, path, func(candidate string) (string, error) {
+		return s.lookupRepoRoot(ctx, candidate)
+	})
+	if conflict, ok := errors.AsType[*git.RepoConflictError](err); ok {
+		return "", NewError(ErrorCodeInvalidArgument, conflict.Error())
+	}
+	if err == nil && root == "" {
+		return "", NewError(ErrorCodeNotFound, "repository not found")
+	}
+	return root, err
+}
+
 func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBranchesOutput, error) {
 	repoPath := strings.TrimSpace(in.RepoPath)
 	if repoPath == "" {
 		return listBranchesOutput{}, NewError(ErrorCodeInvalidArgument, "repo_path is required")
+	}
+	repoPath, err := s.resolveRepoPath(ctx, repoPath)
+	if err != nil {
+		return listBranchesOutput{}, err
 	}
 	branches, err := s.backend.ListBranches(ctx, repoPath)
 	if err != nil {
@@ -398,15 +442,24 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 	case limit > maxJobLimit:
 		limit = maxJobLimit
 	}
-	page, err := s.backend.ListJobs(ctx, JobsQuery{
-		RepoPath: strings.TrimSpace(in.RepoPath),
+	path := strings.TrimSpace(in.RepoPath)
+	if path != "" {
+		var err error
+		path, err = s.resolveRepoPath(ctx, path)
+		if err != nil {
+			return listJobsOutput{}, err
+		}
+	}
+	query := JobsQuery{
+		RepoPath: path,
 		Branch:   strings.TrimSpace(in.Branch),
 		Status:   strings.TrimSpace(in.Status),
 		JobType:  strings.TrimSpace(in.JobType),
 		Closed:   in.Closed,
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(in.Cursor),
-	})
+	}
+	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
 		return listJobsOutput{}, err
 	}

@@ -339,3 +339,9 @@ func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
 	out := TruncateLongLines(input, 80, 2)
 	assert.Equal(t, out, input)
 }
+
+func TestSanitizeUnicodeCSI(t *testing.T) {
+	const input = "\u009b31mBlocked\u009b0m"
+	assert.Equal(t, "31mBlocked0m", SanitizeBlock(input))
+	assert.Equal(t, "31mBlocked0m", SanitizeEscapes(input))
+}

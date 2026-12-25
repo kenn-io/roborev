@@ -433,7 +433,7 @@ func TestShowOutputFormat(t *testing.T) {
 
 			mockReviewDaemon(t, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Test review output"),
-				ID:          1, JobID: 42, Output: "Test review output", Agent: "codex",
+				ID:          1, JobID: 42, Output: "exe\u009b.\u202epng می\u200cروم 👩\u200d💻", Agent: "codex",
 			})
 
 			chdir(t, repo.Dir)
@@ -444,11 +444,35 @@ func TestShowOutputFormat(t *testing.T) {
 			expected := tt.wantOutputFunc(shortSHA)
 
 			assert.Contains(t, output, expected)
+			assert.Contains(t, output, "exe.png می\u200cروم 👩\u200d💻")
 			if tt.notOutput != "" {
 				assert.NotContains(t, output, tt.notOutput)
 			}
 		})
 	}
+}
+
+func TestShowNamesReviewedRange(t *testing.T) {
+	ref := strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	mockReviewDaemon(t, storage.Review{
+		ID: 1, JobID: 42, Output: "No issues found.", Agent: "test",
+		Job: &storage.ReviewJob{ID: 42, GitRef: ref},
+	})
+
+	output := runShowCmd(t, "--job", "42")
+
+	assert.Contains(t, output, "Review for job 42 (by test)\nRange: aaaaaaa..bbbbbbb\n")
+}
+
+func TestShowOmitsRangeForTaskLabel(t *testing.T) {
+	mockReviewDaemon(t, storage.Review{
+		ID: 1, JobID: 42, Output: "Task complete.", Agent: "test",
+		Job: &storage.ReviewJob{ID: 42, JobType: storage.JobTypeTask, GitRef: "release-1..release-2"},
+	})
+
+	output := runShowCmd(t, "--job", "42")
+	assert.Contains(t, output, "Task complete.")
+	assert.NotContains(t, output, "Range:")
 }
 
 func TestShowTokenUsageSummary(t *testing.T) {
@@ -712,14 +736,14 @@ func TestShowSkippedJob(t *testing.T) {
 			http.Error(w, "not found", http.StatusNotFound)
 		case "/api/jobs":
 			writeJobs(w, []storage.ReviewJob{{
-				ID: 42, Agent: "codex", Status: storage.JobStatusSkipped, SkipReason: reason,
+				ID: 42, GitRef: "aaaaaaa..bbbbbbb", Agent: "codex", Status: storage.JobStatusSkipped, SkipReason: reason,
 			}})
 		default:
 			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 		}
 	}))
 
-	assert.Contains(t, runShowCmd(t, "--job", "42"), "Job 42 was skipped: "+reason)
+	assert.Contains(t, runShowCmd(t, "--job", "42"), "Job 42 was skipped: "+reason+"\nRange: aaaaaaa..bbbbbbb\n")
 
 	var review storage.Review
 	require.NoError(t, json.Unmarshal([]byte(runShowCmd(t, "--job", "42", "--json")), &review))

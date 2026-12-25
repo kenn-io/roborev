@@ -48,18 +48,19 @@ func TestNormalizeListFile(t *testing.T) {
 }
 
 type listTestCase struct {
-	name          string
-	args          []string
-	handler       http.HandlerFunc
-	repoSetup     func(t *testing.T) repoSetupResult
-	check         func(t *testing.T, output string, query string, repo *TestGitRepo, wd string)
-	wantOutput    []string
-	notWantOutput []string
-	wantError     string
-	wantQuery     []string
-	notWantQuery  []string
-	wantStderr    []string
-	notWantStderr []string
+	registeredRepo string
+	name           string
+	args           []string
+	handler        http.HandlerFunc
+	repoSetup      func(t *testing.T) repoSetupResult
+	check          func(t *testing.T, output string, query string, repo *TestGitRepo, wd string)
+	wantOutput     []string
+	notWantOutput  []string
+	wantError      string
+	wantQuery      []string
+	notWantQuery   []string
+	wantStderr     []string
+	notWantStderr  []string
 }
 
 func assertListContainsAll(t *testing.T, name, subject string, wants []string) {
@@ -77,6 +78,8 @@ func assertListNotContainsAny(t *testing.T, name, subject string, notWants []str
 }
 
 func TestListCommand(t *testing.T) {
+	otherRepo, err := filepath.Abs("/some/other/repo")
+	require.NoError(t, err)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	started := now.Add(-10 * time.Second)
 	finished := now.Add(-5 * time.Second)
@@ -273,11 +276,12 @@ func TestListCommand(t *testing.T) {
 			},
 		},
 		{
-			name:    "explicit --repo to non-git path sends no branch",
-			args:    []string{"--repo", "/some/other/repo"},
-			handler: jobsHandler([]storage.ReviewJob{}, false),
+			name:           "explicit --repo to non-git path sends no branch",
+			registeredRepo: otherRepo,
+			args:           []string{"--repo", "/some/other/repo"},
+			handler:        jobsHandler([]storage.ReviewJob{}, false),
 			wantQuery: []string{
-				"repo=%2Fsome%2Fother%2Frepo",
+				"repo=" + url.QueryEscape(otherRepo),
 			},
 			notWantQuery: []string{"branch="},
 		},
@@ -352,22 +356,6 @@ func TestListCommand(t *testing.T) {
 			wantError: "if any flags in the group",
 		},
 		{
-			name: "explicit --repo with worktree path normalizes to main repo",
-			repoSetup: func(t *testing.T) repoSetupResult {
-				repo := newTestGitRepo(t)
-				repo.CommitFile("file.txt", "content", "initial")
-				worktreeDir := t.TempDir()
-				os.Remove(worktreeDir)
-				repo.Run("worktree", "add", "-b", "wt-branch", worktreeDir)
-				return repoSetupResult{workingDir: worktreeDir, repo: repo, extraArgs: []string{"--repo", worktreeDir}}
-			},
-			handler: jobsHandler([]storage.ReviewJob{}, false),
-			check: func(t *testing.T, output string, query string, repo *TestGitRepo, wd string) {
-				assert.Contains(t, query, url.QueryEscape(repo.Dir), "expected main repo path in query")
-				assert.NotContains(t, query, url.QueryEscape(wd), "expected worktree path NOT in query")
-			},
-		},
-		{
 			name: "workspace mode suppresses auto-detected branch",
 			repoSetup: func(t *testing.T) repoSetupResult {
 				// Create a non-git parent dir (workspace mode)
@@ -405,22 +393,10 @@ func TestListCommand(t *testing.T) {
 }
 
 func runListTest(t *testing.T, tc listTestCase) {
-	// Setup mock daemon to capture query and handle request
-	var capturedQuery string
-	wrapperHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/jobs" && capturedQuery == "" {
-			capturedQuery = r.URL.RawQuery
-		}
-		if tc.handler != nil {
-			tc.handler(w, r)
-		}
-	})
-	daemonFromHandler(t, wrapperHandler)
-
 	// Setup repo and cwd
+	var extraArgs []string
 	var wd string
 	var repo *TestGitRepo
-	var extraArgs []string
 	if tc.repoSetup != nil {
 		res := tc.repoSetup(t)
 		wd, repo, extraArgs = res.workingDir, res.repo, res.extraArgs
@@ -430,6 +406,27 @@ func runListTest(t *testing.T, tc listTestCase) {
 		wd = repo.Dir
 	}
 	chdir(t, wd)
+
+	// Setup mock daemon to capture query and handle request
+	var capturedQuery string
+	registered := tc.registeredRepo
+	if registered == "" && repo != nil {
+		registered = repo.Dir
+	}
+	detail := testutil.RegisteredPath(registered, registered)
+	wrapperHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/repos/detail" {
+			detail(w, r)
+			return
+		}
+		if r.URL.Path == "/api/jobs" && capturedQuery == "" {
+			capturedQuery = r.URL.RawQuery
+		}
+		if tc.handler != nil {
+			tc.handler(w, r)
+		}
+	})
+	daemonFromHandler(t, wrapperHandler)
 
 	// Execute command
 	var cmdErr error
@@ -590,5 +587,147 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(out), &jobs))
 		require.Len(t, jobs, 1)
 		assert.Equal(t, seed.ID, jobs[0].ID)
+	}
+}
+
+func TestExplicitRepoFilters(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	_, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(linked)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Branch: "wt-branch", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(job.ID, "worker", "test"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review"))
+	t.Chdir(linked)
+	const synced = "github.com/org/synced"
+	_, err = db.GetOrCreateRepoByIdentity(synced, "")
+	require.NoError(t, err)
+	gone := t.TempDir()
+	for _, path := range []string{gone, "C:/archives/project"} {
+		_, err := db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+	}
+	require.NoError(t, os.Remove(gone))
+	unknown := testutil.NewGitRepo(t)
+	for _, cmd := range [][]string{{"report", "cost"}, {"report", "summary"}, {"job", "list"}} {
+		for _, tc := range []struct {
+			name, path string
+			code       int
+		}{
+			{"dot", ".", 0},
+			{"missing", filepath.Join(linked, "missing"), 4},
+			{"unknown", unknown.Root, 4},
+			{"removed", gone, 0},
+			{"synced", synced, 0},
+			{"windows", "C:/archives/project", 0},
+		} {
+			if cmd[0] == "report" && tc.name != "dot" && tc.name != "unknown" {
+				continue
+			}
+			t.Run(strings.Join(cmd, " ")+"/"+tc.name, func(t *testing.T) {
+				root := newRootCmd()
+				var stderr, stdout bytes.Buffer
+				root.SetErr(&stderr)
+				root.SetOut(&stdout)
+				out := captureStdout(t, func() {
+					assert.Equal(t, tc.code, executeCLI(root, append(cmd, "--json", "--repo", tc.path)), stderr.String())
+				})
+				if tc.code != 0 {
+					assert.Empty(t, out+stdout.String())
+					var failure struct {
+						Error struct {
+							Message string `json:"message"`
+							Hint    string `json:"hint"`
+						} `json:"error"`
+					}
+					require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure), stderr.String())
+					assert.Contains(t, failure.Error.Message, tc.path)
+					assert.Contains(t, failure.Error.Hint, "roborev repo list")
+				} else if tc.name == "dot" {
+					switch cmd[1] {
+					case "cost":
+						var cost storage.CostAggregate
+						require.NoError(t, json.Unmarshal([]byte(out), &cost))
+						assert.Equal(t, 1, cost.JobsTotal)
+					case "summary":
+						var summary storage.Summary
+						require.NoError(t, json.Unmarshal([]byte(out), &summary))
+						assert.Equal(t, 1, summary.Overview.Total)
+					case "list":
+						var jobs []storage.ReviewJob
+						require.NoError(t, json.Unmarshal([]byte(out), &jobs))
+						require.Len(t, jobs, 1)
+						assert.Equal(t, job.ID, jobs[0].ID)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRepoSymlinkParent(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	target, err := filepath.EvalSymlinks(testutil.InitTestRepo(t).Root)
+	require.NoError(t, err)
+	outer, err := filepath.EvalSymlinks(testutil.InitTestRepo(t).Root)
+	require.NoError(t, err)
+	sub := filepath.Join(target, "src")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	link := filepath.Join(outer, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Skip(err)
+	}
+	for ref, path := range map[string]string{"target": target, "outer": outer} {
+		repo, err := db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+	}
+	parent, err := os.Stat(link + "/..")
+	require.NoError(t, err)
+	root, err := os.Stat(target)
+	require.NoError(t, err)
+	if !os.SameFile(parent, root) {
+		t.Skip("filesystem cleans .. before following links")
+	}
+	t.Chdir(outer)
+	t.Run("list", func(t *testing.T) {
+		cmd := listCmd()
+		cmd.SetArgs([]string{"--repo", "link/..", "--all-branches", "--json"})
+		out := captureStdout(t, func() { assert.NoError(t, cmd.Execute()) })
+		var jobs []storage.ReviewJob
+		require.NoError(t, json.Unmarshal([]byte(out), &jobs))
+		require.Len(t, jobs, 1)
+		assert.Equal(t, "target", jobs[0].GitRef)
+	})
+	t.Run("delete", func(t *testing.T) {
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", link + "/.."})
+		assert.ErrorContains(t, cmd.Execute(), "pass the resolved path")
+		for _, path := range []string{target, outer} {
+			_, err := db.GetRepoByPath(path)
+			assert.NoError(t, err)
+		}
+	})
+	for _, path := range []string{outer + "/missing/..", link + "/../removed"} {
+		clean := filepath.Clean(path)
+		_, err := db.GetOrCreateRepo(clean)
+		require.NoError(t, err)
+		cmd := repoCmd()
+		cmd.SetArgs([]string{"delete", "--cascade", "--yes", path})
+		assert.ErrorContains(t, cmd.Execute(), "pass the resolved path")
+		_, err = db.GetRepoByPath(clean)
+		assert.NoError(t, err)
 	}
 }

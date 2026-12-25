@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -134,6 +137,17 @@ func boolCount(values ...bool) int {
 	return count
 }
 
+func searchRepo(cmd *cobra.Command, endpoint daemon.DaemonEndpoint, value string) (string, error) {
+	if !repopath.IsExplicit(value) {
+		return value, nil
+	}
+	root, err := resolveKnownRepo(cmd, endpoint, value)
+	if filepath.IsAbs(value) && errors.Is(err, errRepoNotFound) {
+		return value, nil
+	}
+	return root, err
+}
+
 func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err := ensureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
@@ -145,6 +159,10 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	)
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
+	}
+	opts.repo, err = searchRepo(cmd, endpoint, opts.repo)
+	if err != nil {
+		return err
 	}
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{
@@ -347,24 +365,11 @@ func formatSearchCoverage(coverage generated.SearchCoverage) string {
 }
 
 func sanitizeSearchSingleLine(value string) string {
-	return sanitizeSearchText(value, false)
+	return streamfmt.SanitizeCell(value)
 }
 
 func sanitizeSearchExcerpt(value string) string {
-	return sanitizeSearchText(value, true)
-}
-
-func sanitizeSearchText(value string, preserveLayout bool) string {
-	value = xansi.Strip(value)
-	return strings.Map(func(r rune) rune {
-		if !unicode.IsControl(r) {
-			return r
-		}
-		if preserveLayout && (r == '\n' || r == '\t') {
-			return r
-		}
-		return -1
-	}, value)
+	return streamfmt.SanitizeBlock(value)
 }
 
 func pointerText(value *string, fallback string) string {

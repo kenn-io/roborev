@@ -71,7 +71,7 @@ func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)
-	lines := renderMarkdownLines("Line 1\nLine 2\nLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
+	lines := renderMarkdownLines("Line 1\r\nLine 2\rLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	found := 0
 	for _, line := range lines {
@@ -292,8 +292,8 @@ func TestSanitizeEscapes(t *testing.T) {
 	}{
 		{
 			name:  "SGR preserved",
-			input: "\x1b[31mred\x1b[0m",
-			want:  "\x1b[31mred\x1b[0m",
+			input: "\x1b[31mr\u009b31me\u202ed\x1b[0m",
+			want:  "\x1b[31mr31med\x1b[0m",
 		},
 		{
 			name:  "OSC stripped",
@@ -336,12 +336,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "helloworld",
 		},
 		{
-			// Incomplete CSI without a final byte is preserved: each line
-			// is sanitized independently so there is no cross-line completion,
-			// and stripping partial CSI would also catch legitimate trailing SGR.
-			name:  "unterminated CSI at end of string preserved",
+			name:  "unterminated CSI at end of string stripped",
 			input: "hello\x1b[31",
-			want:  "hello\x1b[31",
+			want:  "hello",
 		},
 		{
 			name:  "unterminated OSC stripped (no terminator)",
@@ -349,9 +346,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "hello",
 		},
 		{
-			name:  "bare CSI introducer at end of string preserved",
+			name:  "bare CSI introducer at end of string stripped",
 			input: "hello\x1b[",
-			want:  "hello\x1b[",
+			want:  "hello",
 		},
 		{
 			name:  "carriage return stripped (prevents line overwrite)",

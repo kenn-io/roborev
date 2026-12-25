@@ -33,6 +33,14 @@ func (b mcpBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
 	return &out.Body, nil
 }
 
+func (b mcpBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
+	out, err := b.server.humaGetRepo(ctx, &GetRepoInput{Identifier: path, ByPath: true, OmitStats: true})
+	if err != nil {
+		return nil, mcpError(err)
+	}
+	return out.Body.Repo, nil
+}
+
 func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]storage.RepoWithCount, error) {
 	out, err := b.server.humaListRepos(ctx, &ListReposInput{Prefix: q.Prefix, Branch: q.Branch})
 	if err != nil {

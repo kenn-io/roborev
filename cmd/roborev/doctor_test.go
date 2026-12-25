@@ -581,7 +581,8 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	cmd.SilenceUsage = true // the root command sets this in production
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--json", "--repo", t.TempDir()})
+	t.Chdir(t.TempDir())
+	cmd.SetArgs([]string{"--json"})
 	err = cmd.Execute()
 
 	exitErr, ok := errors.AsType[*exitError](err)
