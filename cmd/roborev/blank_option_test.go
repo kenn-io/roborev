@@ -31,6 +31,7 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"mcp", "install"}, "agent"},
 		{[]string{"mcp", "install", "--agent", "codex"}, "config"},
 		{[]string{"init", "gh-action"}, "agent"},
+		{[]string{"init", "gh-action", "--force"}, "output"},
 		{[]string{"analyze", "refactor", "--branch", "--fix"}, "base"},
 		{[]string{"legacy-reviews", "convert"}, "db"},
 		{[]string{"legacy-reviews", "convert"}, "postgres-url"},
