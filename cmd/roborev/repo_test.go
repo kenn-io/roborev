@@ -299,6 +299,31 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 	}
 }
 
+func TestRepoListAlignsWideNames(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			if r.URL.Path != "/api/repos" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{
+				{"name": "日本語レビュー", "root_path": "/src/japanese", "review_count": 3},
+				{"name": "app", "root_path": "/src/app", "review_count": 2},
+			}}))
+			return true
+		},
+	})
+	cmd := repoCmd()
+	cmd.SetArgs([]string{"list"})
+
+	output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+
+	// Each Japanese character fills two terminal columns, so the name fills 14.
+	assert.Contains(t, output, "NAME            PATH           REVIEWS\n"+
+		"日本語レビュー  /src/japanese  3\n"+
+		"app             /src/app       2\n")
+}
+
 func setTestStdin(t *testing.T, data string) {
 	t.Helper()
 	input, err := os.CreateTemp(t.TempDir(), "stdin")

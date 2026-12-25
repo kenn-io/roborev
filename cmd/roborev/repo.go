@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/internal/config"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -102,7 +102,7 @@ Shows the display name, path, and number of reviews for each repository.`,
 				}
 			}
 
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+			w := texttable.NewWriter(os.Stdout)
 			fmt.Fprintf(w, "NAME\tPATH\tREVIEWS\n")
 			for _, r := range repos {
 				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, *r.ReviewCount)

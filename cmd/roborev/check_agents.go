@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/tui/termtext"
 
 	"go.kenn.io/roborev/internal/agent"
 )
@@ -79,7 +80,7 @@ Examples:
 			for _, name := range names {
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 				if err != nil {
-					fmt.Printf("  - %-14s %s\n", name, err)
+					fmt.Printf("  - %s %s\n", padName(name), err)
 					skipped++
 					continue
 				}
@@ -92,7 +93,7 @@ Examples:
 				}
 
 				path, _ := pathenv.LookPath(cmdName)
-				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
+				fmt.Printf("  ? %s %s (%s) ... ", padName(name), cmdName, path)
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
@@ -139,4 +140,10 @@ Examples:
 		"use a 33KB+ prompt to test Windows command-line limits")
 
 	return cmd
+}
+
+// padName pads an agent name to the list's name column, measured in terminal
+// cells so a wide name keeps the next column in line.
+func padName(name string) string {
+	return name + strings.Repeat(" ", max(14-termtext.DisplayWidth(name), 0))
 }
