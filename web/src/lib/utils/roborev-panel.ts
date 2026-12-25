@@ -108,12 +108,12 @@ export function panelCostUsd(
   return hasAnyCost ? total : null;
 }
 
-// A combining step that recorded no usage and invoked no agent spent nothing.
+// A finished combining step that recorded no usage and invoked no agent spent
+// nothing.
 function spentNothing(job: ReviewJob): boolean {
+  const finished = isPanelParent(job) && isTerminalStatus(job.status);
   return (
-    isPanelParent(job) &&
-    !job.agent_invoked &&
-    parseTokenUsage(job.token_usage) === null
+    finished && !job.agent_invoked && parseTokenUsage(job.token_usage) === null
   );
 }
 

@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -1117,12 +1118,47 @@ func TestTUIQueueCostCellIgnoresCombiningStepWithoutAgent(t *testing.T) {
 	run := uuid.New()
 	panel := storage.ReviewJob{
 		JobType:      storage.JobTypeSynthesis,
+		Status:       storage.JobStatusDone,
 		PanelRunUUID: &run,
 		PanelSummary: &storage.PanelSummary{
 			MembersTotal: 1, MembersWithCost: 1, MembersCostUSD: 0.001, MembersCostComplete: true,
 		},
 	}
 	assert.Equal(t, "<$0.01", m.jobCostCell(panel))
+}
+
+func TestTUIQueueCostCellKeepsUnfinishedCombiningStepPartial(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	run := uuid.New()
+	opts := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test", PanelRunUUID: &run}
+	memberOpts, synthOpts := opts, opts
+	memberOpts.PanelRole, synthOpts.PanelRole = storage.PanelRoleMember, storage.PanelRoleSynthesis
+	_, synth, err := db.EnqueuePanelRun([]storage.EnqueueOpts{memberOpts}, synthOpts)
+	require.NoError(t, err)
+	member, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, member.ID, "test", "", "No issues found."))
+	_, err = db.Exec(`UPDATE review_jobs SET token_usage=? WHERE id=?`,
+		`{"has_cost":true,"cost_usd":0.002}`, member.ID)
+	require.NoError(t, err)
+
+	cell := func() string {
+		job, err := db.GetJobByID(synth.ID)
+		require.NoError(t, err)
+		summaries, err := db.GetPanelSummaries([]uuid.UUID{run})
+		require.NoError(t, err)
+		summary := summaries[run]
+		job.PanelSummary = &summary
+		return newModel(testEndpoint, withExternalIODisabled()).jobCostCell(*job)
+	}
+	require.NoError(t, db.MaybeReleasePanelSynthesis(run))
+	assert.Equal(t, ">$0.00", cell(), "queued")
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	assert.Equal(t, ">$0.00", cell(), "running")
 }
 
 func TestTUIQueueTableRendersWithinWidth(t *testing.T) {

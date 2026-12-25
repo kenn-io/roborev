@@ -79,6 +79,41 @@ describe("JobRow", () => {
     expect(screen.getByText(expected)).toBeTruthy();
   });
 
+  it.each(["queued", "running"])(
+    "marks a %s combining step's sub-cent total as partial",
+    (status) => {
+      render(JobRow, {
+        props: {
+          job: {
+            ...makeJob(),
+            job_type: "synthesis",
+            panel_role: "synthesis",
+            panel_run_uuid: "run",
+            status,
+            finished_at: undefined,
+            panel_summary: {
+              panel_run_uuid: "run",
+              members_total: 1,
+              members_terminal: 1,
+              members_succeeded: 1,
+              members_failed: 0,
+              members_canceled: 0,
+              members_skipped: 0,
+              members_cost_usd: 0.002,
+              members_cost_known: true,
+              members_cost_complete: true,
+            },
+          },
+          selected: false,
+          highlighted: false,
+          onclick: () => {},
+        },
+      });
+
+      expect(screen.getByText(">$0.00")).toBeTruthy();
+    },
+  );
+
   it.each([
     [
       "groups critical with high, then medium and low",

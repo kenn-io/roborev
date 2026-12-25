@@ -318,11 +318,11 @@ func (j ReviewJob) IsSynthesisJob() bool {
 	return j.JobType == JobTypeSynthesis
 }
 
-// SpentNothing reports a combining step that recorded no usage and invoked no
-// agent, such as a passed-through review, so its missing price leaves nothing
+// SpentNothing reports a finished combining step that recorded no usage and
+// invoked no agent, such as a passed-through review, so its missing price leaves nothing
 // out of a cost total.
 func (j ReviewJob) SpentNothing() bool {
-	return j.IsSynthesisJob() && !j.AgentInvoked && tokens.ParseJSON(j.TokenUsage) == nil
+	return j.IsSynthesisJob() && experimentTerminal(string(j.Status)) && !j.AgentInvoked && tokens.ParseJSON(j.TokenUsage) == nil
 }
 
 // NonVotingBanner opens every non-voting member review so a reader sees at
