@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   copyOutput: vi.fn(),
   loadReview: vi.fn(),
   loadError: null as string | null,
+  reviewNotFound: false,
+  storeJob: null as { id: number; status: string } | null,
   visibleJobId: 42,
   jobStatus: "done",
   jobType: "review",
@@ -92,7 +94,8 @@ vi.mock("../../stores/context", () => ({
       refreshPanelMembers: vi.fn(),
     },
     roborevReview: {
-      getSelectedJob: () => null,
+      getSelectedJob: () => state.storeJob,
+      isReviewNotFound: () => state.reviewNotFound,
       getOutput: () => "review output",
       getReview: () => ({
         id: 1,
@@ -124,6 +127,8 @@ describe("ReviewDrawer", () => {
     state.copyOutput.mockReset();
     state.loadReview.mockReset();
     state.loadError = null;
+    state.reviewNotFound = false;
+    state.storeJob = null;
     state.visibleJobId = 42;
     state.jobStatus = "done";
     state.jobType = "review";
@@ -294,6 +299,7 @@ describe("ReviewDrawer", () => {
     async (tab) => {
       state.visibleJobId = 7;
       state.loadError = "Failed to load review";
+      state.reviewNotFound = true;
       render(ReviewDrawer);
 
       await fireEvent.click(screen.getByRole("button", { name: tab }));
@@ -307,6 +313,36 @@ describe("ReviewDrawer", () => {
       expect(state.loadReview).toHaveBeenCalledExactlyOnceWith(42);
     },
   );
+
+  it("says a missing job was not found, on every tab", async () => {
+    state.visibleJobId = 7;
+    const unknown = render(ReviewDrawer);
+    // Not yet known to exist: no comments.
+    expect(document.querySelector(".responses-section")).toBeNull();
+    unknown.unmount();
+
+    state.reviewNotFound = true;
+    render(ReviewDrawer);
+
+    for (const tab of ["Review", "Log", "Prompt"]) {
+      await fireEvent.click(screen.getByRole("button", { name: tab }));
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Job 42 was not found on this daemon.",
+      );
+      expect(screen.queryByTestId("review-drawer-content")).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the review tab for a running job with no review yet", () => {
+    state.jobStatus = "running";
+    state.reviewNotFound = true;
+    state.storeJob = { id: 42, status: "running" };
+    render(ReviewDrawer);
+
+    expect(screen.queryByText(/was not found/)).toBeNull();
+    expect(screen.getAllByTestId("review-drawer-content")).not.toHaveLength(0);
+  });
 
   it("shows rerun only for rerunnable jobs", () => {
     state.jobStatus = "running";

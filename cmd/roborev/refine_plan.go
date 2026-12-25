@@ -29,6 +29,9 @@ func refineReviewIncludes(ctx context.Context, repoPath string, review *storage.
 	if err != nil {
 		return false
 	}
+	if sha == resolved {
+		return true // usually the re-review of exactly this fix
+	}
 	includes, err := gitrepo.IsAncestor(ctx, repoPath, sha, resolved)
 	return err == nil && includes
 }
@@ -88,7 +91,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	}
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 	// Select by commit ancestry below; recorded branch names can outlive a rename.
-	jobs, err := queryRefineFailures(ctx, repoPath, "")
+	jobs, err := queryRefineFailures(ctx, refineRoots(ctx, repoPath), "")
 	if err != nil {
 		return err
 	}
@@ -170,6 +173,8 @@ func planRefineReviewAtTarget(
 	comments []storage.Response,
 	failed map[string]bool,
 ) (err error) {
+	ctx, release := holdSignals(ctx)
+	defer release()
 	planningRepoPath := repoPath
 	if opts.allBranches {
 		worktree, createErr := gitworktree.Create(ctx, repoPath, target, gitworktree.Options{

@@ -25,6 +25,7 @@ import (
 	glpkg "go.kenn.io/roborev/internal/gitlab"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func ciCmd() *cobra.Command {
@@ -392,7 +393,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	}
 
 	// Output to stdout (even on all-failed, for CI logs)
-	fmt.Println(synthesis.Output)
+	fmt.Println(streamfmt.SanitizeBlock(synthesis.Output))
 
 	// Post as PR/MR comment if requested
 	if opts.comment {
@@ -692,14 +693,7 @@ func trustedCIRepoConfigRef(ctx context.Context, repoPath, gitRef string) (strin
 	if git.IsRange(gitRef) {
 		return git.GetRangeStartCtx(ctx, repoPath, gitRef)
 	}
-	parents, err := git.GetCommitParents(repoPath, gitRef)
-	if err != nil {
-		return "", err
-	}
-	if len(parents) == 0 {
-		return git.EmptyTreeSHA, nil
-	}
-	return parents[0], nil
+	return git.CommitBaseCtx(ctx, repoPath, gitRef)
 }
 
 // postForgeComment posts the synthesized review to the active forge.
@@ -1070,8 +1064,9 @@ func detectCIPullRequest(forge ciForge, opts ciReviewOpts) prompt.PullRequest {
 
 func matchesCIRepository(repoFlag, ciRepo, host, serverURL string) bool {
 	server, err := url.Parse(serverURL)
+	repoMatches := repoFlag == "" || strings.EqualFold(repoFlag, ciRepo)
 	return err == nil && server.Host != "" && ciRepo != "" &&
-		(repoFlag == "" || repoFlag == ciRepo) && strings.EqualFold(host, server.Host)
+		repoMatches && strings.EqualFold(host, server.Host)
 }
 
 // detectPRNumber attempts to auto-detect the PR number from

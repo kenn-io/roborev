@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -580,7 +581,8 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	cmd.SilenceUsage = true // the root command sets this in production
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--json", "--repo", t.TempDir()})
+	t.Chdir(t.TempDir())
+	cmd.SetArgs([]string{"--json"})
 	err = cmd.Execute()
 
 	exitErr, ok := errors.AsType[*exitError](err)
@@ -808,6 +810,28 @@ hook_review_panel = "guard"
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorFail, got.Status)
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
+}
+
+func TestDoctorDaemonRefusedKey(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
+	})
+	mux.HandleFunc("/api/doctor/agents", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	daemonFromHandler(t, mux)
+	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
+	checks := checkDoctorDaemon(env)
+	require.Len(t, checks, 1)
+	assert.Contains(t, checks[0].Summary, "refused the key")
+	assert.Contains(t, checks[0].Fix, "auth_key")
+	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
+	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	check := checkDoctorDaemon(env)[0]
+	assert.NotContains(t, check.Summary, "refused the key")
+	assert.NotContains(t, check.Fix, "key")
+	assert.Contains(t, check.Fix, "[daemon_tls]")
 }
 
 func TestDoctorDaemonClientConfig(t *testing.T) {

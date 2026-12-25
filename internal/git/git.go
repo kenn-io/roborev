@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -23,6 +24,7 @@ import (
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -450,6 +452,67 @@ func LocalBranchSet(
 		branches[name] = struct{}{}
 	}
 	return branches, nil
+}
+
+// OldestFirstParentCommit returns the first pending commit, or the tip if the range is empty or unreadable.
+func OldestFirstParentCommit(ctx context.Context, repoPath, checkpoint, tip string) string {
+	if !isFullObjectID(checkpoint) || !isFullObjectID(tip) || checkpoint == tip {
+		return tip
+	}
+	cmd := newGitCmdContext(ctx, "rev-list", "--first-parent", "--reverse", checkpoint+".."+tip)
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil || len(out) == 0 {
+		return tip
+	}
+	first, _, _ := strings.Cut(string(out), "\n")
+	return first
+}
+
+// UnheldCommits reports missing commits and commits unreachable from worktree HEADs and local refs other than remote-tracking refs.
+func UnheldCommits(ctx context.Context, repoPath string, commits []string) (map[string]bool, error) {
+	// Identify garbage-collected commits before walking the remaining commits.
+	refs := make([]string, 0, len(commits))
+	for _, commit := range commits {
+		if !isFullObjectID(commit) {
+			return nil, fmt.Errorf("invalid commit %q", commit)
+		}
+		refs = append(refs, commit+"^{commit}")
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	ids, err := resolveObjectIDsCtx(ctx, repoPath, refs)
+	if err != nil {
+		return nil, err
+	}
+	unheld := make(map[string]bool, len(refs))
+	var existing []string
+	for i, id := range ids {
+		unheld[commits[i]] = id == ""
+		if id != "" {
+			existing = append(existing, id)
+		}
+	}
+	if len(existing) == 0 {
+		return unheld, nil
+	}
+	matcher, err := unheldCommitMatcher(ctx, repoPath, existing)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if id != "" {
+			unheld[commits[i]] = matcher.Matches(id)
+		}
+	}
+	return unheld, nil
+}
+
+func unheldCommitMatcher(ctx context.Context, repoPath string, existing []string) (*BranchLineageMatcher, error) {
+	cmd := newGitCmdContext(ctx, "rev-list", "--stdin", "--not", "--exclude=refs/remotes/*", "--all")
+	cmd.Stdin = strings.NewReader(strings.Join(existing, "\n") + "\n")
+	return runRevListMatcher(cmd, repoPath, "unheld commits")
 }
 
 // BranchesContaining returns the names of local branches whose history
@@ -908,7 +971,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
+	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -917,36 +980,6 @@ func GetDiffCtx(
 	}
 
 	return string(out), nil
-}
-
-// GetFilesChanged returns the list of files changed in a commit
-func GetFilesChanged(
-	repoPath, sha string,
-) ([]string, error) {
-	return GetFilesChangedCtx(context.Background(), repoPath, sha)
-}
-
-// GetFilesChangedCtx is GetFilesChanged with a cancellable context.
-func GetFilesChangedCtx(
-	ctx context.Context, repoPath, sha string,
-) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("git diff-tree: %w", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
 }
 
 // ResolveSHA resolves a ref (like HEAD) to a full SHA
@@ -1109,7 +1142,10 @@ func NewHeadAncestryMatcherCtx(ctx context.Context, repoPath, head string) (*Bra
 }
 
 func newRevListMatcher(ctx context.Context, repoPath, what string, args []string) (*BranchLineageMatcher, error) {
-	cmd := newGitCmdContext(ctx, args...)
+	return runRevListMatcher(newGitCmdContext(ctx, args...), repoPath, what)
+}
+
+func runRevListMatcher(cmd *exec.Cmd, repoPath, what string) (*BranchLineageMatcher, error) {
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
 	if err != nil {
@@ -1372,6 +1408,16 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 	return filepath.Clean(commonDir), nil
 }
 
+// MainCheckoutRoot resolves the physical checkout first so Git's relative
+// common directory is interpreted from the same path Git used.
+func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if _, statErr := os.Stat(root); err != nil || statErr != nil {
+		return "", cmp.Or(err, statErr) // Git can report a folder that is gone.
+	}
+	return gitrepo.MainRoot(ctx, root)
+}
+
 // GetMainRepoRoot returns the main repository root, resolving through worktrees.
 // For a regular repository or submodule, this returns the same as GetRepoRoot.
 // For a worktree, this returns the main repository's root path.
@@ -1471,6 +1517,47 @@ func ReadFile(ctx context.Context, repoPath, sha, filePath string) ([]byte, erro
 	return stdout.Bytes(), nil
 }
 
+// ErrUnresolvedLink means a policy path does not resolve to a blob in its tree.
+var ErrUnresolvedLink = errors.New("must be a file, or a symlink to a file in the same commit")
+
+// ReadPolicyFile follows links inside the commit only. Git distinguishes an
+// absent optional file from a dangling, looping, or out-of-tree link.
+func ReadPolicyFile(ctx context.Context, repoPath, ref, name string) ([]byte, error) {
+	spec := ref + ":" + name
+	if strings.ContainsAny(spec, "\r\n") {
+		return nil, fmt.Errorf("ref or file path contains a line break: %q", spec)
+	}
+	cmd := newGitCmdContext(ctx, "cat-file", "--batch", "--follow-symlinks")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader(spec + "\n")
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("git could not read %s: %w", spec, err)
+	}
+	header, data, ok := bytes.Cut(out, []byte{'\n'})
+	if string(header) == spec+" missing" {
+		// Batch mode also reports unknown refs and missing objects as missing.
+		if _, err := readRefFile(ctx, repoPath, ref, name); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("git could not read %s", spec)
+	}
+	fields := strings.Fields(string(header))
+	if len(fields) == 2 && slices.Contains([]string{"symlink", "dangling", "loop", "notdir"}, fields[0]) {
+		return nil, fmt.Errorf("%s: %w (git reports: %s)", spec, ErrUnresolvedLink, fields[0])
+	}
+	if len(fields) == 3 && fields[1] != "blob" {
+		return nil, fmt.Errorf("%s: %w (git object type: %s)", spec, ErrUnresolvedLink, fields[1])
+	}
+	if !ok || len(fields) != 3 || len(data) == 0 {
+		return nil, fmt.Errorf("reading %s: unexpected response from git: %q", spec, header)
+	}
+	return data[:len(data)-1], nil // --batch appends a newline to each blob.
+}
+
 // ErrNotFile reports that a path names no file at a commit: it is missing,
 // or it is a directory or submodule.
 var ErrNotFile = errors.New("not a file")
@@ -1484,17 +1571,20 @@ type RefFile struct {
 
 // ReadRefFile reads a file and its tree mode at a specific commit.
 func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
-	cmd := newGitCmd("ls-tree", "-z", sha, "--", filePath)
+	return readRefFile(context.Background(), repoPath, sha, filePath)
+}
+
+func readRefFile(ctx context.Context, repoPath, sha, filePath string) (RefFile, error) {
+	cmd := newGitCmdContext(ctx, "ls-tree", "-z", sha, "--", filePath)
 	cmd.Dir = repoPath
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git ls-tree %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git ls-tree %s:%s: %w", sha, filePath, err)
 	}
-	entry := bytes.TrimSuffix(stdout.Bytes(), []byte{0})
+	entry := bytes.TrimSuffix(out, []byte{0})
 	metadata, entryPath, ok := bytes.Cut(entry, []byte{'\t'})
 	fields := bytes.Fields(metadata)
 	if !ok || len(fields) != 3 || string(entryPath) != filePath ||
@@ -1505,36 +1595,16 @@ func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
 	}
 	symlink := string(fields[0]) == "120000"
 
-	cmd = newGitCmd("cat-file", "blob", string(fields[2]))
+	cmd = newGitCmdContext(ctx, "cat-file", "blob", string(fields[2]))
 	cmd.Dir = repoPath
-	stdout.Reset()
-	stderr.Reset()
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git cat-file %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	data, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git cat-file %s:%s: %w", sha, filePath, err)
 	}
-	return RefFile{
-		Data:    append([]byte(nil), stdout.Bytes()...),
-		Symlink: symlink,
-	}, nil
-}
-
-// IsMissingPathError reports whether a ReadFile error means the path is
-// absent at that ref rather than a git failure. git show emits these two
-// messages for a missing path:
-//
-//	"path '...' does not exist in '...'"
-//	"path '...' exists on disk, but not in '...'"
-func IsMissingPathError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "does not exist in") ||
-		strings.Contains(msg, "exists on disk, but not in")
+	return RefFile{Data: data, Symlink: symlink}, nil
 }
 
 // GetParentCommitsCtx returns up to count commits from sha, newest first, after skipping skip commits.
@@ -1560,7 +1630,12 @@ func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count, skip 
 
 // GetCommitParents returns the direct parent commits for sha.
 func GetCommitParents(repoPath, sha string) ([]string, error) {
-	cmd := newGitCmd("show", "-s", "--format=%P", sha)
+	return GetCommitParentsCtx(context.Background(), repoPath, sha)
+}
+
+// GetCommitParentsCtx is GetCommitParents with a cancellable context.
+func GetCommitParentsCtx(ctx context.Context, repoPath, sha string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "show", "-s", "--format=%P", sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1569,6 +1644,19 @@ func GetCommitParents(repoPath, sha string) ([]string, error) {
 	}
 
 	return strings.Fields(string(out)), nil
+}
+
+// CommitBaseCtx returns what a review of the single commit sha compares it
+// with: its first parent, or the empty tree for a root commit.
+func CommitBaseCtx(ctx context.Context, repoPath, sha string) (string, error) {
+	parents, err := GetCommitParentsCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if len(parents) == 0 {
+		return EmptyTreeSHA, nil
+	}
+	return parents[0], nil
 }
 
 // IsRange returns true if the ref is a range (contains "..")
@@ -1628,6 +1716,9 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// ExcludeLocalKataPathspec omits local kata overrides from untracked files.
+const ExcludeLocalKataPathspec = ":(exclude,glob)**/.kata.local.toml"
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
@@ -1636,7 +1727,25 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 
 // GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
 func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
+	return statusFiles(ctx, repoPath, "-uall")
+}
+
+// HasReviewableDirtyChanges reports whether any change survives the review
+// exclusions. Local kata overrides are excluded only while untracked.
+func HasReviewableDirtyChanges(repoPath string, excludes ...string) (bool, error) {
+	pathspec := ReviewPathspecArgs(excludes...)
+	tracked, err := statusFiles(context.Background(), repoPath, "-uno", pathspec...)
+	if err != nil || len(tracked) > 0 {
+		return len(tracked) > 0, err
+	}
+	all, err := statusFiles(context.Background(), repoPath, "-uall", append(pathspec, ExcludeLocalKataPathspec)...)
+	return len(all) > 0, err
+}
+
+// statusFiles lists the paths git status reports, including rename sources.
+func statusFiles(ctx context.Context, repoPath, untracked string, pathspec ...string) ([]string, error) {
+	args := []string{"status", "--porcelain=v1", "-z", untracked, "--"}
+	cmd := newGitCmdContext(ctx, append(args, pathspec...)...)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1830,7 +1939,7 @@ func GetDirtyDiff(
 	// reviews. A tracked .kata.local.toml is deliberately not excluded
 	// anywhere (it steers kata binding resolution, so committing or
 	// modifying it must stay visible to review).
-	lsArgs = append(lsArgs, ":(exclude,glob)**/.kata.local.toml")
+	lsArgs = append(lsArgs, ExcludeLocalKataPathspec)
 	lsArgs = append(lsArgs, extra...)
 	cmd := newGitCmd(lsArgs...)
 	cmd.Dir = repoPath
@@ -1997,7 +2106,7 @@ func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []strin
 	if IsRange(gitRef) {
 		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)
@@ -2165,6 +2274,16 @@ func GetRangeStartCtx(ctx context.Context, repoPath, rangeRef string) (string, e
 
 	// Resolve the start ref
 	return ResolveSHACtx(ctx, repoPath, start)
+}
+
+// IsApplyingPatches distinguishes git am from git rebase --apply.
+func IsApplyingPatches(repoPath string) bool {
+	dir, err := ResolveGitDir(repoPath)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, "rebase-apply", "applying"))
+	return err == nil
 }
 
 // IsRebaseInProgress returns true if a rebase operation is in progress

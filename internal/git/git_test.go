@@ -31,6 +31,62 @@ func TestMain(m *testing.M) {
 	os.Exit(testenv.RunIsolatedMain(m))
 }
 
+func TestReadPolicyFileErrors(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	dir := t.TempDir()
+	_, err := ReadPolicyFile(t.Context(), dir, "HEAD", "REVIEW.md")
+	require.ErrorContains(t, err, "not a git repository")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ReadPolicyFile(ctx, dir, "HEAD", "REVIEW.md")
+	require.Equal(t, context.Canceled, err)
+}
+
+func TestReadPolicyFileCancelsMissingLookup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell script")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+case "$*" in
+*ls-tree*) touch started; exec sleep 3 ;;
+*) read spec; echo "$spec missing" ;;
+esac
+`), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReadPolicyFile(ctx, dir, "HEAD", "absent")
+		done <- err
+	}()
+	// Wait for the external ls-tree process before canceling.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	}, 2*time.Second, 10*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+func TestReadPolicyFileMissing(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	_, err := ReadPolicyFile(t.Context(), repo.Dir, "HEAD", "absent")
+	require.ErrorIs(t, err, ErrNotFile)
+
+	_, err = ReadPolicyFile(t.Context(), repo.Dir, "unknown", "initial.txt")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotFile)
+
+	oid := strings.TrimSpace(repo.Run("rev-parse", "HEAD:initial.txt"))
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, ".git", "objects", oid[:2], oid[2:])))
+	_, err = ReadPolicyFile(t.Context(), repo.Dir, "HEAD", "initial.txt")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotFile)
+}
+
 func TestReadFileCancelledContext(t *testing.T) {
 	repo := NewTestRepoWithCommit(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -698,6 +754,9 @@ func TestIsRebaseInProgress(t *testing.T) {
 		err := os.MkdirAll(rebaseApply, 0o755)
 		require.NoError(t, err)
 		assert.True(t, IsRebaseInProgress(repo.Dir), "should detect rebase-apply")
+		assert.False(t, IsApplyingPatches(repo.Dir))
+		require.NoError(t, os.WriteFile(filepath.Join(rebaseApply, "applying"), nil, 0o644))
+		assert.True(t, IsApplyingPatches(repo.Dir))
 	})
 
 	t.Run("non-repo returns false", func(t *testing.T) {
@@ -969,6 +1028,17 @@ func TestGetCommitParents(t *testing.T) {
 	rootParents, err := GetCommitParents(repo.Dir, baseSHA)
 	require.NoError(t, err, "GetCommitParents root failed")
 	assert.Empty(t, rootParents)
+
+	mergeBase, err := CommitBaseCtx(t.Context(), repo.Dir, mergeSHA)
+	require.NoError(t, err)
+	assert.Equal(t, baseSHA, mergeBase)
+
+	rootBase, err := CommitBaseCtx(t.Context(), repo.Dir, baseSHA)
+	require.NoError(t, err)
+	assert.Equal(t, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", rootBase, "a root commit compares with the empty tree")
+
+	_, err = CommitBaseCtx(t.Context(), repo.Dir, "missing")
+	require.Error(t, err)
 }
 
 func TestGetBranchName(t *testing.T) {
@@ -3117,7 +3187,6 @@ func TestCtxVariantsHonorCancellation(t *testing.T) {
 		call func() error
 	}{
 		{"GetCommitInfoCtx", func() error { _, err := GetCommitInfoCtx(ctx, repo.Dir, sha); return err }},
-		{"GetFilesChangedCtx", func() error { _, err := GetFilesChangedCtx(ctx, repo.Dir, sha); return err }},
 		{"GetRangeCommitsCtx", func() error { _, err := GetRangeCommitsCtx(ctx, repo.Dir, rangeRef); return err }},
 		{"GetRangeFilesChangedCtx", func() error { _, err := GetRangeFilesChangedCtx(ctx, repo.Dir, rangeRef); return err }},
 		{"GetParentCommitsCtx", func() error { _, err := GetParentCommitsCtx(ctx, repo.Dir, sha, 1, 1); return err }},

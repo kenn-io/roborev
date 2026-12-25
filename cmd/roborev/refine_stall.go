@@ -152,7 +152,7 @@ func refineFindingFiles(ctx context.Context, repoPath string, review *storage.Re
 		return nil
 	}
 	document, err := structuredreview.Decode(raw)
-	if err != nil || document.Legacy != nil || document.UnableToReview() {
+	if err != nil || document.Legacy != nil || document.UnableToReview() || len(document.Findings) == 0 {
 		return nil
 	}
 	endpoint, ok := refinePlanReviewEndpoint(review.Job.GitRef)

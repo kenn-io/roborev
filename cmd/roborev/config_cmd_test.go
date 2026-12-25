@@ -178,7 +178,7 @@ workflows = ["review"]
 review_min_severity = "urgent"
 `, "")
 
-	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
+	err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 
 	require.Error(t, err)
 	require.ErrorContains(t, err, "invalid-severity-v1")
@@ -199,7 +199,7 @@ reuse_review_session = true
 enabled = false
 `)
 
-	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
+	err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 
 	require.NoError(t, err)
 }
@@ -284,7 +284,7 @@ default_panel = "missing"
 		t.Run(tt.name, func(t *testing.T) {
 			env := setupConfigEnv(t, tt.globalTOML, tt.localTOML)
 
-			err := validateConfigForScope(env.Resolver, tt.scope, io.Discard)
+			err := validateConfigForScope(t.Context(), env.Resolver, tt.scope, io.Discard)
 
 			require.Error(t, err)
 			require.ErrorContains(t, err, tt.want)
@@ -304,7 +304,7 @@ members = ["critic"]
 default_panel = "shared"
 `)
 
-	err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
+	err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 
 	require.NoError(t, err)
 }
@@ -359,6 +359,19 @@ template = "ux.md"
 agent = "kilo"
 `,
 			wantErr: `review type "ux": agent "kilo" does not support schema-constrained reviews`,
+		},
+		{
+			name: "member fallback agent",
+			global: reviewType + `
+[review.subagents.ux]
+agent = "codex"
+review_type = "ux"
+fallbacks = [{agent = "codex", model = "other"}, {agent = "opencode"}]
+
+[review.panels.full]
+members = ["ux"]
+`,
+			wantErr: `panel "full" member "ux": fallback "opencode": invalid backup agent: agent "opencode" does not support schema-constrained reviews`,
 		},
 		{
 			name: "member backup agent",
@@ -475,7 +488,7 @@ members = ["ux"]
 			env := setupConfigEnv(t, tt.global, "")
 			require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "ux.md"), []byte("Review UX"), 0o600))
 
-			err := validateConfigForScope(env.Resolver, scopeMerged, io.Discard)
+			err := validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard)
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)
@@ -523,7 +536,7 @@ func TestValidateConfigForScopeSnapshot(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(t, env.RepoDir)
 			}
-			require.ErrorContains(t, validateConfigForScope(env.Resolver, tt.scope, io.Discard), tt.want)
+			require.ErrorContains(t, validateConfigForScope(t.Context(), env.Resolver, tt.scope, io.Discard), tt.want)
 		})
 	}
 }
@@ -536,7 +549,7 @@ func TestValidateConfigForScopeTemplates(t *testing.T) {
 	template = `+strconv.Quote(path)+`
 includes = { notes = "notes.md" }`, "")
 		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
-		require.NoError(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard))
+		require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard))
 
 		cmd := configValidateCmd()
 		cmd.SetArgs([]string{"--global"})
@@ -573,7 +586,7 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 			env := setupConfigEnv(t, tt.global, tt.local)
 			var warnings strings.Builder
 			if tt.global != "" {
-				require.NoError(t, validateConfigForScope(env.Resolver, scopeGlobal, &warnings))
+				require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeGlobal, &warnings))
 				require.NotContains(t, warnings.String(), "Warning: review type")
 				warnings.Reset()
 			}
@@ -583,7 +596,7 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 			if tt.local != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
 			}
-			err := validateConfigForScope(env.Resolver, tt.scope, &warnings)
+			err := validateConfigForScope(t.Context(), env.Resolver, tt.scope, &warnings)
 			if tt.missing != "" {
 				require.Contains(t, warnings.String(), `Warning: review type "ux"`)
 				require.Contains(t, warnings.String(), tt.missing)
@@ -601,7 +614,7 @@ func TestValidateConfigForScopeMergedSchedule(t *testing.T) {
 	t.Run("missing interval", func(t *testing.T) {
 		env := setupConfigEnv(t, "", `[schedule]
 enabled = true`)
-		require.ErrorContains(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard), "schedule.interval")
+		require.ErrorContains(t, validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard), "schedule.interval")
 	})
 
 	env := setupConfigEnv(t, `[schedule]
@@ -613,8 +626,8 @@ mode = "Current"
 [[hooks]]
 type = "command"
 command = "echo ok"`)
-	require.NoError(t, validateConfigForScope(env.Resolver, scopeMerged, io.Discard))
-	require.NoError(t, validateConfigForScope(env.Resolver, scopeLocal, io.Discard))
+	require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeMerged, io.Discard))
+	require.NoError(t, validateConfigForScope(t.Context(), env.Resolver, scopeLocal, io.Discard))
 }
 
 func TestConfigValidateCommand(t *testing.T) {

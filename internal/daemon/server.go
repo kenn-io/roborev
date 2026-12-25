@@ -1117,7 +1117,7 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 // SetSyncWorker sets the sync worker for triggering manual syncs
 func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	s.syncWorker = sw
-	sw.SetAfterPullWrite(s.afterSyncPullWrite)
+	sw.SetAfterPullWrite(s.wakeSearchChanges)
 	sw.SetOnSyncFailed(func(reason string) {
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
@@ -1130,7 +1130,7 @@ func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	sw.SetAfterPull(s.captureSetupFinishedTelemetry)
 }
 
-func (s *Server) afterSyncPullWrite() {
+func (s *Server) wakeSearchChanges() {
 	if s.searchReconciler != nil {
 		s.searchReconciler.WakeChanges()
 	}
@@ -1709,6 +1709,7 @@ func (s *Server) humaListJobs(
 		if reviewErr == nil {
 			job.Closed = &review.Closed
 			if review.Job != nil {
+				job.Agent, job.Model = review.Job.Agent, review.Job.Model
 				job.Verdict = review.Job.Verdict
 				job.FindingCounts = review.Job.FindingCounts
 			}
@@ -1736,6 +1737,11 @@ func (s *Server) humaListJobs(
 	if input.Status != "" && !storage.JobStatus(input.Status).Valid() {
 		return nil, huma.Error400BadRequest(fmt.Sprintf(
 			"unknown job status %q; use one of %s", input.Status, strings.Join(storage.JobStatusNames(), ", "),
+		))
+	}
+	if input.JobType != "" && !slices.Contains(storage.JobTypeNames(), input.JobType) {
+		return nil, huma.Error400BadRequest(fmt.Sprintf(
+			"unknown job type %q; use one of %s", input.JobType, strings.Join(storage.JobTypeNames(), ", "),
 		))
 	}
 
@@ -1803,6 +1809,9 @@ func (s *Server) humaListJobs(
 	scope := append(remoteJobOptions(ctx), historyOpts...)
 	if input.GitRef != "" {
 		scope = append(scope, storage.WithGitRef(input.GitRef))
+		if input.RangeFallback && input.SharedHistory {
+			scope = append(scope, storage.WithRangeFallback())
+		}
 	}
 	if input.Search != "" {
 		scope = append(scope, storage.WithSearch(input.Search))
@@ -2040,7 +2049,7 @@ func (s *Server) humaGetReview(
 				ids = []int64{id}
 			}
 		}
-		review, err = s.db.ReviewByRef(ctx, input.SHA, ids)
+		review, err = s.db.LookupReviewByRef(ctx, input.SHA, ids, input.RangeFallback)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",
@@ -3318,23 +3327,14 @@ func (s *Server) humaEnqueue(
 	req.ReviewType = canonical[0]
 
 	currentBranch := metadata.CurrentBranch()
-	// A post-commit request's explicit branch names the branch being
-	// reviewed, which can differ from the checkout's branch (for example a
-	// pre-push flush of another branch). Exclusion policy must follow the
-	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review. Manual reviews keep the checkout-branch check:
-	// excluded_branches applies to automatic reviews only.
+	// A hook, analysis, or compact can target a different branch than
+	// the checkout. Compact and insights jobs can also have no branch.
 	branchToCheck := currentBranch
-	if req.Source == "post_commit" && req.Branch != "" {
+	if req.JobType == storage.JobTypeInsights || req.JobType == storage.JobTypeCompact ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "")) {
 		branchToCheck = req.Branch
-	} else if req.JobType == storage.JobTypeInsights {
-		if req.Branch != "" {
-			branchToCheck = req.Branch
-		} else {
-			branchToCheck = ""
-		}
 	}
-	if req.ReviewSettings == nil && branchToCheck != "" &&
+	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
@@ -3416,7 +3416,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
+			if exclusionsApply(req) && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3432,6 +3432,16 @@ func (s *Server) humaEnqueue(
 			)
 			descriptor.branch = inferred
 			req.Branch = inferred
+		}
+	}
+
+	// Manual reviews default to the checkout branch even for an explicit
+	// ref. Leave unrelated targets branchless so fix can check reachability.
+	if currentBranch != "" && descriptor.branch == currentBranch && descriptor.sessionSHA != "" &&
+		req.Source != "post_commit" {
+		if onBranch, err := gitrepo.IsAncestor(ctx, checkoutRoot, descriptor.sessionSHA, "refs/heads/"+currentBranch); err != nil || !onBranch {
+			descriptor.branch = ""
+			req.Branch = ""
 		}
 	}
 
@@ -3541,6 +3551,13 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// Manual reviews bypass exclusions. Stored-prompt jobs also omit the
+// source, and insights builds its prompt after enqueue.
+func exclusionsApply(req EnqueueRequest) bool {
+	return req.ReviewSettings == nil &&
+		(req.Source != "" || req.CustomPrompt != "" || req.JobType == storage.JobTypeInsights)
 }
 
 func isBranchExcluded(
@@ -3751,7 +3768,7 @@ func (s *Server) finishSingleEnqueue(
 	ctx context.Context, job *storage.ReviewJob,
 	agentName string, in singleAgentInputs,
 ) {
-	if in.req.ReviewPrompt == "" && job.JobType == storage.JobTypeReview &&
+	if in.req.ReviewPrompt == "" && job.IsReviewJob() &&
 		config.IsGeneralReviewType(in.req.ReviewType) {
 		if err := s.maybeDispatchAutoDesign(ctx, job); err != nil {
 			log.Printf("auto-design dispatch failed: %v", err)

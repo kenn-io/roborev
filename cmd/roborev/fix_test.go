@@ -36,6 +36,11 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+func TestFirstLineStripsColorBeforeTruncation(t *testing.T) {
+	output := strings.Repeat("\x1b[31m", 20) + "Missing error check\x1b[0m\nDetails"
+	assert.Equal(t, "Missing error check", firstLine(output))
+}
+
 func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	t.Helper()
 
@@ -1546,7 +1551,7 @@ func TestRunFixOpen(t *testing.T) {
 	t.Run("all-branches includes jobs from other branches", func(t *testing.T) {
 		// The repo is on its default branch (e.g. "master"). Jobs from
 		// "other-branch" should still be discovered when branch==""
-		// (all-branches mode) — filterReachableJobs must be skipped.
+		// (all-branches mode) — review.FilterReachableJobs must be skipped.
 		var reviewCalls atomic.Int32
 		jobs := &fixJobsAPI{
 			pages: [][]storage.ReviewJob{{
@@ -1575,7 +1580,7 @@ func TestRunFixOpen(t *testing.T) {
 
 	t.Run("explicit branch filters by branch field", func(t *testing.T) {
 		// When branch="target-branch", only jobs with that branch
-		// should survive filterReachableJobs (branchOnly path).
+		// should survive review.FilterReachableJobs (branchOnly path).
 		var reviewCalls atomic.Int32
 		jobs := &fixJobsAPI{
 			pages: [][]storage.ReviewJob{{
@@ -1943,7 +1948,7 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			} else {
 				assert.Equal(1, calls)
 				if outcome == "restored" {
-					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+					assert.NotContains(result.Response("fix", "guidelines"), "left uncommitted")
 				}
 			}
 		})
@@ -1980,17 +1985,18 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			var prompts []string
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				prompts = append(prompts, prompt)
-				if len(prompts) == 1 {
-					switch tc.name {
-					case "submodule":
-						repo.Run("-C", "sub", "checkout", "HEAD^")
-					case "stage only", "stage nested repo":
-						repo.Run("add", tc.path)
-					case "submodule edit":
-						repo.WriteFile("sub/notes", "edited")
-					default:
-						repo.WriteFile(tc.path, "fix")
-					}
+				if len(prompts) > 1 {
+					return config.NoChangesMarker, nil
+				}
+				switch tc.name {
+				case "submodule":
+					repo.Run("-C", "sub", "checkout", "HEAD^")
+				case "stage only", "stage nested repo":
+					repo.Run("add", tc.path)
+				case "submodule edit":
+					repo.WriteFile("sub/notes", "edited")
+				default:
+					repo.WriteFile(tc.path, "fix")
 				}
 				return "", nil
 			}}
@@ -2484,6 +2490,9 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			writeJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, storage.JobSourcePostCommit, req.Source)
 			jobExists.Store(true)
 			closeConnNoResponse(t, w)
 		default:
@@ -2817,7 +2826,7 @@ func TestRunFixList(t *testing.T) {
 				RepoPath:      repo.Dir,
 				GitRef:        repo.HeadSHA(),
 				Branch:        "feature-branch",
-				CommitSubject: "Fix the widget",
+				CommitSubject: "Fix the \u202ewidget",
 				Agent:         "claude-code",
 				Model:         "claude-3-opus",
 				Status:        storage.JobStatusDone,
@@ -2825,7 +2834,7 @@ func TestRunFixList(t *testing.T) {
 				FinishedAt:    &finishedAt,
 				Verdict:       &verdict,
 			}}).
-			WithReview(42, "Found 3 issues:\n- Missing error handling\n- Unused variable").
+			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
 			// serverAddr is patched by daemonFromHandler called inside Build()
 
@@ -3561,266 +3570,6 @@ func TestBuildBatchFixPromptMinSeverity(t *testing.T) {
 	})
 }
 
-// reachableIDs returns the IDs of the jobs filterReachableJobs keeps.
-func reachableIDs(t *testing.T, repoDir, branchOverride string, jobs []storage.ReviewJob) []int64 {
-	t.Helper()
-	var ids []int64
-	for _, j := range filterReachableJobs(t.Context(), repoDir, branchOverride, jobs) {
-		ids = append(ids, j.ID)
-	}
-	return ids
-}
-
-func TestFilterReachableJobs(t *testing.T) {
-	repo := newTestGitRepo(t)
-	mainSHA := repo.CommitFile("a.txt", "a", "commit on main")
-
-	// Detect the default branch name (may be "main" or "master")
-	defaultBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
-
-	// Create a divergent branch with its own commit
-	repo.Run("checkout", "-b", "other-branch")
-	otherSHA := repo.CommitFile("b.txt", "b", "commit on other")
-	repo.Run("checkout", defaultBranch)
-
-	tests := []struct {
-		name           string
-		branchOverride string // non-empty for --list with --branch
-		jobs           []storage.ReviewJob
-		wantIDs        []int64
-	}{
-		{
-			name:    "branchless compact included on current branch",
-			jobs:    []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}, {ID: 31, JobType: storage.JobTypeCompact, GitRef: "compact-other", Branch: "elsewhere"}},
-			wantIDs: []int64{30},
-		},
-		{
-			name:           "branch override excludes branchless compact",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}},
-			wantIDs:        nil,
-		},
-		{
-			name:    "reachable commit with matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 1, GitRef: mainSHA, Branch: defaultBranch}},
-			wantIDs: []int64{1},
-		},
-		{
-			name:    "unreachable SHA different branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 2, GitRef: otherSHA, Branch: "other-branch"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "unreachable SHA same branch included (rebase)",
-			jobs:    []storage.ReviewJob{{ID: 2, GitRef: otherSHA, Branch: defaultBranch}},
-			wantIDs: []int64{2},
-		},
-		{
-			name:    "reachable SHA no branch included",
-			jobs:    []storage.ReviewJob{{ID: 14, GitRef: mainSHA}},
-			wantIDs: []int64{14},
-		},
-		{
-			name:    "unreachable SHA no branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 2, GitRef: otherSHA}},
-			wantIDs: nil,
-		},
-		{
-			name: "mixed matching and non-matching branches",
-			jobs: []storage.ReviewJob{
-				{ID: 1, GitRef: mainSHA, Branch: defaultBranch},
-				{ID: 2, GitRef: otherSHA, Branch: "other-branch"},
-			},
-			wantIDs: []int64{1},
-		},
-		{
-			name:    "empty GitRef matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 3, GitRef: "", Branch: defaultBranch}},
-			wantIDs: []int64{3},
-		},
-		{
-			name:    "empty GitRef different branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 3, GitRef: "", Branch: "other-branch"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "empty GitRef no branch included",
-			jobs:    []storage.ReviewJob{{ID: 3, GitRef: ""}},
-			wantIDs: []int64{3},
-		},
-		{
-			name:    "dirty ref matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 4, GitRef: "dirty", Branch: defaultBranch}},
-			wantIDs: []int64{4},
-		},
-		{
-			name:    "dirty ref different branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 4, GitRef: "dirty", Branch: "other-branch"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "dirty ref no branch included",
-			jobs:    []storage.ReviewJob{{ID: 4, GitRef: "dirty"}},
-			wantIDs: []int64{4},
-		},
-		{
-			name:    "range ref matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 5, GitRef: otherSHA + ".." + mainSHA, Branch: defaultBranch}},
-			wantIDs: []int64{5},
-		},
-		{
-			name:    "range ref unreachable end different branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 5, GitRef: mainSHA + ".." + otherSHA, Branch: "other-branch"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "range ref unreachable end same branch included (rebase)",
-			jobs:    []storage.ReviewJob{{ID: 5, GitRef: mainSHA + ".." + otherSHA, Branch: defaultBranch}},
-			wantIDs: []int64{5},
-		},
-		{
-			name:    "range ref reachable end no branch included",
-			jobs:    []storage.ReviewJob{{ID: 15, GitRef: otherSHA + ".." + mainSHA}},
-			wantIDs: []int64{15},
-		},
-		{
-			name:    "range ref unreachable end no branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 5, GitRef: "abc123..def456"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "unknown SHA no branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 6, GitRef: "0000000000000000000000000000000000000000"}},
-			wantIDs: nil,
-		},
-		{
-			name:    "task ref matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 7, GitRef: "run", Branch: defaultBranch, JobType: storage.JobTypeTask}},
-			wantIDs: []int64{7},
-		},
-		{
-			name:    "task ref different branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 8, GitRef: "analyze", Branch: "other-branch", JobType: storage.JobTypeTask}},
-			wantIDs: nil,
-		},
-		{
-			name:    "task ref no branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 9, GitRef: "custom-label", JobType: storage.JobTypeTask}},
-			wantIDs: nil,
-		},
-		{
-			name:           "branch override includes matching dirty ref",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 10, GitRef: "dirty", Branch: "other-branch"}},
-			wantIDs:        []int64{10},
-		},
-		{
-			name:           "branch override excludes non-matching dirty ref",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 11, GitRef: "dirty", Branch: defaultBranch}},
-			wantIDs:        nil,
-		},
-		{
-			name:           "branch override includes matching SHA ref",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 12, GitRef: otherSHA, Branch: "other-branch"}},
-			wantIDs:        []int64{12},
-		},
-		{
-			name:           "branch override excludes non-matching SHA ref",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 13, GitRef: mainSHA, Branch: defaultBranch}},
-			wantIDs:        nil,
-		},
-		{
-			name:           "branch override excludes branchless current lineage ref",
-			branchOverride: "other-branch",
-			jobs:           []storage.ReviewJob{{ID: 16, GitRef: mainSHA}},
-			wantIDs:        nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.wantIDs, reachableIDs(t, repo.Dir, tt.branchOverride, tt.jobs))
-		})
-	}
-}
-
-func TestFilterReachableJobsDetachedHead(t *testing.T) {
-	repo := newTestGitRepo(t)
-	baseSHA := repo.CommitFile("a.txt", "a", "initial")
-	defaultBranch := strings.TrimSpace(
-		repo.Run("rev-parse", "--abbrev-ref", "HEAD"),
-	)
-
-	repo.Run("checkout", "--detach", baseSHA)
-	parentSHA := repo.CommitFile("b.txt", "b", "detached parent")
-	headSHA := repo.CommitFile("c.txt", "c", "detached head")
-
-	tests := []struct {
-		name    string
-		jobs    []storage.ReviewJob
-		wantIDs []int64
-	}{
-		{
-			name:    "detached head includes branchless compact",
-			jobs:    []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}},
-			wantIDs: []int64{30},
-		},
-		{
-			name: "detached head includes commits back to first branch commit",
-			jobs: []storage.ReviewJob{
-				{ID: 1, GitRef: headSHA},
-				{ID: 2, GitRef: parentSHA},
-				{ID: 3, GitRef: baseSHA, Branch: defaultBranch},
-			},
-			wantIDs: []int64{1, 2, 3},
-		},
-		{
-			name:    "detached head includes range ending in detached commit",
-			jobs:    []storage.ReviewJob{{ID: 4, GitRef: baseSHA + "..HEAD"}},
-			wantIDs: []int64{4},
-		},
-		{
-			name: "dirty refs stay excluded on detached HEAD",
-			jobs: []storage.ReviewJob{
-				{ID: 5, GitRef: "dirty", Branch: "some-branch"},
-				{ID: 6, GitRef: "dirty"},
-			},
-			wantIDs: nil,
-		},
-		{
-			name:    "unrelated refs are excluded on detached HEAD",
-			jobs:    []storage.ReviewJob{{ID: 7, GitRef: "does-not-resolve"}},
-			wantIDs: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.wantIDs, reachableIDs(t, repo.Dir, "", tt.jobs))
-		})
-	}
-}
-
-func TestFilterReachableJobsDetachedMergeHead(t *testing.T) {
-	repo := newTestGitRepo(t)
-	baseSHA := repo.CommitFile("base.txt", "base", "base")
-
-	repo.Run("checkout", "-b", "feature-side")
-	featureSHA := repo.CommitFile("feature.txt", "feature", "feature")
-
-	repo.Run("checkout", "--detach", baseSHA)
-	repo.Run("merge", "--no-ff", "feature-side", "-m", "detached merge")
-
-	jobs := []storage.ReviewJob{
-		{ID: 1, GitRef: featureSHA},
-		{ID: 2, GitRef: baseSHA + ".." + featureSHA},
-	}
-	assert.Equal(t, []int64{1, 2}, reachableIDs(t, repo.Dir, "", jobs))
-}
-
 func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	repo, worktreeDir := setupWorktree(t)
 
@@ -3836,7 +3585,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	)
 
 	// The worktree is on wt-branch; commit there.
-	wtSHA := (&TestGitRepo{Dir: worktreeDir, t: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
+	wtSHA := (&TestGitRepo{Dir: worktreeDir, T: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
 
 	failVerdict := "F"
 	// Return jobs for both branches
@@ -3855,7 +3604,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	// Pass the worktree's branch for API query filtering, matching what
 	// the CLI does when neither --all-branches nor --branch is set
 	// (effectiveBranch is resolved to the current branch). allBranches
-	// is false, so filterReachableJobs uses commit-graph reachability.
+	// is false, so review.FilterReachableJobs uses commit-graph reachability.
 	_, runErr := runFixOpenIn(t, worktreeDir, "wt-branch", false, false, false, fixOptions{agentName: "test", reasoning: "fast"})
 	require.NoError(t, runErr, "runFixOpen")
 
@@ -3910,75 +3659,6 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 	// commit is reachable via a merge.
 	assert.NotContains(t, jobs.fetchedIDs(), int64(300),
 		"feature branch job should be excluded on main")
-}
-
-// TestFilterReachableJobsFeatureBranch verifies that on a feature
-// branch, jobs from other branches are excluded even though their
-// SHAs are reachable from HEAD. Branchless concrete refs are included only
-// when they are outside trunk history.
-func TestFilterReachableJobsFeatureBranch(t *testing.T) {
-	repo := newTestGitRepo(t)
-	baseSHA := repo.CommitFile("base.txt", "base", "base commit")
-
-	defaultBranch := strings.TrimSpace(
-		repo.Run("rev-parse", "--abbrev-ref", "HEAD"),
-	)
-
-	mainOnlySHA := repo.CommitFile(
-		"main-only.txt", "m", "main-only commit",
-	)
-
-	repo.Run("checkout", "-b", "feature-x")
-	featureSHA := repo.CommitFile(
-		"feature.txt", "f", "feature commit",
-	)
-
-	tests := []struct {
-		name    string
-		jobs    []storage.ReviewJob
-		wantIDs []int64
-	}{
-		{
-			name:    "feature branch commit included",
-			jobs:    []storage.ReviewJob{{ID: 1, GitRef: featureSHA, Branch: "feature-x"}},
-			wantIDs: []int64{1},
-		},
-		{
-			name:    "base branch commit with base branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 2, GitRef: mainOnlySHA, Branch: defaultBranch}},
-			wantIDs: nil,
-		},
-		{
-			name:    "base branch commit with no branch excluded",
-			jobs:    []storage.ReviewJob{{ID: 3, GitRef: baseSHA}},
-			wantIDs: nil,
-		},
-		{
-			name:    "feature branch commit with no branch included",
-			jobs:    []storage.ReviewJob{{ID: 5, GitRef: featureSHA}},
-			wantIDs: []int64{5},
-		},
-		{
-			name:    "base branch commit matching branch included",
-			jobs:    []storage.ReviewJob{{ID: 4, GitRef: mainOnlySHA, Branch: "feature-x"}},
-			wantIDs: []int64{4},
-		},
-		{
-			name: "mixed: matching and branchless survive",
-			jobs: []storage.ReviewJob{
-				{ID: 10, GitRef: featureSHA, Branch: "feature-x"},
-				{ID: 20, GitRef: mainOnlySHA, Branch: defaultBranch},
-				{ID: 30, GitRef: baseSHA, Branch: "other"},
-			},
-			wantIDs: []int64{10},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.wantIDs, reachableIDs(t, repo.Dir, "", tt.jobs))
-		})
-	}
 }
 
 // TestFixCmd_BatchSizeAcceptsBranchFlags asserts that --batch-size is
@@ -4755,4 +4435,141 @@ func TestFixBackupAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFixPanelCommitComment(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	failed := "F"
+	newMockDaemonBuilder(t).
+		WithReview(99, "Finding").
+		WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, JobType: storage.JobTypeSynthesis, GitRef: "abc1234", CommitID: new(int64(42))}}).
+		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			var responses []storage.Response
+			if r.URL.Query().Get("commit_id") == "42" {
+				responses = append(responses, storage.Response{Responder: "alice", Response: "Keep the helper intact"})
+			}
+			writeJSON(w, map[string]any{"responses": responses})
+		}).Build()
+	var prompt string
+	fixAgent := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, input string, _ io.Writer) (string, error) {
+		prompt = input
+		return "No changes", nil
+	}}
+	cmd, _ := newTestCmd(t)
+	require.NoError(t, fixSingleJob(cmd, repo.Dir, 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
+	assert.Contains(t, prompt, "Keep the helper intact")
+}
+
+func TestFixOpenSkipsNewlyClosedReview(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	job := storage.ReviewJob{ID: 10, Branch: repo.Run("branch", "--show-current"), RepoPath: repo.Dir, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")}
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{job}}}
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		review := findingsReview
+		review.Closed = true
+		writeJSON(w, review)
+	}).Build()
+	out, err := runFixOpenIn(t, repo.Dir, "", false, false, false, fixOptions{agentName: "test"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipping job 10 (review closed)")
+}
+
+func TestFixBatchSkipsReviewClosedDuringEarlierBatch(t *testing.T) {
+	testFixBatchRefresh(t, false)
+}
+
+func TestFixBatchReturnsRefreshErrorWhenQuiet(t *testing.T) {
+	testFixBatchRefresh(t, true)
+}
+
+func testFixBatchRefresh(t *testing.T, failRefresh bool) {
+	t.Helper()
+	repo := createTestRepo(t, map[string]string{"f": "x"})
+	tester := agent.NewTestAgent()
+	var reads atomic.Int32
+	branch := repo.Run("branch", "--show-current")
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+		{ID: 20, RepoPath: repo.Dir, Branch: branch, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+		{ID: 10, RepoPath: repo.Dir, Branch: branch, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+	}}}
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+			review := findingsReview
+			if reads.Add(1) <= 2 {
+				review.Output = "original batch findings"
+			}
+			if r.URL.Query().Get("job_id") == "20" && len(tester.Calls()) > 0 {
+				if failRefresh {
+					http.Error(w, "review unavailable", http.StatusNotFound)
+					return
+				}
+				review.Closed = true
+			}
+			writeJSON(w, review)
+		}).Build()
+	run := func(ids ...int64) string {
+		t.Helper()
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			tracker := &fixSessionTracker{base: tester, out: io.Discard}
+			return runFixBatch(cmd, ids, "", false, false, false, 1, fixOptions{agentName: "test", quiet: failRefresh}, tracker)
+		})
+		if failRefresh {
+			require.ErrorContains(t, err, "fetch review 20:")
+		} else {
+			require.NoError(t, err)
+		}
+		return out
+	}
+	out := run()
+	require.Len(t, tester.Calls(), 1)
+	assert.Contains(t, tester.Calls()[0].Prompt, "original batch findings")
+	if failRefresh {
+		return
+	}
+	assert.Contains(t, out, "Skipping job 20 (review closed)")
+	assert.NotContains(t, out, "Batch 2/2")
+
+	assert.Contains(t, run(20), "Batch 1/1 (jobs 20)")
+	assert.Len(t, tester.Calls(), 2)
+}
+
+func TestEnqueueIfNeededSkipsHookRange(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f": "x"})
+	sha := repo.HeadSHA()
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/enqueue" {
+			calls.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			writeJSON(w, map[string]int{"id": 99})
+			return
+		}
+		if r.URL.Query().Get("job_type") == storage.JobTypeRange {
+			writeJobs(w, []storage.ReviewJob{{ID: 42, JobType: storage.JobTypeRange, GitRef: "base.." + sha, Source: storage.JobSourcePostCommit, Status: storage.JobStatusQueued}})
+			return
+		}
+		writeJobs(w, nil)
+	}))
+	defer ts.Close()
+	patchServerAddr(t, ts.URL)
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha))
+	assert.Zero(t, calls.Load())
+}
+
+func TestEnqueueIfNeededRangeLookupError(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{".roborev.toml": `post_commit_review = "branch"`})
+	var calls atomic.Int32
+	ts := newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("job_type") == storage.JobTypeRange {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeJobs(w, nil)
+	}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]int{"id": 99})
+	}).Build()
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, repo.HeadSHA()))
+	assert.EqualValues(t, 1, calls.Load())
 }

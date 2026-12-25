@@ -1,8 +1,6 @@
 # roborev installer for Windows
 # Usage: powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
 
-$ErrorActionPreference = 'Stop'
-
 $repo = 'kenn-io/roborev'
 $binaryName = 'roborev.exe'
 
@@ -142,6 +140,10 @@ function Add-ToPath($dir) {
 }
 
 function Install-Roborev {
+    $ErrorActionPreference = 'Stop'
+    # Windows PowerShell 5.1 spends most of the download rendering progress.
+    $ProgressPreference = 'SilentlyContinue'
+
     Write-Info "Installing roborev..."
     Write-Host ""
 
@@ -167,9 +169,7 @@ function Install-Roborev {
     Write-Host ""
 
     # Create install directory
-    if (-not (Test-Path $installDir)) {
-        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-    }
+    $installDir = (New-Item -ItemType Directory -Path $installDir -Force).FullName
 
     # Create temp directory
     $tmpDir = Join-Path $env:TEMP "roborev-install-$(Get-Random)"
@@ -241,16 +241,29 @@ function Install-Roborev {
         Write-Info "Extracting..."
         Expand-Archive -LiteralPath $archivePath -DestinationPath $tmpDir -Force
 
-        # Move binary to install dir
+        # Stage on the destination volume before moving the running executable aside.
         $binaryPath = Join-Path $tmpDir $binaryName
         $destPath = Join-Path $installDir $binaryName
-
-        # Remove existing binary if present
-        if (Test-Path $destPath) {
-            Remove-Item $destPath -Force
+        $staged = Join-Path $installDir ".roborev-install-$([guid]::NewGuid()).exe"
+        $previous = $null
+        try {
+            Copy-Item -LiteralPath $binaryPath -Destination $staged
+            if ([IO.File]::Exists($destPath)) {
+                [IO.File]::Move($destPath, "$staged.old")
+                $previous = "$staged.old"
+            }
+            [IO.File]::Move($staged, $destPath)
+        } catch {
+            if ($previous) { [IO.File]::Move($previous, $destPath) }
+            throw
+        } finally {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
         }
 
-        Move-Item $binaryPath $destPath -Force
+        # A running daemon may keep its old binary locked until a later install.
+        Get-ChildItem -LiteralPath $installDir -Filter '.roborev-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch '^\.roborev-install-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.exe\.old\z' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Host ""
         Write-Info "Installation complete!"

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -125,6 +127,49 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 	since, err := time.Parse(time.RFC3339, enqueued.Since)
 	require.NoError(t, err)
 	assert.WithinDuration(t, time.Now().AddDate(0, 0, -7), since, 2*time.Second)
+}
+
+func TestRunInsightsIgnoresQuotedTruncationNote(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("README.md", "hello", "init")
+	body := prompt.BuildInsightsPrompt(prompt.InsightsData{
+		Scope: &prompt.InsightsScope{}, Guidelines: "Check errors.",
+		Reviews: []prompt.InsightsReview{{Verdict: "F", Output: "Unexpected warning: " + prompt.InsightsGuidelinesTruncated}},
+	})
+	require.Contains(t, body, "Unexpected warning: "+prompt.InsightsGuidelinesTruncated)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
+	}))
+	var stderr bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetErr(&stderr)
+	require.NoError(t, runInsights(t.Context(), cmd, insightsOptions{repoPath: repo.Dir}))
+	assert.NotContains(t, stderr.String(), "the agent will see only the beginning")
+}
+
+func TestRunInsightsWarnsOnTruncatedGuidelines(t *testing.T) {
+	body := prompt.BuildInsightsPrompt(prompt.InsightsData{Scope: &prompt.InsightsScope{}, Guidelines: strings.Repeat("x", prompt.MaxPromptSize)})
+	repo := newTestGitRepo(t)
+	repo.CommitFile("README.md", "hello", "init")
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
+	}))
+
+	for _, asJSON := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		require.NoError(t, runInsights(t.Context(), cmd, insightsOptions{repoPath: repo.Dir, jsonOutput: asJSON}))
+		assert.Contains(t, stderr.String(), "the agent will see only the beginning")
+		if asJSON {
+			assert.True(t, json.Valid(stdout.Bytes()))
+		} else {
+			assert.Contains(t, stdout.String(), "Enqueued insights job 99")
+		}
+	}
 }
 
 func assertDurationApprox(

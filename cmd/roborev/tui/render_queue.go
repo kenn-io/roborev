@@ -777,12 +777,6 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
-	// Distribute remaining space among flex columns.
-	// colWidths stores content-only width; cellStyle adds the
-	// inter-column spacing on top.
-	colWidths := make(map[int]int, len(visCols))
-	maps.Copy(colWidths, fixedWidth)
-
 	// Build visible-only flex list once. A flex column only absorbs excess
 	// space when it's both user-visible (not in hiddenColumns) and actually
 	// present in visCols — callers such as renderQueuePaneBody may pass a
@@ -800,6 +794,43 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			visFlex = append(visFlex, c)
 		}
 	}
+
+	// In the split view a long skip reason shrinks toward splitStatusWidth,
+	// by no more than the flex columns are short of their contents.
+	if m.keepsVerdictColumns() && slices.Contains(visCols, colStatus) {
+		short := -remaining
+		for _, c := range visFlex {
+			short += contentWidth[c]
+		}
+		if give := min(short, fixedWidth[colStatus]-splitStatusWidth); give > 0 {
+			fixedWidth[colStatus] -= give
+			remaining += give
+		}
+	}
+	// Where the verdict columns are forced to stay, long skip reasons and
+	// reviewer names give up width before Ref truncates the commit hash.
+	keepsVerdict := m.keepsVerdictColumns() &&
+		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
+	if keepsVerdict {
+		const treeAndHash = 3 + 7 // disclosure slot and short SHA
+		short := min(contentWidth[colRef], treeAndHash) - remaining
+		for _, limit := range []struct{ col, width int }{
+			{colStatus, 8},     // "Canceled": only skip reasons are longer
+			{colReviewType, 6}, // enough to tell reviewers apart
+		} {
+			give := min(short, fixedWidth[limit.col]-limit.width)
+			if give > 0 && slices.Contains(visCols, limit.col) {
+				fixedWidth[limit.col] -= give
+				remaining += give
+				short -= give
+			}
+		}
+	}
+	// Distribute remaining space among flex columns.
+	// colWidths stores content-only width; cellStyle adds the
+	// inter-column spacing on top.
+	colWidths := make(map[int]int, len(visCols))
+	maps.Copy(colWidths, fixedWidth)
 
 	if len(visFlex) > 0 && remaining > 0 {
 		// Two-phase distribution: first guarantee each flex
@@ -1266,19 +1297,9 @@ func commandLineForJob(job *storage.ReviewJob) string {
 	return stripControlChars(cmd)
 }
 
-// stripControlChars removes all control characters including C0 (\x00-\x1f),
-// DEL (\x7f), and C1 (\x80-\x9f) from a string to prevent terminal escape
-// injection and line/tab spoofing in single-line display contexts.
+// stripControlChars keeps table cells on one line without tabs.
 func stripControlChars(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return streamfmt.SanitizeCell(s)
 }
 
 // migrateColumnConfig resets stale column_order and hidden_columns
@@ -1528,6 +1549,10 @@ func (m model) visibleColumns() []int {
 	return cols
 }
 
+func (m model) usesDefaultColumnOrder() bool {
+	return slices.Equal(m.columnOrder, toggleableColumns)
+}
+
 // saveColumnOptions persists table preferences and advanced task workflow state.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
@@ -1537,7 +1562,7 @@ func (m model) saveColumnOptions() tea.Cmd {
 	mouseEnabled := m.mouseEnabled
 	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
-	if !slices.Equal(m.columnOrder, toggleableColumns) {
+	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
 	}
 	var taskColOrd []string
@@ -1694,7 +1719,7 @@ func (c columnTable) cellStyle(row, col int) (s lipgloss.Style, logicalCol int, 
 		s = s.Align(lipgloss.Right)
 	}
 	if row == table.HeaderRow {
-		return s.Foreground(adaptiveColor("242", "246")), logicalCol, true
+		return s.Foreground(adaptiveColor("242", "246")).MaxHeight(1), logicalCol, true
 	}
 	if row == c.selectedRow {
 		bg := adaptiveColor("153", "24")

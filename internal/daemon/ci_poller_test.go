@@ -82,6 +82,15 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	cfg.CI.SynthesisAgent = "test"
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
+	// Most tests never make this folder a Git repository. An empty .git folder
+	// and a known answer spare them the Git processes that would only fail.
+	require.NoError(t, os.Mkdir(filepath.Join(repoPath, ".git"), 0o755))
+	p.rememberSettingsFn = func(ctx context.Context) context.Context {
+		if _, err := os.Stat(filepath.Join(repoPath, ".git", "HEAD")); err != nil {
+			return config.AssumeNoDefaultBranch(ctx, repo.RootPath)
+		}
+		return config.RememberDefaultBranchConfigs(ctx)
+	}
 	// Default to assuming PR is open so tests don't shell out to `gh pr view`.
 	// Tests that need specific isPROpen behavior can override this.
 	p.isPROpenFn = func(string, int) bool { return true }
@@ -4721,12 +4730,15 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	p.buildReviewPromptFn = func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error) {
 		return "prebuilt prompt", nil
 	}
+	frozenCommand, err := os.Executable()
+	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.ACP = config.ACPAgentConfigs{
 		"owl":    {Command: "global-owl"},
 		"unused": {Command: "global-unused"},
 	}
 	repoCfg := &config.RepoConfig{ACP: config.ACPAgentConfigs{
+		"extra": {Command: frozenCommand},
 		"goose": {Command: "default-branch-goose", Args: []string{"acp"}},
 	}}
 
@@ -4737,11 +4749,13 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		ghRepo:  "acme/widgets",
 		gitRef:  "base..head",
 		members: []config.ResolvedMember{{
-			Name: "reviewer", Agent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Name:      "reviewer", Agent: "acp.goose",
 			BackupAgent: "acp.owl", BackupModel: "owl-backup-model",
 		}},
 		synth: config.SynthesisSpec{
-			Agent: "acp.owl", BackupAgent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Agent:     "acp.owl", BackupAgent: "acp.goose",
 			Instructions: "Label each finding.",
 		},
 	})
@@ -4757,6 +4771,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(memberOpts[0].PanelMemberConfigJSON), &memberSnapshot))
 	assert.Equal(t, "default-branch-goose", memberSnapshot.ACP["goose"].Command)
 	assert.Equal(t, "global-owl", memberSnapshot.ACP["owl"].Command)
+	assert.Equal(t, frozenCommand, memberSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, memberSnapshot.ACP, "unused")
 
 	var synthSnapshot struct {
@@ -4765,6 +4780,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(synthOpts.PanelMemberConfigJSON), &synthSnapshot))
 	assert.Equal(t, "global-owl", synthSnapshot.ACP["owl"].Command)
 	assert.Equal(t, "default-branch-goose", synthSnapshot.ACP["goose"].Command)
+	assert.Equal(t, frozenCommand, synthSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, synthSnapshot.ACP, "unused")
 	assert.Equal(t, "acp.owl", synthOpts.Agent)
 	assert.Equal(t, "acp.goose", synthOpts.BackupAgent)
@@ -4774,6 +4790,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCI,
 		PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON,
 	}
+	assert.Equal(t, []config.FallbackTarget{{Agent: "acp.extra"}}, jobFallbacks(synthJob).Fallbacks)
 	instructions, err := synthesisInstructions(synthJob)
 	require.NoError(t, err)
 	assert.Equal(t, "Label each finding.", instructions)
@@ -4781,6 +4798,25 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, snapshotted)
 	assert.Equal(t, "global-owl", acpRepoCfg.ACP["owl"].Command)
+
+	for _, opts := range []storage.EnqueueOpts{memberOpts[0], synthOpts} {
+		tc := newWorkerTestContext(t, 1)
+		opts.RepoID, opts.ClaimBlocked = tc.Repo.ID, false
+		job, err := tc.DB.EnqueueJob(opts)
+		require.NoError(t, err)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		tc.Pool.failoverOrFailNonRetryableAgentLocked(testWorkerID, claimed, claimed.Agent, "unavailable")
+		next, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "acp.extra", next.Agent)
+		configured, err := resolveReviewJobAgent(next, config.DefaultConfig())
+		require.NoError(t, err)
+		acp, ok := configured.(*agent.ACPAgent)
+		require.True(t, ok)
+		assert.Equal(t, frozenCommand, acp.CommandName())
+	}
 }
 
 func TestBuildPanelOptsRejectsACPReferencesMissingFromDefaultBranch(t *testing.T) {

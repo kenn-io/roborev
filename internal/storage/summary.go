@@ -135,9 +135,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	if opts.AsOf.IsZero() {
 		opts.AsOf = time.Now()
 	}
-	if opts.RepoPath != "" {
-		opts.RepoPath = normalizeRepoPathBestEffort(opts.RepoPath)
-	}
+	opts.RepoPath = normalizeReportRepoPath(opts.RepoPath)
 
 	// This storage API has no caller context yet.
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
@@ -325,7 +323,7 @@ func summaryAgents(q querier, from, where string, args []any) ([]AgentStats, err
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0)
 		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
-		` + where + `
+		` + where + ` AND NOT (` + panelPassthroughExpr + `)
 		GROUP BY j.agent
 		ORDER BY total DESC`
 
@@ -366,7 +364,9 @@ func agentMedianDuration(q querier, from, where string, args []any, agent string
 	query := `
 		SELECT CAST((julianday(j.finished_at) - julianday(j.started_at)) * 86400 AS REAL)
 		` + from + `
-		` + where + ` AND j.agent = ? AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
+		LEFT JOIN reviews rv ON rv.job_id = j.id
+		` + where + ` AND NOT (` + panelPassthroughExpr + `)
+		AND j.agent = ? AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
 		ORDER BY 1`
 
 	allArgs := append(append([]any{}, args...), agent)

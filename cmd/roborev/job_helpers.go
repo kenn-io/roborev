@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 type queuePauseNotice struct {
@@ -105,7 +106,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 				if lastOutputLen == 0 && waitDots > 0 {
 					fmt.Fprintln(output)
 				}
-				fmt.Fprint(output, review.Output[lastOutputLen:])
+				fmt.Fprint(output, streamfmt.SanitizeBlock(review.Output[lastOutputLen:]))
 				lastOutputLen = len(review.Output)
 			}
 		}
@@ -119,7 +120,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 			// Print any remaining output
 			if output != nil && len(review.Output) > lastOutputLen {
-				fmt.Fprint(output, review.Output[lastOutputLen:])
+				fmt.Fprint(output, streamfmt.SanitizeBlock(review.Output[lastOutputLen:]))
 			}
 
 			return review, nil

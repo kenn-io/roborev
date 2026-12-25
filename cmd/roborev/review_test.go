@@ -533,7 +533,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		targetRoot := filepath.Join(targetParent, filepath.Base(target))
 		repo.Run("worktree", "add", "-b", "other", otherRoot)
 		repo.Run("worktree", "add", "-b", "feature", targetRoot)
-		runGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
+		testutil.RunGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
 
 		// A shared core.worktree value can point Git's reported top level at a
 		// sibling even though target's .git file and HEAD identify target.
@@ -1056,4 +1056,30 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, received, "+final finding line\n")
 	assert.Greater(t, len(received), 200*1024)
+}
+
+func TestReviewDirtyExcludedFiles(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"gen/\"]\n", "exclude generated files")
+	repo.CommitFile("gen/a.py", "initial\n", "initial")
+	repo.WriteFile("gen/a.py", "changed\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
+}
+
+func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.WriteFile("nested/.kata.local.toml", "[project]\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "the only changed file is excluded")
+}
+
+func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile(".kata.local.toml", "[project]\n", "track local override")
+	repo.WriteFile(".kata.local.toml", "[server]\n")
+	repo.RunGit("add", ".kata.local.toml")
+	repo.WriteFile(".kata.local.toml", "[project]\n")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "no changes to review (diff is empty)")
 }

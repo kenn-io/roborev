@@ -31,11 +31,11 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 			t.Skip("symlink creation requires elevated privileges on Windows")
 		}
 		repo := testutil.NewTestRepoWithCommit(t)
-		for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		for _, name := range githook.HookNames {
 			stale := "#!/bin/sh\n# roborev " + name + " hook v0\necho custom\n"
 			repo.CommitFile(".githooks/"+name, stale, "Add tracked hook")
 		}
-		for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		for _, name := range githook.HookNames {
 			require.NoError(t, os.Symlink(filepath.Join(repo.Root, ".githooks", name), repo.GetHookPath(name)))
 		}
 
@@ -156,41 +156,21 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		t.Parallel()
 		repo, hooksDir := setupWorktreeHooks(t)
 		oldBinary := writeFakeBinary(t, "roborev")
-		for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
-			content := githook.GeneratePostCommitWithBinary(oldBinary)
-			switch name {
-			case "post-rewrite":
-				content = githook.GeneratePostRewriteWithBinary(oldBinary)
-			case "pre-push":
-				content = githook.GeneratePrePushWithBinary(oldBinary)
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(hooksDir, name), []byte(content), 0o755))
-		}
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: oldBinary}))
 
 		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
-		require.Len(t, warnings, 3)
-		assert.Contains(t, warnings[0], "post-commit")
-		assert.Contains(t, warnings[0], "stale")
-		assert.Contains(t, warnings[1], "post-rewrite")
-		assert.Contains(t, warnings[1], "stale")
-		assert.Contains(t, warnings[2], "pre-push")
-		assert.Contains(t, warnings[2], "stale")
+		require.Len(t, warnings, len(githook.HookNames))
+		for i, name := range githook.HookNames {
+			assert.Contains(t, warnings[i], name)
+			assert.Contains(t, warnings[i], "stale")
+		}
 	})
 
 	t.Run("current hooks produce no warnings", func(t *testing.T) {
 		t.Parallel()
 		repo, hooksDir := setupWorktreeHooks(t)
 		binary := writeFakeBinary(t, "roborev")
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "post-commit"),
-			[]byte(githook.GeneratePostCommitWithBinary(binary)), 0o755))
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "post-rewrite"),
-			[]byte(githook.GeneratePostRewriteWithBinary(binary)), 0o755))
-		require.NoError(t, os.WriteFile(
-			filepath.Join(hooksDir, "pre-push"),
-			[]byte(githook.GeneratePrePushWithBinary(binary)), 0o755))
-
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
 		assert.Empty(t, ReadOnlyHookWarnings(t.Context(), repo.Root, binary))
 	})
 
@@ -203,12 +183,27 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
 		var postCommitWarnings []string
 		for _, w := range warnings {
-			if strings.Contains(w, "post-commit") {
+			if strings.Contains(w, "post-commit hook") {
 				postCommitWarnings = append(postCommitWarnings, w)
 			}
 		}
 		require.Len(t, postCommitWarnings, 1)
 		assert.Contains(t, postCommitWarnings[0], "outdated")
+	})
+
+	t.Run("non-executable post-applypatch warns", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("requires executable bits")
+		}
+		repo, hooksDir := setupWorktreeHooks(t)
+		binary := writeFakeBinary(t, "roborev")
+		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
+		require.NoError(t, os.Chmod(filepath.Join(hooksDir, "post-applypatch"), 0o644))
+
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "post-applypatch")
 	})
 
 	t.Run("missing post-rewrite warns", func(t *testing.T) {
@@ -223,7 +218,8 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 			[]byte(githook.GeneratePrePushWithBinary(binary)), 0o755))
 
 		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
-		require.Len(t, warnings, 1)
+		require.Len(t, warnings, 2)
+		assert.Contains(t, warnings[1], "post-applypatch")
 		assert.Contains(t, warnings[0], "post-rewrite")
 	})
 }

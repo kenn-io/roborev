@@ -106,6 +106,23 @@ function storeFor(
 }
 
 describe("AnalyticsView", () => {
+  it("shows active agent and model filters missing from the options", () => {
+    const store = storeFor(makeSnapshot(0));
+    store.getFilters = () => ({
+      ...filters,
+      agent: "agent-b",
+      model: "model-b",
+    });
+    render(AnalyticsView, { store });
+
+    expect(
+      screen.getByRole("combobox", { name: "Agent: agent-b" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "Model: model-b" }),
+    ).toBeTruthy();
+  });
+
   it("shows verdict failures, run errors, and incomplete estimated cost", () => {
     render(AnalyticsView, { store: storeFor(makeSnapshot()) });
 

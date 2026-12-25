@@ -91,7 +91,7 @@ func postCommitCmd() *cobra.Command {
 			// replays commits. Pre-push flushes carry an explicit branch and
 			// pushed SHA that a rebase in this worktree cannot corrupt, and
 			// skipping them would push pending commits unreviewed.
-			if flushBranch == "" && git.IsRebaseInProgress(root) {
+			if flushBranch == "" && git.IsRebaseInProgress(root) && !git.IsApplyingPatches(root) {
 				hookLog(root, "skip", "rebase in progress")
 				return nil
 			}

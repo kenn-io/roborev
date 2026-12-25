@@ -84,6 +84,27 @@ func executeEnqueueAliasCmd(
 	return stdout.String(), stderr.String(), err
 }
 
+func TestPostCommitApplyPatch(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	var count atomic.Int32
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		respondJSON(w, http.StatusCreated, map[string]any{"id": 1})
+	})
+	base := repo.CommitFile("base", "base", "base")
+	repo.CommitFile("a", "a", "first")
+	repo.CommitFile("b", "b", "second")
+	patch := filepath.Join(t.TempDir(), "series.patch")
+	repo.Run("format-patch", "-2", "--output="+patch)
+	repo.Run("reset", "--hard", base)
+	wrapper := writeRoborev(t, t.TempDir(), "roborev", "")
+	hooks := filepath.Join(repo.Dir, ".git", "hooks")
+	repo.Run("config", "core.hooksPath", hooks)
+	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: wrapper}))
+	repo.Run("am", patch)
+	assert.Equal(t, int32(2), count.Load())
+}
+
 func TestPostCommitSubmitsHEAD(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueue(t, mux)
@@ -629,7 +650,7 @@ func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
 	resolvedWorktree, err := filepath.EvalSymlinks(worktreeDir)
 	require.NoError(t, err)
 	repo.Run("worktree", "add", resolvedWorktree, "-b", "feature")
-	worktree := &TestGitRepo{Dir: resolvedWorktree, t: t}
+	worktree := &TestGitRepo{Dir: resolvedWorktree, T: t}
 	head := worktree.CommitFile("feature.txt", "feature", "feature")
 	runPostCommit(t, "--repo", worktree.Dir)
 
@@ -889,6 +910,80 @@ func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 	assert.Equal(t, "moved", req.Branch)
 	assert.Equal(t, base+".."+mergeHead, req.GitRef,
 		"the renamed branch must still flush the merge commit")
+}
+
+func TestPostCommitBatchFlushPushBranchAndTagOfDeletedBranch(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueueCapture(t, mux)
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "work")
+	repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	tip := repo.CommitFile("two.txt", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("tag", "v1", tip)
+	repo.Run("checkout", "-b", "other", base)
+	other := repo.CommitFile("other.txt", "other", "other")
+	repo.Run("branch", "-D", "work")
+
+	zero := strings.Repeat("0", 40)
+	flushPushedPostCommitBatches(t.Context(), repo.Dir, strings.NewReader(
+		"refs/heads/other "+other+" refs/heads/other "+zero+"\n"+
+			"refs/tags/v1 "+tip+" refs/tags/v1 "+zero+"\n",
+	))
+
+	require.Len(t, reqCh, 1)
+	req := <-reqCh
+	assert.Equal(t, "work", req.Branch)
+	assert.Equal(t, base+".."+tip, req.GitRef)
+}
+
+func TestPostCommitBatchFlushPushTagAfterUnrelatedCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueueCapture(t, mux)
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "work")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("tag", "v1", tip)
+	repo.Run("checkout", "-b", "other", base)
+	repo.Run("branch", "-D", "work")
+	repo.CommitFile("other.txt", "other", "other")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	flushPush(t, repo.Dir, "refs/tags/v1", tip)
+
+	require.Len(t, reqCh, 1)
+	assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
+}
+
+func TestPostCommitBatchFlushPushAfterRenameAndAmend(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := make(chan daemon.EnqueueRequest, 2)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		reqCh <- req
+		w.WriteHeader(http.StatusCreated)
+	})
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "topic")
+	first := repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.CommitFile("two.txt", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("branch", "-m", "renamed")
+	repo.Run("commit", "--amend", "-m", "amended")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	flushPush(t, repo.Dir, "refs/heads/renamed", repo.Run("rev-parse", "HEAD"))
+
+	require.Len(t, reqCh, 2)
+	refs := []string{(<-reqCh).GitRef, (<-reqCh).GitRef}
+	assert.Contains(t, refs, base+".."+first)
 }
 
 // A branch is force-moved while its recorded range is still pending. Pushing a
@@ -1361,7 +1456,7 @@ func setupWorktreeRepo(t *testing.T) repoUnderTest {
 	require.NoError(t, err)
 	mainRepo.Run("worktree", "add", resolved, "-b", "worktree-branch")
 
-	return repoUnderTest{repo: &TestGitRepo{Dir: resolved, t: t}}
+	return repoUnderTest{repo: &TestGitRepo{Dir: resolved, T: t}}
 }
 
 // mockEnqueueCapture registers a handler on mux that captures full enqueue

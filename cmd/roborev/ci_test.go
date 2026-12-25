@@ -160,7 +160,7 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 	var synthesisCall invocation
 	synthesizer := &agent.FakeAgent{NameStr: "ci-moving-head-synthesizer", ReviewFn: func(_ context.Context, _, gitRef, prompt string, _ io.Writer) (string, error) {
 		synthesisCall = invocation{gitRef, prompt}
-		return `{"schema_version":4,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
+		return `{"schema_version":4,"summary":"Ch\u202eeck the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
 	}}
 	agent.RegisterForTest(t, reviewer)
 	agent.RegisterForTest(t, synthesizer)
@@ -185,6 +185,7 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 	}
 	assert.Equal(base+".."+head, synthesisCall.ref)
 	assert.Equal(2, strings.Count(synthesisCall.prompt, "tracked.go:3-5"), "both member findings keep their line ranges")
+	assert.Contains(output, "Check the original lines.")
 	assert.Contains(output, "tracked.go:3-5", "synthesis keeps the original location")
 	assert.Contains(output, "`"+head[:7]+"`", "the comment names the reviewed commit")
 }
@@ -416,6 +417,7 @@ func TestDetectCIPullRequest(t *testing.T) {
 			}{
 				{name: "environment request", want: want},
 				{name: "matching request", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source"}, want: want},
+				{name: "repository case", opts: ciReviewOpts{pr: 42, ghRepo: "Acme/Source", glRepo: "Acme/Source"}, want: want},
 				{name: "different request", opts: ciReviewOpts{pr: 7}},
 				{name: "different repository with same number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/other", glRepo: "acme/other"}},
 				{name: "different host with same repository and number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source", glHost: "https://other.example.com"}, env: map[string]string{"GITHUB_API_URL": "https://other.example.com/api/v3/"}},

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-24
 title: Review History Search
 description: Search completed reviews by keyword, meaning, repository, branch, time, verdict, and state
 ---
@@ -82,6 +82,15 @@ ahead of ordinary text matches. A hexadecimal query from 7 through 40 characters
 also matches commit SHA prefixes case-insensitively. An ambiguous prefix can
 return more than one result within the requested limit.
 
+A short SHA also matches either end of a reviewed range.
+
+Lexical search finds words in scripts written without spaces, such as Chinese
+and Japanese, inside longer text. For example, `検索` finds a review containing
+`全文検索機能`. When a query contains any such word, its other words, including
+English ones, are also found inside longer text: `API 超时` finds a review
+containing `调用API超时`. Lexical results for these queries are listed newest first,
+after exact identifier matches.
+
 ### Panel results
 
 A multi-agent panel appears once in a result page, even when several panel
@@ -128,10 +137,11 @@ document. Repeated updates to the same job coalesce. Embedding backfill
 continues without rereading unchanged review history between batches. Pulls from
 PostgreSQL sync refresh only the changed reviews right away.
 
-Changes that span multiple jobs, such as commit-level comments and repository
-remaps, still request a full scan. The periodic sweep also picks up missed
-events. Job updates do not postpone that sweep. Synced reviews can import
-vectors from another machine; see
+Changes that span multiple jobs, such as commit-level comments, repository
+remaps, and repository merges, refresh the jobs recorded in that log right away,
+without a full scan. The periodic sweep also picks up missed events. Job updates
+do not postpone that sweep. Synced reviews can import vectors from another
+machine; see
 [Shared vectors across synced machines](#shared-vectors-across-synced-machines).
 
 Lexical rows become available as mirror pages commit. A first embedding

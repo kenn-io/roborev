@@ -49,10 +49,28 @@ roborev repo rename /path/to/widgets "Widgets main"
 roborev repo merge /path/to/old-checkout /path/to/main-checkout
 ```
 
-Stored absolute paths work even after a checkout has been removed. The merge
-confirmation shows both paths. `--yes` skips confirmation only; it does not
-allow ambiguous names. Renaming one checkout to an existing display name is
-allowed, but subsequent commands must use paths to distinguish those records.
+In these commands, `.` means the current repository's main checkout, even when
+you run them from a linked worktree. If only the linked worktree has an entry,
+`.` selects it. If both have entries, `.` stops and asks for a full path. These
+two exceptions don't apply to the new path in `repo move`, which is always the
+main checkout, if there is one.
+
+Except for the new path in `repo move`, any other path inside a checkout means
+that checkout's root, so a linked worktree's path selects the worktree's own
+entry, if it has one. If a linked worktree has no entry, `repo show` displays
+the main checkout's history for both the worktree root and its subdirectories.
+
+Stored absolute paths work even after a checkout has been removed. If a path,
+absolute or relative, is stored as one repository but is now inside another
+tracked one, these commands stop and name both. To select the saved repository,
+pass its name. If both repositories share that name, first run
+`roborev repo rename <enclosing-full-path> <new-name>`, using the enclosing
+repository's root path. To select the enclosing repository, pass its root path.
+
+The merge confirmation shows both paths. `--yes` skips confirmation only; it
+does not allow ambiguous names. Renaming one checkout to an existing display
+name is allowed, but subsequent commands must use paths to distinguish those
+records.
 
 Bare arguments such as `web` never climb into an enclosing repository when a
 subfolder or file shares that name. To target the enclosing repository by path,
@@ -96,8 +114,13 @@ roborev repo move /old/path /new/path
 ```
 
 The first argument can be the database name or the current (or stale) repository
-path. The second argument is the new path; `.` resolves to the current
-directory's git repository root.
+path. The second argument is the new path. It must be an existing directory
+inside a Git checkout, so move the files first. roborev stores the main
+checkout's root, even if you pass a subdirectory or a linked worktree. For
+example, `.` works from anywhere in the moved repository.
+
+If the new path is missing, is a file, or is outside a Git checkout, `repo move`
+fails and changes nothing.
 
 For repos with a git remote, the repository identity stays stable, so the move
 is transparent to PostgreSQL sync. For local-only repos, the identity changes to
@@ -292,8 +315,8 @@ branch points at the commit it uses that; otherwise, if no branch points at it,
 it picks the unique nearest ancestor branch, measured along the commit's
 first-parent history — the usual shape when a tool's worktree runs ahead of the
 branch it mirrors. If no single best candidate exists (ties, or more than 20
-candidate branches), the review is stored without a branch, as before. Inferred
-branches respect `excluded_branches`.
+candidate branches), the review is stored without a branch, as before. Automatic
+reviews respect `excluded_branches` on inferred branches.
 
 For worktrees of a non-bare repository, reviews are consolidated under the main
 checkout. Bare-backed worktrees keep separate records and review histories.
@@ -316,6 +339,7 @@ hooks. Otherwise, choose one of these options:
     hooks. They run in every repository that uses that directory.
 
     - `post-commit`: `roborev post-commit`
+    - `post-applypatch`: `roborev post-commit`
     - `post-rewrite`: `roborev remap --quiet`
     - `pre-push`: `roborev post-commit --flush-push || true`
 

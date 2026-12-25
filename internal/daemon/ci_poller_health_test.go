@@ -1174,6 +1174,7 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 			require.NoError(t, os.WriteFile(
 				filepath.Join(upstream.Root, "objects", "info", "alternates"),
 				[]byte(filepath.Join(fork.Root, "objects")+"\n"), 0o644))
+			require.NoError(t, os.Remove(filepath.Join(h.RepoPath, ".git"))) // clone needs an empty folder
 			dev.Run("clone", "--quiet", "--no-local", upstream.Root, h.RepoPath)
 			require.Equal(t, oldHead,
 				strings.Fields(dev.Run("ls-remote", upstream.Root, "refs/pull/7/head"))[0])

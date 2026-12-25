@@ -228,6 +228,10 @@ catalog. Budget increases require an explicit reviewed edit.
 | `roborev_get_job_output` | The last lines of the agent's streamed output for a job, at most 2,000, with the size of the daemon's retained snapshot |
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
 
+For `roborev_list_jobs`, `repo_path` can point anywhere inside a registered
+checkout or linked worktree; unknown paths return `not_found`. Relative paths
+return `invalid_argument`; omit `repo_path` to list every repository.
+
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
 member, `roborev_get_review` also returns a top-level `synthesis_job_id` naming

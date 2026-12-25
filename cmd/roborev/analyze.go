@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -390,6 +389,10 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 		return err
 	}
 
+	if job.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+	}
+
 	// JSON output mode
 	if opts.jsonOutput {
 		sort.Strings(relPaths)
@@ -474,6 +477,17 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			return fmt.Errorf("enqueue job for %s: %w", fileName, err)
 		}
 
+		if job.skip.Skipped {
+			if len(jobInfos) == 0 {
+				return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+			}
+			if !opts.quiet {
+				cmd.PrintErrln(job.skip.Reason)
+			}
+			fileNames = fileNames[:i]
+			break
+		}
+
 		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
 
 		if !opts.quiet && !opts.jsonOutput {
@@ -544,10 +558,10 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 }
 
 // enqueueAnalysisJob sends a job to the daemon
-func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*storage.ReviewJob, error) {
+func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*enqueueResult, error) {
 	branch := gitrepo.CurrentBranch(ctx, repoRoot)
 	if opts.branch != "" && opts.branch != "HEAD" {
-		branch = opts.branch
+		branch = strings.TrimPrefix(opts.branch, "refs/heads/")
 	}
 
 	reviewType := analyze.ReviewType(label)
@@ -585,11 +599,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
-	if err != nil {
-		return nil, err
-	}
-	return &job, nil
+	return decodeEnqueueResponse(resp)
 }
 
 // stateBeforeFix returns HEAD, which is empty before the first commit, and the
@@ -632,7 +642,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf(" done!\n\n")
 		cmd.Println("Analysis result:")
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		cmd.Println(streamfmt.SanitizeBlock(review.Output))
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
 	}
@@ -661,12 +671,31 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		return err
 	}
 	// Run the fix agent locally in agentic mode
-	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet, true); err != nil {
+	report, err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet, true)
+	if err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
 	}
 
 	headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	commitCreated := err == nil && headBefore != headAfter
+	if config.ReportsNoChanges(report) {
+		result := &autofix.Result{NoChanges: true, AgentOutput: report}
+		if commitCreated {
+			result.OtherCommit = headAfter
+		}
+		response := result.Response("`roborev analyze --fix`", "")
+		if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+			cmd.Printf("Warning: could not save fix report: %v\n", err)
+		}
+		if !opts.quiet {
+			cmd.Println("\nNo changes were made by the fix agent.")
+			if commitCreated {
+				cmd.Println(autofix.OtherCommitMessage(headAfter))
+			}
+			cmd.Printf("Analysis job %d left open\n", jobID)
+		}
+		return nil
+	}
 	var after map[string]string
 	var snapshotErr error
 	// If no commit was created, check for uncommitted changes and retry with commit instructions
@@ -679,7 +708,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			}
 
 			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
-			if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet, false); err != nil {
+			if _, err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet, false); err != nil {
 				if !opts.quiet {
 					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
 				}
@@ -731,7 +760,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		}
 		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, headAfter); err != nil {
 			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(headAfter), err, jobID)
-			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: headAfter}, "`roborev analyze --fix`", "")
+			response := (&autofix.Result{CommitCreated: true, NewCommitSHA: headAfter}).Response("`roborev analyze --fix`", "")
 			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
 				cmd.Printf("Warning: could not add comment: %v\n", err)
 			}
@@ -817,6 +846,7 @@ func buildFixPromptWithMetadata(
 	sb.WriteString("1. Verify the code still compiles/passes linting\n")
 	sb.WriteString("2. Run any relevant tests to ensure nothing is broken\n")
 	sb.WriteString("3. Create a git commit with a descriptive message summarizing the changes\n")
+	sb.WriteString(config.NoChangesInstruction)
 	sb.WriteString(formatFixCommitMetadataInstructions(metadata))
 	return sb.String()
 }
@@ -843,10 +873,10 @@ func buildCommitPromptWithMetadata(
 }
 
 // runFixAgent runs an agent locally in agentic mode to apply fixes
-func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet, announce bool) error {
+func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet, announce bool) (string, error) {
 	a, err := resolveFixAgent(repoPath, fixOptions{agentName: agentName, model: model, reasoning: reasoning})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Use stdout for streaming output, with stream formatting for TTY
@@ -872,18 +902,18 @@ func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prom
 		ctx = context.Background()
 	}
 
-	_, err = a.Review(ctx, repoPath, "fix", prompt, out)
+	report, err := a.Review(ctx, repoPath, "fix", prompt, out)
 	if fmtr != nil {
 		fmtr.Flush()
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if !quiet {
 		fmt.Fprintln(cmd.OutOrStdout()) // Final newline
 	}
-	return nil
+	return report, nil
 }
 
 // markJobClosed closes a job via the API
@@ -941,6 +971,9 @@ func analysisFileRel(root, path string) (string, error) {
 
 // Shell-expanded paths can still contain glob characters like [id].
 func matchPattern(ctx context.Context, workDir, pattern string, cache map[string]map[string]bool) ([]string, error) {
+	if pattern == "" {
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
+	}
 	path := pattern
 	if !filepath.IsAbs(pattern) {
 		path = filepath.Join(workDir, pattern)

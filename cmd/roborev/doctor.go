@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"os"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -139,25 +140,28 @@ Examples:
 }
 
 // doctorRepoRoot resolves the git root for --repo or the working directory,
-// returning "" outside a git repository.
+// returning "" only when the working directory is outside a git repository.
 func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 	path, err := cmd.Flags().GetString("repo")
 	if err != nil {
 		return "", err
 	}
-	if path == "" {
-		if path, err = os.Getwd(); err != nil {
-			return "", err
+	if path != "" {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", validationErr(cmd, err)
 		}
-	}
-	root, err := findRepoRootFrom(path)
-	if err != nil {
-		if errors.Is(err, errNotGitRepository) {
-			return "", nil
+		root, err := findRepoRootFrom(resolved)
+		if err != nil {
+			return "", validationErr(cmd, fmt.Errorf("%s: %w", path, err))
 		}
-		return "", err
+		return root, nil
 	}
-	return root, nil
+	root, err := findRepoRoot(defaultRepoResolver{ctx: cmd.Context()})
+	if errors.Is(err, errNotGitRepository) {
+		return "", nil
+	}
+	return root, err
 }
 
 func buildDoctorReport(env *doctorEnv) doctorReport {
@@ -293,6 +297,12 @@ func (d liveDoctorDaemon) Agents(ctx context.Context, repo string, names []strin
 	}
 	resp, err := d.client().DoctorAgents(ctx, &generated.DoctorAgentsRequestOptions{Query: query})
 	if err != nil {
+		var status interface{ StatusCode() int }
+		if errors.As(err, &status) {
+			if accessErr := daemonAccessError(status.StatusCode()); accessErr != nil {
+				return nil, accessErr
+			}
+		}
 		return nil, daemonRequestError("ask the daemon about agents", err)
 	}
 	return doctorAgentsFromAPI(resp), nil
@@ -448,12 +458,11 @@ func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, e
 }
 
 func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error) {
-	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{
-		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
-	})
+	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{}, roborevclient.WithQuery(url.Values{
+		"identifier": {path}, "by_path": {"true"}, "omit_stats": {"true"},
+	}))
 	if err != nil {
-		var status interface{ StatusCode() int }
-		if errors.As(err, &status) && status.StatusCode() == http.StatusNotFound {
+		if repopath.NotFound(err) {
 			return nil, nil
 		}
 		return nil, daemonRequestError("get repository", err)

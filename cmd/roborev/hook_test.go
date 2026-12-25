@@ -489,6 +489,15 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Setup incomplete"},
 		},
 		{
+			name:          "Python post-applypatch",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/usr/bin/env python3\nprint('hello')\n"), 0o755))
+			},
+			expectContains: []string{"Ready! Automatic review is enabled for git commit."},
+		},
+		{
 			name:          "Installs PostRewrite Hook On Upgrade",
 			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
@@ -518,11 +527,14 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				"non-shell interpreter",
+				"roborev hook install --force",
 				"your post-commit hook isn't a shell script",
 				"Make the hook run 'roborev post-commit'",
 			},
 			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
-				assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, "roborev post-commit")
+				hook := checkPostCommitHook(t.Context(), repo.Root, true)
+				assert.Empty(t, hook.FixCommand)
+				assert.Contains(t, hook.Details, "roborev post-commit")
 				repo.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
 				output := captureStdout(t, func() {
 					require.NoError(t, runInit("--no-daemon"))
@@ -533,7 +545,7 @@ func TestInitNoDaemon(t *testing.T) {
 				check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
 				assert.Equal(t, doctorOK, check.Status, check.Details)
 			},
-			expectNot: []string{"Ready!"},
+			expectNot: []string{"Ready!", "chmod"},
 		},
 		{
 			name:          "Warns On Non-Executable Hook",
@@ -552,6 +564,24 @@ func TestInitNoDaemon(t *testing.T) {
 				assert.Contains(t, check.FixCommand, "chmod +rx")
 			},
 			expectNot: []string{"Ready!"},
+		},
+		{
+			name:          "Warns On Non-Executable Companion Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Unix executable bit")
+				}
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/bin/sh\n"), 0o644))
+			},
+			expectContains: []string{"Git can't run your post-applypatch hook", "chmod +rx"},
+			expectNot:      []string{"Ready!"},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				info, err := os.Stat(filepath.Join(repo.HooksDir, "post-applypatch"))
+				require.NoError(t, err)
+				assert.Zero(t, info.Mode().Perm()&0o111)
+			},
 		},
 		{
 			name:          "Fails On Hook Write Error",
@@ -963,7 +993,7 @@ func setupHuskyHooks(t *testing.T) (*testutil.TestRepo, string) {
 	dir := filepath.Join(repo.Root, ".husky", "_")
 	repo.Run("config", "core.hooksPath", dir)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n. \"${0%/*}/h\"\n"), 0o644))
 	}
 	return repo, dir
@@ -987,7 +1017,7 @@ func TestHuskyUninstall(t *testing.T) {
 		require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{}))
 	}
 	require.NoError(t, uninstallHookCmd().Execute())
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(dir), name))
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)

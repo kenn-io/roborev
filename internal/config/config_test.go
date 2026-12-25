@@ -249,12 +249,13 @@ func TestLoadGlobalConfigWithFixGuidelines(t *testing.T) {
 // Both repository loaders reject settings that only apply globally.
 func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 	for key, contents := range map[string]string{
-		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
-		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
-		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
-		"ci.label_model":     "[ci]\nlabel_model = \"high\"\n",
-		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
-		"ci.label_reasoning": "[ci]\nlabel_reasoning = \"high\"\n",
+		"fix_guidelines":             `fix_guidelines = "Repo policy"`,
+		"ci.check_log_dir":           "[ci]\ncheck_log_dir = \"/logs\"\n",
+		"ci.check_model":             "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":             "[ci]\nlabel_model = \"high\"\n",
+		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
+		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -2637,9 +2638,9 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		assert.True(t, IsConfigParseError(err))
 	})
 
-	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
+	t.Run("returns an error for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		require.NoError(t, err)
+		require.Error(t, err)
 		assert.Nil(t, cfg)
 	})
 
@@ -4050,4 +4051,14 @@ type = "webhok"`), 0o600))
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	assert.Equal(t, "brnach", cfg.PostCommitReview)
+}
+
+func TestReportsNoChanges(t *testing.T) {
+	for _, report := range []string{
+		SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
+		"[07:53] NO_CHANGES_MADE", "- NO_CHANGES_MADE", "**NO_CHANGES_MADE**", "`NO_CHANGES_MADE`.",
+	} {
+		assert.True(t, ReportsNoChanges(report), report)
+	}
+	assert.False(t, ReportsNoChanges("NO_CHANGES_MADE\nActually committed."))
 }

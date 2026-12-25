@@ -16,6 +16,8 @@ import (
 type GetRepoInput struct {
 	Identifier string `query:"identifier" required:"true" doc:"Repository path or display name"`
 	ByPath     bool   `query:"by_path" doc:"Identifier was resolved to a filesystem path by the client"`
+	// Hidden keeps the published schema and generated clients unchanged.
+	OmitStats bool `query:"omit_stats" hidden:"true"`
 }
 type GetRepoOutput struct{ Body *storage.RepoStats }
 
@@ -80,6 +82,21 @@ func (s *Server) registerRepoManagementAPI(api huma.API) {
 }
 
 func (s *Server) humaGetRepo(_ context.Context, input *GetRepoInput) (*GetRepoOutput, error) {
+	repo, err := s.findRepo(input)
+	if err != nil {
+		return nil, err
+	}
+	if input.OmitStats {
+		return &GetRepoOutput{Body: &storage.RepoStats{Repo: repo}}, nil
+	}
+	stats, err := s.db.GetRepoStats(repo.ID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("get stats: %v", err))
+	}
+	return &GetRepoOutput{Body: stats}, nil
+}
+
+func (s *Server) findRepo(input *GetRepoInput) (*storage.Repo, error) {
 	var repo *storage.Repo
 	var err error
 	if input.ByPath {
@@ -96,11 +113,7 @@ func (s *Server) humaGetRepo(_ context.Context, input *GetRepoInput) (*GetRepoOu
 		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
 	}
-	stats, err := s.db.GetRepoStats(repo.ID)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("get stats: %v", err))
-	}
-	return &GetRepoOutput{Body: stats}, nil
+	return repo, nil
 }
 
 func (s *Server) humaRenameRepo(_ context.Context, input *RenameRepoInput) (*RenameRepoOutput, error) {
@@ -180,6 +193,7 @@ func (s *Server) humaMergeRepos(_ context.Context, input *MergeReposInput) (*Mer
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("merge repos: %v", err))
 	}
+	s.wakeSearchChanges()
 	output := &MergeReposOutput{}
 	output.Body.Moved = moved
 	return output, nil

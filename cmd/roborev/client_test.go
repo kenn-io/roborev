@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // writeJSON encodes data as JSON to the response writer.
@@ -23,7 +24,7 @@ func writeJSON(w http.ResponseWriter, data any) {
 
 // writeJobs writes the daemon's job list response.
 func writeJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
-	writeJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
+	testutil.WriteJobs(w, jobs)
 }
 
 // newMockHandler creates a handler that asserts method and path, then writes a response.

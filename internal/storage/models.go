@@ -72,6 +72,14 @@ const (
 	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
 
+// JobTypeNames returns every job type.
+func JobTypeNames() []string {
+	return []string{
+		JobTypeReview, JobTypeGoalReview, JobTypeRange, JobTypeDirty, JobTypeTask,
+		JobTypeInsights, JobTypeCompact, JobTypeFix, JobTypeClassify, JobTypeSynthesis,
+	}
+}
+
 // Panel roles classify a review_jobs row within a panel run. These values
 // must equal the bare string literals used in the panel SQL predicates.
 const (
@@ -81,13 +89,14 @@ const (
 
 // Job source values identify daemon-created automation rows.
 const (
-	JobSourceScheduled    = "scheduled"
-	JobSourceRebuttal     = "rebuttal"
-	JobSourceAutoDesign   = "auto_design"
-	JobSourceCI           = "ci"
-	JobSourceCIBranch     = "ci_branch"
-	JobSourceReviewPrompt = "review_prompt"
-	JobSourcePostCommit   = "post_commit"
+	JobSourceScheduled           = "scheduled"
+	JobSourceRebuttal            = "rebuttal"
+	JobSourceAutoDesign          = "auto_design"
+	JobSourceAutoDesignDuplicate = "auto_design_duplicate"
+	JobSourceCI                  = "ci"
+	JobSourceCIBranch            = "ci_branch"
+	JobSourceReviewPrompt        = "review_prompt"
+	JobSourcePostCommit          = "post_commit"
 )
 
 type ReviewJob struct {
@@ -315,12 +324,12 @@ const NonVotingBanner = "> **Non-voting reviewer.** This review is advisory only
 	"it was excluded from panel synthesis and did not affect the verdict.\n\n"
 
 // LegacyCommentLookupTarget returns the legacy commit-comment lookup key for
-// this job. Only single-commit review rows are eligible: dirty jobs may carry a
+// this job. Include single-commit panels. Dirty jobs may carry a
 // base HEAD commit_id for session reuse, but that base is not the reviewed
 // subject and must not pull commit-scoped comments into dirty-review prompts.
 func (j ReviewJob) LegacyCommentLookupTarget() (commitID int64, fallbackSHA string) {
 	if j.IsDirtyJob() || strings.Contains(j.GitRef, "..") ||
-		j.UsesStoredPrompt() || j.IsSynthesisJob() {
+		j.UsesStoredPrompt() || (j.IsSynthesisJob() && j.GitRef == "dirty") {
 		return 0, ""
 	}
 	if j.CommitID != nil {

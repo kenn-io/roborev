@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -276,7 +277,7 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 	var calls []string
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
 		calls = append(calls, p)
-		return "Fix both cancellation paths", nil
+		return "Fix both\ncan\u202ecellation paths", nil
 	}}
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +306,7 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 	assert.Contains(t, calls[0], "historical cancellation path eight")
 	assert.Less(t, strings.Index(calls[0], "Job 7"), strings.Index(calls[0], "Scope comment 7"))
 	assert.Less(t, strings.Index(calls[0], "Scope comment 7"), strings.Index(calls[0], "Job 8"))
-	assert.Contains(t, out, "Fix both cancellation paths")
+	assert.Contains(t, out, "Fix both\ncancellation paths")
 	assert.Empty(t, repo.Run("status", "--porcelain"))
 }
 
@@ -363,12 +364,15 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		failedFetch string
+		recheck     bool
 	}{
 		{name: "job", failedFetch: "job"},
 		{name: "review", failedFetch: "review"},
+		{name: "review recheck", failedFetch: "review", recheck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			var reads atomic.Int32
 			_ = newMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
 					if tc.failedFetch == "job" {
@@ -378,11 +382,15 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
+					if tc.recheck && reads.Add(1) == 1 {
+						writeJSON(w, storage.Review{Output: "High: cancellation missing"})
+						return
+					}
 					http.Error(w, "temporary fetch failure", http.StatusBadGateway)
 				}).Build()
 
 			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-				return runFixBatch(cmd, []int64{7}, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
+				return runFixBatch(cmd, []int64{7}, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true, openOnly: tc.recheck}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 			})
 
 			require.Error(t, err)

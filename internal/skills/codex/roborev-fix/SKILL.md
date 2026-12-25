@@ -99,7 +99,7 @@ version selected by the version manager.
 
 Keep upgrade work within the user's authorization. Hook reminders do not
 request installation or daemon restarts. Follow repository approval rules for
-restarting an existing daemon; `roborev daemon status` may restart it automatically.
+restarting an existing daemon.
 
 ## IMPORTANT
 
@@ -296,17 +296,19 @@ passes. Then close the review. Run these as **separate commands**, and only
 run `roborev job close --from-skill` after confirming the comment succeeded:
 
 ```bash
-roborev job comment --from-skill --commenter roborev-fix --job <job_id> -m "$(cat <<'ROBOREV_COMMENT'
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
 - <severity> <file>: <Fix|Decline|Invalid|Ask>: <reason>
 ROBOREV_COMMENT
-)"
+roborev job comment --from-skill --commenter roborev-fix --job <job_id> -m "$comment"
 # Only if the comment above succeeded:
 roborev job close --from-skill <job_id>
 ```
 
 **Important:** Always pass the comment text via a heredoc as shown above, never
 by interpolating dynamic text directly into a shell string. Review-derived
-content, file paths, and summaries may contain shell metacharacters.
+content, file paths, and summaries may contain shell metacharacters. Do not put
+the heredoc inside `$(...)`: the bash 3.2 that macOS ships misparses quotes,
+backticks, and parentheses there.
 
 ### 6. Commit
 

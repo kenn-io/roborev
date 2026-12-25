@@ -105,7 +105,7 @@ func (wp *WorkerPool) processSynthesisJob(
 			return
 		}
 		single.Output = doc.Markdown(job.MinSeverity)
-		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, blocked: outcome.blocked}, doc, cfg.Check)
+		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, outcome: outcome}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
 			doc := structuredreview.Document{
@@ -197,7 +197,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 	// over instead of burning another quota-exhausted call. The no-agent
 	// branches skip this check because they never invoke an agent.
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.isAgentCoolingDown(canonicalAgent) {
+	if wp.jobCoolingDown(job, canonicalAgent) {
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
 			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
 		return
@@ -220,7 +220,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 		review:       result,
 		tokenUsage:   tokenUsage,
 		captureUsage: true,
-		blocked:      outcome.blocked,
+		outcome:      outcome,
 	}, doc, check)
 }
 
@@ -228,6 +228,8 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 // panel_member_config_json column. CI synthesis jobs also freeze their ACP
 // execution config there, which ciACPRepoConfig reads.
 type synthesisJobConfig struct {
+	Fallbacks []config.FallbackTarget `json:"fallbacks,omitempty"`
+	Progress  *fallbackProgress       `json:"fallback_progress,omitzero"`
 	ciACPExecutionConfig
 	Instructions  string                  `json:"instructions,omitempty"`
 	Check         *ciCheckConfig          `json:"check,omitzero"`
@@ -267,7 +269,7 @@ func restoreSynthesisExperimentConfig(frozen, snapshot string) (string, error) {
 // encode returns "" when nothing is set, so a synthesis job without
 // instructions, a checker, a hold, supplied settings, or an ACP snapshot stores no config.
 func (c synthesisJobConfig) encode() (string, error) {
-	if c.Instructions == "" && len(c.ACP) == 0 && c.Check == nil && !c.HoldSynthesis && c.Supplied == nil {
+	if len(c.Fallbacks) == 0 && c.Progress == nil && c.Instructions == "" && len(c.ACP) == 0 && c.Check == nil && !c.HoldSynthesis && c.Supplied == nil {
 		return "", nil
 	}
 	raw, err := json.Marshal(c, json.Deterministic(true))
@@ -427,9 +429,8 @@ type synthesisResult struct {
 	tokenUsage   sessionTokenUsage
 	captureUsage bool
 	checkerUsage *tokens.Usage
-	// blocked means a required panel member failed, so the review must not
-	// pass whatever its findings say.
-	blocked bool
+	// When outcome is blocked, the review must not pass whatever its findings say.
+	outcome panelOutcome
 }
 
 // completeSynthesisContext stores the synthesis review, guards against the
@@ -456,10 +457,10 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage,
 ) {
 	agentName, output := res.review.Agent, res.review.Output
-	if res.blocked && res.review.Verdict == storage.VerdictPass {
+	if res.outcome.blocked && res.review.Verdict == storage.VerdictPass {
 		res.review.Verdict = storage.VerdictFail
 	}
-	if res.blocked {
+	if res.outcome.blocked {
 		if counts := storage.ReviewFindingCounts(new(string(res.review.StructuredOutput))); counts != nil && *counts == (storage.FindingCounts{}) {
 			output = storage.IncompletePanelOutput(output)
 		}
@@ -746,9 +747,13 @@ func (wp *WorkerPool) configureSynthesisAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 ) (agent.Agent, string, error) {
 	cfg := wp.cfgGetter.Config()
-	baseAgent, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent)
+	backup := job.BackupAgent
+	if len(jobFallbacks(job).Fallbacks) > 0 {
+		backup = ""
+	}
+	baseAgent, err := resolveConfiguredJobAgent(job, cfg, backup)
 	if err != nil {
-		wp.failOrRetryAgentContext(ctx, workerID, job, job.Agent, fmt.Sprintf("get agent: %v", err))
+		wp.handleAgentSelectionError(ctx, workerID, job, err)
 		return nil, "", err
 	}
 
@@ -810,7 +815,7 @@ func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.Re
 		wp.failSynthesisWithoutReviewContext(context.Background(), workerID, job, err.Error())
 		return
 	}
-	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result, blocked: outcome.blocked})
+	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result, outcome: outcome})
 }
 
 func synthesisDocumentResult(job *storage.ReviewJob, doc structuredreview.Document) (reviewpkg.ReviewResult, error) {

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -352,6 +353,13 @@ Examples:
 				}
 
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
+					included, err := git.HasReviewableDirtyChanges(root, excludes...)
+					if err != nil {
+						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
+					}
+					if !included {
+						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
+					}
 					return fmt.Errorf("no changes to review (diff is empty)")
 				}
 
@@ -510,6 +518,11 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	return start + separator + end, nil
 }
 
+func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
+	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+}
+
 // runLocalReview runs a review directly without the daemon
 func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
@@ -529,6 +542,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	cfg = cfg.ForRepo(repoPath)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return fmt.Errorf("load repository config: %w", err)
@@ -576,20 +590,12 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithReasoning(reasoningLevel)
+	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
 	a, model = applyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = agent.WithCodexSkillsDisabled(
-		a,
-		config.ResolveDisableCodexReviewSkills(repoPath, cfg),
-	)
-	a = agent.WithCodexUserConfigIgnored(
-		a,
-		config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg),
-	)
+	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {
@@ -665,7 +671,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if err != nil {
 		return fmt.Errorf("review failed: %w", err)
 	}
-	fmt.Fprintln(out, result.Output)
+	fmt.Fprintln(out, streamfmt.SanitizeBlock(result.Output))
 
 	if !quiet {
 		fmt.Fprintln(out) // Final newline

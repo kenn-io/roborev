@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -333,4 +334,42 @@ func TestLocalReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	assert.Contains(t, out.String(), "Skipped: nothing to review in")
 	assert.Contains(t, out.String(), "the only changed file is excluded")
 	assert.NotContains(t, out.String(), "No issues found")
+}
+
+func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
+	for _, tt := range []struct {
+		name, response string
+		run            func(*testing.T)
+	}{
+		{"goal review", `{"findings":[]}`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			spec := "design.md"
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
+			cmd, output := newTestCmd(t)
+			cmd.SetContext(t.Context())
+
+			err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "claude"}, true, false, false, false, &spec, nil)
+			require.NoError(t, err)
+			assert.Contains(t, output.String(), "No issues found.")
+		}},
+		{"local review", `{"schema_version":4,"summary":"OK","verdict":"pass","findings":[]}`, func(t *testing.T) {
+			h := newReviewHarness(t)
+			require.NoError(t, h.run(runOpts{Agent: "claude"}))
+		}},
+		{"fix", `OK`, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
+			require.NoError(t, err)
+			_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			keyFile := setupClaudeKeyRecorder(t, tt.response)
+			tt.run(t)
+			key, err := os.ReadFile(keyFile)
+			require.NoError(t, err)
+			assert.Equal(t, "configured-test-key", string(key))
+		})
+	}
 }

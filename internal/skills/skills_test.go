@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -230,6 +231,96 @@ func TestInstallClaudeSkipsWhenDirMissing(t *testing.T) {
 	claudeResult := findResultByAgent(t, results, AgentClaude)
 	assert.True(t, claudeResult.Skipped, "expected Claude to be skipped when ~/.claude doesn't exist")
 	assert.Empty(t, claudeResult.Installed, "expected no installed skills")
+}
+
+func TestSharedSkillsDirectory(t *testing.T) {
+	for _, mcp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Claude-Codex/mcp=%t", mcp), func(t *testing.T) {
+			home := setupTestEnv(t)
+			dir := filepath.Join(home, ".claude", "skills")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			codex := filepath.Join(home, ".codex")
+			require.NoError(t, os.MkdirAll(codex, 0o755))
+			if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			results, err := Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				result := findResultByAgent(t, results, agent)
+				assert.Empty(t, result.Kept)
+				status, ok := StatusForAgentMode(agent, &mcp)
+				require.True(t, ok)
+				require.NotEmpty(t, status.Skills)
+				for name, state := range status.Skills {
+					assert.Equal(t, SkillCurrent, state, name)
+				}
+			}
+			path := skillInstallPath(dir, "roborev-fix")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "/roborev-fix or $roborev-fix")
+			assert.Contains(t, string(data), "`$roborev:roborev-fix`, or structured skill selection")
+			assert.NotContains(t, string(data), "disable-model-invocation:")
+			assert.FileExists(t, filepath.Join(dir, "roborev-fix", "agents", "openai.yaml"))
+			require.NoError(t, os.WriteFile(path, []byte("edited"), 0o644))
+			results, err = Install(&mcp)
+			require.NoError(t, err)
+			for _, agent := range []Agent{AgentClaude, AgentCodex} {
+				assert.Contains(t, findResultByAgent(t, results, agent).Kept, "roborev-fix")
+			}
+			data, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "edited", string(data))
+		})
+	}
+	t.Run("Droid-Cursor", func(t *testing.T) {
+		home := setupTestEnv(t)
+		dir := filepath.Join(home, ".factory", "skills")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
+		if err := os.Symlink(dir, filepath.Join(home, ".cursor", "skills")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		policy := filepath.Join(dir, "roborev-fix", "agents", "openai.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(policy), 0o755))
+		require.NoError(t, os.WriteFile(policy, []byte("private"), 0o644))
+		_, err := Install(nil, Replace)
+		require.NoError(t, err)
+		got, err := os.ReadFile(policy)
+		require.NoError(t, err)
+		assert.Equal(t, "private", string(got))
+		for _, name := range []string{"roborev-review", "roborev-snooze"} {
+			data, err := os.ReadFile(skillInstallPath(dir, name))
+			require.NoError(t, err)
+			assert.Equal(t, name == "roborev-snooze", strings.Contains(string(data), "disable-model-invocation: true"), name)
+		}
+	})
+	t.Run("Pi-Omp", func(t *testing.T) {
+		home := setupTestEnv(t)
+		for _, key := range []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"} {
+			t.Setenv(key, "")
+		}
+		pi, _ := lookupAgent(AgentPi)
+		omp, _ := lookupAgent(AgentOmp)
+		dir, err := agentSkillsDir(home, pi)
+		require.NoError(t, err)
+		peer, err := agentSkillsDir(home, omp)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Dir(peer), 0o755))
+		if err := os.Symlink(dir, peer); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		want, err := embeddedSkillsForAgent(pi)
+		require.NoError(t, err)
+		got, err := skillsForDir(omp, peer)
+		require.NoError(t, err)
+		require.Len(t, got, len(want))
+		for i := range want {
+			assert.Equal(t, want[i].Content, got[i].Content)
+		}
+	})
 }
 
 func TestInstallWhenDirExists(t *testing.T) {
@@ -1517,4 +1608,94 @@ func TestInstallPreservesUnreadableSkill(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(got))
+}
+
+// Every shipped block that records a comment must deliver the text unchanged,
+// whatever shell metacharacters it holds. The system bash is tested as well as
+// the one on PATH because macOS ships bash 3.2, which misparses a heredoc
+// nested in $(...).
+func TestSkillCommentBlocksDeliverTextUnchanged(t *testing.T) {
+	var shells []string
+	if bash, err := exec.LookPath("bash"); err == nil {
+		shells = append(shells, bash)
+	}
+	if _, err := os.Stat("/bin/bash"); err == nil && !slices.Contains(shells, "/bin/bash") {
+		shells = append(shells, "/bin/bash")
+	}
+	if len(shells) == 0 {
+		t.Skip("bash unavailable")
+	}
+
+	messages := map[string]string{
+		"plain":                "- High a.go: Fix: go test ./... passes",
+		"apostrophe":           "- High a.go: Fix: don't panic on nil",
+		"double_quote":         `- High a.go: Fix: reject a lone " in names`,
+		"parenthesis":          "- High a.go: Decline: a) intended, see `x`",
+		"unbalanced_backtick":  "- High a.go: Invalid: the ` is literal",
+		"command_substitution": "- High a.go: Fix: escape $(touch pwn) and `touch pwn`",
+		"variable_backslash":   `- High a.go: Fix: keep $HOME and C:\new\table`,
+		"multiline":            "- High a.go: Fix: isn't nil\n\n- Low b.go: Decline: (b) \"ok\"",
+	}
+
+	fenceRE := regexp.MustCompile("(?s)```[a-z]*\n(.*?)\n```")
+	bodyRE := regexp.MustCompile(`(?s)(<<'ROBOREV_COMMENT'[^\n]*\n).*?(\nROBOREV_COMMENT\n)`)
+	jobRE := regexp.MustCompile(`<(resolved_)?job_id>`)
+	const stub = `roborev() {
+  case "$1 $2" in
+    "job comment")
+      while [ "$#" -gt 1 ]; do
+        if [ "$1" = -m ]; then printf '%s' "$2" > comment; fi
+        shift
+      done
+      ;;
+    "job close") : > closed ;;
+  esac
+}
+`
+
+	run := func(t *testing.T, shell, block, message string) {
+		dir := t.TempDir()
+		parts := bodyRE.FindStringSubmatchIndex(block)
+		require.NotNil(t, parts, "comment text must be passed via a heredoc:\n%s", block)
+		script := stub + jobRE.ReplaceAllLiteralString(block[:parts[3]]+message+block[parts[4]:], "7")
+
+		cmd := exec.CommandContext(t.Context(), shell, "-c", script)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+
+		got, err := os.ReadFile(filepath.Join(dir, "comment"))
+		require.NoError(t, err, "comment was not recorded: %s", out)
+		assert.Equal(t, message, strings.TrimSuffix(string(got), "\n"))
+		assert.FileExists(t, filepath.Join(dir, "closed"))
+		assert.NoFileExists(t, filepath.Join(dir, "pwn"), "comment text must not run as code")
+	}
+
+	exercised := map[string]bool{}
+	for _, agent := range []Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok} {
+		spec, ok := lookupAgent(agent)
+		require.True(t, ok)
+		skills, err := embeddedSkillsForAgent(spec)
+		require.NoError(t, err)
+		for _, skill := range skills {
+			content := strings.ReplaceAll(string(skill.Content), "\r\n", "\n")
+			for i, match := range fenceRE.FindAllStringSubmatch(content, -1) {
+				if !strings.Contains(match[1], "roborev job comment") {
+					continue
+				}
+				exercised[skill.DirName] = true
+				for _, shell := range shells {
+					for name, message := range messages {
+						t.Run(fmt.Sprintf("%s/%s/%d/%s/%s", agent, skill.DirName, i, shell, name), func(t *testing.T) {
+							run(t, shell, match[1], message)
+						})
+					}
+				}
+			}
+		}
+	}
+
+	for _, name := range []string{"roborev-fix", "roborev-refine", "roborev-respond"} {
+		assert.True(t, exercised[name], "%s comment block was not exercised", name)
+	}
 }

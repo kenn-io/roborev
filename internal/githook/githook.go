@@ -75,10 +75,11 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker  = "post-commit hook v7"
-	PostRewriteVersionMarker = "post-rewrite hook v3"
-	PrePushVersionMarker     = "pre-push hook v4"
-	roborevHookEndMarker     = "# roborev hook end"
+	PostCommitVersionMarker     = "post-commit hook v8"
+	PostRewriteVersionMarker    = "post-rewrite hook v4"
+	PostApplypatchVersionMarker = "post-applypatch hook v1"
+	PrePushVersionMarker        = "pre-push hook v4"
+	roborevHookEndMarker        = "# roborev hook end"
 )
 
 // VersionMarker returns the current version marker for a hook.
@@ -88,6 +89,8 @@ func VersionMarker(hookName string) string {
 		return PostCommitVersionMarker
 	case "post-rewrite":
 		return PostRewriteVersionMarker
+	case "post-applypatch":
+		return PostApplypatchVersionMarker
 	case "pre-push":
 		return PrePushVersionMarker
 	default:
@@ -120,7 +123,7 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 	}
 	s := string(content)
 	return shellHookInDir(hooksDir, s) && strings.Contains(strings.ToLower(s), "roborev") &&
-		!strings.Contains(s, versionMarker)
+		!strings.Contains(s, versionMarker) && !sharedApplypatchHook(hookName, s)
 }
 
 // NotInstalled checks whether the named hook file is absent
@@ -421,11 +424,24 @@ type hookTemplate struct {
 	endMarker      string
 }
 
-// Mirror git.IsRebaseInProgress before starting roborev for each replayed commit.
+// Skip replays, but allow git am when post-applypatch links to post-commit.
 const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) ||
-    { [ ! -d "$_roborev_git_dir/rebase-merge" ] && [ ! -d "$_roborev_git_dir/rebase-apply" ]; }; then
+    { [ ! -d "$_roborev_git_dir/rebase-merge" ] &&
+      { [ ! -d "$_roborev_git_dir/rebase-apply" ] || [ -f "$_roborev_git_dir/rebase-apply/applying" ]; }; }; then
     "$ROBOREV" post-commit
 fi`
+
+const postApplypatchBody = `if [ -f "$(git rev-parse --git-dir)/rebase-apply/applying" ]; then
+    "$ROBOREV" post-commit
+fi`
+
+func replayStdin(name, args string) string {
+	return `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-` + name + `.XXXXXX") || return 0
+cat > "$_roborev_input"
+"$ROBOREV" ` + args + ` < "$_roborev_input" 2>/dev/null || true
+exec 0< "$_roborev_input"
+rm -f "$_roborev_input"`
+}
 
 var hookTemplates = map[string]hookTemplate{
 	"post-commit": {
@@ -441,19 +457,24 @@ var hookTemplates = map[string]hookTemplate{
 		comment:        "remaps reviews after rebase/amend",
 		funcName:       "_roborev_remap",
 		standaloneBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
-		embeddableBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
+		embeddableBody: replayStdin("post-rewrite", "remap --quiet"),
+		endMarker:      roborevHookEndMarker + "\n",
+	},
+	"post-applypatch": {
+		marker:         PostApplypatchVersionMarker,
+		comment:        "reviews patches applied by git am",
+		funcName:       "_roborev_applypatch",
+		standaloneBody: postApplypatchBody + "\n" + roborevHookEndMarker,
+		embeddableBody: postApplypatchBody,
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"pre-push": {
 		marker:         PrePushVersionMarker,
 		comment:        "flushes pending post-commit batches before push",
 		funcName:       "_roborev_flush",
 		standaloneBody: `"$ROBOREV" post-commit --flush-push 2>/dev/null || true`,
-		embeddableBody: `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
-cat > "$_roborev_input"
-"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
-exec 0< "$_roborev_input"
-rm -f "$_roborev_input"`,
-		endMarker: roborevHookEndMarker + "\n",
+		embeddableBody: replayStdin("pre-push", "post-commit --flush-push"),
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 }
 
@@ -557,8 +578,12 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 	}
 	hookContent := generateContentWithBinary(hookName, resolution.Path)
 
-	existing, err := os.ReadFile(hookPath)
-	if err == nil && !opts.Force {
+	if opts.Force {
+		// Replace the hook itself, not another hook it links to.
+		if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s hook: %w", hookName, err)
+		}
+	} else if existing, err := os.ReadFile(hookPath); err == nil {
 		// Upgrade cleanup can remove a standalone hook. Resolve the target
 		// first so cleanup and replacement preserve the user's symlink.
 		hookPath, err = pathresolve.EvalSymlinks(hookPath)
@@ -566,14 +591,18 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			return fmt.Errorf("resolve %s hook: %w", hookName, err)
 		}
 		existingStr := string(existing)
+		if sharedApplypatchHook(hookName, existingStr) {
+			return nil
+		}
 		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
 		if !shellHookInDir(hooksDir, existingStr) {
 			if referencesRoborev(existingStr) {
 				return nil
 			}
 			return fmt.Errorf(
-				"%s hook: %w; add the roborev snippet "+
-					"manually or use --force to overwrite",
+				"%s hook: %w; add the roborev command to it yourself, "+
+					"or run 'roborev hook install --force' to overwrite every hook "+
+					"roborev installs, including your own scripts in them",
 				hookName, ErrNonShellHook,
 			)
 		}
@@ -582,23 +611,9 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				existingStr,
 				generateEmbeddableWithBinary(hookName, resolution.Path),
 			)
-		} else if strings.Contains(existingStr, versionMarker) {
-			if !hookUsesBinary(existingStr, resolution.Path) {
-				hookContent, err = renderUpdatedHookContent(
-					hookPath,
-					hookName,
-					resolution.Path,
-				)
-				if err != nil {
-					return err
-				}
-			} else {
-				fmt.Printf(
-					"%s hook already installed (current)\n",
-					hookName,
-				)
-				return nil
-			}
+		} else if strings.Contains(existingStr, versionMarker) && hookUsesBinary(existingStr, resolution.Path) {
+			fmt.Printf("%s hook already installed (current)\n", hookName)
+			return nil
 		} else {
 			hookContent, err = renderUpdatedHookContent(
 				hookPath,
@@ -609,6 +624,8 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				return err
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read %s hook: %w", hookName, err)
 	}
 
 	if err := os.WriteFile(
@@ -651,7 +668,7 @@ func renderUpdatedHookContent(
 // It attempts all hooks and returns a joined error if any fail.
 func InstallAllWithOptions(hooksDir string, opts InstallOptions) error {
 	var errs []error
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range HookNames {
 		if err := InstallWithOptions(hooksDir, name, opts); err != nil {
 			errs = append(errs, err)
 		}
@@ -716,6 +733,10 @@ func Uninstall(hookPath string) error {
 		}
 		if isRoborevSnippetLine(trimmed) {
 			blockEnd = i
+			// Legacy hooks end with the call, even if user lines look like ours.
+			if trimmed == "_roborev_hook" || trimmed == "_roborev_remap" || trimmed == "_roborev_flush" || !inFuncBlock && trimmed == `"$ROBOREV" remap --quiet 2>/dev/null` {
+				break
+			}
 			if strings.HasPrefix(trimmed, "if ") {
 				inIfBlock = true
 			}
@@ -812,6 +833,22 @@ func isShellHook(content string) bool {
 	return false
 }
 
+// A linked post-applypatch hook can share another hook's roborev block.
+// Upgrading it would remove that block.
+func sharedApplypatchHook(hookName, content string) bool {
+	if hookName != "post-applypatch" {
+		return false
+	}
+	otherMarker := false
+	for line := range strings.Lines(content) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "# roborev post-applypatch hook") {
+			return false
+		}
+		otherMarker = otherMarker || isRoborevMarker(line)
+	}
+	return otherMarker
+}
+
 // isRoborevMarker returns true if the line is a generated
 // roborev hook marker comment.
 func isRoborevMarker(line string) bool {
@@ -820,6 +857,8 @@ func isRoborevMarker(line string) bool {
 		trimmed, "# roborev post-commit hook",
 	) || strings.HasPrefix(
 		trimmed, "# roborev post-rewrite hook",
+	) || strings.HasPrefix(
+		trimmed, "# roborev post-applypatch hook",
 	) || strings.HasPrefix(
 		trimmed, "# roborev pre-push hook",
 	)

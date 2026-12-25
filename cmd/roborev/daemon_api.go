@@ -79,11 +79,18 @@ func checkDaemonResponse(resp *http.Response, what string, ok ...int) error {
 	if slices.Contains(ok, resp.StatusCode) {
 		return nil
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s (%s)", daemon.ErrDaemonAccessDenied, what, resp.Status)
+	if err := daemonAccessError(resp.StatusCode); err != nil {
+		return fmt.Errorf("%w: %s (%s)", err, what, resp.Status)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
+}
+
+func daemonAccessError(status int) error {
+	if status == http.StatusUnauthorized {
+		return daemon.ErrDaemonAccessDenied
+	}
+	return nil
 }
 
 // decodeDaemonResponse closes resp, checks its status with
@@ -106,4 +113,37 @@ func newDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client
 		panic(fmt.Sprintf("create daemon API client: %v", err))
 	}
 	return api
+}
+
+type enqueueResult struct {
+	storage.ReviewJob
+	skip daemon.EnqueueSkippedResponse
+}
+
+func decodeEnqueueResponse(resp *http.Response) (*enqueueResult, error) {
+	defer resp.Body.Close()
+	if err := checkDaemonResponse(resp, "enqueue failed", http.StatusOK, http.StatusCreated); err != nil {
+		return nil, err
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		var skipped daemon.EnqueueSkippedResponse
+		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
+			return &enqueueResult{skip: skipped}, nil
+		}
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("enqueue failed: %s", body)
+	}
+
+	var job storage.ReviewJob
+	if err := json.Unmarshal(body, &job); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	return &enqueueResult{ReviewJob: job}, nil
 }

@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -83,15 +84,81 @@ func literalFTSQuery(query string) string {
 	return prepared.Match
 }
 
-// LiteralWordCount counts whitespace fields that contribute lexical tokens.
-func LiteralWordCount(query string) int {
-	count := 0
-	for word := range strings.FieldsSeq(query) {
+func queryWords(query string) (ordinary, unspaced []string) {
+	for field := range strings.FieldsSeq(query) {
+		words, parts := lexical.SplitUnspaced(field)
+		ordinary = append(ordinary, words...)
+		unspaced = append(unspaced, parts...)
+	}
+	return ordinary, unspaced
+}
+
+// unicode61 can index adjoining Latin and Han text as one token.
+func splitQuery(query string) (string, []string) {
+	ordinary, unspaced := queryWords(query)
+	if len(unspaced) == 0 {
+		return literalFTSQuery(strings.Join(ordinary, " ")), nil
+	}
+	return "", appendSearchable(unspaced, ordinary)
+}
+
+func appendSearchable(dst, words []string) []string {
+	for _, word := range words {
 		if containsSearchToken(word) {
-			count++
+			dst = append(dst, word)
 		}
 	}
-	return count
+	return dst
+}
+
+// foldFTSQuery is the fallback for a word SQLite's lower() may miss. unicode61
+// only adds case and accent folding, so a word with no cased letter gets "".
+func foldFTSQuery(word string) string {
+	if strings.IndexFunc(word, func(r rune) bool { return unicode.SimpleFold(r) != r }) < 0 {
+		return ""
+	}
+	return literalFTSQuery(word)
+}
+
+// Bind long queries once and collect unicode61 matches before scanning reviews.
+func lexicalTerms(words []string) (string, []any) {
+	if len(words) == 0 {
+		return "", nil
+	}
+	terms := make([][2]string, len(words))
+	for i, word := range words {
+		terms[i] = [2]string{word, foldFTSQuery(word)}
+	}
+	data, _ := json.Marshal(terms)
+	return `terms AS MATERIALIZED (
+		SELECT key, lower(value ->> 0) AS word, value ->> 1 AS fold FROM json_each(?)
+	),
+	folded AS MATERIALIZED (
+		SELECT terms.key, review_fts.rowid AS rid FROM terms CROSS JOIN review_fts
+		 WHERE terms.fold != '' AND review_fts MATCH terms.fold
+	), `, []any{string(data)}
+}
+
+func lexicalPredicate(alias, match string) sqlquery.Predicate {
+	if match != "" {
+		return sqlquery.Predicate{SQL: "review_fts MATCH ?", Args: []any{match}}
+	}
+	rid := "d.rowid"
+	if alias == "mates" {
+		rid = "mates.rid"
+	}
+	return sqlquery.Predicate{SQL: fmt.Sprintf(`NOT EXISTS (
+		SELECT 1 FROM terms AS w
+		 WHERE instr(lower(%[1]s.content), w.word) = 0
+		   AND instr(lower(%[1]s.identifiers), w.word) = 0
+		   AND (w.fold = '' OR NOT EXISTS (SELECT 1 FROM folded WHERE folded.key = w.key AND folded.rid = %[2]s))
+	)`, alias, rid)}
+}
+
+// LiteralWordCount counts the searchable words required for a lexical match.
+func LiteralWordCount(query string) int {
+	ordinary, unspaced := queryWords(query)
+	return len(unspaced) + len(appendSearchable(ordinary[:0], ordinary))
 }
 
 func containsSearchToken(value string) bool {
@@ -154,31 +221,64 @@ func identifierFTSQuery(query string) string {
 	return "{identifiers} : " + prepared.Match
 }
 
+// unspacedExcerpt keeps 80 characters before word, or starts at the top for
+// identifier-only hits. A word only case or accent folding finds in the text
+// gets the full-text snippet.
+func unspacedExcerpt(word string) sqlquery.Predicate {
+	around := fmt.Sprintf(`CASE WHEN instr(lower(mates.content), lower(?)) > 81 THEN '… ' ELSE '' END ||
+    substr(mates.content, max(1, instr(lower(mates.content), lower(?)) - 80), %d)`, excerptRuneLimit)
+	args := []any{word, word}
+	if fold := foldFTSQuery(word); fold != "" {
+		around = `COALESCE(CASE WHEN instr(lower(mates.content), lower(?)) = 0 THEN (
+    SELECT snippet(review_fts, 1, '', '', ' … ', 32) FROM review_fts
+     WHERE rowid = mates.rid AND review_fts MATCH ?) END, ` + around + `)`
+		args = append([]any{word, fold}, args...)
+	}
+	return sqlquery.Predicate{SQL: around, Args: args}
+}
+
 // lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
 // groups. It then loads every matching member of the selected groups.
 func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, window int) sqlquery.Query {
-	match := literalFTSQuery(query)
-	if match == "" {
+	match, words := splitQuery(query)
+	if match == "" && len(words) == 0 {
 		return sqlquery.Query{SQL: `SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`}
 	}
 	predicate := filterPredicate(filters)
 	exact := `instr(char(10) || lower(d.identifiers) || char(10), char(10) || lower(?) || char(10)) > 0`
 	exactArgs := []any{query}
 	if isSHAPrefix(query) {
-		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'`
-		exactArgs = append(exactArgs, query)
+		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'
+			OR (instr(d.git_ref, '..') > 0 AND
+				(d.git_ref LIKE ? || '%' OR d.git_ref LIKE '%..' || ? || '%'))`
+		exactArgs = append(exactArgs, query, query, query)
 	}
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
 	order := `identifier DESC, ` + lexOrder
+	win := lexicalPredicate("d", match)
+	hits := lexicalPredicate("mates", match)
+	source := "review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid"
+	members := "review_fts JOIN mates ON mates.rid = review_fts.rowid"
+	score := "-bm25(review_fts)"
+	excerpt := "snippet(review_fts, 1, '', '', ' … ', 32)"
+	extraColumns := ""
+	if len(words) > 0 {
+		extraColumns = "d.identifiers,"
+	}
+	if match == "" {
+		source, members, score = "review_mirror AS d", "mates", "0"
+		around := unspacedExcerpt(words[0])
+		excerpt, hits.Args = around.SQL, append(around.Args, hits.Args...)
+	}
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
-	               -bm25(review_fts) AS score
-	          FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
-	         WHERE (SELECT n FROM idg) < ? AND review_fts MATCH ? AND (` + predicate.SQL + `)
+	               ` + score + ` AS score
+	          FROM ` + source + `
+	         WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
 	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
-	var args []any
+	terms, args := lexicalTerms(words)
 	statement := `
-	WITH ident AS MATERIALIZED (
+	WITH ` + terms + `ident AS MATERIALIZED (
 		SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key
 		  FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
 		 WHERE review_fts MATCH ? AND (` + exact + `) AND (` + predicate.SQL + `)
@@ -202,17 +302,17 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		 WHERE member_rank = 1 ORDER BY group_rank LIMIT ?
 	),
 	mates AS MATERIALIZED (
-		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content,
+		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content, ` + extraColumns + `
 		       top_groups.group_rank, (` + exact + `) AS identifier
 		  FROM top_groups JOIN review_mirror AS d ON d.group_key = top_groups.group_key
 		 WHERE (` + predicate.SQL + `)
 	),
 	hits AS MATERIALIZED (
-		SELECT review_fts.rowid AS rid,
-		       CASE WHEN NOT mates.identifier THEN -bm25(review_fts) END AS score,
-		       CASE WHEN NOT mates.identifier THEN snippet(review_fts, 1, '', '', ' … ', 32) END AS excerpt
-		  FROM review_fts JOIN mates ON mates.rid = review_fts.rowid
-		 WHERE review_fts MATCH ?
+		SELECT mates.rid,
+		       CASE WHEN NOT mates.identifier THEN ` + score + ` END AS score,
+		       CASE WHEN NOT mates.identifier THEN ` + excerpt + ` END AS excerpt
+		  FROM ` + members + `
+		 WHERE ` + hits.SQL + `
 	),
 	members AS MATERIALIZED (
 		SELECT mates.group_key, mates.doc_key, mates.job_id, mates.finished_key, mates.group_rank,
@@ -229,12 +329,13 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
 	args = append(args, window)
-	args = append(args, groupLimit, match)
+	args = append(args, groupLimit)
+	args = append(args, win.Args...)
 	args = append(args, predicate.Args...)
 	args = append(args, window, window, groupLimit, window, groupLimit, groupLimit)
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
-	args = append(args, match)
+	args = append(args, hits.Args...)
 	return sqlquery.Query{SQL: statement, Args: args}
 }
 

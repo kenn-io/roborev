@@ -288,7 +288,7 @@ func (s *Server) descriptorForRange(
 	}
 
 	fullRef := startSHA + ".." + endSHA
-	if in.req.ReviewSettings == nil {
+	if exclusionsApply(in.req) {
 		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
 			return targetDescriptor{}, skip
 		}
@@ -353,7 +353,7 @@ func (s *Server) descriptorForSingleCommit(
 	sha = info.SHA
 
 	fullMessage := info.Subject + "\n" + info.Body
-	if in.req.ReviewSettings == nil && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
+	if exclusionsApply(in.req) && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
@@ -705,7 +705,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	if !config.IsGeneralReviewType(in.req.ReviewType) ||
 		panelHasDesignMember(members) ||
 		len(memberJobs) == 0 ||
-		memberJobs[0].JobType != storage.JobTypeReview {
+		!memberJobs[0].IsReviewJob() {
 		return
 	}
 	parent := *memberJobs[0]
@@ -781,6 +781,23 @@ func panelPlanErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.FallbackTarget) (agent.Agent, error) {
+	var backups []string
+	for _, target := range targets {
+		backups = append(backups, target.Agent)
+	}
+	backups = append(backups, r.BackupAgent)
+	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...)
+	if err != nil {
+		return nil, err
+	}
+	if r.AgentMatches(selected.Name(), r.PreferredAgent) {
+		return selected, nil
+	}
+	// Queue the primary so the worker tries the list before the backup.
+	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -791,13 +808,18 @@ func resolvePanelMemberExecution(
 	if err != nil {
 		return "", "", "", "", err
 	}
+	if err := agent.ValidateMemberFallbacks(m, resolution); err != nil {
+		return "", "", "", "", err
+	}
 	strictWorkflowAgent := m.AgentExplicit ||
 		config.HasWorkflowAgentOverrideFromConfig(
 			resolution.RepoConfig, cfg, resolution.Workflow, resolution.Reasoning,
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
-	if strictWorkflowAgent {
+	if len(m.Fallbacks) > 0 {
+		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
+	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -833,9 +855,11 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, selectedName, repoCfg, cfg,
-	)
+	if len(m.Fallbacks) > 0 {
+		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
+		return selectedName, model, backupAgent, backupModel, nil
+	}
+	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, selectedName, repoCfg, cfg)
 	return selectedName, model, backupAgent, backupModel, nil
 }
 
@@ -854,7 +878,7 @@ func panelSynthesisOpts(
 	synth config.SynthesisSpec,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) (storage.EnqueueOpts, error) {
-	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions}.encode()
+	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.encode()
 	if err != nil {
 		return storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)
 	}

@@ -20,7 +20,7 @@ func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
 }
 
 func normalizeRepoPath(rootPath string) (string, error) {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return normalizeStoredRepoPath(rootPath), nil
 	}
 
@@ -32,10 +32,17 @@ func normalizeRepoPath(rootPath string) (string, error) {
 }
 
 func normalizeStoredRepoPath(rootPath string) string {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return rootPath
+}
+
+func normalizeReportRepoPath(path string) string {
+	if filepath.IsAbs(path) {
+		return normalizeRepoPathBestEffort(path)
+	}
+	return normalizeStoredRepoPath(path)
 }
 
 func normalizeRepoPathBestEffort(rootPath string) string {
@@ -43,7 +50,7 @@ func normalizeRepoPathBestEffort(rootPath string) string {
 	if err == nil {
 		return normalized
 	}
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return filepath.ToSlash(rootPath)
@@ -56,7 +63,8 @@ func normalizeRepoPathPrefix(prefix string) string {
 	return strings.TrimRight(normalizeRepoPathBestEffort(prefix), "/")
 }
 
-func isWindowsAbsPath(p string) bool {
+// IsWindowsAbsPath recognizes absolute drive paths even on non-Windows hosts.
+func IsWindowsAbsPath(p string) bool {
 	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
@@ -165,12 +173,18 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 // GetRepoByPath returns a repo by its path
 func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
+	// Synced repositories can have an identity instead of an absolute path.
+	const query = "SELECT " + repoColumns + " FROM repos WHERE root_path = ?"
+	repo, err := scanRepo(db.QueryRow(query, rootPath))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return repo, err
+	}
 	absPath, err := normalizeRepoPath(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	return scanRepo(db.QueryRow("SELECT "+repoColumns+" FROM repos WHERE root_path = ?", absPath))
+	return scanRepo(db.QueryRow(query, absPath))
 }
 
 // RepoWithCount represents a repo with its total job count
@@ -839,10 +853,25 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 		return 0, err
 	}
 
-	// Move all commits from source to target
-	// Note: commits.sha is UNIQUE, so this will fail if both repos have
-	// commits with the same SHA (which shouldn't happen for the same git repo)
-	// Commit-based responses (legacy) are tied to commit_id which remains valid
+	// Keep the target's commit for shared SHAs. Legacy comments reference
+	// commits directly, while job comments follow their existing job IDs.
+	for _, table := range []string{"review_jobs", "responses"} {
+		_, err = conn.ExecContext(ctx, `
+			UPDATE `+table+` SET commit_id = dst.id
+			FROM commits AS src JOIN commits AS dst ON dst.sha = src.sha
+			WHERE src.repo_id = ? AND dst.repo_id = ? AND commit_id = src.id`, sourceRepoID, targetRepoID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, err = conn.ExecContext(ctx, `
+		DELETE FROM commits WHERE repo_id = ?
+		AND sha IN (SELECT sha FROM commits WHERE repo_id = ?)`, sourceRepoID, targetRepoID)
+	if err != nil {
+		return 0, err
+	}
+
+	// Source-only commits keep their IDs.
 	_, err = conn.ExecContext(ctx, `UPDATE commits SET repo_id = ? WHERE repo_id = ?`, targetRepoID, sourceRepoID)
 	if err != nil {
 		return 0, err

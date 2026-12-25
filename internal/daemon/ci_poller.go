@@ -76,9 +76,11 @@ type ghPRAuthor struct {
 
 // ghPR represents an open GitHub pull request summary.
 type ghPR struct {
+	Merged      bool       `json:"-"`
 	Number      int        `json:"number"`
 	HeadRefOid  string     `json:"headRefOid"`
 	HeadRefName string     `json:"headRefName"`
+	BaseRefOid  string     `json:"baseRefOid"`
 	BaseRefName string     `json:"baseRefName"`
 	Title       string     `json:"title"`
 	Body        string     `json:"body"`
@@ -90,8 +92,10 @@ type ghPR struct {
 }
 
 type panelPostTarget struct {
+	Merged            bool
 	Open              bool
 	HeadSHA           string
+	BaseSHA           string
 	HeadRefName       string
 	BaseRefName       string
 	Title             string
@@ -130,6 +134,7 @@ type CIPoller struct {
 	gitCloneFn          func(ctx context.Context, ghRepo, targetPath string, env []string) error
 	mergeBaseFn         func(string, string, string) (string, error)
 	loadRepoConfigFn    func(string) (ciRepoConfigSource, error)
+	rememberSettingsFn  func(context.Context) context.Context
 	buildReviewPromptFn func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error)
 	postPRCommentFn     func(string, int, string) error
 	setCommitStatusFn   func(ghRepo, sha, state, description string) error
@@ -240,8 +245,6 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.gitFetchPRHeadFn = gitFetchPRHead
 	p.defaultBranchFn = p.remoteDefaultBranch
 	p.mergeBaseFn = gitpkg.GetMergeBase
-	p.loadRepoConfigFn = loadCIRepoConfig
-	p.postPRCommentFn = p.postPRComment
 
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
@@ -829,6 +832,42 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 	return nil
 }
 
+func (p *CIPoller) panelMergeBase(ctx context.Context, ghRepo, repoPath string, pr *ghPR, completeMerged bool) (string, error) {
+	// A squash merge can land between listing open PRs and fetching refs.
+	if completeMerged && !pr.Merged && pr.BaseRefOid != "" {
+		target, err := p.callPanelPostTarget(ctx, ghRepo, pr.Number)
+		if err != nil {
+			return "", fmt.Errorf("check PR #%d merge state: %w", pr.Number, err)
+		}
+		pr.Merged = target.Merged
+		if target.Merged && target.BaseSHA != "" {
+			pr.BaseRefOid, pr.BaseRefName = target.BaseSHA, target.BaseRefName
+		}
+	}
+	return p.resolvePanelMergeBase(ctx, ghRepo, repoPath, *pr, completeMerged)
+}
+
+func (p *CIPoller) resolvePanelMergeBase(ctx context.Context, ghRepo, repoPath string, pr ghPR, completeMerged bool) (string, error) {
+	baseRef := "origin/" + pr.BaseRefName
+	hasBaseSHA := completeMerged && pr.BaseRefOid != ""
+	var mergeBase string
+	var err error
+	if !pr.Merged || !hasBaseSHA {
+		mergeBase, err = p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
+	}
+	if hasBaseSHA && (pr.Merged || err != nil || mergeBase == pr.HeadRefOid) {
+		baseRef = pr.BaseRefOid
+		if err := p.callGitFetchPRHead(ctx, ghRepo, repoPath, baseRef); err != nil {
+			return "", fmt.Errorf("fetch PR base %s: %w", baseRef, err)
+		}
+		mergeBase, err = p.callMergeBase(repoPath, baseRef, pr.HeadRefOid)
+	}
+	if err != nil {
+		return "", fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
+	}
+	return mergeBase, nil
+}
+
 // enqueuePanelRun runs the post-gate panel enqueue for a PR HEAD: find/clone the
 // repo, fetch, compute the frozen merge-base range, supersede older runs,
 // resolve members + synthesis, build the panel opts, create the run, and set the
@@ -852,10 +891,9 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 		return false, &ciPRHeadError{prNumber: pr.Number, headSHA: pr.HeadRefOid, err: err}
 	}
 
-	baseRef := "origin/" + pr.BaseRefName
-	mergeBase, err := p.callMergeBase(repo.RootPath, baseRef, pr.HeadRefOid)
+	mergeBase, err := p.panelMergeBase(ctx, ghRepo, repo.RootPath, &pr, cfg.CI.CompleteMergedReviews)
 	if err != nil {
-		return false, fmt.Errorf("merge-base %s %s: %w", baseRef, pr.HeadRefOid, err)
+		return false, err
 	}
 	gitRef := mergeBase + ".." + pr.HeadRefOid // frozen range for the whole run
 
@@ -868,8 +906,10 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 	// fetch/merge-base so a transient clone/fetch failure never cancels the prior
 	// run. Throttled rapid re-pushes supersede before returning above, without
 	// enqueuing a replacement run.
-	if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
-		return false, err
+	if !pr.Merged {
+		if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
+			return false, err
+		}
 	}
 
 	prDiscussionContext, err := p.buildPRDiscussionContext(ctx, ghRepo, pr.Number)
@@ -878,8 +918,10 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 	}
 
 	// Load repo config off the PR's default branch (never the working tree, F1).
+	// Every member of the panel uses the settings that the fetch above brought in.
+	ctx = p.rememberSettings(ctx)
 	cfg = cfg.ForRepo(repo.RootPath)
-	repoConfig, err := p.loadCIRepoConfigFor(repo.RootPath, ghRepo)
+	repoConfig, err := p.loadCIRepoConfigFor(ctx, repo.RootPath, ghRepo)
 	if err != nil {
 		if config.IsExperimentConfigError(err) || config.IsConfigValidationError(err) {
 			return false, &ciConfigurationError{err: err}
@@ -1104,9 +1146,13 @@ func (p *CIPoller) ciPRSkip(ctx context.Context, ghRepo string, pr ghPR, ci *con
 	}
 	allowed := ci.IsPRAuthorAllowed(pr.Author.Login, pr.AuthorAssociation)
 	if !allowed && ci.AllowCodeowners && pr.Author.Login != "" {
-		owners, err := p.codeownerLogins(ctx, ghRepo, pr.BaseRefName)
+		ref := pr.BaseRefName
+		if pr.Merged {
+			ref = pr.BaseRefOid
+		}
+		owners, err := p.codeownerLogins(ctx, ghRepo, ref)
 		if err != nil {
-			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, pr.BaseRefName, err)
+			return ciSkip{}, false, fmt.Errorf("read CODEOWNERS for %s@%s: %w", ghRepo, ref, err)
 		}
 		_, allowed = owners[strings.ToLower(pr.Author.Login)]
 	}
@@ -1192,14 +1238,25 @@ func (p *CIPoller) skipPR(ghRepo string, pr ghPR, skip ciSkip, expected *storage
 	return nil
 }
 
+// rememberSettings returns a context under which each repository's settings on
+// its default branch are read once.
+func (p *CIPoller) rememberSettings(ctx context.Context) context.Context {
+	if p.rememberSettingsFn != nil {
+		return p.rememberSettingsFn(ctx)
+	}
+	return config.RememberDefaultBranchConfigs(ctx)
+}
+
 // loadCIRepoConfigFor loads typed and raw repo config through one loader. A
 // parse error is non-fatal — CI review falls back to global/default settings so
 // a broken repo override does not disable PR review entirely — but experiment
 // validation and other load failures are returned.
-func (p *CIPoller) loadCIRepoConfigFor(repoPath, ghRepo string) (ciRepoConfigSource, error) {
+func (p *CIPoller) loadCIRepoConfigFor(ctx context.Context, repoPath, ghRepo string) (ciRepoConfigSource, error) {
 	loadRepoConfig := p.loadRepoConfigFn
 	if loadRepoConfig == nil {
-		loadRepoConfig = loadCIRepoConfig
+		loadRepoConfig = func(repoPath string) (ciRepoConfigSource, error) {
+			return loadCIRepoConfigContext(ctx, repoPath)
+		}
 	}
 	repoConfig, err := loadRepoConfig(repoPath)
 	if err != nil {
@@ -1463,6 +1520,13 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	cfg *config.Config,
 	member config.ResolvedMember,
 ) (string, string, string, string, error) {
+	if len(member.Fallbacks) > 0 {
+		primary, model, backup, backupModel, err := resolvePanelMemberExecution(member, targetDescriptor{}, repoCfg, cfg)
+		if err != nil {
+			return "", "", "", "", fmt.Errorf("%w: panel member %q: %w", errNoCIAgent, member.Name, err)
+		}
+		return primary, model, backup, backupModel, nil
+	}
 	workflow := workflowForPanelReviewType(member.ReviewType)
 	resolution, err := agent.ResolveWorkflowConfigFromConfig(
 		member.Agent, repoCfg, cfg, workflow, member.Reasoning,
@@ -1518,9 +1582,7 @@ func (p *CIPoller) resolveCIPanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(resolvedAgent) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, resolvedAgent, repoCfg, cfg,
-	)
+	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, resolvedAgent, repoCfg, cfg)
 	return resolvedAgent, model, backupAgent, backupModel, nil
 }
 
@@ -1531,9 +1593,18 @@ func backupExecutionForSelectedAgent(
 	cfg *config.Config,
 ) (string, string) {
 	backupAgent := strings.TrimSpace(resolution.BackupAgent)
-	if backupAgent == "" || resolution.AgentMatches(selectedAgent, backupAgent) {
+	if resolution.AgentMatches(selectedAgent, backupAgent) {
 		return "", ""
 	}
+	return workflowBackupExecution(resolution, repoCfg, cfg)
+}
+
+func workflowBackupExecution(resolution agent.WorkflowConfig, repoCfg *config.RepoConfig, cfg *config.Config) (string, string) {
+	backupAgent := strings.TrimSpace(resolution.BackupAgent)
+	if backupAgent == "" {
+		return "", ""
+	}
+	resolution.PreferredAgent = ""
 	return agent.StorageNameFromConfig(backupAgent, repoCfg, cfg),
 		resolution.ModelForSelectedAgent(backupAgent, "")
 }
@@ -1759,7 +1830,7 @@ func (p *CIPoller) maybeAppendDesignMember(
 func (p *CIPoller) commitWarrantsDesign(
 	ctx context.Context, repoPath, sha string, hh autotype.Heuristics,
 ) bool {
-	files, filesErr := gitpkg.GetFilesChangedCtx(ctx, repoPath, sha)
+	files, filesErr := gitpkg.DiffPathsCtx(ctx, repoPath, sha, nil)
 	diff, diffErr := gitpkg.GetDiffCtx(ctx, repoPath, sha)
 	if filesErr != nil || diffErr != nil {
 		// Missing inputs would otherwise produce a bogus "trivial diff" skip;
@@ -1852,7 +1923,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			built = prompt.BuildResult{}
 		}
 		acpSnapshot, err := snapshotACPExecutionConfig(
-			in.repoCfg, in.cfg, m.Agent, m.BackupAgent,
+			in.repoCfg, in.cfg, m.Fallbacks, m.Agent, m.BackupAgent,
 		)
 		if err != nil {
 			return nil, storage.EnqueueOpts{}, fmt.Errorf(
@@ -1902,7 +1973,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 	synthAgent := agent.StorageNameFromConfig(in.synth.Agent, in.repoCfg, in.cfg)
 	synthBackupAgent := agent.StorageNameFromConfig(in.synth.BackupAgent, in.repoCfg, in.cfg)
 	synthACP, err := snapshotACPExecutionConfig(
-		in.repoCfg, in.cfg, in.synth.Agent, in.synth.BackupAgent,
+		in.repoCfg, in.cfg, in.synth.Fallbacks, in.synth.Agent, in.synth.BackupAgent,
 	)
 	if err != nil {
 		return nil, storage.EnqueueOpts{}, fmt.Errorf(
@@ -1931,6 +2002,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 	synthSnapshot, err := synthesisJobConfig{
 		Check:        check,
 		ACP:          synthACP,
+		Fallbacks:    in.synth.Fallbacks,
 		Instructions: in.synth.Instructions,
 	}.encode()
 	if err != nil {
@@ -2508,6 +2580,7 @@ func (p *CIPoller) listOpenPRs(ctx context.Context, ghRepo string) ([]ghPR, erro
 		prs = append(prs, ghPR{
 			Number:            pr.Number,
 			HeadRefOid:        pr.HeadRefOID,
+			BaseRefOid:        pr.BaseRefOID,
 			HeadRefName:       pr.HeadRefName,
 			BaseRefName:       pr.BaseRefName,
 			Title:             pr.Title,
@@ -2759,9 +2832,13 @@ func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
 	p.finalizePanelRun(row, members)
 }
 
+func (p *CIPoller) keepPanelTarget(target panelPostTarget) bool {
+	return target.Open || (target.Merged && p.cfgGetter.Config().CI.CompleteMergedReviews)
+}
+
 // guardPanelPostTarget verifies the panel is still safe to publish before any
 // PR comment is sent. It retries transient GitHub lookup errors, abandons
-// permanent access errors, drops closed or stale-head rows, and refuses known
+// permanent access errors, drops ineligible or stale-head rows, and refuses known
 // repo-identity mismatches so review text from one repository cannot be posted
 // to another repository's PR.
 func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPanel) bool {
@@ -2776,13 +2853,13 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *storage.CIPane
 		p.releasePanelClaim(row.ID)
 		return false
 	}
-	if !target.Open {
+	if !p.keepPanelTarget(target) {
 		log.Printf("CI poller: PR %s#%d is closed/merged, abandoning panel %d",
 			row.GithubRepo, row.PRNumber, row.ID)
 		p.retirePanelAndDeleteAttempt(row, storage.PanelRetireReasonClosedPR)
 		return false
 	}
-	if target.HeadSHA != "" && !strings.EqualFold(target.HeadSHA, row.HeadSHA) {
+	if !target.Merged && target.HeadSHA != "" && !strings.EqualFold(target.HeadSHA, row.HeadSHA) {
 		// Retire-unless-flagged as one atomic statement. An in-memory
 		// row.AllowStalePost check would race with a quiet-hours poll
 		// marking the panel during the target lookup above; the database
@@ -2964,7 +3041,9 @@ func (p *CIPoller) ensureReviewAttempt(row *storage.CIPanel) (*storage.ReviewAtt
 // postPanelComment posts usable review output, sets the commit status, and
 // finalizes the panel and its attempt in the same transaction.
 func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) {
-	publication, err := p.preparePanelComment(row, members)
+	// One comment follows one version of the settings, from its text to its delivery.
+	ctx := p.rememberSettings(context.Background())
+	publication, err := p.preparePanelComment(ctx, row, members)
 	if err != nil {
 		p.handlePanelPostError(row, err)
 		return
@@ -2972,14 +3051,14 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 	outcome := storage.PanelOutcomeReviewPosted
 	if publication.silent {
 		updated := false
-		if p.resolveUpsertComments(context.Background(), row.GithubRepo) {
+		if p.resolveUpsertComments(ctx, row.GithubRepo) {
 			updated, err = p.updateExistingPRComment(row.GithubRepo, row.PRNumber, publication.body)
 		}
 		if !updated {
 			outcome = storage.PanelOutcomeReviewSuppressed
 		}
 	} else {
-		err = p.callPostPRComment(row.GithubRepo, row.PRNumber, publication.body)
+		err = p.callPostPRComment(ctx, row.GithubRepo, row.PRNumber, publication.body)
 	}
 	if err != nil {
 		p.handlePanelPostError(row, err)
@@ -3058,7 +3137,7 @@ func (p *CIPoller) recordDeferral(
 // fallback, which already carries the header and renders row.HeadSHA. SHAs
 // always come from row.HeadSHA.
 func (p *CIPoller) panelCommentBody(row *storage.CIPanel, members []storage.BatchReviewResult) (string, error) {
-	publication, err := p.preparePanelComment(row, members)
+	publication, err := p.preparePanelComment(p.rememberSettings(context.Background()), row, members)
 	return publication.body, err
 }
 
@@ -3067,7 +3146,7 @@ type panelCommentPublication struct {
 	silent bool
 }
 
-func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
+func (p *CIPoller) preparePanelComment(ctx context.Context, row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
 	results := toReviewResults(members)
 	for i, result := range results {
 		if !reviewpkg.IsTooLargeFailure(result) {
@@ -3091,7 +3170,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	}
 	commentConfig := reviewpkg.CommentConfig{MinSeverity: reviewpkg.ResolveSynthesisMinSeverity(results, threshold)}
 	raw := func() panelCommentPublication {
-		_, _, _, commentConfig.ShowAll = p.resolveCommentPolicy(row.GithubRepo)
+		_, _, _, commentConfig.ShowAll = p.resolveCommentPolicy(ctx, row.GithubRepo)
 		return panelCommentPublication{body: reviewpkg.FormatRawBatchComment(commentConfig, results, row.HeadSHA)}
 	}
 	if synth == nil || synth.Status != storage.JobStatusDone {
@@ -3101,7 +3180,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	if err != nil || rev == nil {
 		return raw(), nil
 	}
-	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(row.GithubRepo)
+	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(ctx, row.GithubRepo)
 	commentConfig.ShowAll = showAll
 	commentConfig.MaxFindings = maxFindings
 	commentConfig.MinConfidence = minConfidence
@@ -3113,7 +3192,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 		prepared = prepared.WithoutFoldedFindings()
 	}
 	body := formatPreparedPanelPRCommentWithHead(
-		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA, unread,
+		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(ctx, row.GithubRepo), row.HeadSHA, unread,
 	)
 	return panelCommentPublication{body: body, silent: hideFolded && unread.Warning == ""}, nil
 }
@@ -3561,7 +3640,7 @@ func (p *CIPoller) retryAttemptPR(
 		p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
 		return ghPR{}, false
 	}
-	if !target.Open {
+	if !p.keepPanelTarget(target) {
 		if err := p.deleteClosedPRAttempts(ghRepo, attempt.PRNumber); err != nil {
 			log.Printf("CI poller: %v", err)
 			p.recordPollResult(ghRepo, attempt.PRNumber, attempt.HeadSHA, err)
@@ -3570,6 +3649,9 @@ func (p *CIPoller) retryAttemptPR(
 	}
 
 	headSHA := strings.TrimSpace(target.HeadSHA)
+	if target.Merged {
+		headSHA = attempt.HeadSHA
+	}
 	baseRefName := strings.TrimSpace(target.BaseRefName)
 	if headSHA == "" || baseRefName == "" {
 		log.Printf("CI poller: due review attempt PR %s#%d@%s direct lookup missing refs, leaving deferred",
@@ -3578,6 +3660,8 @@ func (p *CIPoller) retryAttemptPR(
 		return ghPR{}, false
 	}
 	return ghPR{
+		Merged:      target.Merged,
+		BaseRefOid:  target.BaseSHA,
 		Number:      attempt.PRNumber,
 		HeadRefOid:  headSHA,
 		HeadRefName: target.HeadRefName,
@@ -3593,23 +3677,15 @@ func (p *CIPoller) retryAttemptPR(
 	}, true
 }
 
-// cleanupClosedPRPanels cancels and removes every still-active panel run AND
-// every unfinished or failed review attempt whose PR has closed/merged. It unions
-// the panel-PR set (un-posted active runs) and the attempt-PR set (pending/deferred
-// attempts and terminal failures). The panel set includes retired runs with
-// unfinished cleanup; the attempt set also covers attempts with no
-// panel mapping. Each PR is open-checked at most once (the union dedups), so a
-// PR present in both sets never double-calls the GitHub API. For each PR absent
-// from the open list AND confirmed closed by callPanelPostTarget (PR state can change
-// during a poll) it cancels the run parent-first, retires its mapping, and
-// deletes the PR's attempt rows. Per-PR errors are returned and the sweep continues.
+// cleanupClosedPRPanels checks each missing PR once. Defer cleanup
+// while a merged PR still has a review that can post.
 func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, openPRs map[int]bool) error {
 	prNumbers, err := p.closedPRCleanupCandidates(ghRepo)
 	if err != nil {
 		return fmt.Errorf("list closed-PR cleanup candidates: %w", err)
 	}
 	var cleanupErrors []error
-	for _, prNumber := range prNumbers {
+	for prNumber, unfinished := range prNumbers {
 		if openPRs[prNumber] {
 			continue
 		}
@@ -3618,7 +3694,7 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("check closed PR #%d: %w", prNumber, err))
 			continue
 		}
-		if target.Open {
+		if target.Open || (p.keepPanelTarget(target) && unfinished) {
 			continue
 		}
 		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
@@ -3632,13 +3708,9 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 	return errors.Join(cleanupErrors...)
 }
 
-// closedPRCleanupCandidates returns the deduplicated PR numbers to open-check for
-// closed-PR cleanup: the union of PRs with an un-posted panel run
-// (GetPendingPanelPRs) and PRs with an unfinished or failed attempt.
-// Unioning the sets means a PR in both is
-// open-checked once. A failure to list either set is returned so the caller logs
-// and skips the sweep this poll.
-func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) ([]int, error) {
+// closedPRCleanupCandidates maps each PR needing cleanup to whether it
+// still has a pending panel or unfinished attempt at any commit.
+func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) (map[int]bool, error) {
 	panelRefs, err := p.db.GetPendingPanelPRs(ghRepo)
 	if err != nil {
 		return nil, fmt.Errorf("list pending panel PRs: %w", err)
@@ -3651,24 +3723,17 @@ func (p *CIPoller) closedPRCleanupCandidates(ghRepo string) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list failed review attempts: %w", err)
 	}
+	prNumbers := make(map[int]bool)
 	for _, attempt := range failed {
 		if attempt.State == "done" {
-			attemptRefs = append(attemptRefs, storage.PanelPRRef{GithubRepo: ghRepo, PRNumber: attempt.PRNumber})
+			prNumbers[attempt.PRNumber] = false
 		}
 	}
-	seen := make(map[int]bool, len(panelRefs)+len(attemptRefs))
-	prNumbers := make([]int, 0, len(panelRefs)+len(attemptRefs))
 	for _, ref := range panelRefs {
-		if !seen[ref.PRNumber] {
-			seen[ref.PRNumber] = true
-			prNumbers = append(prNumbers, ref.PRNumber)
-		}
+		prNumbers[ref.PRNumber] = true
 	}
 	for _, ref := range attemptRefs {
-		if !seen[ref.PRNumber] {
-			seen[ref.PRNumber] = true
-			prNumbers = append(prNumbers, ref.PRNumber)
-		}
+		prNumbers[ref.PRNumber] = true
 	}
 	return prNumbers, nil
 }
@@ -4013,11 +4078,11 @@ func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gi
 	)
 }
 
-func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
+func (p *CIPoller) callPostPRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
 	if p.postPRCommentFn != nil {
 		return p.postPRCommentFn(ghRepo, prNumber, body)
 	}
-	return p.postPRComment(ghRepo, prNumber, body)
+	return p.postPRComment(ctx, ghRepo, prNumber, body)
 }
 
 func (p *CIPoller) callSetCommitStatus(ghRepo, sha, state, description string) error {
@@ -4149,7 +4214,9 @@ func (p *CIPoller) panelPostTarget(
 	}
 	return panelPostTarget{
 		Open:              strings.EqualFold(pr.State, "open"),
+		Merged:            pr.Merged,
 		HeadSHA:           pr.HeadRefOID,
+		BaseSHA:           pr.BaseRefOID,
 		HeadRefName:       pr.HeadRefName,
 		BaseRefName:       pr.BaseRefName,
 		Title:             pr.Title,
@@ -4703,8 +4770,8 @@ func formatCost(tokenUsage string) string {
 // When upsert_comments is enabled (per-repo > global > false),
 // it finds and patches an existing marker comment; otherwise it
 // always creates a new comment.
-func (p *CIPoller) postPRComment(ghRepo string, prNumber int, body string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+func (p *CIPoller) postPRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	client, err := p.githubClientForRepo(ghRepo)
 	if err != nil {
@@ -4756,11 +4823,11 @@ func (p *CIPoller) updateExistingPRComment(ghRepo string, prNumber int, body str
 
 // resolveCommentPolicy loads publication overrides from the default branch,
 // following the same precedence as existing comment upsert/cost settings.
-func (p *CIPoller) resolveCommentPolicy(ghRepo string) (int, float64, bool, bool) {
+func (p *CIPoller) resolveCommentPolicy(ctx context.Context, ghRepo string) (int, float64, bool, bool) {
 	var repoCfg *config.RepoConfig
-	repo, err := p.findLocalRepo(context.Background(), ghRepo)
+	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		if loaded, loadErr := loadCIRepoConfig(repo.RootPath); loadErr == nil {
+		if loaded, loadErr := loadCIRepoConfigContext(ctx, repo.RootPath); loadErr == nil {
 			repoCfg = loaded.Config
 		}
 	}
@@ -4773,7 +4840,7 @@ func (p *CIPoller) resolveCommentPolicy(ghRepo string) (int, float64, bool, bool
 func (p *CIPoller) resolveUpsertComments(ctx context.Context, ghRepo string) bool {
 	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		repoConfig, err := loadCIRepoConfig(repo.RootPath)
+		repoConfig, err := loadCIRepoConfigContext(ctx, repo.RootPath)
 		if err == nil && repoConfig.Config != nil &&
 			repoConfig.Config.CI.UpsertComments != nil {
 			return *repoConfig.Config.CI.UpsertComments
@@ -4788,7 +4855,7 @@ func (p *CIPoller) resolveIncludeCosts(ctx context.Context, ghRepo string) bool 
 	var repoCfg *config.RepoConfig
 	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		if loaded, loadErr := loadCIRepoConfig(repo.RootPath); loadErr == nil {
+		if loaded, loadErr := loadCIRepoConfigContext(ctx, repo.RootPath); loadErr == nil {
 			repoCfg = loaded.Config
 		}
 	}

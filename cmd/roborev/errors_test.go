@@ -307,6 +307,22 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 	}
 }
 
+func TestCLIRefusedServerKey(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	root := newRootCmd()
+	var stderr strings.Builder
+	root.SetErr(&stderr)
+	require.Equal(t, 1, executeCLI(root, []string{"job", "list", "--server", server.URL}))
+	assert.NotContains(t, stderr.String(), "check the --server address")
+	assert.Contains(t, stderr.String(), "auth_key")
+	assert.NotContains(t, stderr.String(), "--help")
+}
+
 func TestCLIDaemonRecoveryHints(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
@@ -643,10 +659,8 @@ func TestJSONLaunchFlags(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
 	t.Chdir(repo.Dir)
-	h := mockServerHandler{state: &MockServerState{}}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/enqueue", h.handleEnqueue)
-	daemonFromHandler(t, mux)
+	handler, state := testutil.NewMockDaemonHandler(MockServerOpts{})
+	daemonFromHandler(t, handler)
 
 	for _, args := range [][]string{
 		{"analyze", "refactor", "example.go", "--json", "--wait"},
@@ -663,16 +677,16 @@ func TestJSONLaunchFlags(t *testing.T) {
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			before := h.state.Enqueues()
+			before := state.Enqueues()
 			code := executeCLI(root, args)
 			flag := args[len(args)-1]
 			if flag == "--json" {
 				require.Equal(t, 0, code, stderr.String())
-				assert.Equal(t, before+1, h.state.Enqueues())
+				assert.Equal(t, before+1, state.Enqueues())
 				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
 				return
 			}
-			assert.Equal(t, before, h.state.Enqueues())
+			assert.Equal(t, before, state.Enqueues())
 			assert.Equal(t, 2, code)
 			assert.Empty(t, out.String())
 			var envelope struct {

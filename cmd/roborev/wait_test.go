@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -266,6 +267,36 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	require.ErrorContains(t, err, "400")
 }
 
+func TestWaitSkippedRange(t *testing.T) {
+	setupFastPolling(t)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: "aaaaaaa..bbbbbbb", Status: storage.JobStatusSkipped, SkipReason: "empty diff"}},
+	}))
+	out, err := runWait(t, "--job", "1")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipped: empty diff\nRange: aaaaaaa..bbbbbbb\n")
+	out, err = runWait(t, "--job", "1", "--quiet")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+}
+
+func TestWaitNamesReviewedRange(t *testing.T) {
+	setupFastPolling(t)
+	ref := strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: ref, Agent: "test", Status: "done"}},
+		Review: &storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 1, Agent: "test", Output: "No issues found.",
+			Job: &storage.ReviewJob{ID: 1, GitRef: ref},
+		},
+	}))
+
+	out, err := runWait(t, "--job", "1")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "Review (by test)\nRange: aaaaaaa..bbbbbbb\n")
+}
+
 func TestWaitNumericFallbackToJobID(t *testing.T) {
 	setupFastPolling(t)
 
@@ -310,6 +341,21 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 
 	_, err := runWait(t, "--job", "10", "20")
 	require.NoError(t, err)
+}
+
+func TestWaitMultipleSkippedJobs(t *testing.T) {
+	newWaitEnv(t, newMultiJobMockHandler(map[int64]mockJobResult{
+		10: {job: storage.ReviewJob{ID: 10, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+		20: {job: storage.ReviewJob{ID: 20, Status: storage.JobStatusSkipped, SkipReason: "excluded files"}},
+	}))
+
+	stdout, err := runWait(t, "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Equal(t, "Job 20: skipped: excluded files\nJob 10: skipped: no changes\n", stdout)
+
+	stdout, err = runWait(t, "--quiet", "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Empty(t, stdout)
 }
 
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
@@ -552,7 +598,7 @@ func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string)
 	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
 
 	// Make a new commit in the worktree so HEAD differs from main
-	wtRepo := &TestGitRepo{Dir: wtDir, t: t}
+	wtRepo := &TestGitRepo{Dir: wtDir, T: t}
 	wtSHA = wtRepo.CommitFile("wt-file.txt", "worktree content", "commit in worktree")
 
 	assert.NotEqual(t, mainSHA, wtSHA)

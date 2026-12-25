@@ -115,11 +115,13 @@ job IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
-checkout, `list` also discovers repositories in immediate child directories.
-Without `--server`, commands discover the local daemon through its runtime file
-under `ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed.
-`doctor` diagnoses setup. MCP readiness checks may start the configured server
-and daemon, and Codex may create its own state and bundled skills.
+checkout, `list` also discovers repositories in immediate child directories. For
+`job list`, `report cost`, and `report summary`, `--repo` must point to a
+registered repository; `doctor --repo` also accepts a new Git checkout. Without
+`--server`, commands discover the local daemon through its runtime file under
+`ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed. `doctor`
+diagnoses setup. MCP readiness checks may start the configured server and
+daemon, and Codex may create its own state and bundled skills.
 
 `--server` selects an existing loopback address, `unix://` socket, or remote
 HTTPS base URL. The CLI does not start or replace explicit targets. Remote HTTPS
@@ -290,6 +292,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -411,6 +418,9 @@ changed file is excluded, `roborev job show` prints the skip reason instead of
 reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
+
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
@@ -688,9 +698,9 @@ Finished review jobs with a verdict and historical legacy reviews are exported.
 Legacy reviews without a recorded verdict use `"unknown"`, including panel
 members. Their original Markdown remains available in the content profile. Task,
 fix, insights, compact, queued, running, failed, and canceled jobs are excluded.
-Panel reviews export as one top-level synthesis review with completed member
-reviews nested under `subagents`; member reviews do not appear as separate
-top-level rows.
+Goal reviews are exported with a `null` `commit_sha`. Panel reviews export as
+one top-level synthesis review with completed member reviews nested under
+`subagents`; member reviews do not appear as separate top-level rows.
 
 The export window filters on `completed_at`. Date-only bounds are interpreted as
 UTC days, so `--since 2026-06-01 --until 2026-06-30` includes reviews from the
@@ -778,9 +788,15 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
-panel reviews of a single commit. Reviews already stamped with the local machine
-remain indistinguishable from local reviews.
+`repo`, which held the raw remote address, `commit_sha`, which was `null` on
+panel reviews of a single commit, and `agent` and `model`, which named the
+unused synthesis agent and its model on panel reviews copied from a single
+reviewer. Reviews already stamped with the local machine remain
+indistinguishable from local reviews.
+
+That full export also adds goal reviews, which older releases left out. Resuming
+from a saved `next_cursor` skips any goal review that completed before the
+cursor's position.
 
 !!! warning "Review content may be sensitive"
 
@@ -945,6 +961,9 @@ See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
 
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
+
 ```bash
 roborev refine                   # Fix failed reviews on branch
 roborev refine --max-iterations 5
@@ -1039,8 +1058,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1048,6 +1070,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
@@ -1154,6 +1180,11 @@ See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
 ## Consolidating Reviews
 
+`analyze --branch` checks the named branch against `excluded_branches`.
+`compact` skips excluded target branches, including in dry runs. By default it
+uses the current branch, with `--branch` it uses the named branch, and with
+`--all-branches` it uses each review’s branch.
+
 ```bash
 roborev job compact                              # Enqueue consolidation (background)
 roborev job compact --wait                       # Wait for completion
@@ -1175,7 +1206,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
@@ -1318,7 +1349,10 @@ A review panel counts once, by its combined verdict, in **Verdicts** and in the
 pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
 each job's own verdict, so its passes and failures can differ from those totals.
 For example, a panel whose combined verdict is fail adds one failure to
-**Verdicts**, while a member that passed still adds a pass for its agent.
+**Verdicts**, while a member that passed still adds a pass for its agent. When
+only one voting member's review succeeds and the panel has no synthesis
+instructions, the combined review copies that review. **Agent breakdown** leaves
+out the copy because it already counts the member.
 
 ### CI run health
 
@@ -1687,7 +1721,10 @@ same completion-time window to identify recurring patterns and recommend at most
 one concrete improvement to review guidelines. The command loads the currently
 resolved `review_guidelines` from global and repo config, full-window finding
 counts, validated rebuttal labels (including labels on passing reviews), and any
-prior completed insights run for the same repository and branch scope.
+prior completed insights run for the same repository and branch scope. If your
+guidelines are longer than 10% of
+[`max_prompt_size`](/docs/configuration/#prompt-size-budget), the agent sees
+only the beginning, and roborev prints a warning to stderr (with `--json` too).
 
 Each review panel contributes its synthesis review once; individual panel
 members are excluded. Panel entries include the panel name and configured member
@@ -1806,8 +1843,8 @@ roborev ci review --comment                  # Post results as PR/MR comment
 |------|-------------|
 | `--ref <range>` | Git ref or range to review (default: in GitHub Actions, the PR's merge base to its head, from `GITHUB_EVENT_PATH`; in GitLab CI, the [detected range](/docs/integrations/gitlab/)) |
 | `--comment` | Post results as a PR comment (GitHub) or MR note (GitLab) |
-| `--gh-repo <owner/repo>` | GitHub repo (default: `GITHUB_REPOSITORY` env var) |
-| `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
+| `--gh-repo <owner/repo>` | GitHub repo (case-insensitive; default: `GITHUB_REPOSITORY` env var) |
+| `--gl-repo <group/project>` | GitLab project path, subgroups allowed (case-insensitive; default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
 | `--gl-host <url>` | GitLab server URL or hostname; selects GitLab (default: `CI_SERVER_URL`, then `GITLAB_HOST`/`GL_HOST`); hardcode it in the job script when `GITLAB_TOKEN` is protected; mutually exclusive with `--gh-repo` |
 | `--pr <number>` | PR number / GitLab MR IID (default: `GITHUB_EVENT_PATH` or `CI_MERGE_REQUEST_IID`) |
 | `--agent <names>` | Agents to use (comma-separated, default: `[ci]` config, then auto-detect) |
@@ -1956,6 +1993,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |
@@ -2308,7 +2354,7 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | Test only this agent |
+| `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary
@@ -2345,7 +2391,7 @@ browser sessions):
 roborev kata show 42                              # Read-only view of findings and replies
 roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
 roborev kata create 42                            # Publish or resume within the 7-day window
-roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
+roborev kata comment 42 --confirm 1 -m 'Reproduced on main: TestSessionNil panics when the session is nil.'
 roborev kata comment 42 --refute c:000001 --reason false-positive -m 'Guarded in middleware.go:24 before handler runs.'
 ```
 
@@ -2382,6 +2428,10 @@ roborev sync now                 # Trigger immediate sync
 roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo
 ```
+
+If the local event stream ends, `roborev job stream` prints an error and exits
+with code 1. Run it again to keep streaming. You will miss any events sent
+before it reconnects. Ctrl-C exits with code 0.
 
 See: [PostgreSQL Sync](/docs/advanced/postgres-sync/),
 [Event Streaming](/docs/advanced/streaming/)

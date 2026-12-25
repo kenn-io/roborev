@@ -1,0 +1,92 @@
+package scripts
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func installDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("ROBOREV_INSTALL_DIR", dir)
+	t.Setenv("ROBOREV_NO_MODIFY_PATH", "1")
+	t.Setenv("ROBOREV_SKIP_CHECKSUM", "1")
+	return dir
+}
+
+const mockDownload = `
+# Use this shell's Archive module even when CI launched Go from PowerShell 7.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
+function Invoke-WebRequest {
+    param($Uri, $Method, $OutFile, [switch]$UseBasicParsing)
+    if ($Method -eq 'Head') {
+        return @{ BaseResponse = @{ ResponseUri = [uri]'https://example.org/releases/tag/v1.0.0' } }
+    }
+    if ($ProgressPreference -ne 'SilentlyContinue') { throw 'Download progress is enabled' }
+    $source = Join-Path (Split-Path $OutFile) 'roborev.exe'
+    [IO.File]::WriteAllText($source, 'new binary')
+    Compress-Archive -LiteralPath $source -DestinationPath $OutFile
+    Remove-Item -LiteralPath $source
+}
+`
+
+func TestInstallWhileRunning(t *testing.T) {
+	dir := installDir(t)
+	backup := filepath.Join(dir, ".roborev-install-manual.exe.old")
+	require.NoError(t, os.WriteFile(backup, []byte("keep"), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'Continue'
+$exe = Join-Path $env:ROBOREV_INSTALL_DIR 'roborev.exe'
+Copy-Item "$env:SystemRoot\System32\ping.exe" $exe
+$running = Start-Process $exe -ArgumentList '-t', '127.0.0.1' -NoNewWindow -PassThru
+try {
+    Get-Content -Raw ./install.ps1 | Invoke-Expression
+    if ($running.HasExited) { throw 'Upgrade stopped the running executable' }
+    if ($ProgressPreference -ne 'Continue') { throw 'Installer changed progress preference' }
+} finally {
+    if (!$running.HasExited) { $running.Kill() }
+    $running.WaitForExit()
+}
+`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	got, err := os.ReadFile(filepath.Join(dir, "roborev.exe"))
+	require.NoError(t, err)
+	require.Equal(t, "new binary", string(got))
+	require.FileExists(t, backup)
+}
+
+func TestInstallRestoresPreviousBinary(t *testing.T) {
+	dir := installDir(t)
+	exe := filepath.Join(dir, "roborev.exe")
+	require.NoError(t, os.WriteFile(exe, []byte("old binary"), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
+$ErrorActionPreference = 'Stop'
+# Simulate the staged file disappearing before the final rename.
+function Copy-Item {
+    param($LiteralPath, $Destination)
+    [IO.File]::Copy($LiteralPath, $Destination)
+    [IO.File]::Delete($Destination)
+    $script:stagedPath = $Destination
+}
+try {
+    Get-Content -Raw ./install.ps1 | Invoke-Expression
+    throw 'Expected the final rename to fail'
+} catch [IO.FileNotFoundException] {
+    if (!$script:stagedPath -or $_.Exception.GetBaseException().FileName -ne $script:stagedPath) { throw }
+}
+exit 0
+`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	got, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	require.Equal(t, "old binary", string(got))
+}

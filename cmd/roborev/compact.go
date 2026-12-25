@@ -121,7 +121,7 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count open reviews without fetching or compacting them")
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of reviews with usable findings to compact, across all compact jobs")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for every enqueued compact job to complete, even after one fails, and show each result")
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "timeout per job for --wait mode (e.g., 15m, 1h); 0 or negative values use the 10m default")
+	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "how long --wait waits for each job (e.g., 15m, 1h); a job that takes longer keeps running in the background; 0 or negative values use the 10m default")
 
 	return cmd
 }
@@ -289,8 +289,15 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 		output = cmd.OutOrStdout()
 	}
 
-	review, err := waitForJobCompletion(ctx, getDaemonEndpoint().BaseURL(), jobID, output)
+	ep := getDaemonEndpoint()
+	review, err := waitForJobCompletion(ctx, ep.BaseURL(), jobID, output)
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			if output != nil {
+				fmt.Fprintln(output)
+			}
+			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", followupCommand(ep), jobID)
+		}
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
@@ -341,7 +348,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		if explicitBranch {
 			filterBranch = branchFilter
 		}
-		allJobs = filterReachableJobs(ctx,
+		allJobs = review.FilterReachableJobs(ctx,
 			roots.worktreeRoot, filterBranch, allJobs,
 		)
 	}
@@ -353,6 +360,29 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 			printOutsideRepoHint(ctx, cmd, roots)
 		}
 		return nil
+	}
+
+	compactBranch := func(job *storage.ReviewJob) string {
+		name := branchFilter
+		if opts.allBranches {
+			name = job.Branch
+		}
+		return strings.TrimPrefix(name, "refs/heads/")
+	}
+	if cfg, err := config.LoadRepoConfig(roots.worktreeRoot); err == nil && cfg != nil {
+		jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+			branch := compactBranch(&job)
+			if branch == "" || !slices.Contains(cfg.ExcludedBranches, branch) {
+				return false
+			}
+			if !opts.quiet {
+				cmd.Printf("Skipping job %d: branch %q is excluded\n", job.ID, branch)
+			}
+			return true
+		})
+		if len(jobs) == 0 {
+			return nil
+		}
 	}
 
 	if opts.limit > 50 && !opts.quiet {
@@ -398,10 +428,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 				}
 				continue
 			}
-			lineage := branchFilter
-			if opts.allBranches {
-				lineage = jr.job.Branch
-			}
+			lineage := compactBranch(jr.job)
 			idx, ok := groupIndex[lineage]
 			if !ok {
 				idx = len(groups)

@@ -144,7 +144,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		refSubject += job.CommitSubject
 	}
 
-	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, refSubject}
+	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, stripControlChars(refSubject)}
 }
 
 func taskHelpRows() [][]helplayout.HelpItem {
@@ -411,6 +411,7 @@ func (m model) renderPatchView() string {
 		metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245")) // gray
 
 		for _, line := range lines[start:end] {
+			line = sanitizeForDisplay(line)
 			display := line
 			switch {
 			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
@@ -469,15 +470,29 @@ func (m model) renderPatchView() string {
 func (m model) renderWorktreeConfirmView() string {
 	var b strings.Builder
 
-	b.WriteString(titleStyle.Render("Create Worktree"))
+	title, help := "Apply in Another Folder", "y/enter: apply there | esc/n: cancel"
+	if m.worktreeConfirmTemp {
+		title, help = "Create Worktree", "y/enter: create worktree and apply | esc/n: cancel"
+	}
+	b.WriteString(titleStyle.Render(title))
 	b.WriteString("\x1b[K\n\n")
 
-	fmt.Fprintf(&b, "  Branch %q is not checked out anywhere.\n", m.worktreeConfirmBranch)
-	b.WriteString("  Create a temporary worktree to apply and commit the patch?\n\n")
-	b.WriteString("  The worktree will be removed after the commit.\n")
-	b.WriteString("  The commit will persist on the branch.\n\n")
+	dir := stripControlChars(m.worktreeConfirmDir)
+	switch {
+	case m.worktreeConfirmTemp:
+		fmt.Fprintf(&b, "  Branch %q is not checked out in any worktree of:\n  %s\n", m.worktreeConfirmBranch, dir)
+		b.WriteString("  Create a temporary worktree to apply and commit the patch?\n\n")
+		b.WriteString("  The worktree will be removed after the commit.\n")
+		b.WriteString("  The commit will persist on the branch.\n\n")
+	case m.worktreeConfirmBranch == "":
+		fmt.Fprintf(&b, "  This fix applies to:\n  %s\n", dir)
+		b.WriteString("  Apply and commit the patch there?\n\n")
+	default:
+		fmt.Fprintf(&b, "  Branch %q is checked out in:\n  %s\n", m.worktreeConfirmBranch, dir)
+		b.WriteString("  Apply and commit the patch there?\n\n")
+	}
 
-	b.WriteString(helpStyle.Render("y/enter: create worktree and apply | esc/n: cancel"))
+	b.WriteString(helpStyle.Render(help))
 	b.WriteString("\x1b[K\x1b[J")
 
 	return b.String()
