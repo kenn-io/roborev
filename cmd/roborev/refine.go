@@ -1319,8 +1319,9 @@ func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.Rev
 	if err := matcher.ResolveRefs(ctx, refs); err != nil {
 		return nil, err
 	}
+	// Default-branch reviews need their branch checked out to plan or fix.
 	return slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
-		return job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
+		return job.Source == storage.JobSourceCIBranch || job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
 	}), nil
 }
 
@@ -1475,7 +1476,13 @@ func runRefineAllBranches(
 	// Track the newest failed-job timestamp per branch so we can
 	// sort by recency rather than alphabetically.
 	branchNewest := make(map[string]time.Time)
+	var defaultBranch string
 	for _, j := range jobs {
+		// Refine needs --since on the default branch, which this run lacks.
+		if j.Source == storage.JobSourceCIBranch {
+			defaultBranch = j.Branch
+			continue
+		}
 		if j.Branch == "" {
 			continue
 		}
@@ -1486,6 +1493,10 @@ func runRefineAllBranches(
 		if cur, ok := branchNewest[j.Branch]; !ok || ts.After(cur) {
 			branchNewest[j.Branch] = ts
 		}
+	}
+
+	if defaultBranch != "" {
+		fmt.Printf("Skipping default-branch reviews; refine %s with `roborev refine --since <commit>^`.\n", defaultBranch)
 	}
 
 	if len(branchNewest) == 0 {

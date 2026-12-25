@@ -75,6 +75,36 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	assert.Equal(t, "main", repo.Run("branch", "--show-current"))
 }
 
+func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
+	originalUnsafe := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	repo.Run("checkout", "-b", "feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	repo.Run("checkout", "main")
+	chdir(t, repo.Dir)
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+		{ID: 1, GitRef: base, Branch: "main", Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")},
+		{ID: 2, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+	}).Build()
+	name := "refine-all-branches-default-test"
+	agent.Register(&agent.FakeAgent{NameStr: name})
+	t.Cleanup(func() { agent.Unregister(name) })
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var err error
+	// Stop at discovery without allowing a fix iteration.
+	output := captureOutput(t, func() error {
+		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, agentName: name, maxIterations: 0, unsafeFlagChanged: true})
+		return nil
+	})
+	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
+	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
+	assert.Contains(t, output, "refine main with `roborev refine --since <commit>^`")
+}
+
 func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 	for _, branchChange := range []bool{false, true} {
 		t.Run(map[bool]string{false: "file edits", true: "branch switch"}[branchChange], func(t *testing.T) {
@@ -451,6 +481,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 			{ID: 3, Branch: "topic", GitRef: other, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			{ID: 1, Branch: "main", GitRef: base, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			{ID: 2, Branch: "topic", GitRef: head, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+			{ID: 8, Branch: "main", GitRef: base, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")},
 		})
 	}).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, findingsReview) }).Build()
 	cmd, out := newTestCmd(t)
@@ -463,4 +494,5 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	assert.NotContains(t, out.String(), "Job #5")
 	assert.NotContains(t, out.String(), "Job #6")
 	assert.NotContains(t, out.String(), "Job #3")
+	assert.NotContains(t, out.String(), "Job #8")
 }
