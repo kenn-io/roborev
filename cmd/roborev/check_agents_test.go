@@ -131,6 +131,52 @@ func TestCheckAgentsDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
 	assert.Contains(t, output, "1 skipped")
 }
 
+func TestCheckAgentsAlignsWideNames(t *testing.T) {
+	// Each Japanese character fills two terminal columns. The short name fills
+	// 10 and pads to the column's minimum of 14; the long one fills 18 and
+	// widens the column for every name.
+	const short, long = "acp.日本語", "acp.日本語レビュー"
+	commands := []string{"short-acp", "long-acp"}
+	setupConfigEnv(t, "[acp.\"日本語\"]\ncommand = 'short-acp'\n"+
+		"[acp.\"日本語レビュー\"]\ncommand = 'long-acp'\n", "")
+	check := func(args ...string) string {
+		cmd := checkAgentsCmd()
+		cmd.SetArgs(append([]string{"--timeout", "1"}, args...))
+		return captureOutput(t, func() error {
+			_ = cmd.Execute() // the fake agents fail their health checks
+			return nil
+		})
+	}
+	// Only the fake agents are on PATH.
+	t.Setenv("PATH", t.TempDir())
+
+	assert.Contains(t, check("--agent", short), "  - acp.日本語     agent ")
+
+	output := check()
+	assert.Contains(t, output, "  - acp.日本語         agent ")
+	assert.Contains(t, output, "  - acp.日本語レビュー agent ")
+
+	for _, command := range commands {
+		t.Cleanup(testutil.MockExecutable(t, command, 1))
+	}
+	output = check()
+	assert.Contains(t, output, "  ? acp.日本語         short-acp (")
+	assert.Contains(t, output, "  ? acp.日本語レビュー long-acp (")
+}
+
+func TestCheckAgentsLongPlainNamePushesOutOnlyItsRow(t *testing.T) {
+	setupConfigEnv(t, "[acp.goose]\ncommand = 'short-acp'\n"+
+		"[acp.averylongagentname]\ncommand = 'long-acp'\n", "")
+	t.Setenv("PATH", t.TempDir())
+
+	cmd := checkAgentsCmd()
+	cmd.SetArgs([]string{"--timeout", "1"})
+	output := captureOutput(t, cmd.Execute)
+
+	assert.Contains(t, output, "  - acp.goose      agent ")
+	assert.Contains(t, output, "  - acp.averylongagentname agent ")
+}
+
 func mockCodexArgs(t *testing.T, response string) string {
 	t.Helper()
 	log := filepath.Join(t.TempDir(), "args")
