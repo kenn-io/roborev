@@ -145,14 +145,13 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 // Match mergeBase..HEAD, including side branches merged after the base.
 func inRefinePlanRange(ctx context.Context, repoPath, mergeBase string, job storage.ReviewJob) (bool, error) {
 	var endpoint string
-	var err error
 	if job.Source == storage.JobSourceCIBranch {
-		endpoint, err = defaultReviewEndpoint(ctx, repoPath, job)
+		endpoint = defaultReviewEndpoint(ctx, repoPath, job)
 	} else {
 		endpoint, _ = refinePlanReviewEndpoint(job.GitRef)
 	}
-	if err != nil || endpoint == "" {
-		return false, err
+	if endpoint == "" {
+		return false, nil
 	}
 	sha, err := git.ResolveCommitCtx(ctx, repoPath, endpoint)
 	if err != nil {

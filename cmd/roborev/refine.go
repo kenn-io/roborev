@@ -1445,7 +1445,7 @@ func runRefineList(
 		cmd.Println()
 	}
 
-	cmd.Println("To refine: roborev refine (for default-branch reviews: roborev refine --since <commit>^)")
+	cmd.Println("To refine: roborev refine (for default-branch reviews, check out that branch first: roborev refine --since <commit>^)")
 	return nil
 }
 
@@ -1675,9 +1675,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	for _, job := range slices.Backward(jobs) {
 		if daemon.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
-		} else if endpoint, err := defaultReviewEndpoint(ctx, repoPath, job); err != nil {
-			return nil, err
-		} else if endpoint != "" {
+		} else if endpoint := defaultReviewEndpoint(ctx, repoPath, job); endpoint != "" {
 			defaultFailures[endpoint] = append(defaultFailures[endpoint], job.ID)
 		}
 	}
@@ -1705,18 +1703,15 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 }
 
 // defaultReviewEndpoint returns the commit a fixable default-branch review's
-// range ends at, or "" if the job is not one or the local branch lacks it.
-func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) (string, error) {
+// range ends at, or "" if the job is not one for the checked-out branch.
+// Callers check that the commit is in that branch's history.
+func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) string {
 	if job.Source != storage.JobSourceCIBranch || !reviewpkg.IsFixCandidate(job) || job.IncompletePanel() ||
 		job.Branch != gitrepo.CurrentBranch(ctx, repoPath) {
-		return "", nil
-	}
-	target, err := refineBranchTarget(ctx, repoPath, job)
-	if err != nil || target == "" {
-		return "", err
+		return ""
 	}
 	endpoint, _ := refinePlanReviewEndpoint(job.GitRef)
-	return endpoint, nil
+	return endpoint
 }
 
 // findPendingJobForBranch finds a queued or running job for any of the given commits.

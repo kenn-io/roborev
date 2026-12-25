@@ -109,7 +109,7 @@ func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
 	listCmd.SetContext(t.Context())
 	require.NoError(t, runRefineList(listCmd, refineOptions{allBranches: true}))
 	assert.Contains(t, listed.String(), "Job #1\n")
-	assert.Contains(t, listed.String(), "for default-branch reviews: roborev refine --since <commit>^")
+	assert.Contains(t, listed.String(), "for default-branch reviews, check out that branch first: roborev refine --since <commit>^")
 }
 
 func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
