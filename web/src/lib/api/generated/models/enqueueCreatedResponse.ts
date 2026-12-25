@@ -7,6 +7,7 @@ import type { PanelSummary } from "./panelSummary";
 
 export interface EnqueueCreatedResponse {
   agent: string;
+  agent_invoked?: boolean;
   agentic: boolean;
   analysis_commit_sha?: string;
   analysis_files?: string[];

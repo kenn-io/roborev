@@ -1245,6 +1245,7 @@ type DurationStats struct {
 
 type EnqueueCreatedResponse struct {
 	Agent                 string                 `json:"agent" validate:"required"`
+	AgentInvoked          *bool                  `json:"agent_invoked,omitempty"`
 	Agentic               bool                   `json:"agentic"`
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
@@ -3775,6 +3776,7 @@ type PanelEnqueueResponse struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema                *string                `json:"$schema,omitempty"`
 	Agent                 string                 `json:"agent" validate:"required"`
+	AgentInvoked          *bool                  `json:"agent_invoked,omitempty"`
 	Agentic               bool                   `json:"agentic"`
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
@@ -4630,6 +4632,7 @@ type ReviewJob struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema                *string                `json:"$schema,omitempty"`
 	Agent                 string                 `json:"agent" validate:"required"`
+	AgentInvoked          *bool                  `json:"agent_invoked,omitempty"`
 	Agentic               bool                   `json:"agentic"`
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`

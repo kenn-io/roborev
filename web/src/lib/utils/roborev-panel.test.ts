@@ -179,6 +179,14 @@ describe("panelCostPartial", () => {
     expect(panelCostPartial(parent({}), [makeJob()])).toBe(true);
   });
 
+  it("does not count a combining step that used no agent", () => {
+    const job = {
+      ...parent({ members_cost_complete: true }),
+      token_usage: undefined,
+    };
+    expect(panelCostPartial(job, undefined)).toBe(false);
+  });
+
   it("is complete when every part is priced", () => {
     expect(
       panelCostPartial(parent({ members_cost_complete: true }), undefined),

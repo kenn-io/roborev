@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -128,10 +129,11 @@ type ReviewJob struct {
 	Error               string     `json:"error,omitempty"`
 	Prompt              string     `json:"prompt,omitempty"`
 	RetryCount          int        `json:"retry_count"`
-	DiffContent         *string    `json:"diff_content,omitempty"` // For dirty reviews (uncommitted changes)
-	DirtyFiles          []string   `json:"dirty_files,omitempty"`  // Unfiltered dirty file names for prompt metadata
-	Agentic             bool       `json:"agentic"`                // Enable agentic mode (allow file edits)
-	PromptPrebuilt      bool       `json:"prompt_prebuilt"`        // Prompt was set at enqueue time and should be used as-is
+	DiffContent         *string    `json:"diff_content,omitempty"`  // For dirty reviews (uncommitted changes)
+	DirtyFiles          []string   `json:"dirty_files,omitempty"`   // Unfiltered dirty file names for prompt metadata
+	Agentic             bool       `json:"agentic"`                 // Enable agentic mode (allow file edits)
+	AgentInvoked        bool       `json:"agent_invoked,omitempty"` // An agent was called for this attempt
+	PromptPrebuilt      bool       `json:"prompt_prebuilt"`         // Prompt was set at enqueue time and should be used as-is
 	RubricSHA256        *string    `json:"rubric_sha256,omitempty"`
 	ReviewType          string     `json:"review_type,omitempty"`   // Review type (e.g., "security") - changes system prompt
 	PatchID             string     `json:"patch_id,omitempty"`      // Stable patch-id for rebase tracking
@@ -314,6 +316,13 @@ func (j ReviewJob) IsFixJob() bool {
 // stored-prompt job (task/compact/fix) — it has its own worker path.
 func (j ReviewJob) IsSynthesisJob() bool {
 	return j.JobType == JobTypeSynthesis
+}
+
+// SpentNothing reports a combining step that recorded no usage and invoked no
+// agent, such as a passed-through review, so its missing price leaves nothing
+// out of a cost total.
+func (j ReviewJob) SpentNothing() bool {
+	return j.IsSynthesisJob() && !j.AgentInvoked && tokens.ParseJSON(j.TokenUsage) == nil
 }
 
 // NonVotingBanner opens every non-voting member review so a reader sees at

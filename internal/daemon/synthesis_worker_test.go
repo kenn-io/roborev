@@ -1972,6 +1972,41 @@ func TestSynthesisSignInFailureMarksAgentAndSuccessClearsIt(t *testing.T) {
 
 // A clean panel whose member was split names the reviews it used, so member
 // statistics can credit the parts instead of reading the split as a skip.
+func TestSynthesisWithoutAgentKeepsPanelTotalComplete(t *testing.T) {
+	assert := assert.New(t)
+	tc := newWorkerTestContext(t, 1)
+	const memberAgent = "clean-priced-member"
+	registerPassingAgent(t, memberAgent)
+	runUUID, members, _ := enqueuePanelRun(t, tc, "clean-priced", []memberSpec{
+		{name: "m0", agent: memberAgent},
+		{name: "m1", agent: memberAgent},
+	})
+	for _, member := range members {
+		completeMember(t, tc, member.ID, memberAgent, "No issues found.")
+		_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1,token_usage=? WHERE id=?",
+			`{"has_cost":true,"cost_usd":0.001}`, member.ID)
+		require.NoError(t, err)
+	}
+	synth := releaseAndClaimSynthesis(t, tc, runUUID)
+	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+	require.False(t, jobAgentInvoked(t, tc, synth.ID), "an all-clean panel combines without an agent")
+
+	total := func() string {
+		review, err := tc.DB.GetReviewByJobID(synth.ID)
+		require.NoError(t, err)
+		results, err := tc.DB.GetPanelMemberReviews(runUUID)
+		require.NoError(t, err)
+		return formatPanelTotal(review.Job, results, true)
+	}
+	assert.Contains(total(), "<$0.01")
+	assert.NotContains(total(), "partial")
+
+	// An invoked combining step that recorded no usage has an unknown cost.
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1 WHERE id=?", synth.ID)
+	require.NoError(t, err)
+	assert.Contains(total(), "cost partial >$0.00")
+}
+
 func TestSynthesisCleanSplitPanelNamesSources(t *testing.T) {
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)

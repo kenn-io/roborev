@@ -108,6 +108,15 @@ export function panelCostUsd(
   return hasAnyCost ? total : null;
 }
 
+// A combining step that recorded no usage and invoked no agent spent nothing.
+function spentNothing(job: ReviewJob): boolean {
+  return (
+    isPanelParent(job) &&
+    !job.agent_invoked &&
+    parseTokenUsage(job.token_usage) === null
+  );
+}
+
 // Whether panelCostUsd leaves out work whose cost is unknown.
 export function panelCostPartial(
   job: ReviewJob,
@@ -117,7 +126,7 @@ export function panelCostPartial(
     const parsed = parseTokenUsage(usage);
     return parsed?.costUsd == null || parsed.costPartial === true;
   };
-  if (unpriced(job.token_usage)) return true;
+  if (!spentNothing(job) && unpriced(job.token_usage)) return true;
   if (!isPanelParent(job)) return false;
 
   const summary = job.panel_summary;

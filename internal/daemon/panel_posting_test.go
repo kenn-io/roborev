@@ -318,6 +318,15 @@ func TestPanelTotalCostPartialSessionCoverage(t *testing.T) {
 		members := []storage.BatchReviewResult{{}}
 		assert.Equal(t, "cost partial ~$0.03", formatPanelTotal(synth, members, true))
 	})
+	t.Run("sub-cent spend is not shown as free", func(t *testing.T) {
+		assert := assert.New(t)
+		synth := &storage.ReviewJob{TokenUsage: `{"cost_usd":0.001,"has_cost":true}`}
+		members := []storage.BatchReviewResult{{TokenUsage: `{"cost_usd":0.002,"has_cost":true}`}}
+		assert.Equal("<$0.01", formatPanelTotal(synth, members, true))
+
+		members = append(members, storage.BatchReviewResult{})
+		assert.Equal("cost partial >$0.00", formatPanelTotal(synth, members, true))
+	})
 }
 
 // TestSynthesisCompletedPostsOnce verifies a synthesis review.completed posts

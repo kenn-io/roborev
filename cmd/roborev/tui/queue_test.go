@@ -1096,6 +1096,7 @@ func TestTUIQueueCostCellDistinguishesMissingAmountFromZero(t *testing.T) {
 }
 
 func TestTUIQueueCostCellMarksSubCentPartialPanel(t *testing.T) {
+	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
 	run := uuid.New()
 	panel := storage.ReviewJob{
@@ -1107,6 +1108,20 @@ func TestTUIQueueCostCellMarksSubCentPartialPanel(t *testing.T) {
 	assert.Equal(t, ">$0.00", m.jobCostCell(panel))
 
 	panel.PanelSummary.MembersCostComplete = true
+	assert.Equal(t, "<$0.01", m.jobCostCell(panel))
+}
+
+func TestTUIQueueCostCellIgnoresCombiningStepWithoutAgent(t *testing.T) {
+	t.Parallel()
+	m := newModel(testEndpoint, withExternalIODisabled())
+	run := uuid.New()
+	panel := storage.ReviewJob{
+		JobType:      storage.JobTypeSynthesis,
+		PanelRunUUID: &run,
+		PanelSummary: &storage.PanelSummary{
+			MembersTotal: 1, MembersWithCost: 1, MembersCostUSD: 0.001, MembersCostComplete: true,
+		},
+	}
 	assert.Equal(t, "<$0.01", m.jobCostCell(panel))
 }
 

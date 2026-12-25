@@ -4705,7 +4705,7 @@ func formatPanelTotal(synth *storage.ReviewJob, members []storage.BatchReviewRes
 
 func panelTotalCost(synth *storage.ReviewJob, members []storage.BatchReviewResult) (float64, int, int) {
 	usages := make([]string, 0, len(members)+1)
-	if synth != nil {
+	if synth != nil && !synth.SpentNothing() {
 		usages = append(usages, synth.TokenUsage)
 	}
 	for _, m := range members {

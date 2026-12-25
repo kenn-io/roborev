@@ -1415,6 +1415,8 @@ components:
       properties:
         agent:
           type: string
+        agent_invoked:
+          type: boolean
         agentic:
           type: boolean
         analysis_commit_sha:
@@ -4076,6 +4078,8 @@ components:
           type: string
         agent:
           type: string
+        agent_invoked:
+          type: boolean
         agentic:
           type: boolean
         analysis_commit_sha:
@@ -5182,6 +5186,8 @@ components:
           type: string
         agent:
           type: string
+        agent_invoked:
+          type: boolean
         agentic:
           type: boolean
         analysis_commit_sha:

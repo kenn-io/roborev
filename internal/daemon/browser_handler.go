@@ -224,6 +224,7 @@ type browserReviewJob struct {
 	Prompt           string                 `json:"prompt,omitempty"`
 	RetryCount       int                    `json:"retry_count"`
 	Agentic          bool                   `json:"agentic"`
+	AgentInvoked     bool                   `json:"agent_invoked,omitempty"`
 	PromptPrebuilt   bool                   `json:"prompt_prebuilt"`
 	ReviewType       string                 `json:"review_type,omitempty"`
 	PatchID          string                 `json:"patch_id,omitempty"`
@@ -311,7 +312,7 @@ func projectBrowserReviewJob(job storage.ReviewJob, principal BrowserPrincipal) 
 		MinSeverity: job.MinSeverity, PanelRunUUID: job.PanelRunUUID,
 		PanelRole: job.PanelRole, PanelName: job.PanelName,
 		PanelMemberName: job.PanelMemberName, PanelMemberIndex: job.PanelMemberIndex,
-		NonVoting:  job.NonVoting,
+		NonVoting: job.NonVoting, AgentInvoked: job.AgentInvoked,
 		TokenUsage: projectBrowserTokenUsage(job.TokenUsage), UUID: job.UUID,
 		RepoPath: job.RepoPath,
 		RepoName: job.RepoName, CommitSubject: job.CommitSubject, Closed: job.Closed,

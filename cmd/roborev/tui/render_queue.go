@@ -1155,7 +1155,7 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 	total := 0.0
 	hasCost := false
 	tu := tokens.ParseJSON(job.TokenUsage)
-	partial := tu == nil || !tu.CostComplete()
+	partial := !job.SpentNothing() && (tu == nil || !tu.CostComplete())
 	if tu != nil && tu.HasCost {
 		total += tu.CostUSD
 		hasCost = true

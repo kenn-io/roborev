@@ -9,6 +9,7 @@ export interface PanelEnqueueResponse {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   agent: string;
+  agent_invoked?: boolean;
   agentic: boolean;
   analysis_commit_sha?: string;
   analysis_files?: string[];
