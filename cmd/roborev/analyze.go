@@ -134,6 +134,10 @@ Fix mode (--fix):
 To fix an existing analysis job, use: roborev fix <job_id>
 `,
 		Args: func(cmd *cobra.Command, args []string) error {
+			// Checked here so a blank --branch is named before the argument count.
+			if err := rejectBlank(cmd, "branch", "base"); err != nil {
+				return err
+			}
 			if listTypes {
 				return nil
 			}
@@ -161,9 +165,6 @@ To fix an existing analysis job, use: roborev fix <job_id>
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "base"); err != nil {
-				return err
-			}
 			if listTypes {
 				return listAnalysisTypes(cmd)
 			}

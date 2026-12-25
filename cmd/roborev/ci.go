@@ -71,6 +71,9 @@ Flags override config values. When run inside GitHub ` +
 			`GitLab CI, --ref, --gl-repo, and --pr (the merge ` +
 			`request IID) are auto-detected instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "ref", "gh-repo", "gl-repo", "gl-host", "min-severity"); err != nil {
+				return err
+			}
 			// Tri-state: absent leaves the config chain alone, present pins
 			// it, which is the point in the protected flow where the merge
 			// request's own .roborev.toml would otherwise decide.

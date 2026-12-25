@@ -56,6 +56,9 @@ Examples:
 			if quiet {
 				defer func() { err = quietExit(cmd, err) }()
 			}
+			if err := rejectBlank(cmd, "sha"); err != nil {
+				return err
+			}
 
 			// Validate flag/arg combinations
 			if len(args) > 0 && shaFlag != "" {

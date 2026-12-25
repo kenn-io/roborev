@@ -34,7 +34,7 @@ to the current branch. Use = syntax for explicit values:
   roborev tui --repo --branch         # current repo + branch`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "branch"); err != nil {
+			if err := rejectBlank(cmd, "repo", "branch"); err != nil {
 				return err
 			}
 			if addr != "" {
