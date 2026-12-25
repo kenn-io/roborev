@@ -18,8 +18,11 @@ export function shortRef(ref: string): string {
   return (
     ref
       .split("..")
-      // Eight units of the ref, without the "…" that truncate appends.
-      .map((part) => (part.length > 10 ? truncate(part, 9).slice(0, -1) : part))
+      // Eight units of the ref, without the "…" that truncate appends. A longer first
+      // character leaves nothing to show, so keep the whole ref.
+      .map((part) =>
+        part.length > 10 ? truncate(part, 9).slice(0, -1) || part : part,
+      )
       .join("..")
   );
 }

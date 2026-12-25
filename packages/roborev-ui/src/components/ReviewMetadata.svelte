@@ -9,10 +9,11 @@
   }
 
   let { job }: Props = $props();
-  // Eight units of the ref, without the "…" that truncate appends.
+  // Eight units of the ref, without the "…" that truncate appends. A longer first
+  // character leaves nothing to show, so keep the whole ref.
   const shortRef = $derived(
     job.git_ref.length > 10
-      ? truncate(job.git_ref, 9).slice(0, -1)
+      ? truncate(job.git_ref, 9).slice(0, -1) || job.git_ref
       : job.git_ref,
   );
 </script>
