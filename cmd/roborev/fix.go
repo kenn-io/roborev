@@ -183,6 +183,9 @@ Examples:
 					allBranches, branch != "", newestFirst, quiet,
 				)
 			}
+			if err := rejectBlank(cmd, "min-severity"); err != nil {
+				return err
+			}
 			opts := fixOptions{
 				agentName:     agentName,
 				model:         model,

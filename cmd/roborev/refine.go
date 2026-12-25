@@ -135,11 +135,14 @@ Use --all-branches to discover and refine all branches with failed reviews.`,
 			if opts.list && (opts.plan || opts.planOnly) {
 				return fmt.Errorf("--list cannot be used with --plan or --plan-only")
 			}
-			if opts.planOnly {
-				return runRefinePlanOnly(cmd, opts)
-			}
 			if opts.list {
 				return runRefineList(cmd, opts)
+			}
+			if err := rejectBlank(cmd, "branch", "since", "min-severity"); err != nil {
+				return err
+			}
+			if opts.planOnly {
+				return runRefinePlanOnly(cmd, opts)
 			}
 			if opts.allBranches {
 				return runRefineAllBranches(cmd, opts)

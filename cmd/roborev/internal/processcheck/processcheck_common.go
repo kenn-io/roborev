@@ -1,4 +1,5 @@
-package main
+// Package processcheck tells whether a PID still belongs to a running roborev daemon.
+package processcheck
 
 import (
 	"encoding/binary"
