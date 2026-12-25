@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 
@@ -57,7 +58,7 @@ func TestMirrorRefreshReplacesMirrorAndFTSInOneTransaction(t *testing.T) {
 		`SELECT content FROM review_fts WHERE doc_key = ?`, original.DocKey).Scan(&ftsContent)
 	require.NoError(t, err)
 	assert.Equal(t, original.Content, mirrorContent)
-	assert.Equal(t, original.Content, ftsContent)
+	assert.Equal(t, textmatch.Fold(original.Content), ftsContent)
 }
 
 func TestMirrorRefreshUpdatesLocalMetadataWithoutInvalidatingVectors(t *testing.T) {
@@ -97,7 +98,7 @@ func TestMirrorRefreshUpdatesLocalMetadataWithoutInvalidatingVectors(t *testing.
 	err = index.db.QueryRowContext(ctx,
 		`SELECT identifiers FROM review_fts WHERE doc_key = ?`, doc.DocKey).Scan(&ftsIdentifiers)
 	require.NoError(t, err)
-	assert.Equal(t, updated.Identifiers, ftsIdentifiers)
+	assert.Equal(t, textmatch.Fold(updated.Identifiers), ftsIdentifiers)
 }
 
 func TestMirrorRefreshDetectsIdentifierAndReviewIDChanges(t *testing.T) {
