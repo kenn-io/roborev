@@ -194,7 +194,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		return usageErr(cmd, err)
 	}
 
-	promptText, err := prompt.ReadRunTask(args, os.Stdin)
+	promptText, err := prompt.ReadRunTask(cmd.Context(), args, os.Stdin)
 	if err != nil {
 		return err
 	}
