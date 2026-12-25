@@ -504,7 +504,6 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	}
 	testenv.SetDataDir(t)
 	setShortRuntimeDir(t)
-	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	rec := kitdaemon.RuntimeRecord{
 		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
 	}
@@ -520,7 +519,9 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
-	require.ErrorContains(t, server.Start(ctx), "daemon process still running")
+	err = server.Start(ctx)
+	require.ErrorContains(t, err, "daemon process still running")
+	require.ErrorContains(t, err, path)
 	assert.FileExists(t, path)
 }
 

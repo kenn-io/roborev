@@ -36,83 +36,30 @@ var (
 	waitLegacyDaemonExitForCommand  = waitForLegacyDaemonExit
 )
 
-// runtimeHasPID returns true when a runtime file for pid exists.
-// On read/list errors, it conservatively returns true so callers continue
-// waiting rather than treating the daemon as fully exited.
-//
-// Dead runtime entries are treated as stale and ignored (best-effort
-// cleanup) so they don't block shutdown/restart handoff.
-func runtimeHasPID(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	runtimes, err := listAllRuntimes()
-	if err != nil {
-		return true
-	}
-	for _, info := range runtimes {
-		if info == nil || info.PID != pid {
-			continue
-		}
-		if isPIDAliveForUpdate(pid) {
-			return true
-		}
-		// Best-effort stale runtime cleanup.
-		if info.SourcePath != "" {
-			_ = os.Remove(info.SourcePath)
-		}
-		return false
-	}
-	return false
+// previousPIDExited reports whether the previous daemon's process is gone,
+// including when its PID now belongs to another process. The record in memory
+// still answers this after the daemon deletes its runtime file.
+func previousPIDExited(previous *daemon.RuntimeInfo) bool {
+	return previous.PID <= 0 || runtimeStale(previous)
 }
 
-// previousPIDExited returns true when previousPID no longer appears in
-// runtime files and the process no longer exists.
-func previousPIDExited(previousPID int) bool {
-	if previousPID <= 0 {
-		return true
-	}
-	if runtimeHasPID(previousPID) {
-		return false
-	}
-	return !isPIDAliveForUpdate(previousPID)
-}
-
-// replacementRuntimePID returns a live daemon PID from runtime files
-// that differs from previousPID, or 0 if none are found.
-func replacementRuntimePID(previousPID int) int {
-	pids, err := runtimePIDSet()
+// replacementRuntimePID returns a live daemon PID from runtime files, or 0 if
+// none are found. Call it after the previous daemon has exited.
+func replacementRuntimePID() int {
+	runtimes, err := liveDaemonRuntimes()
 	if err != nil {
 		return 0
 	}
 	best := 0
-	for pid := range pids {
-		if pid <= 0 || pid == previousPID {
+	for _, info := range runtimes {
+		if info.PID <= 0 {
 			continue
 		}
-		if !isPIDAliveForUpdate(pid) {
-			continue
-		}
-		if best == 0 || pid < best {
-			best = pid
+		if best == 0 || info.PID < best {
+			best = info.PID
 		}
 	}
 	return best
-}
-
-// runtimePIDSet returns all runtime PIDs currently on disk.
-func runtimePIDSet() (map[int]struct{}, error) {
-	runtimes, err := listAllRuntimes()
-	if err != nil {
-		return nil, err
-	}
-	pids := make(map[int]struct{}, len(runtimes))
-	for _, info := range runtimes {
-		if info != nil && info.PID > 0 {
-			pids[info.PID] = struct{}{}
-		}
-	}
-	return pids, nil
 }
 
 // managedUpdateNoRestart applies --no-restart when a service manager owns the
@@ -500,7 +447,7 @@ func runControlledUpdate(
 		session.ShutdownOwned = true
 		if session.Legacy {
 			if err := waitLegacyDaemonExitForCommand(
-				operationCtx, runningDaemon.PID,
+				operationCtx, runningDaemon,
 			); err != nil {
 				return installedUpdateInterruption(session, err)
 			}
@@ -557,7 +504,7 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 		if runtimeInfo == nil || runtimeInfo.PID <= 0 {
 			continue
 		}
-		if isPIDAliveForUpdate(runtimeInfo.PID) {
+		if !runtimeStale(runtimeInfo) {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
 		}
 		if runtimeInfo.SourcePath != "" {

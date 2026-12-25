@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -108,7 +109,7 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	job, err := readUpdateJob(t.Context(), original.endpoint, active.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusRunning, job.Status)
-	assert.True(t, daemon.ProcessExists(original.cmd.Process.Pid))
+	assert.True(t, kitdaemon.ProcessAlive(original.cmd.Process.Pid))
 	require.NoError(t, os.WriteFile(release, nil, 0o600))
 	require.NoError(t, starter.Wait(), "%s", output.String())
 	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)

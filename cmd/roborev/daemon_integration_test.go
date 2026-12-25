@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -376,7 +377,7 @@ func TestDaemonLifecycleEndToEnd(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		require.Fail(t, "daemon did not exit after /api/shutdown", "Output:\n%s", outputBuffer.String())
 	}
-	assert.False(t, daemon.ProcessExists(pid), "daemon process must be gone after shutdown")
+	assert.False(t, kitdaemon.ProcessAlive(pid), "daemon process must be gone after shutdown")
 }
 
 // daemonExit is a started daemon's exit. Read err only after done is closed.
@@ -737,7 +738,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 		}
 		// Wall-clock wait: waiting for a separate daemon process to exit after HTTP shutdown.
 		require.Eventually(t, func() bool {
-			return !daemon.ProcessExists(info.PID)
+			return !kitdaemon.ProcessAlive(info.PID)
 		}, 15*time.Second, 50*time.Millisecond, "daemon pid %d did not exit after shutdown", info.PID)
 	}
 
@@ -755,7 +756,7 @@ func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
 				return
 			}
 			for _, rt := range runtimes {
-				if daemon.ProcessExists(rt.PID) {
+				if kitdaemon.ProcessAlive(rt.PID) {
 					shutdownDaemon(t, rt)
 				}
 			}

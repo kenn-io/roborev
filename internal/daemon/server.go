@@ -378,7 +378,8 @@ func (s *Server) Start(ctx context.Context) error {
 			if listener != nil {
 				_ = listener.Close()
 			}
-			return fmt.Errorf("daemon process still running (pid %d)", runtime.PID)
+			return fmt.Errorf("daemon process still running (pid %d, recorded in %s); if that pid is another program, delete the file",
+				runtime.PID, runtime.SourcePath)
 		}
 	}
 	if err := s.db.SetShutdownDraining(false); err != nil {

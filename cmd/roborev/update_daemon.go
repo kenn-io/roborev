@@ -345,8 +345,8 @@ func requireUpdatedDaemonVersion(observed, expected string) error {
 	return nil
 }
 
-func waitForLegacyDaemonExit(ctx context.Context, previousPID int) error {
-	for !previousPIDExited(previousPID) {
+func waitForLegacyDaemonExit(ctx context.Context, previous *daemon.RuntimeInfo) error {
+	for !previousPIDExited(previous) {
 		timer := time.NewTimer(updateRestartPollInterval)
 		select {
 		case <-ctx.Done():
@@ -368,7 +368,7 @@ func restartAndVerifyUpdatedDaemon(
 	if previous == nil {
 		return nil
 	}
-	replacementPID, err := waitForDaemonExitContext(ctx, previous.PID)
+	replacementPID, err := waitForDaemonExitContext(ctx, previous)
 	if err != nil {
 		return err
 	}
@@ -409,15 +409,17 @@ func startDetachedReplacement(
 }
 
 func waitForDaemonExitContext(
-	ctx context.Context, previousPID int,
+	ctx context.Context, previous *daemon.RuntimeInfo,
 ) (replacementPID int, err error) {
 	for {
 		info, discoverErr := getAnyRunningDaemon()
 		if discoverErr != nil {
-			if previousPIDExited(previousPID) {
-				return replacementRuntimePID(previousPID), nil
+			if previousPIDExited(previous) {
+				return replacementRuntimePID(), nil
 			}
-		} else if info.PID != previousPID && previousPIDExited(previousPID) {
+		} else if previousPIDExited(previous) && !runtimeStale(info) {
+			// info may be the previous daemon, answering just before it exited,
+			// or a replacement reusing its PID.
 			return info.PID, nil
 		}
 		timer := time.NewTimer(updateRestartPollInterval)

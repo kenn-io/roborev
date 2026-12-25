@@ -240,12 +240,7 @@ func TestAuthDiscoverySkipsStaleProcesses(t *testing.T) {
 				rec.PID = math.MaxInt32
 				require.False(t, kitdaemon.ProcessAlive(rec.PID))
 			case "reused":
-				identity, ok := kitdaemon.ReadProcessIdentity(os.Getppid())
-				if !ok {
-					t.Skip("parent process identity unavailable")
-				}
-				rec.ProcessIdentityV2 = identity
-				require.Equal(t, kitdaemon.ProcessIdentityMismatch, kitdaemon.CompareRuntimeProcessIdentity(rec))
+				rec.ProcessIdentityV2 = otherProcessIdentity(t)
 			case "unjudged":
 				rec = testutil.UnknownRuntimeRecord(ep.Network, ep.Address)
 			}
