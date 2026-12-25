@@ -112,14 +112,18 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 }
 
 func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	testStopDuringPull(t, false)
+	testCancelDuringPull(t, "initial")
 }
 
 func TestIntegration_StopDuringPeriodicPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	testStopDuringPull(t, true)
+	testCancelDuringPull(t, "periodic")
 }
 
-func testStopDuringPull(t *testing.T, periodic bool) {
+func TestIntegration_CancelManualPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	testCancelDuringPull(t, "manual")
+}
+
+func testCancelDuringPull(t *testing.T, mode string) {
 	t.Helper()
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 102)
@@ -127,11 +131,11 @@ func testStopDuringPull(t *testing.T, periodic bool) {
 	cfg := testSyncConfig()
 	cfg.PostgresURL = env.pgURL
 	cfg.MachineName = "local"
-	if periodic {
+	if mode == "periodic" {
 		cfg.Interval = "100ms"
 	}
 	worker := NewSyncWorker(db, cfg)
-	require.NoError(t, worker.SetSkipInitialSync(periodic))
+	require.NoError(t, worker.SetSkipInitialSync(mode != "initial"))
 	firstPage := make(chan struct{})
 	resume := make(chan struct{})
 	worker.SetAfterPullWrite(func() {
@@ -141,22 +145,24 @@ func testStopDuringPull(t *testing.T, periodic bool) {
 	})
 	require.NoError(t, worker.Start())
 	t.Cleanup(worker.Stop)
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if mode == "manual" {
+		go func() {
+			_, err := worker.SyncNowWithProgress(ctx, nil)
+			done <- err
+		}()
+	}
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
 	select {
 	case <-firstPage:
 	case <-time.After(10 * time.Second):
-		require.FailNow(t, "initial sync did not commit a page")
+		require.FailNow(t, "sync did not commit a page")
 	}
 
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO experiment_definitions
-(experiment_id, definition_hash, definition_json, first_seen_at, source_machine_id)
-VALUES ('final-push', 'local-hash', '{}', ?, ?)`, time.Now().UTC().Format(time.RFC3339), machineID)
-	require.NoError(t, err)
-
-	// Hold the next page in PostgreSQL until shutdown cancels its query.
+	// Hold the next page in PostgreSQL until the caller or shutdown cancels its query.
 	tx, err := env.Pool.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer tx.Rollback(context.WithoutCancel(t.Context()))
@@ -169,7 +175,34 @@ VALUES ('final-push', 'local-hash', '{}', ?, ?)`, time.Now().UTC().Format(time.R
 		err := env.Pool.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'roborev.review_jobs'::regclass AND NOT granted)").Scan(&waiting)
 		return err == nil && waiting
 	}, 10*time.Second, 10*time.Millisecond)
-	done := make(chan error, 1)
+	if mode == "manual" {
+		cancel()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "manual sync waited for the blocked download")
+		}
+		var jobs int
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM review_jobs").Scan(&jobs))
+		require.Equal(t, 100, jobs)
+		require.NoError(t, tx.Rollback(t.Context()))
+		_, err = worker.SyncNowWithProgress(t.Context(), nil)
+		require.NoError(t, err)
+		var reviews, reviewedJobs int
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*), count(DISTINCT job_id) FROM reviews").Scan(&reviews, &reviewedJobs))
+		require.Equal(t, 102, reviews)
+		require.Equal(t, 102, reviewedJobs)
+		return
+	}
+
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO experiment_definitions
+(experiment_id, definition_hash, definition_json, first_seen_at, source_machine_id)
+VALUES ('final-push', 'local-hash', '{}', ?, ?)`, time.Now().UTC().Format(time.RFC3339), machineID)
+	require.NoError(t, err)
+
 	go func() { done <- worker.StopWithFinalPush() }()
 	select {
 	case err := <-done:
