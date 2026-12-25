@@ -63,6 +63,7 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"ci", "review"}, "review-types"},
 		{[]string{"ci", "review"}, "min-severity"},
 		{[]string{"agent", "setup"}, "agent"},
+		{[]string{"init", "gh-action"}, "agent"},
 		{[]string{"post-commit"}, "base"},
 		{[]string{"enqueue"}, "base"},
 	} {

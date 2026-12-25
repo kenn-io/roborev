@@ -52,10 +52,11 @@ func TestGhActionCmd(t *testing.T) {
 			expectedContains: bothAgents,
 		},
 		{
-			name:             "empty agent flags use repo config",
-			flags:            []string{"--agent", "", "--agent", ""},
-			repoConfig:       `agent = "gemini"`,
-			expectedContains: []string{"GOOGLE_API_KEY", "@google/gemini-cli@latest"},
+			name:          "empty agent flags are refused",
+			flags:         []string{"--agent", "", "--agent", ""},
+			repoConfig:    `agent = "gemini"`,
+			expectError:   true,
+			errorContains: "invalid --agent: blank value",
 		},
 		{
 			name:             "default flags",
