@@ -15,11 +15,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestGoalReviewIsNotCodeFixCandidate(t *testing.T) {
-	failed := "F"
-	assert.False(t, isFixCandidateJob(storage.ReviewJob{JobType: storage.JobTypeGoalReview, Verdict: &failed}))
-}
-
 func TestFixSingleGoalReviewRejected(t *testing.T) {
 	var reviews atomic.Int64
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

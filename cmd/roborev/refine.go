@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/prompt"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -709,7 +710,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if review != nil && stall.pendingFixSHA == "" {
 						// Only a pending fix can be confirmed by a previous pass.
 						if review.Closed || skippedReviews[review.ID] || review.Verdict() != "F" ||
-							review.Job == nil || !isFixCandidateJob(*review.Job) {
+							review.Job == nil || !reviewpkg.IsFixCandidate(*review.Job) {
 							review = nil
 						}
 					} else if review != nil && review.Closed && review.Verdict() != "P" {
@@ -1270,7 +1271,7 @@ func queryRefineFailures(ctx context.Context, roots currentRepoRoots, branch str
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
 		// Default-branch reviews are CI reviews, which IsRefineReview leaves out.
 		refinable := daemon.IsRefineReview(j) ||
-			(j.Source == storage.JobSourceCIBranch && isFixCandidateJob(j))
+			(j.Source == storage.JobSourceCIBranch && reviewpkg.IsFixCandidate(j))
 		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !refinable
 	}), nil
 }
@@ -1706,7 +1707,7 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 // defaultReviewEndpoint returns the commit a fixable default-branch review's
 // range ends at, or "" if the job is not one or the local branch lacks it.
 func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) (string, error) {
-	if job.Source != storage.JobSourceCIBranch || !isFixCandidateJob(job) || job.IncompletePanel() {
+	if job.Source != storage.JobSourceCIBranch || !reviewpkg.IsFixCandidate(job) || job.IncompletePanel() {
 		return "", nil
 	}
 	target, err := refineBranchTarget(ctx, repoPath, job)

@@ -28,8 +28,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
-	"go.kenn.io/roborev/internal/prompt/analyze"
-	"go.kenn.io/roborev/internal/review"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -857,7 +856,7 @@ func discoverOpenJobIDs(
 		return nil, err
 	}
 	if !allBranches {
-		jobs = review.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+		jobs = reviewpkg.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
 	}
 	jobs, err = dropMissingHereAndReport(ctx, roots, jobs, seen, out)
 	if err != nil {
@@ -990,7 +989,7 @@ func queryOpenJobs(
 			jobs[i].Branch = ""
 		}
 	}
-	return filterFixCandidateJobs(jobs), nil
+	return reviewpkg.FilterFixCandidates(jobs), nil
 }
 
 // queryOpenJobMetadata lists the open completed jobs without choosing among
@@ -1022,48 +1021,6 @@ func queryOpenJobMetadata(
 		return nil, fmt.Errorf("query jobs: %w", err)
 	}
 	return jobs, nil
-}
-
-func filterFixCandidateJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
-	filtered := make([]storage.ReviewJob, 0, len(jobs))
-	for _, job := range jobs {
-		if !isFixCandidateJob(job) {
-			continue
-		}
-		filtered = append(filtered, job)
-	}
-	return filtered
-}
-
-func isFixCandidateJob(job storage.ReviewJob) bool {
-	if (job.IsCIReview() && job.Source != storage.JobSourceCIBranch) || job.IsGoalReviewJob() {
-		return false
-	}
-	verdict := ""
-	if job.Verdict != nil {
-		verdict = strings.TrimSpace(*job.Verdict)
-	}
-	if isAnalyzeTaskJob(job) && verdict == "" {
-		return true
-	}
-	if !strings.EqualFold(verdict, "F") {
-		return false
-	}
-	return job.IsReviewJob() ||
-		job.JobType == storage.JobTypeCompact ||
-		job.IsSynthesisJob()
-}
-
-func isAnalyzeTaskJob(job storage.ReviewJob) bool {
-	if job.JobType != storage.JobTypeTask {
-		return false
-	}
-	analysisType := analyze.GetType(strings.TrimSpace(job.GitRef))
-	if analysisType == nil {
-		return false
-	}
-	prefix := strings.TrimSpace(job.OutputPrefix)
-	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
 func incompletePanelMessage(id int64) string {
@@ -1152,7 +1109,7 @@ func runFixList(
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
 		// An analysis job stores its type where a review stores its commit.
-		isAnalysis := isAnalyzeTaskJob(*job)
+		isAnalysis := reviewpkg.IsAnalyzeTaskJob(*job)
 		if isAnalysis {
 			cmd.Printf("  Analysis: %s\n", job.GitRef)
 			if files := analysisFileNames(*job); len(files) > 0 {
