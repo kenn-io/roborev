@@ -1286,7 +1286,7 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		repo.CheckoutBranch("test-current")
 		chdir(t, repo.Dir)
 
-		result := runCLI(t, "analyze", "refactor", "--branch=refs/heads/release", "--base=test-current", "--server", md.Server.URL)
+		result := runCLI(t, "analyze", "refactor", "--branch=heads/release", "--base=test-current", "--server", md.Server.URL)
 		require.NoError(t, result.err)
 		assert.Equal(t, "release", got.Branch)
 	})
