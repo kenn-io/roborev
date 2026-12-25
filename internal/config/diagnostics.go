@@ -20,7 +20,7 @@ type AgentReference struct {
 // sets, in deterministic key order.
 func AgentReferences(cfg any) []AgentReference {
 	var refs []AgentReference
-	_ = walkAgentReferences(reflect.ValueOf(cfg), "", func(key, name string) error {
+	_ = walkAgentReferences(reflect.ValueOf(cfg), "", func(key, name string, _ bool) error {
 		if name = strings.TrimSpace(name); name != "" {
 			refs = append(refs, AgentReference{Key: key, Name: name})
 		}

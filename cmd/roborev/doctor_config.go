@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -30,10 +31,7 @@ func checkDoctorGlobalConfig(env *doctorEnv) []doctorCheck {
 		c.Fix = "fix the error, then run 'roborev config validate --global'"
 		return []doctorCheck{c}
 	default:
-		err := env.global.Validate()
-		if err == nil {
-			err = config.ValidateExperimentConfigs(env.global, nil, nil, nil)
-		}
+		err := cmp.Or(env.global.Validate(), config.CheckReasoningAgents(env.global), config.ValidateExperimentConfigs(env.global, nil, nil, nil))
 		if err != nil {
 			c.Status = doctorFail
 			c.Summary = "global config has invalid values"
@@ -105,10 +103,7 @@ func checkDoctorRepoConfig(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "no .roborev.toml; this repository uses global settings"
 	default:
-		err := config.ValidateEffectiveReviewConfig(env.global, env.repoCfg)
-		if err == nil {
-			err = config.ValidateExperimentConfigs(env.global, env.repoCfg, env.repoRaw, nil)
-		}
+		err := cmp.Or(config.ValidateEffectiveReviewConfig(env.global, env.repoCfg), config.CheckReasoningAgents(env.repoCfg), config.ValidateExperimentConfigs(env.global, env.repoCfg, env.repoRaw, nil))
 		if err != nil {
 			c.Status = doctorFail
 			c.Summary = "repository config is invalid when merged with global config"
@@ -137,12 +132,17 @@ func checkDoctorDefaultBranchConfig(env *doctorEnv) (doctorCheck, bool) {
 	if env.repoBranch == "" {
 		return doctorCheck{}, false
 	}
-	_, err := config.LoadRepoConfigFromRef(env.repoPath, env.repoBranch)
+	cfg, err := config.LoadRepoConfigFromRef(env.repoPath, env.repoBranch)
+	invalid := config.IsConfigParseError(err) || config.IsExperimentConfigError(err)
+	if err == nil {
+		err = config.CheckReasoningAgents(cfg)
+		invalid = err != nil
+	}
 	if err == nil {
 		return doctorCheck{}, false
 	}
 	c := doctorCheck{ID: "config.repo_default_branch", Category: "config", Details: []string{err.Error()}}
-	if config.IsConfigParseError(err) || config.IsExperimentConfigError(err) {
+	if invalid {
 		c.Status = doctorFail
 		c.Summary = fmt.Sprintf(".roborev.toml on %s is invalid", env.repoBranch)
 		c.Details = append(c.Details, "reviews read repository config from this branch")

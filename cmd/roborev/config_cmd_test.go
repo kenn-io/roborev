@@ -212,6 +212,15 @@ func TestValidateConfigForScopeRejectsInvalidBaseSettings(t *testing.T) {
 		scope      configScope
 		want       string
 	}{
+		{name: "experiment agent", globalTOML: `
+[experiments.fast-v1]
+enabled = false
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.fast-v1.config]
+review_agent_fast = "codx"
+`, scope: scopeGlobal, want: "review_agent_fast"},
 		{name: "workers", globalTOML: `max_workers = 0`, scope: scopeGlobal, want: "max_workers"},
 		{name: "cooldown", globalTOML: `agent_quota_cooldown = "5 minutes"`, scope: scopeGlobal, want: "agent_quota_cooldown"},
 		{name: "turns", globalTOML: `[agent_hook]
@@ -998,6 +1007,25 @@ members = ["critic"]
 	}
 	for _, value := range []string{" shared ", "  "} {
 		require.NoError(t, setConfigKey(repoPath, "ci.panel", value, false))
+	}
+}
+
+func TestRepairReasoningAgent(t *testing.T) {
+	const typo = "fix_agent_fast = 'codx'\n"
+	env := setupConfigEnv(t, typo, typo)
+	_, err := loadClientConfig()
+	require.NoError(t, err)
+	for _, global := range []bool{true, false} {
+		path, key := config.RepoConfigPath(env.RepoDir), "agent"
+		if global {
+			path, key = config.GlobalConfigPath(), "default_agent"
+		}
+		require.NoError(t, setConfigKey(path, key, "codex", global))
+		require.ErrorContains(t, setConfigKey(path, "fix_agent_fast", "codx", global), "fix_agent_fast")
+		require.NoError(t, setConfigKey(path, "fix_agent_fast", "codex", global))
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "codx")
 	}
 }
 

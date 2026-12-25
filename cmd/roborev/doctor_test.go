@@ -667,6 +667,45 @@ func TestDoctorDefaultBranchConfig(t *testing.T) {
 	assert.Equal(t, doctorWarn, got.Status)
 }
 
+func TestDoctorDefaultBranchReasoningAgent(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.CommitFile(".roborev.toml", "review_agent_fast = 'codx'\n", "mistyped agent")
+	branch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+	repo.WriteFile(".roborev.toml", "review_agent_fast = 'codex'\n")
+
+	got, ok := checkDoctorDefaultBranchConfig(&doctorEnv{repoPath: repo.Root, repoBranch: branch})
+	require.True(t, ok)
+	assert.Equal(t, doctorFail, got.Status)
+	assert.Equal(t, ".roborev.toml on "+branch+" is invalid", got.Summary)
+	require.NotEmpty(t, got.Details)
+	assert.Contains(t, got.Details[0], "review_agent_fast")
+}
+
+func TestDoctorConfigReasoningAgents(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	badCfg := "review_reasoning = 'fast'\nreview_agent_fast = 'codx'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(badCfg), 0o600))
+
+	repo := testutil.NewTestRepo(t)
+	repo.WriteFile(".roborev.toml", badCfg)
+
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
+	require.NoError(t, env.globalErr)
+	require.NoError(t, env.repoErr)
+
+	globalCheck := findDoctorCheck(t, checkDoctorGlobalConfig(env), "config.global")
+	assert.Equal(t, doctorFail, globalCheck.Status)
+	assert.Contains(t, strings.Join(globalCheck.Details, " "), "review_agent_fast")
+
+	repoCheck := findDoctorCheck(t, checkDoctorRepoConfig(env), "config.repo")
+	assert.Equal(t, doctorFail, repoCheck.Status)
+	assert.Contains(t, strings.Join(repoCheck.Details, " "), "review_agent_fast")
+}
+
 func TestDoctorReviewPanels(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	okPanel := daemon.DoctorPanel{

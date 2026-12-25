@@ -500,6 +500,15 @@ func TestValidateExperimentConfigs(t *testing.T) {
 		assert.True(t, IsExperimentConfigError(err))
 	})
 
+	t.Run("leaves repo reasoning agent typos to repo checks", func(t *testing.T) {
+		err := ValidateExperimentConfigs(&Config{
+			Experiments: map[string]ExperimentDefinition{
+				"clean-v1": testExpDef(false, 0.5, map[string]any{"review_reasoning": "high"}),
+			},
+		}, &RepoConfig{FixAgentFast: "codx"}, map[string]any{"fix_agent_fast": "codx"}, nil)
+		require.NoError(t, err)
+	})
+
 	t.Run("allows repo enablement-only override", func(t *testing.T) {
 		err := ValidateRepoExperimentConfigs(
 			&RepoConfig{Experiments: map[string]ExperimentDefinition{"global-v1": {Enabled: new(false)}}},

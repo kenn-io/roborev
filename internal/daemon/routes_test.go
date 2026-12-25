@@ -28,6 +28,18 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
+func TestAPIRegistrationIsQuiet(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	old := os.Stderr
+	defer func() { os.Stderr = old; f.Close() }()
+	os.Stderr = f
+	specAPI()
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.Zero(t, info.Size())
+}
+
 // serveHuma sends a request through the server's mux (which
 // includes Huma-registered routes) and returns the recorder.
 func serveHuma(
