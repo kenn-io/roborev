@@ -339,6 +339,9 @@ func agentHookResetCmd() *cobra.Command {
 			if len(args) > 0 {
 				sessionID = args[0]
 			}
+			if opts.All && len(args) > 0 {
+				return usageErr(cmd, fmt.Errorf("cannot specify a session id with --all"))
+			}
 			return runAgentHookReset(opts, sessionID, cmd.OutOrStdout())
 		},
 	}
