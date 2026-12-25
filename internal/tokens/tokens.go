@@ -213,7 +213,8 @@ func (u Usage) CostComplete() bool {
 
 func formatCount(n int64) string {
 	switch {
-	case n >= 1_000_000:
+	// 999,950 and up would print as "1000.0k".
+	case n >= 999_950:
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	case n >= 1_000:
 		return fmt.Sprintf("%.1fk", float64(n)/1_000)

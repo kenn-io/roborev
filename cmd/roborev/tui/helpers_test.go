@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
@@ -952,15 +954,45 @@ func TestShortJobRef(t *testing.T) {
 	}
 }
 
+func TestApplyPatchDirtyNonASCII(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.Config("core.quotePath", "true")
+	const name = "café.go"
+	const base = "package cafe\n\n// one\n// two\n// three\n// four\n"
+	head := repo.CommitFile(name, base, "add café")
+	repo.WriteFile(name, strings.Replace(base, "cafe", "fixed", 1))
+	patch := repo.Run("diff") + "\n"
+	repo.WriteFile(name, base+"// local edit\n")
+	before := repo.Run("diff")
+
+	_, m := mockServerModel(t, http.NotFound)
+	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
+	require.ErrorContains(t, result.err, "local changes in patch files: "+name)
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, before, repo.Run("diff"))
+}
+
+func TestDirtyPatchFilesLocalAdditions(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.WriteFile(".gitignore", "ignored/\n")
+	repo.WriteFile("ignored/new.go", "local")
+	repo.WriteFile("new file.go", "local")
+	repo.WriteFile("other.go", "unrelated")
+
+	dirty, err := dirtyPatchFiles(t.Context(), repo.Root, []string{"ignored/new.go", "new file.go", "main.go", "o*.go"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ignored/new.go", "new file.go"}, dirty)
+}
+
 func TestDirtyPatchFilesError(t *testing.T) {
 	t.Parallel()
-	// dirtyPatchFiles should return an error when git diff fails
-	// (e.g., invalid repo path), not silently return nil.
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
 	require.Error(t, err)
 
-	assert.Contains(t, err.Error(), "git diff")
+	assert.Contains(t, err.Error(), "git status")
 }
 
 func TestWrapLine(t *testing.T) {

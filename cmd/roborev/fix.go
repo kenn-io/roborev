@@ -29,8 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
-	"go.kenn.io/roborev/internal/prompt/analyze"
-	"go.kenn.io/roborev/internal/review"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -777,7 +776,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	seen := make(map[int64]bool)
 
 	for {
-		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen, fixNoticeWriter(cmd, opts.quiet))
 		if err != nil {
 			return err
 		}
@@ -820,7 +819,7 @@ func (opts fixOptions) skipClosed(cmd *cobra.Command, id int64, closed bool) boo
 // repository that are not in seen, oldest first unless newestFirst.
 func discoverOpenJobIDs(
 	ctx context.Context, roots currentRepoRoots, branch string,
-	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool,
+	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool, out io.Writer,
 ) ([]int64, error) {
 	// When the branch was auto-resolved (not passed via --branch), skip the
 	// API-level branch filter so jobs from merged branches are included.
@@ -836,9 +835,9 @@ func discoverOpenJobIDs(
 		return nil, err
 	}
 	if !allBranches {
-		jobs = review.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+		jobs = reviewpkg.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
 	}
-	jobs, err = dropOtherCloneJobsMissingHere(ctx, roots, jobs)
+	jobs, err = dropMissingHereAndReport(ctx, roots, jobs, seen, out)
 	if err != nil {
 		return nil, err
 	}
@@ -855,29 +854,62 @@ func discoverOpenJobIDs(
 	return ids, nil
 }
 
+func fixNoticeWriter(cmd *cobra.Command, quiet bool) io.Writer {
+	if quiet {
+		return io.Discard
+	}
+	return cmd.OutOrStderr()
+}
+
+// dropMissingHereAndReport drops reviews that don't apply to this clone and,
+// on the first discovery pass, says how many default-branch reviews that hid.
+func dropMissingHereAndReport(
+	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
+	seen map[int64]bool, out io.Writer,
+) ([]storage.ReviewJob, error) {
+	kept, skipped, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
+	if err == nil && len(seen) == 0 {
+		reportSkippedDefaultBranchReviews(out, skipped, " to include them")
+	}
+	return kept, err
+}
+
+func reportSkippedDefaultBranchReviews(out io.Writer, skipped int, then string) {
+	if skipped > 0 {
+		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local default branch; check out and pull the default branch%s.\n", skipped, then)
+	}
+}
+
 // dropOtherCloneJobsMissingHere removes other clones' reviews of commits this
 // clone doesn't have, since shared history can include unfetched commits. This
-// checkout's reviews stay even when their commit is gone.
+// checkout's local reviews stay even when their commit is gone. The CI poller
+// can fetch a default-branch commit before the local branch advances.
 func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
-) ([]storage.ReviewJob, error) {
+) ([]storage.ReviewJob, int, error) {
+	skipped := 0
 	isLocal := localJobMatcher(ctx, roots.mainRepoRoot)
 	var checkErr error
 	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
 		if checkErr != nil {
 			return false
 		}
-		local, err := isLocal(job)
-		if err != nil || local {
-			checkErr = err
-			return false
+		if job.Source != storage.JobSourceCIBranch {
+			local, err := isLocal(job)
+			if err != nil || local {
+				checkErr = err
+				return false
+			}
 		}
 		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
 		checkErr = err
+		if !applies && job.Source == storage.JobSourceCIBranch {
+			skipped++
+		}
 		return !applies
 	})
 	// A canceled context fails every check, which would look like no jobs.
-	return jobs, errors.Join(checkErr, ctx.Err())
+	return jobs, skipped, errors.Join(checkErr, ctx.Err())
 }
 
 // Only fetch the daemon's machine ID when a synced job has the same path.
@@ -933,7 +965,7 @@ func queryOpenJobs(
 			jobs[i].Branch = ""
 		}
 	}
-	return filterFixCandidateJobs(jobs), nil
+	return reviewpkg.FilterFixCandidates(jobs), nil
 }
 
 // queryOpenJobMetadata lists the open completed jobs without choosing among
@@ -956,48 +988,6 @@ func queryOpenJobMetadata(
 		return nil, fmt.Errorf("query jobs: %w", err)
 	}
 	return jobs, nil
-}
-
-func filterFixCandidateJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
-	filtered := make([]storage.ReviewJob, 0, len(jobs))
-	for _, job := range jobs {
-		if !isFixCandidateJob(job) {
-			continue
-		}
-		filtered = append(filtered, job)
-	}
-	return filtered
-}
-
-func isFixCandidateJob(job storage.ReviewJob) bool {
-	if job.IsCIReview() || job.IsGoalReviewJob() {
-		return false
-	}
-	verdict := ""
-	if job.Verdict != nil {
-		verdict = strings.TrimSpace(*job.Verdict)
-	}
-	if isAnalyzeTaskJob(job) && verdict == "" {
-		return true
-	}
-	if !strings.EqualFold(verdict, "F") {
-		return false
-	}
-	return job.IsReviewJob() ||
-		job.JobType == storage.JobTypeCompact ||
-		job.IsSynthesisJob()
-}
-
-func isAnalyzeTaskJob(job storage.ReviewJob) bool {
-	if job.JobType != storage.JobTypeTask {
-		return false
-	}
-	analysisType := analyze.GetType(strings.TrimSpace(job.GitRef))
-	if analysisType == nil {
-		return false
-	}
-	prefix := strings.TrimSpace(job.OutputPrefix)
-	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
 func incompletePanelMessage(id int64) string {
@@ -1052,7 +1042,7 @@ func runFixList(
 		return err
 	}
 
-	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil)
+	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil, cmd.OutOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1086,14 +1076,14 @@ func runFixList(
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
 		// An analysis job stores its type where a review stores its commit.
-		isAnalysis := isAnalyzeTaskJob(*job)
+		isAnalysis := reviewpkg.IsAnalyzeTaskJob(*job)
 		if isAnalysis {
 			cmd.Printf("  Analysis: %s\n", job.GitRef)
 			if files := analysisFileNames(*job); len(files) > 0 {
 				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
 			}
 		} else {
-			cmd.Printf("  Git Ref:  %s\n", shortRef(job.GitRef))
+			cmd.Printf("  Git Ref:  %s\n", git.ShortRef(job.GitRef))
 		}
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)
@@ -1535,7 +1525,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 	opts.openOnly = true
 	seen := make(map[int64]bool)
 	for {
-		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen, fixNoticeWriter(cmd, opts.quiet))
 		if err != nil {
 			return err
 		}

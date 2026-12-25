@@ -13,7 +13,7 @@ import (
 // stores as the start of a range beginning at the root commit. That start has
 // no ancestry, so it resolves as itself and never enters the graph walk.
 func rangeEndpoint(ref string) string {
-	if ref == roborevgit.EmptyTreeSHA {
+	if roborevgit.IsEmptyTree(ref) {
 		return ref
 	}
 	return ref + "^{commit}"
@@ -49,7 +49,7 @@ func ownedRanges(ctx context.Context, root string, refs []string, owned map[stri
 	}
 	input := strings.Builder{}
 	for _, sha := range resolved {
-		if sha != "" && sha != roborevgit.EmptyTreeSHA {
+		if sha != "" && !roborevgit.IsEmptyTree(sha) {
 			input.WriteString(sha + "\n")
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -73,6 +74,42 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 	assert.Contains(t, output, `Refining branch "first"`)
 	assert.NotContains(t, output, `Refining branch "second"`)
 	assert.Equal(t, "main", repo.Run("branch", "--show-current"))
+}
+
+func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
+	originalUnsafe := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	repo.Run("checkout", "-b", "feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	repo.Run("checkout", "main")
+	chdir(t, repo.Dir)
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+		{ID: 1, GitRef: base, Branch: "main", Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")},
+		{ID: 2, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+	}).WithReview(1, "Missing validation").WithReview(2, "Missing bounds check").Build()
+	name := "refine-all-branches-default-test"
+	agent.Register(&agent.FakeAgent{NameStr: name})
+	t.Cleanup(func() { agent.Unregister(name) })
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var err error
+	// Stop at discovery without allowing a fix iteration.
+	output := captureOutput(t, func() error {
+		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, agentName: name, maxIterations: 0, unsafeFlagChanged: true})
+		return nil
+	})
+	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
+	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
+	assert.Contains(t, output, "check out main, then run `roborev refine --since <commit>^`")
+
+	listCmd, listed := newTestCmd(t)
+	listCmd.SetContext(t.Context())
+	require.NoError(t, runRefineList(listCmd, refineOptions{allBranches: true}))
+	assert.Contains(t, listed.String(), "Job #1\n")
+	assert.Contains(t, listed.String(), "for default-branch reviews, check out that branch first: roborev refine --since <commit>^")
 }
 
 func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
@@ -152,6 +189,50 @@ func completeRefineReview(t *testing.T, db *storage.DB, opts storage.EnqueueOpts
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", output))
 	return job.ID
+}
+
+func TestRefineSkipsDefaultReviewOutsideLocalMain(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	require.Nil(t, findMainReviewSince(t, repo, base, head))
+}
+
+func TestRefineSkipsMainReviewOnFeatureWithSharedCommit(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	head := repo.CommitFile("next.go", "package source\n", "Shared")
+	repo.CheckoutNewBranch("feature")
+	chdir(t, repo.Dir)
+	assert.Nil(t, findMainReviewSince(t, repo, base, head))
+	cmd, out := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	require.NoError(t, runRefinePlanOnly(cmd, refineOptions{planOnly: true, since: base, agentName: "test"}))
+	assert.Contains(t, out.String(), "No failed reviews to plan.")
+}
+
+func findMainReviewSince(t *testing.T, repo *TestGitRepo, base, head string) *storage.Review {
+	t.Helper()
+	db := testutil.OpenTestDB(t)
+	owner, err := db.GetOrCreateRepo(repo.Dir, "", "")
+	require.NoError(t, err)
+	completeRefineReview(t, db, storage.EnqueueOpts{
+		RepoID: owner.ID, GitRef: base + ".." + head, Branch: "main",
+		JobType: storage.JobTypeReview, Source: storage.JobSourceCIBranch,
+	}, "High: missing cancellation check")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	commits, err := git.GetCommitsSince(repo.Dir, base)
+	require.NoError(t, err)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, commits, nil)
+	require.NoError(t, err)
+	return review
 }
 
 func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
@@ -272,7 +353,7 @@ func TestRefineKeepsOnlyLocalBranchlessCompactReviews(t *testing.T) {
 	other.ID, other.RepoPath = 2, t.TempDir()
 	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{local, other}).Build()
 
-	jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, "main")
+	jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, "main", io.Discard)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, local.ID, jobs[0].ID)
@@ -454,6 +535,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 			{ID: 3, Branch: "topic", GitRef: other, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			{ID: 1, Branch: "main", GitRef: base, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			{ID: 2, Branch: "topic", GitRef: head, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+			{ID: 8, Branch: "main", GitRef: base, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F")},
 		})
 	}).WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, findingsReview) }).Build()
 	cmd, out := newTestCmd(t)
@@ -466,6 +548,7 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	assert.NotContains(t, out.String(), "Job #5")
 	assert.NotContains(t, out.String(), "Job #6")
 	assert.NotContains(t, out.String(), "Job #3")
+	assert.NotContains(t, out.String(), "Job #8")
 }
 
 func TestRefineNamedCommitWithoutDaemonStatus(t *testing.T) {
@@ -491,7 +574,7 @@ func TestRefineNamedCommitWithoutDaemonStatus(t *testing.T) {
 		{"", "main"},
 	} {
 		job.Branch = tc.recorded
-		jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, tc.requested)
+		jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, tc.requested, io.Discard)
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
 		assert.Equal(t, job.ID, jobs[0].ID)
