@@ -69,7 +69,11 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"ci", "review"}, "gh-repo"},
 		{[]string{"ci", "review"}, "gl-repo"},
 		{[]string{"ci", "review"}, "gl-host"},
+		{[]string{"ci", "review"}, "agent"},
+		{[]string{"ci", "review"}, "review-types"},
 		{[]string{"ci", "review"}, "min-severity"},
+		{[]string{"agent", "setup"}, "agent"},
+		{[]string{"cost"}, "server"},
 	} {
 		flag := "--" + tc.flag
 		for _, blank := range []string{flag + "=", flag + "= "} {

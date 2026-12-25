@@ -34,6 +34,12 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		Long:          "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "server"); err != nil {
+				if isCLIHook(cmd) {
+					return err
+				}
+				return validationErr(cmd, err)
+			}
 			if err := validateServerFlag(); err != nil {
 				if isCLIHook(cmd) {
 					return err

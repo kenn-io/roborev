@@ -69,6 +69,9 @@ func agentSetupCmd() *cobra.Command {
 	cmd.Flags().StringVar(&codexExecutable, "codex-executable", "", "Codex executable for setup and checks")
 	cmd.Flags().BoolVar(&approveCodexHooks, "approve-new-codex-hooks", false, "approve newly installed Codex hooks after obtaining consent")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := rejectBlank(cmd, "agent"); err != nil {
+			return err
+		}
 		check, _ := cmd.Flags().GetBool("check")
 		printOnly, _ := cmd.Flags().GetBool("print")
 		if approveCodexHooks && (check || printOnly) {
