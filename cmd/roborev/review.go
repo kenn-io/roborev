@@ -103,7 +103,7 @@ Examples:
 				defer func() { err = quietExit(cmd, err) }()
 			}
 
-			if err := rejectBlank(cmd, "base", "min-severity"); err != nil {
+			if err := rejectBlank(cmd, "repo", "sha", "branch", "since", "base", "min-severity"); err != nil {
 				return err
 			}
 			// Default to current directory
