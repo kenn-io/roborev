@@ -488,7 +488,7 @@ func reviewedRangeLine(job *storage.ReviewJob) string {
 	if job == nil || !job.IsReadableReview() || !git.IsRange(job.GitRef) {
 		return ""
 	}
-	return "Range: " + shortRef(job.GitRef)
+	return "Range: " + git.ShortRef(job.GitRef)
 }
 
 // fetchSkippedCommitReview populates out with the latest review job for sha in

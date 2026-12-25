@@ -2741,11 +2741,17 @@ func TestGetPatchID(t *testing.T) {
 }
 
 func TestShortRef(t *testing.T) {
+	const fullSHA = "8ef9037c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60"
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
+		{"single SHA", fullSHA, "8ef9037"},
+		{"SHA range", fullSHA + "..abcdef1234567890", "8ef9037..abcdef1"},
+		{"symbolic endpoint", fullSHA + "..HEAD", "8ef9037..HEAD"},
+		{"branch endpoint", fullSHA + "..feature/long-name", "8ef9037..feature/long-name"},
+		{"revision suffix", fullSHA + "^..feature/long-name", "8ef9037^..feature/long-name"},
 		{"range ref", "abc1234def5678..99887766aabbcc", "abc1234..9988776"},
 		{"single sha", "abc1234def5678", "abc1234"},
 		{"short single", "abc", "abc"},
