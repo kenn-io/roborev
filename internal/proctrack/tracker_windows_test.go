@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,4 +125,36 @@ func TestExitStopsHelper(t *testing.T) {
 	require.NoError(t, stdin.Close())
 	require.NoError(t, proc.Wait())
 	assertExited(t, handles)
+}
+
+func TestCloseStopsRunningProgram(t *testing.T) {
+	var logged bytes.Buffer
+	output := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(output) })
+	_, scope := New(t.Context(), 0)
+	t.Cleanup(func() { assert.NoError(t, scope.Close()) })
+	// Like an agent terminal, the command's context does not end with the scope.
+	proc, _, handles := startProgram(ContextWith(t.Context(), scope), t)
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		_ = proc.Wait()
+	}()
+
+	for name, handle := range handles {
+		state, err := windows.WaitForSingleObject(handle, 0)
+		require.NoError(t, err)
+		require.Equal(t, uint32(windows.WAIT_TIMEOUT), state, "%s not running", name)
+	}
+	require.NoError(t, scope.Close())
+	assertExited(t, handles)
+	// Wall clock: the wait ends when the operating system reports the exit.
+	select {
+	case <-waited:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "Wait did not return")
+	}
+	// The watcher stops the root's processes again and logs a failure.
+	assert.Empty(t, logged.String())
 }
