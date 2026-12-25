@@ -11,11 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliargs"
 
 	"go.kenn.io/roborev/internal/daemon"
 )
-
-const helpOnlyAnnotation = "roborev.help-only"
 
 func helpHint(cmd *cobra.Command) string {
 	return fmt.Sprintf("run '%s --help' for usage and examples", cmd.CommandPath())
@@ -73,7 +72,7 @@ func configureCLIErrors(root *cobra.Command) {
 		}
 		return usageErr(cmd, err)
 	})
-	helpGroups := make(map[*cobra.Command]bool)
+	cliargs.RefuseExtra(root)
 	var walk func(*cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		if !isCLIHook(cmd) {
@@ -94,23 +93,6 @@ func configureCLIErrors(root *cobra.Command) {
 					return target.Help()
 				}
 			}
-			// Cobra otherwise treats a misspelled group child as successful help.
-			if cmd != root && !cmd.Runnable() && cmd.HasSubCommands() {
-				helpGroups[cmd] = true
-				// Command discovery must distinguish these help wrappers from
-				// parents that perform real work as well as having subcommands.
-				if cmd.Annotations == nil {
-					cmd.Annotations = make(map[string]string)
-				}
-				cmd.Annotations[helpOnlyAnnotation] = "true"
-				cmd.Args = func(cmd *cobra.Command, args []string) error {
-					if len(args) != 0 {
-						return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
-					}
-					return nil
-				}
-				cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
-			}
 			validate := cmd.Args
 			if validate != nil {
 				cmd.Args = func(cmd *cobra.Command, args []string) error { return usageErr(cmd, validate(cmd, args)) }
@@ -123,7 +105,7 @@ func configureCLIErrors(root *cobra.Command) {
 	walk(root)
 	original := root.PersistentPreRunE
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		if helpGroups[cmd] {
+		if cmd.Annotations[cliargs.HelpOnlyAnnotation] == "true" {
 			return nil
 		}
 		if !isCLIHook(cmd) {

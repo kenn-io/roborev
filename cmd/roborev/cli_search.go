@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliargs"
 	"go.kenn.io/kit/clisearch"
 )
 
@@ -60,7 +61,7 @@ func cliSearchOptions() clisearch.Options {
 }
 
 func skipCLISearchCommand(cmd *cobra.Command) bool {
-	if cmd.Annotations[helpOnlyAnnotation] == "true" {
+	if cmd.Annotations[cliargs.HelpOnlyAnnotation] == "true" {
 		return true
 	}
 	switch cmd.CommandPath() {

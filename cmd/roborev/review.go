@@ -95,6 +95,7 @@ Examples:
   roborev review --type test-value # Find worthless tests in HEAD
   roborev review --type exhaustive  # Default review that reports every supportable finding
 `,
+		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			ctx := cmd.Context()
 			// In quiet mode, any error becomes a silent non-zero exit
@@ -183,6 +184,9 @@ Examples:
 			}
 			if since != "" && len(args) > 0 {
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
+			}
+			if dirty && len(args) > 0 {
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
 			}
 
 			// Validate --type against the effective global and repository config.

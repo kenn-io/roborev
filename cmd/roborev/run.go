@@ -78,6 +78,7 @@ Examples:
   roborev run --json "Explain the architecture of this codebase"
   cat instructions.txt | roborev run --wait
 `,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPrompt(cmd, args, runOptions{
 				agentName:      agentName,
