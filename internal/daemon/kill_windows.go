@@ -124,6 +124,8 @@ func isRoborevDaemonCommand(cmdLine string) bool {
 	fields := strings.Fields(cmdLower)
 	foundDaemon := false
 	for _, field := range fields {
+		// A launcher may quote each argument: roborev.exe "daemon" "run".
+		field = strings.Trim(field, `"'`)
 		if !foundDaemon {
 			// Look for "daemon" token (or path ending in \daemon or /daemon)
 			if field == "daemon" || strings.HasSuffix(field, "\\daemon") || strings.HasSuffix(field, "/daemon") {
