@@ -223,7 +223,7 @@ catalog. Budget increases require an explicit reviewed edit.
 | `roborev_list_repos` | Tracked repositories with job counts; returns the `root_path` used by other tools |
 | `roborev_list_branches` | Branches with job counts for one repository |
 | `roborev_list_jobs` | Review jobs (metadata only) filtered by repository, branch, status, job type, or closed state, with cursor paging |
-| `roborev_get_review` | Full review output, verdict, and finding counts for a job id or commit SHA |
+| `roborev_get_review` | Full review or analysis output, verdict, and finding counts for a job id, or the latest review of a commit SHA |
 | `roborev_list_comments` | Developer responses attached to a review |
 | `roborev_get_job_output` | The last lines of the agent's streamed output for a job, at most 2,000, with the size of the daemon's retained snapshot |
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
@@ -240,8 +240,8 @@ member. A skipped job has no review and no verdict; its job row carries
 `skip_reason`, such as every changed file being excluded.
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
-`failed`, `canceled`, or `skipped` with a note while review fields are absent.
-`web_url` appears only when the daemon has a browser listener; an unknown
+`failed`, `canceled`, or `skipped` with a note when a job has no output.
+`web_url` appears only when the daemon has a browser listener. An unknown
 `job_id` returns `not_found`.
 
 Every tool declares its read-only, destructive, idempotent, and open-world
