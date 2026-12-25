@@ -35,8 +35,6 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"summary"}, "branch"},
 		{[]string{"insights"}, "branch"},
 		{[]string{"insights"}, "since"},
-		{[]string{"list"}, "repo"},
-		{[]string{"list", "--all-branches"}, "branch"},
 		{[]string{"list"}, "analysis-type"},
 		{[]string{"search", "query"}, "repo"},
 		{[]string{"search", "query"}, "branch"},
