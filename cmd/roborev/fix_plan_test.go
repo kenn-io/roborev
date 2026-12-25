@@ -226,6 +226,28 @@ func TestFixPlanOnlyDoesNotClosePassingReview(t *testing.T) {
 	assert.Zero(t, state.Comments())
 }
 
+func TestFixPlanOnlyStdout(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	newMockDaemonBuilder(t).
+		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+		}).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, storage.Review{JobID: 7, Output: "High: missing check"})
+		}).
+		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+		}).
+		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		}).Build()
+	chdir(t, repo.Dir)
+
+	out := runForStdout(t, fixCmd(), "--plan-only", "--quiet", "--agent", "test", "7")
+
+	assert.Contains(t, out, "Plan for jobs 7:\n")
+}
+
 func TestFixPlanOnlyDiscoveryIsFinite(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	verdict := "F"
