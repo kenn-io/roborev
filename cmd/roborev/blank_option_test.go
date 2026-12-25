@@ -32,7 +32,9 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		flag string
 	}{
 		{[]string{"cost"}, "branch"},
+		{[]string{"cost"}, "repo"},
 		{[]string{"summary"}, "branch"},
+		{[]string{"summary"}, "repo"},
 		{[]string{"insights"}, "branch"},
 		{[]string{"insights"}, "since"},
 		{[]string{"list"}, "repo"},

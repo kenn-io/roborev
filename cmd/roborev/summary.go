@@ -60,7 +60,7 @@ Examples:
   roborev summary --json              # Structured output for scripting
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "branch"); err != nil {
+			if err := rejectBlank(cmd, "repo", "branch"); err != nil {
 				return err
 			}
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
