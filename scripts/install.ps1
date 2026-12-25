@@ -177,7 +177,9 @@ function Install-roborev {
         $source = Join-Path $temporaryDirectory $binaryName
 
 
-        $staged = Join-Path $installDirectory ".roborev-install-$([guid]::NewGuid()).exe"
+        # Windows asks for administrator rights to run some programs with "install",
+        # "setup", or "update" in their file name, so keep those words out.
+        $staged = Join-Path $installDirectory ".roborev-$([guid]::NewGuid()).exe"
         Copy-Item -LiteralPath $source -Destination $staged
         # Launch directly because short staging names have no .exe suffix.
         $probe = [Diagnostics.ProcessStartInfo]::new($staged, '--help')
@@ -214,7 +216,7 @@ function Install-roborev {
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
         $backups = Get-ChildItem -LiteralPath $installDirectory -Filter '.roborev-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^\.roborev-(?:install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
+            Where-Object { $_.Name -cmatch '^\.roborev-(?:(?:install-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
         foreach ($backup in $backups) {
             Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
         }
