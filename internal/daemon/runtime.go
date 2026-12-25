@@ -348,9 +348,9 @@ type legacyRuntimeInfo struct {
 }
 
 // listLegacyRuntimes returns runtime records written by roborev v0.56 and
-// earlier. Those daemons predate /api/ping, so kit discovery can never see
-// them; they are surfaced here so stop, update, and zombie cleanup can
-// terminate them by PID after an upgrade. Malformed files are skipped.
+// earlier, which kit discovery does not read. Listing them keeps a daemon from
+// those releases visible after an upgrade. It has no shutdown route, so a
+// running one must be killed by hand. Malformed files are skipped.
 func listLegacyRuntimes() []*RuntimeInfo {
 	dir := config.DataDir()
 	entries, err := os.ReadDir(dir)
