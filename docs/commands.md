@@ -115,11 +115,13 @@ job IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
-checkout, `list` also discovers repositories in immediate child directories.
-Without `--server`, commands discover the local daemon through its runtime file
-under `ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed.
-`doctor` diagnoses setup. MCP readiness checks may start the configured server
-and daemon, and Codex may create its own state and bundled skills.
+checkout, `list` also discovers repositories in immediate child directories. For
+`job list`, `report cost`, and `report summary`, `--repo` must point to a
+registered repository; `doctor --repo` also accepts a new Git checkout. Without
+`--server`, commands discover the local daemon through its runtime file under
+`ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed. `doctor`
+diagnoses setup. MCP readiness checks may start the configured server and
+daemon, and Codex may create its own state and bundled skills.
 
 `--server` selects an existing loopback address, `unix://` socket, or remote
 HTTPS base URL. The CLI does not start or replace explicit targets. Remote HTTPS
@@ -2346,7 +2348,7 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | Test only this agent |
+| `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary

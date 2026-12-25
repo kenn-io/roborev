@@ -797,6 +797,44 @@ func TestDeleteRepo(t *testing.T) {
 
 func TestMergeRepos(t *testing.T) {
 	t.Parallel()
+	t.Run("shared commit preserves reviews and comments", func(t *testing.T) {
+		db, target := setupDBAndRepo(t, "target")
+		source := createRepo(t, db, filepath.Join(t.TempDir(), "twin"))
+		dst := createCommit(t, db, target.ID, "shared")
+		src := createCommit(t, db, source.ID, "shared")
+		for _, c := range []*Commit{dst, src} {
+			enqueueJob(t, db, c.RepoID, c.ID, c.SHA)
+			job := claimJob(t, db, "worker")
+			require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", job.UUID.String()))
+			_, err := db.AddCommentToJob(job.ID, "author", job.UUID.String())
+			require.NoError(t, err)
+		}
+		_, err := db.AddComment(src.ID, "author", "legacy")
+		require.NoError(t, err)
+
+		moved, err := db.MergeRepos(source.ID, target.ID)
+		require.NoError(t, err)
+		assert := assert.New(t)
+		assert.EqualValues(1, moved)
+		jobs, err := db.ListJobs("", target.RootPath, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, jobs, 2)
+		for _, job := range jobs {
+			assert.Equal(&dst.ID, job.CommitID)
+			review, err := db.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			assert.Contains(review.Output, job.UUID.String())
+			comments, err := db.GetCommentsForJob(job.ID)
+			require.NoError(t, err)
+			require.Len(t, comments, 1)
+			assert.Equal(job.UUID.String(), comments[0].Response)
+		}
+		comments, err := db.GetCommentsForCommit(dst.ID)
+		require.NoError(t, err)
+		require.Len(t, comments, 1)
+		assert.Equal("legacy", comments[0].Response)
+	})
+
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
 

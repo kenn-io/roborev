@@ -89,11 +89,11 @@ Examples:
 					repoPath = root
 				}
 			} else if repoPath != "" {
-				// Normalize explicit --repo to main repo root so worktree
-				// paths match the daemon's stored repo path.
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
 				}
+				repoPath = root
 			}
 			// Auto-resolve branch from the target repo when not specified.
 			if branch == "" && !allBranches && localRepoPath != "" {

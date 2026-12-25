@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -23,6 +24,7 @@ import (
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -1404,6 +1406,16 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 		commonDir = filepath.Join(repoPath, commonDir)
 	}
 	return filepath.Clean(commonDir), nil
+}
+
+// MainCheckoutRoot resolves the physical checkout first so Git's relative
+// common directory is interpreted from the same path Git used.
+func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if _, statErr := os.Stat(root); err != nil || statErr != nil {
+		return "", cmp.Or(err, statErr) // Git can report a folder that is gone.
+	}
+	return gitrepo.MainRoot(ctx, root)
 }
 
 // GetMainRepoRoot returns the main repository root, resolving through worktrees.
