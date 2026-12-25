@@ -376,17 +376,36 @@ func restartAndVerifyUpdatedDaemon(
 	if owner != nil {
 		info, err = startServiceReplacement(ctx, owner)
 	} else {
-		if replacementPID == 0 {
-			if err := startUpdatedDaemon(binDir); err != nil {
-				return fmt.Errorf("start updated daemon: %w", err)
-			}
-		}
-		info, err = waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+		info, err = startDetachedReplacement(ctx, binDir, replacementPID)
 	}
 	if err != nil {
 		return err
 	}
 	return requireUpdatedDaemonVersion(info.Version, expectedVersion)
+}
+
+// startDetachedReplacement holds the start lock through the wait, so another
+// command cannot start a second daemon that writes to the same startup log.
+func startDetachedReplacement(
+	ctx context.Context, binDir string, replacementPID int,
+) (*daemon.RuntimeInfo, error) {
+	var launch daemonLaunch
+	if replacementPID == 0 {
+		release, err := daemon.RuntimeStore().AcquireStartLock(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("start updated daemon: %w", err)
+		}
+		defer release()
+		launch, err = startUpdatedDaemon(binDir)
+		if err != nil {
+			return nil, fmt.Errorf("start updated daemon: %w", err)
+		}
+	}
+	info, err := waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+	if err != nil && launch.logPath != "" && ctx.Err() == nil {
+		err = launch.failure(err)
+	}
+	return info, err
 }
 
 func waitForDaemonExitContext(
