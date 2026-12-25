@@ -9,6 +9,7 @@ import {
   panelElapsedStart,
   panelReviewHeader,
   panelStatusLabel,
+  shortRef,
 } from "./roborev-panel";
 
 function makeJob(overrides: Partial<ReviewJob> = {}): ReviewJob {
@@ -261,4 +262,8 @@ describe("panelReviewHeader", () => {
   it("returns null for non-panel jobs", () => {
     expect(panelReviewHeader(makeJob(), undefined)).toBeNull();
   });
+});
+
+it("shows both ends of a reviewed range", () => {
+  expect(shortRef("e5a4145abcde..123456789abc")).toBe("e5a4145a..12345678");
 });

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -24,9 +27,11 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, err)
 	until := time.Now().Add(2 * time.Hour).UTC().Round(0)
 
+	sub := filepath.Join(repo.Root, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
 	setBody, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
-		WorktreePath: repo.Root,
+		WorktreePath: sub,
 		Branch:       "feature/api",
 		Enabled:      true,
 		SnoozedUntil: until,
@@ -37,15 +42,23 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, set.Code, set.Body.String())
 
-	resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(repo.Root) +
-		"&branch=" + url.QueryEscape("feature/api")
-	resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
-	require.Equal(t, http.StatusOK, resolved.Code)
-	var metadata ResolveRepoOutput
-	require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
-	require.NotNil(t, metadata.Body.Repo)
-	require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil)
-	assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	paths := []string{repo.Root, sub}
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "checkout")
+		require.NoError(t, os.Symlink(repo.Root, alias))
+		paths = append(paths, alias)
+	}
+	for _, path := range paths {
+		resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(path) +
+			"&branch=" + url.QueryEscape("feature/api")
+		resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
+		require.Equal(t, http.StatusOK, resolved.Code)
+		var metadata ResolveRepoOutput
+		require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
+		require.NotNil(t, metadata.Body.Repo)
+		require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil, "path: %s", path)
+		assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	}
 
 	other := serveHuma(
 		t, server, http.MethodGet,
@@ -60,7 +73,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 
 	offBody, err := json.Marshal(AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
-		WorktreePath: repo.Root,
+		WorktreePath: sub,
 		Branch:       "feature/api",
 		Enabled:      false,
 	})
@@ -70,12 +83,26 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, off.Code, off.Body.String())
 
-	resumed := serveHuma(t, server, http.MethodGet, resolvePath, nil)
-	require.Equal(t, http.StatusOK, resumed.Code)
-	var resumedMetadata ResolveRepoOutput
-	require.NoError(t, json.Unmarshal(resumed.Body.Bytes(), &resumedMetadata.Body))
-	require.NotNil(t, resumedMetadata.Body.Repo)
-	assert.Nil(resumedMetadata.Body.Repo.AgentHookSnoozedUntil)
+	activeBeforeRemoval, err := db.ListActiveAgentHookSnoozes(time.Now())
+	require.NoError(t, err)
+	assert.Empty(activeBeforeRemoval)
+	require.NoError(t, os.Remove(sub))
+	missing := serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", setBody)
+	assert.Equal(http.StatusBadRequest, missing.Code)
+
+	_, err = db.SetAgentHookSnooze(mainRoot, sub, "feature/api", until)
+	require.NoError(t, err)
+	off = serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", offBody)
+	require.Equal(t, http.StatusOK, off.Code, off.Body.String())
+	active, err := db.ListActiveAgentHookSnoozes(time.Now())
+	require.NoError(t, err)
+	assert.Empty(active)
+
+	relative, err := json.Marshal(AgentHookSnoozeRequest{
+		RepoPath: mainRoot, WorktreePath: ".", Enabled: true, SnoozedUntil: until,
+	})
+	require.NoError(t, err)
+	assert.Equal(http.StatusBadRequest, serveHuma(t, server, http.MethodPost, "/api/agent-hook/snooze", relative).Code)
 }
 
 func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {

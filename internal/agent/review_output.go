@@ -68,3 +68,23 @@ func (t *trailingReviewText) Last() string {
 	}
 	return t.parts[len(t.parts)-1]
 }
+
+// SummarizeOutput extracts a short summary from agent output
+func SummarizeOutput(output string) string {
+	lines := strings.Split(output, "\n")
+	// Take first non-empty lines as summary
+	var summary []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			summary = append(summary, line)
+			if len(summary) >= 10 {
+				break
+			}
+		}
+	}
+	if len(summary) == 0 {
+		return "Automated fix"
+	}
+	return strings.Join(summary, "\n")
+}

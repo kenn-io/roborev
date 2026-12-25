@@ -14,6 +14,26 @@ import (
 	"go.kenn.io/roborev/internal/streamfmt"
 )
 
+type queuePauseNotice struct {
+	nextCheck time.Time
+	reported  bool
+}
+
+func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
+	if ep.IsRemote() || n.reported || time.Now().Before(n.nextCheck) {
+		return
+	}
+	// Full daemon status is more expensive than polling one job.
+	n.nextCheck = time.Now().Add(5 * time.Second)
+	// This runs inside the job poll, so cap it at 1s to avoid stalling for the HTTP client’s full 5s timeout.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
+		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
+		n.reported = true
+	}
+}
+
 // waitForJobCompletion polls a job until it completes, streaming output if provided.
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
 func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
@@ -23,6 +43,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 	lastOutputLen := 0
 	lastStatus := ""
 	waitDots := 0
+	var pause queuePauseNotice
 
 	for {
 		select {
@@ -60,6 +81,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		// Show dots while waiting (before any output appears)
 		if output != nil && job.Status == storage.JobStatusQueued {
+			pause.check(ctx, getDaemonEndpoint(), output)
 			waitDots++
 			if waitDots%2 == 0 { // Show dot every 2 seconds
 				fmt.Fprint(output, ".")
@@ -115,4 +137,10 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			pollInterval = min(pollInterval*3/2, maxInterval)
 		}
 	}
+}
+
+func outsideRepositoryError(command string) error {
+	command = followupCommand(getDaemonEndpoint()) + " " + command
+	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., %s 42)", command)),
+		fmt.Sprintf("change into a git repository, or use a job ID: %s --job 42", command))
 }

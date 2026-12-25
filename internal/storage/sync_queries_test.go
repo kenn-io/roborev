@@ -19,7 +19,7 @@ func TestGetKnownJobUUIDs(t *testing.T) {
 	h := newSyncTestHelper(t)
 
 	t.Run("returns empty when no jobs exist", func(t *testing.T) {
-		uuids, err := h.db.GetKnownJobUUIDs()
+		uuids, err := h.db.GetKnownJobUUIDs(t.Context())
 		require.NoError(t, err, "GetKnownJobUUIDs failed: %v")
 
 		assert.Empty(t, uuids)
@@ -29,7 +29,7 @@ func TestGetKnownJobUUIDs(t *testing.T) {
 		job1 := h.createPendingJob("abc123")
 		job2 := h.createPendingJob("def456")
 
-		uuids, err := h.db.GetKnownJobUUIDs()
+		uuids, err := h.db.GetKnownJobUUIDs(t.Context())
 		require.NoError(t, err, "GetKnownJobUUIDs failed: %v")
 
 		assert.Equal(t, map[uuid.UUID]struct{}{*job1.UUID: {}, *job2.UUID: {}}, uuids)

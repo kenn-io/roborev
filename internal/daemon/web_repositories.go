@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/kit/fsname"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -157,7 +158,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
-	path := strings.TrimSpace(input.Body.Path)
+	path := fsname.UnquoteWindowsPath(strings.TrimSpace(input.Body.Path))
 	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -240,7 +241,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
-	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
+	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary, KeepWorking: true}); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	return nil

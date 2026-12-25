@@ -439,7 +439,7 @@ lint-workflow-retries:
 	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
 
 # The installer generator needs newer templates than the kit release in go.mod provides.
-KIT_VERSION := v0.72.1-0.20261224145722-a53955807f61
+KIT_VERSION := v0.72.1-0.20261225013031-3ad9fb5bca44
 
 .PHONY: install-scripts install-scripts-check
 install-scripts install-scripts-check:

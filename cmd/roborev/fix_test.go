@@ -1397,41 +1397,6 @@ func TestRunFixOpen(t *testing.T) {
 	})
 }
 
-func TestFilterFixCandidateJobsRequiresFailedActionableReviews(t *testing.T) {
-	failed := "F"
-	failedSpaced := " f "
-	passed := "P"
-	empty := ""
-	commitID := int64(42)
-
-	jobs := []storage.ReviewJob{
-		{ID: 10, JobType: storage.JobTypeReview, Verdict: &failed},
-		{ID: 11, JobType: storage.JobTypeRange, Verdict: &failed},
-		{ID: 12, JobType: storage.JobTypeDirty, Verdict: &failed},
-		{ID: 13, JobType: storage.JobTypeCompact, Verdict: &failed},
-		{ID: 14, JobType: storage.JobTypeSynthesis, Verdict: &failed},
-		{ID: 15, JobType: "", CommitID: &commitID, Verdict: &failedSpaced},
-		{ID: 16, JobType: storage.JobTypeTask, GitRef: "refactor", OutputPrefix: analyze.BuildOutputPrefix("refactor", []string{"main.go"})},
-		{ID: 20, JobType: storage.JobTypeReview, Verdict: &passed},
-		{ID: 21, JobType: storage.JobTypeReview, Verdict: nil},
-		{ID: 22, JobType: storage.JobTypeReview, Verdict: &empty},
-		{ID: 23, JobType: storage.JobTypeFix, Verdict: &failed},
-		{ID: 24, JobType: storage.JobTypeTask, GitRef: "run:lint", Verdict: &failed},
-		{ID: 25, JobType: storage.JobTypeInsights, Verdict: &failed},
-		{ID: 26, JobType: storage.JobTypeClassify, Verdict: &failed},
-		{ID: 27, JobType: storage.JobTypeTask, GitRef: "refactor"},
-		{ID: 28, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCI, Verdict: &failed},
-	}
-
-	filtered := filterFixCandidateJobs(jobs)
-	gotIDs := make([]int64, 0, len(filtered))
-	for _, job := range filtered {
-		gotIDs = append(gotIDs, job.ID)
-	}
-
-	assert.Equal(t, []int64{10, 11, 12, 13, 14, 15, 16}, gotIDs)
-}
-
 func TestRunFixOpenOrdering(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
@@ -3980,7 +3945,7 @@ func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
 	defer md.Close()
 	roots := currentRepoRoots{mainRepoRoot: repo.Dir, worktreeRoot: repo.Dir}
 	missing := strings.Repeat("a", 40)
-	jobs, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
+	jobs, _, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
 		{ID: 1, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &remote},
 		{ID: 2, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &local},
 		{ID: 3, RepoPath: repo.Dir, GitRef: missing},
@@ -4217,6 +4182,40 @@ func TestFixBackupAgent(t *testing.T) {
 	}
 }
 
+func TestDefaultBranchReviewLists(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	base := repo.HeadSHA()
+	head := repo.CommitFile("f.txt", "y", "Update file")
+	job := storage.ReviewJob{
+		ID: 42, RepoPath: repo.Dir, Branch: currentBranch(t, repo), GitRef: base + ".." + head,
+		Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCIBranch, Verdict: new("F"),
+	}
+	unpulled := job
+	unpulled.ID = 44
+	unpulled.GitRef = head + ".." + repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job, unpulled}).WithReview(42, "Missing validation").WithReview(44, "Missing bounds check").Build()
+
+	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		return runFixList(cmd, "", false, false, false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, base[:7]+".."+head[:7])
+	assert.Contains(t, out, "Skipped 1 default-branch review")
+	assert.Contains(t, strings.ToLower(out), "pull")
+	assert.NotContains(t, out, "Missing bounds check")
+
+	var stderr bytes.Buffer
+	out, err = runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		cmd.SetErr(&stderr)
+		return runRefineList(cmd, refineOptions{})
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, base[:7]+".."+head[:7])
+	assert.Contains(t, stderr.String(), "Skipped 1 default-branch review")
+	assert.Contains(t, stderr.String(), "pull the default branch, then run `roborev refine --since <commit>^` there")
+	assert.NotContains(t, out, "Missing bounds check")
+}
+
 func TestFixLeftOpenReviewFails(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"file": "test"})
 	t.Chdir(repo.Dir)
@@ -4296,6 +4295,29 @@ func TestFixPanelCommitComment(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 	require.NoError(t, fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 99, fixOptions{agentName: "test"}, &fixSessionTracker{base: fixAgent, out: io.Discard}))
 	assert.Contains(t, prompt, "Keep the helper intact")
+}
+
+func TestListReviewRange(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	ref := "e5a4145" + strings.Repeat("a", 33) + ".." + repo.HeadSHA()
+	newMockDaemonBuilder(t).
+		WithJobs([]storage.ReviewJob{{
+			ID: 42, RepoPath: repo.Dir, GitRef: ref, Status: storage.JobStatusDone,
+			JobType: storage.JobTypeReview, Verdict: new("F"),
+		}}).
+		WithReview(42, "Missing error handling").
+		Build()
+
+	for name, list := range map[string]func(*cobra.Command) error{
+		"fix":    func(cmd *cobra.Command) error { return runFixList(cmd, "", true, false, false, false) },
+		"refine": func(cmd *cobra.Command) error { return runRefineList(cmd, refineOptions{allBranches: true}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runWithOutput(t, repo.Dir, list)
+			require.NoError(t, err)
+			assert.Contains(t, out, "Git Ref:  e5a4145.."+repo.HeadSHA()[:7])
+		})
+	}
 }
 
 func TestFixMovedRepoNamesStoredRepo(t *testing.T) {

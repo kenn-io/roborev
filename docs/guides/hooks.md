@@ -182,6 +182,9 @@ type = "kata"
 Reviews you start yourself, such as `roborev review`, have no source. A hook
 with a non-empty `sources` list never runs for them.
 
+Goal reviews don't match any of these sources either, so leave `sources` out of
+`goal_review.*` hooks or they never run.
+
 ## Template Variables
 
 Use `{var}` syntax in your `command` string to inject event data. Variables are

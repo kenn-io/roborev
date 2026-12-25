@@ -819,7 +819,7 @@ func (r Document) markdown(minSeverity string, fold bool) string {
 		return out.String()
 	}
 	if len(r.Findings) == 0 {
-		out.WriteString("\n\nNo issues found.\n")
+		out.WriteString(noFindingsFooter(r.Summary))
 		return out.String()
 	}
 	minSeverity = strings.ToLower(strings.TrimSpace(minSeverity))
@@ -860,6 +860,15 @@ func (r Document) markdown(minSeverity string, fold bool) string {
 		out.WriteString(label + "\n")
 	}
 	return out.String()
+}
+
+// noFindingsFooter ends a review without findings. A summary that already is
+// the footer's sentence only needs the final newline.
+func noFindingsFooter(summary string) string {
+	if strings.TrimSpace(summary) == renderedNoIssues {
+		return "\n"
+	}
+	return "\n\n" + renderedNoIssues + "\n"
 }
 
 // Markdown renders a finding at its 1-based position within a review.

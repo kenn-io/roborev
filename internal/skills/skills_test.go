@@ -1699,3 +1699,21 @@ func TestSkillCommentBlocksDeliverTextUnchanged(t *testing.T) {
 		assert.True(t, exercised[name], "%s comment block was not exercised", name)
 	}
 }
+
+func TestAgentsWithFixAndRefine_UnknownAgentNoBlankLabel(t *testing.T) {
+	// Unknown agent enum still produces a non-empty label (never "for ").
+	statuses := []AgentStatus{
+		{
+			Agent:     Agent("future-agent"),
+			Available: true,
+			Skills: map[string]SkillState{
+				"roborev-fix":    SkillCurrent,
+				"roborev-refine": SkillCurrent,
+			},
+		},
+	}
+	got := AgentsWithFixAndRefine(statuses)
+	require.Len(t, got, 1)
+	assert.Equal(t, "future-agent", got[0])
+	assert.NotContains(t, strings.Join(got, " and "), "  ")
+}

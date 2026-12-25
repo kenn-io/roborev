@@ -12,6 +12,9 @@ func TestIncompletePanelOutput(t *testing.T) {
 	t.Parallel()
 	const summary = "## Summary\n\nNo issues found.\n\n**Reviewers:**"
 	assert.Equal(t, "## Summary\n\n**Reviewers:** A\n\n"+summary, IncompletePanelOutput(summary+" A\n\n"+summary+"\nNo issues found.\n"))
+	const onlySummary = "## Summary\n\nNo issues found.\n"
+	assert.Equal(t, onlySummary, IncompletePanelOutput(onlySummary))
+	assert.Equal(t, onlySummary, IncompletePanelOutput(onlySummary+"\nNo issues found.\n"))
 }
 
 func TestReviewFindingCounts(t *testing.T) {

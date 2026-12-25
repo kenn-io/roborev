@@ -36,6 +36,12 @@ The install script downloads the latest release binary for your platform:
     If that folder isn't in your PATH, the script adds it to your bash, zsh, or fish
     startup files, so new terminals find `roborev`.
 
+    The script checks the download's SHA256 checksum and that the program runs. If
+    the checksum is missing or doesn't match, or the program won't run, it stops
+    without trying `go install` and keeps any version you already have. If
+    `sha256sum` and `shasum` are both missing, or the one it finds fails, it falls
+    back to `go install`, which can replace that version.
+
 === "Windows"
 
     ```powershell
@@ -54,7 +60,7 @@ script. On macOS or Linux, use `export` so that `bash` receives them:
 | --- | --- | --- |
 | `ROBOREV_INSTALL_DIR` | All | Install to this folder instead of the default |
 | `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` on macOS and Linux, or to any non-empty value on Windows, to leave PATH unchanged |
-| `ROBOREV_SKIP_CHECKSUM` | Windows | Set to any non-empty value to skip checksum verification (not recommended) |
+| `ROBOREV_SKIP_CHECKSUM` | All | Set to `1` on macOS and Linux, or to any non-empty value on Windows, to skip checksum verification (not recommended) |
 
 ## Python (PyPI)
 

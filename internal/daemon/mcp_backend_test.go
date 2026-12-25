@@ -567,7 +567,7 @@ func TestMCPWriteToolsPersistThroughBothBackends(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(agenthook.StatePath()), 0o700))
 			require.NoError(t, os.WriteFile(agenthook.StatePath(), state, 0o600))
 			server, db := newMCPTestServer(t, true)
-			repo := filepath.ToSlash(t.TempDir())
+			repo := filepath.ToSlash(testutil.NewTestRepo(t).Root)
 			job := seedCompletedReview(t, db, repo)
 			api := httptest.NewServer(server.httpServer.Handler)
 			t.Cleanup(api.Close)
@@ -673,7 +673,8 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	require.NoError(t, err)
 	sub := filepath.Join(repo.Root, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
-	nested := filepath.Join(repo.Root, "nested")
+	// A stored checkout has Git's resolved path, even under a symlinked temp directory.
+	nested := filepath.Join(registeredRoot, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	missing := []string{filepath.Join(repo.Root, "missing")}
 	link := filepath.Join(registeredRoot, "link")

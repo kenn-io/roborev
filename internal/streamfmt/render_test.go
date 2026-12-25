@@ -250,6 +250,96 @@ func TestStripTrailingPadding(t *testing.T) {
 	}
 }
 
+func TestTruncateLongLinesOnlyTruncatesCodeBlocks(t *testing.T) {
+	t.Parallel()
+	longLine := "a very long line that exceeds the width by a lot and should be truncated down to size"
+	input := "short\n```\n" + longLine + "\n```\n" + longLine
+	out := TruncateLongLines(input, 20, 2)
+	lines := strings.Split(out, "\n")
+
+	assert.Len(t, lines, 5)
+	assert.Equal(t, "short", lines[0])
+	assert.LessOrEqual(t, len(lines[2]), 20)
+	// Prose line outside code block should be preserved intact
+	assert.Equal(t, lines[4], longLine)
+}
+
+func TestTruncateLongLinesFenceEdgeCases(t *testing.T) {
+	t.Parallel()
+	longLine := strings.Repeat("x", 50)
+	tests := []struct {
+		name      string
+		input     string
+		wantTrunc bool // whether longLine inside the fence should be truncated
+	}{
+		{
+			name:      "tilde fence",
+			input:     "~~~\n" + longLine + "\n~~~",
+			wantTrunc: true,
+		},
+		{
+			name:      "indented fence (2 spaces)",
+			input:     "  ```\n" + longLine + "\n  ```",
+			wantTrunc: true,
+		},
+		{
+			name:      "4-backtick fence",
+			input:     "````\n" + longLine + "\n````",
+			wantTrunc: true,
+		},
+		{
+			name:      "4-backtick fence not closed by 3",
+			input:     "````\n" + longLine + "\n```",
+			wantTrunc: true, // still inside — 3 backticks can't close a 4-backtick fence
+		},
+		{
+			name:      "backtick fence with info string",
+			input:     "```diff\n" + longLine + "\n```",
+			wantTrunc: true,
+		},
+		{
+			name:      "prose with triple backtick in text not a fence",
+			input:     longLine, // no fence at all
+			wantTrunc: false,
+		},
+		{
+			name:      "closing backtick fence with info string does not close",
+			input:     "```\n```lang\n" + longLine,
+			wantTrunc: true, // long line after invalid closer is still inside fence
+		},
+		{
+			name:      "closing tilde fence with text does not close",
+			input:     "~~~\n~~~text\n" + longLine,
+			wantTrunc: true, // long line after invalid closer is still inside fence
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := TruncateLongLines(tt.input, 20, 2)
+			lines := strings.SplitSeq(out, "\n")
+			// Find the longLine (or its truncation) in the output
+			found := false
+			for line := range lines {
+				if strings.Contains(line, "xxxxxxxxxx") { // 10 x's is enough to identify the line
+					truncated := len(line) <= 20
+					require.Equal(t, tt.wantTrunc, truncated)
+					found = true
+					break
+				}
+			}
+			require.True(t, found, "Could not find long line in output")
+		})
+	}
+}
+
+func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
+	t.Parallel()
+	// Ensure blank lines and structure are preserved
+	input := "line1\n\n\nline4"
+	out := TruncateLongLines(input, 80, 2)
+	assert.Equal(t, out, input)
+}
+
 func TestSanitizeUnicodeCSI(t *testing.T) {
 	const input = "\u009b31mBlocked\u009b0m"
 	assert.Equal(t, "31mBlocked0m", SanitizeBlock(input))

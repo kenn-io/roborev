@@ -385,3 +385,9 @@ func TestFindingFoldsExceptions(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownSaysNoIssuesFoundOnce(t *testing.T) {
+	doc := Document{Summary: " No issues found.\n", Findings: []Finding{}}
+	assert.Equal(t, "## Summary\n\nNo issues found.\n", doc.Markdown(""))
+	assert.Equal(t, "## Summary\n\nNo issues found.\n", doc.FoldedMarkdown(""))
+}

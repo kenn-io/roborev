@@ -31,7 +31,7 @@ func TestSyncHealthCheckConnectionError(t *testing.T) {
 
 	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: "postgres://" + address + "/test"})
 	worker.running = true
-	_, err = worker.connect(time.Second)
+	_, err = worker.connect(t.Context(), time.Second)
 	require.Error(t, err)
 	healthy, message := worker.HealthCheck()
 	assert.False(t, healthy)
@@ -763,6 +763,106 @@ func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing")
 	worker := NewSyncWorker(nil, config.SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + missing + "}@localhost:5432/db"})
-	_, err := worker.connect(time.Second)
+	_, err := worker.connect(t.Context(), time.Second)
 	require.ErrorContains(t, err, "sync.postgres_url: secretref: file: file is missing")
+}
+
+func TestSyncNowCanceledWhileWaitingForLock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		connect bool // hold the connect lock instead of the sync lock
+		want    error
+	}{
+		{"sync lock held", false, context.Canceled},
+		{"connect lock held", true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				worker := NewSyncWorker(nil, testSyncConfig())
+				worker.running = true
+				lock := worker.connectMu
+				if !tc.connect {
+					worker.pgPool = &PgPool{}
+					lock = worker.syncMu
+				}
+				require.NoError(t, lock.Acquire(t.Context(), 1))
+				defer lock.Release(1)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					_, err := worker.SyncNowWithProgress(ctx, nil)
+					done <- err
+				}()
+				synctest.Wait()
+				if !tc.connect {
+					cancel()
+				} else {
+					time.Sleep(time.Second)
+				}
+				synctest.Wait()
+				require.Len(t, done, 1)
+				require.ErrorIs(t, <-done, tc.want)
+			})
+		})
+	}
+}
+
+func TestSyncNowCanceledDuringConnectKeepsAuthError(t *testing.T) {
+	t.Parallel()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: "postgres://test:test@" + listener.Addr().String() + "/test?sslmode=disable"})
+	worker.running = true
+	for _, interrupt := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := worker.SyncNowWithProgress(ctx, nil)
+			done <- err
+		}()
+		conn, err := listener.Accept()
+		require.NoError(t, err)
+		backend := pgproto3.NewBackend(conn, conn)
+		_, err = backend.ReceiveStartupMessage()
+		require.NoError(t, err)
+		if interrupt {
+			cancel()
+			// The server stays silent, so only the cancel can end the connect. The
+			// bound guards against a hang and is below the 30 s connect timeout.
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "cancel did not stop the connect")
+			}
+		} else {
+			backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28P01", Message: "invalid password"})
+			_ = backend.Flush()
+			require.Error(t, <-done)
+		}
+		_ = conn.Close()
+		cancel()
+		_, message := worker.HealthCheck()
+		require.Equal(t, "not connected: PostgreSQL authentication or permission denied", message)
+	}
+}
+
+func TestCanceledLocalPullCanResume(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	definition := SyncableExperimentDefinition{
+		ExperimentID: "session-v1", DefinitionHash: "definition-a",
+		DefinitionJSON: "{}", FirstSeenAt: time.Now().UTC(), SourceMachineID: testUUID("machine-a"),
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, db.UpsertPulledExperimentDefinition(ctx, definition), context.Canceled)
+	_, err := db.GetKnownJobUUIDs(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	definition.DefinitionHash = "definition-b"
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 }

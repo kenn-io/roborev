@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
@@ -264,96 +266,6 @@ func TestScrollPageUpAfterPageDown(t *testing.T) {
 			assert.Less(t, getScroll(m), before)
 		})
 	}
-}
-
-func TestTruncateLongLinesOnlyTruncatesCodeBlocks(t *testing.T) {
-	t.Parallel()
-	longLine := "a very long line that exceeds the width by a lot and should be truncated down to size"
-	input := "short\n```\n" + longLine + "\n```\n" + longLine
-	out := truncateLongLines(input, 20, 2)
-	lines := strings.Split(out, "\n")
-
-	assert.Len(t, lines, 5)
-	assert.Equal(t, "short", lines[0])
-	assert.LessOrEqual(t, len(lines[2]), 20)
-	// Prose line outside code block should be preserved intact
-	assert.Equal(t, lines[4], longLine)
-}
-
-func TestTruncateLongLinesFenceEdgeCases(t *testing.T) {
-	t.Parallel()
-	longLine := strings.Repeat("x", 50)
-	tests := []struct {
-		name      string
-		input     string
-		wantTrunc bool // whether longLine inside the fence should be truncated
-	}{
-		{
-			name:      "tilde fence",
-			input:     "~~~\n" + longLine + "\n~~~",
-			wantTrunc: true,
-		},
-		{
-			name:      "indented fence (2 spaces)",
-			input:     "  ```\n" + longLine + "\n  ```",
-			wantTrunc: true,
-		},
-		{
-			name:      "4-backtick fence",
-			input:     "````\n" + longLine + "\n````",
-			wantTrunc: true,
-		},
-		{
-			name:      "4-backtick fence not closed by 3",
-			input:     "````\n" + longLine + "\n```",
-			wantTrunc: true, // still inside — 3 backticks can't close a 4-backtick fence
-		},
-		{
-			name:      "backtick fence with info string",
-			input:     "```diff\n" + longLine + "\n```",
-			wantTrunc: true,
-		},
-		{
-			name:      "prose with triple backtick in text not a fence",
-			input:     longLine, // no fence at all
-			wantTrunc: false,
-		},
-		{
-			name:      "closing backtick fence with info string does not close",
-			input:     "```\n```lang\n" + longLine,
-			wantTrunc: true, // long line after invalid closer is still inside fence
-		},
-		{
-			name:      "closing tilde fence with text does not close",
-			input:     "~~~\n~~~text\n" + longLine,
-			wantTrunc: true, // long line after invalid closer is still inside fence
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := truncateLongLines(tt.input, 20, 2)
-			lines := strings.SplitSeq(out, "\n")
-			// Find the longLine (or its truncation) in the output
-			found := false
-			for line := range lines {
-				if strings.Contains(line, "xxxxxxxxxx") { // 10 x's is enough to identify the line
-					truncated := len(line) <= 20
-					require.Equal(t, tt.wantTrunc, truncated)
-					found = true
-					break
-				}
-			}
-			require.True(t, found, "Could not find long line in output")
-		})
-	}
-}
-
-func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
-	t.Parallel()
-	// Ensure blank lines and structure are preserved
-	input := "line1\n\n\nline4"
-	out := truncateLongLines(input, 80, 2)
-	assert.Equal(t, out, input)
 }
 
 func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
@@ -1042,15 +954,45 @@ func TestShortJobRef(t *testing.T) {
 	}
 }
 
+func TestApplyPatchDirtyNonASCII(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.Config("core.quotePath", "true")
+	const name = "café.go"
+	const base = "package cafe\n\n// one\n// two\n// three\n// four\n"
+	head := repo.CommitFile(name, base, "add café")
+	repo.WriteFile(name, strings.Replace(base, "cafe", "fixed", 1))
+	patch := repo.Run("diff") + "\n"
+	repo.WriteFile(name, base+"// local edit\n")
+	before := repo.Run("diff")
+
+	_, m := mockServerModel(t, http.NotFound)
+	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
+	require.ErrorContains(t, result.err, "local changes in patch files: "+name)
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, before, repo.Run("diff"))
+}
+
+func TestDirtyPatchFilesLocalAdditions(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.WriteFile(".gitignore", "ignored/\n")
+	repo.WriteFile("ignored/new.go", "local")
+	repo.WriteFile("new file.go", "local")
+	repo.WriteFile("other.go", "unrelated")
+
+	dirty, err := dirtyPatchFiles(t.Context(), repo.Root, []string{"ignored/new.go", "new file.go", "main.go", "o*.go"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ignored/new.go", "new file.go"}, dirty)
+}
+
 func TestDirtyPatchFilesError(t *testing.T) {
 	t.Parallel()
-	// dirtyPatchFiles should return an error when git diff fails
-	// (e.g., invalid repo path), not silently return nil.
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
 	require.Error(t, err)
 
-	assert.Contains(t, err.Error(), "git diff")
+	assert.Contains(t, err.Error(), "git status")
 }
 
 func TestWrapLine(t *testing.T) {
@@ -1143,70 +1085,6 @@ func TestWrapLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := wrapLine(tt.line, tt.width)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestStripTrailingPadding(t *testing.T) {
-	t.Parallel()
-	bold := "\x1b[1m"
-	underline := "\x1b[4m"
-	reset := "\x1b[0m"
-	red := "\x1b[31m"
-
-	tests := []struct {
-		name    string
-		line    string
-		noColor bool
-		want    string
-	}{
-		{
-			name:    "color mode appends reset",
-			line:    red + "hello" + reset,
-			noColor: false,
-			want:    red + "hello" + reset,
-		},
-		{
-			name:    "color mode strips trailing padding",
-			line:    red + "hello" + reset + "   " + reset,
-			noColor: false,
-			want:    red + "hello" + reset,
-		},
-		{
-			name:    "noColor strips mid-line bold",
-			line:    bold + "hello" + reset,
-			noColor: true,
-			want:    "hello",
-		},
-		{
-			name:    "noColor strips mid-line underline",
-			line:    underline + "text" + reset,
-			noColor: true,
-			want:    "text",
-		},
-		{
-			name:    "noColor strips mixed SGR sequences",
-			line:    bold + underline + "mixed" + reset + " plain",
-			noColor: true,
-			want:    "mixed plain",
-		},
-		{
-			name:    "noColor preserves plain text",
-			line:    "no formatting here",
-			noColor: true,
-			want:    "no formatting here",
-		},
-		{
-			name:    "noColor strips trailing padding and all SGR",
-			line:    bold + "word" + reset + "   ",
-			noColor: true,
-			want:    "word",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := stripTrailingPadding(tt.line, tt.noColor)
 			assert.Equal(t, tt.want, got)
 		})
 	}

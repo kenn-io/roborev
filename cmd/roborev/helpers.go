@@ -13,7 +13,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
 
@@ -112,10 +111,6 @@ func quietExit(cmd *cobra.Command, err error) error {
 	return &exitError{code: 1, cause: err}
 }
 
-func shortRef(ref string) string {
-	return git.ShortRef(ref)
-}
-
 // resolveReasoningWithFast returns the effective reasoning value, applying
 // the --fast shorthand only when --reasoning wasn't explicitly set.
 func resolveReasoningWithFast(reasoning string, fast bool, reasoningExplicitlySet bool) string {
@@ -143,7 +138,7 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {
-			if err := githook.Install(hooksDir, name, false); err != nil {
+			if err := githook.InstallWithOptions(hooksDir, name, githook.InstallOptions{KeepWorking: true}); err != nil {
 				// Non-shell hooks are a persistent condition;
 				// don't warn on every invocation.
 				if !errors.Is(err, githook.ErrNonShellHook) {

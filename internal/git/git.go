@@ -48,7 +48,12 @@ import (
 // pollution without hiding the persistent config. With the global config
 // readable, safe.directory entries are read natively, so forwarding them as
 // command-scope config would only add a redundant subprocess.
-var gitRunner = gitcmd.Runner{StripEnv: true, DisableSafeDirectoryForward: true}
+var gitRunner = gitcmd.Runner{
+	StripEnv:                    true,
+	DisableSafeDirectoryForward: true,
+	// Signature reports on stdout corrupt parsed log and show output.
+	Config: []gitcmd.Config{{Key: "log.showSignature", Value: "false"}},
+}
 
 // UserConfigRunner returns the git runner for setting up a temporary checkout
 // of the user's own repository, such as refine's worktree or an isolated
@@ -384,7 +389,7 @@ func GetCommitInfo(repoPath, sha string) (*CommitInfo, error) {
 func GetCommitInfoCtx(ctx context.Context, repoPath, sha string) (*CommitInfo, error) {
 	// Use record separator (ASCII 30) to delimit fields - won't appear in commit messages
 	const rs = "\x1e"
-	cmd := newGitCmdContext(ctx, "log", "-1", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
+	cmd := newGitCmdContext(ctx, "log", "-1", "--encoding=UTF-8", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1654,7 +1659,7 @@ func CommitBaseCtx(ctx context.Context, repoPath, sha string) (string, error) {
 		return "", err
 	}
 	if len(parents) == 0 {
-		return EmptyTreeSHA, nil
+		return EmptyTree(ctx, repoPath)
 	}
 	return parents[0], nil
 }
@@ -1873,9 +1878,22 @@ func diskFingerprint(ctx context.Context, path string) (string, error) {
 	return info.Mode().Type().String(), nil
 }
 
-// EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against
-// the root commit or repos with no commits.
+// EmptyTreeSHA is the empty tree in SHA-1 repositories.
 const EmptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// IsEmptyTree reports whether a stored range endpoint is Git's empty tree.
+func IsEmptyTree(ref string) bool {
+	return ref == EmptyTreeSHA || ref == "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+}
+
+// EmptyTree returns the empty tree ID in the repository's object format.
+func EmptyTree(ctx context.Context, repoPath string) (string, error) {
+	out, err := gitOutput(newGitCmdContext(ctx, "-C", repoPath, "hash-object", "-t", "tree", "--stdin"))
+	if err != nil {
+		return "", fmt.Errorf("hash empty tree: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
 
 // GetDirtyDiff returns a diff of all uncommitted changes including
 // untracked files. The diff includes both tracked file changes (via
@@ -1903,12 +1921,12 @@ func GetDirtyDiff(
 	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"))
 	if err != nil {
 		// If HEAD doesn't exist (no commits yet), we need to combine:
-		// - git diff --cached <empty-tree>: shows staged files (index vs empty)
+		// - git diff --cached: Git defaults to the empty tree on an unborn branch
 		// - git diff: shows unstaged changes (working tree vs index)
 		// This covers the edge case where a file is staged but then removed from working tree
 
 		// Get staged changes vs empty tree
-		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
+		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached"))
 		if err != nil {
 			return "", fmt.Errorf("git diff --cached: %w", err)
 		}
@@ -1932,7 +1950,7 @@ func GetDirtyDiff(
 
 	// 2. Get list of untracked files, applying the same pathspec
 	// excludes so filtering is consistent with the tracked diff.
-	lsArgs := []string{"ls-files", "--others", "--exclude-standard", "--"}
+	lsArgs := []string{"ls-files", "-z", "--others", "--exclude-standard", "--"}
 	lsArgs = append(lsArgs, ".")
 	lsArgs = append(lsArgs, excludedPathPatterns...)
 	// Suppress a developer's UNTRACKED local kata override from dirty
@@ -1949,56 +1967,88 @@ func GetDirtyDiff(
 		return "", fmt.Errorf("git ls-files: %w", err)
 	}
 
-	// 3. For each untracked file, create a diff-style "new file" entry
-	untrackedFiles := strings.SplitSeq(strings.TrimSpace(string(untrackedOut)), "\n")
-	for file := range untrackedFiles {
-		if file == "" {
-			continue
-		}
-
-		// Read file content
-		filePath := filepath.Join(repoPath, file)
-		content, err := os.ReadFile(filePath)
-		if err != nil {
-			// Skip files we can't read (permissions, etc.)
-			continue
-		}
-
-		// Check if file is binary
-		if isBinaryContent(content) {
-			fmt.Fprintf(&result, "diff --git a/%s b/%s\n", file, file)
-			result.WriteString("new file mode 100644\n")
-			result.WriteString("Binary file (not shown)\n")
-			continue
-		}
-
-		// Format as diff "new file" entry
-		fmt.Fprintf(&result, "diff --git a/%s b/%s\n", file, file)
-		result.WriteString("new file mode 100644\n")
-		result.WriteString("--- /dev/null\n")
-		fmt.Fprintf(&result, "+++ b/%s\n", file)
-
-		lines := strings.Split(string(content), "\n")
-		// Add line count header
-		lineCount := len(lines)
-		if lineCount > 0 && lines[lineCount-1] == "" {
-			lineCount-- // Don't count trailing empty line from split
-		}
-		fmt.Fprintf(&result, "@@ -0,0 +1,%d @@\n", lineCount)
-
-		// Add each line with + prefix
-		for i, line := range lines {
-			if i == len(lines)-1 && line == "" {
-				// Skip trailing empty line from split
-				continue
-			}
-			result.WriteString("+")
-			result.WriteString(line)
-			result.WriteString("\n")
-		}
+	// 3. Let git write the "new file" entries for the untracked files.
+	patch, err := untrackedDiff(ctx, repoPath, string(untrackedOut))
+	if err != nil {
+		return "", err
 	}
+	result.Write(patch)
 
 	return result.String(), nil
+}
+
+// untrackedDiff returns new-file patches for the NUL-separated paths that
+// ls-files reported. It records them as intent-to-add in an empty temporary
+// index, so the user's index is never touched.
+func untrackedDiff(ctx context.Context, repoPath, list string) ([]byte, error) {
+	var paths strings.Builder
+	for file := range strings.SplitSeq(list, "\x00") {
+		// A trailing slash marks a nested repository.
+		if file == "" || strings.HasSuffix(file, "/") {
+			continue
+		}
+		// One unreadable file would fail the whole diff.
+		readable, err := isReadable(filepath.Join(repoPath, file))
+		if err != nil {
+			return nil, fmt.Errorf("read untracked file %q: %w", file, err)
+		}
+		if readable {
+			paths.WriteString(file)
+			paths.WriteByte(0)
+		}
+	}
+	if paths.Len() == 0 {
+		return nil, nil
+	}
+
+	indexEnv, removeIndex, err := tempIndex()
+	if err != nil {
+		return nil, fmt.Errorf("create temporary index: %w", err)
+	}
+	defer removeIndex()
+
+	// --sparse admits paths outside a sparse checkout, and the literal
+	// pathspecs keep names such as ":(glob)x" from being read as patterns.
+	add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--intent-to-add", "--sparse",
+		"--pathspec-from-file=-", "--pathspec-file-nul")
+	add.Dir = repoPath
+	add.Env = append(add.Environ(), indexEnv)
+	add.Stdin = strings.NewReader(paths.String())
+	if _, err := gitOutput(add); err != nil {
+		return nil, fmt.Errorf("git add --intent-to-add: %w", err)
+	}
+
+	patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff"}, indexEnv)
+	if err != nil {
+		return nil, fmt.Errorf("git diff untracked files: %w", err)
+	}
+	return patch, nil
+}
+
+// isReadable reports whether git can read an untracked path. Only regular
+// files are opened: opening another type, such as a FIFO, could block.
+func isReadable(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode().IsRegular() {
+		var f *os.File
+		if f, err = os.Open(path); err == nil {
+			err = f.Close()
+		}
+	}
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// tempIndex returns a GIT_INDEX_FILE entry naming a new, empty index, and the
+// function that removes it.
+func tempIndex() (env string, remove func(), err error) {
+	dir, err := os.MkdirTemp("", "roborev-index-")
+	if err != nil {
+		return "", nil, err
+	}
+	return "GIT_INDEX_FILE=" + filepath.Join(dir, "index"), func() { _ = os.RemoveAll(dir) }, nil
 }
 
 // excludedPathPatterns contains pathspec patterns for generated or mechanical
@@ -2217,6 +2267,7 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 // recognize, makes git exit 128; without conversion git reports the file as
 // binary instead. Working converters never trigger the retry.
 func runReviewDiff(args []string, run func(args []string) error) error {
+	args = slices.Concat(args[:1], []string{"--no-color"}, args[1:])
 	err := run(args)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 128 {
 		err = run(slices.Concat(args[:1], []string{"--no-textconv"}, args[1:]))
@@ -2224,26 +2275,18 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 	return err
 }
 
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out []byte, err error) {
+func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
+	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
 	err = runReviewDiff(args, func(args []string) error {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
+		if len(env) > 0 {
+			cmd.Env = append(cmd.Environ(), env...)
+		}
 		out, err = gitOutput(cmd)
 		return err
 	})
 	return out, err
-}
-
-// isBinaryContent checks if content appears to be binary (contains null bytes in first 8KB)
-func isBinaryContent(content []byte) bool {
-	// Check first 8KB for null bytes
-	checkLen := min(len(content), 8192)
-	for i := range checkLen {
-		if content[i] == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // GetRangeFilesChangedCtx returns changed paths present at the end of the range.
@@ -2830,6 +2873,45 @@ func CommitCount(repoPath, rev string) (int, error) {
 	return count, nil
 }
 
+// CheckSingleCommitReview accepts commits with a resolvable parent or no parents.
+func CheckSingleCommitReview(ctx context.Context, repoPath, sha string) error {
+	if _, err := ResolveSHACtx(ctx, repoPath, sha+"^"); err == nil {
+		return nil
+	}
+	_, err := RootReviewBase(ctx, repoPath, sha)
+	return err
+}
+
+// ResolveRangeStart resolves the start of a review range. "<first>^" names no
+// commit when <first> has no parent to show, so it falls back to RootReviewBase.
+func ResolveRangeStart(
+	ctx context.Context, repoPath, ref string, resolve func(string) (string, error),
+) (string, error) {
+	sha, err := resolve(ref)
+	if err == nil {
+		return sha, nil
+	}
+	if before, ok := strings.CutSuffix(ref, "^"); ok {
+		if first, resolveErr := resolve(before + "^{commit}"); resolveErr == nil {
+			return RootReviewBase(ctx, repoPath, first)
+		}
+	}
+	return "", err
+}
+
+// RootReviewBase handles a failed parent lookup. Git hides parents at a
+// shallow boundary, but only a true root can be reviewed against an empty tree.
+func RootReviewBase(ctx context.Context, repoPath, sha string) (string, error) {
+	isRoot, err := IsRootCommitCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if !isRoot {
+		return "", fmt.Errorf("this clone's history stops at %s, before its parent; fetch more history (for example git fetch --deepen=1) and retry", ShortRef(sha))
+	}
+	return EmptyTree(ctx, repoPath)
+}
+
 // IsRootCommit reports whether rev's commit object records no parents. It
 // reads the raw object rather than walking history: a shallow clone grafts
 // away the boundary commit's parents, so rev-list-based checks see a parentless
@@ -3028,7 +3110,7 @@ func getRemoteURLByName(ctx context.Context, repoPath, name string) string {
 // change (e.g. before and after a rebase) share the same patch-id.
 // Returns "" for merge commits, empty commits, or on any error.
 func GetPatchID(repoPath, sha string) string {
-	show := newGitCmd("-c", "color.ui=false", "show", sha)
+	show := newGitCmd("show", "--no-color", sha)
 	show.Dir = repoPath
 
 	patchID := newGitCmd("patch-id", "--stable")
@@ -3245,21 +3327,20 @@ func (r *BlobReader) Close() error {
 
 // BinaryAttributes finds paths marked -diff in the selected commit's attributes.
 func BinaryAttributes(ctx context.Context, repoPath, sha string, paths []string) (map[string]bool, error) {
-	dir, err := os.MkdirTemp("", "roborev-attributes-")
+	indexEnv, removeIndex, err := tempIndex()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	index := filepath.Join(dir, "index")
+	defer removeIndex()
 	readTree := newGitCmdContext(ctx, "read-tree", sha)
 	readTree.Dir = repoPath
-	readTree.Env = append(readTree.Environ(), "GIT_INDEX_FILE="+index, "GIT_NO_LAZY_FETCH=1")
+	readTree.Env = append(readTree.Environ(), indexEnv, "GIT_NO_LAZY_FETCH=1")
 	if out, err := readTree.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("read attributes tree: %s: %w", out, err)
 	}
 	cmd := newGitCmdContext(ctx, "check-attr", "--cached", "-z", "--stdin", "diff")
 	cmd.Dir = repoPath
-	cmd.Env = append(cmd.Environ(), "GIT_INDEX_FILE="+index, "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(cmd.Environ(), indexEnv, "GIT_NO_LAZY_FETCH=1")
 	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
 	out, err := cmd.Output()
 	if err != nil {

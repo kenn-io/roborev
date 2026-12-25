@@ -907,10 +907,9 @@ func (s *Server) stopOnce0() error {
 		s.hookRunner.Shutdown()
 	}
 	if s.syncWorker != nil {
-		if err := s.syncWorker.FinalPush(); err != nil {
+		if err := s.syncWorker.StopWithFinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
 		}
-		s.syncWorker.Stop()
 	}
 
 	// Clean up Unix domain sockets after the server stops accepting requests.
@@ -2492,12 +2491,17 @@ func (s *Server) humaResolveRepo(
 		return &ResolveRepoOutput{}, nil
 	}
 
+	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
 	resp := &ResolveRepoOutput{}
 	resp.Body.Tracked = true
 	resp.Body.Repo = &ResolvedRepo{
-		RootPath: resolved.RootPath,
-		Identity: resolved.Identity,
-		Name:     resolved.Name,
+		ReviewState: state,
+		RootPath:    resolved.RootPath,
+		Identity:    resolved.Identity,
+		Name:        resolved.Name,
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
@@ -2506,7 +2510,7 @@ func (s *Server) humaResolveRepo(
 }
 
 func (s *Server) humaSetAgentHookSnooze(
-	_ context.Context, input *AgentHookSnoozeInput,
+	ctx context.Context, input *AgentHookSnoozeInput,
 ) (*AgentHookSnoozeOutput, error) {
 	req := input.Body
 	if strings.TrimSpace(req.RepoPath) == "" ||
@@ -2516,11 +2520,19 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
+	if !filepath.IsAbs(req.WorktreePath) {
+		return nil, huma.Error400BadRequest("worktree_path must be absolute")
+	}
+	root, rootErr := gitrepo.Root(ctx, req.WorktreePath)
+	if req.Enabled && rootErr != nil {
+		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
+	}
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
-		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
-		)
+		if rootErr != nil {
+			root = req.WorktreePath
+		}
+		err := s.db.ClearAgentHookSnooze(req.RepoPath, root, req.Branch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
 		}
@@ -2538,7 +2550,7 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 	snooze, err := s.db.SetAgentHookSnooze(
-		req.RepoPath, req.WorktreePath, req.Branch, req.SnoozedUntil,
+		req.RepoPath, root, req.Branch, req.SnoozedUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository is not tracked")
@@ -3587,6 +3599,12 @@ func (s *Server) humaEnqueue(
 	})
 }
 
+// PostCommitBranchExcluded applies the same exclusions as a post-commit review.
+func PostCommitBranchExcluded(root, branch string) bool {
+	cfg, _ := config.LoadRepoConfig(root)
+	return isBranchExcluded(root, cfg, branch, storage.JobSourcePostCommit)
+}
+
 // Manual reviews bypass exclusions. Stored-prompt jobs also omit the
 // source, and insights builds its prompt after enqueue.
 func exclusionsApply(req EnqueueRequest) bool {
@@ -4041,6 +4059,11 @@ func (s *Server) humaRemap(
 	}}, nil
 }
 
+// DirtyFixHint directs users to fix uncommitted changes in place.
+func DirtyFixHint(jobID int64) string {
+	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
+}
+
 func (s *Server) humaFixJob(
 	ctx context.Context, input *FixJobInput,
 ) (*RawJSONOutput, error) {
@@ -4059,7 +4082,7 @@ func (s *Server) humaFixJob(
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
-
+	req.GitRef = strings.TrimSpace(req.GitRef)
 	missing, err := s.missingCheckout(parentJob.RepoID)
 	if err != nil {
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
@@ -4127,6 +4150,9 @@ func (s *Server) humaFixJob(
 		if review.IncompletePanel() {
 			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
 		}
+		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
+			return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
+		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
 		comments, commentsErr := s.db.GetAllCommentsForJob(
@@ -4189,7 +4215,6 @@ func (s *Server) humaFixJob(
 
 	model := resolution.ModelForSelectedAgent(agentName, "")
 
-	req.GitRef = strings.TrimSpace(req.GitRef)
 	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
 		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
 	}
@@ -4950,7 +4975,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(
+			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
 				func(p storage.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4979,7 +5004,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNow()
+		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)
