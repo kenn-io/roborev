@@ -223,9 +223,6 @@ func TestRequireUpdatedDaemonVersion(t *testing.T) {
 func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 	stubRestartVars(t)
 	runtimeStale = func(*daemon.RuntimeInfo) bool { return false }
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 42}}, nil
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -274,12 +271,6 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 			return &daemon.RuntimeInfo{PID: 100, Version: "v0.64.0"}, nil
 		}
 		return nil, errors.New("old daemon exited")
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		if probes.Load() < 15 {
-			return []*daemon.RuntimeInfo{{PID: 100}}, nil
-		}
-		return nil, nil
 	}
 	runtimeStale = func(info *daemon.RuntimeInfo) bool {
 		return info.PID != 100 || probes.Load() >= 15
