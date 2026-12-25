@@ -82,6 +82,8 @@ ahead of ordinary text matches. A hexadecimal query from 7 through 40 characters
 also matches commit SHA prefixes case-insensitively. An ambiguous prefix can
 return more than one result within the requested limit.
 
+A short SHA also matches either end of a reviewed range.
+
 ### Panel results
 
 A multi-agent panel appears once in a result page, even when several panel

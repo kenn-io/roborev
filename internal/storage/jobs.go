@@ -2197,6 +2197,7 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type listJobsOptions struct {
 	gitRef             string
+	rangeFallback      bool
 	gitRefsOrRanges    bool
 	activeOrJobIDs     []int64
 	activeOrJobIDsSet  bool
@@ -2250,6 +2251,11 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 		o.failedReviewsSince = &since
 		o.failedReviewsAsOf = asOf
 	}
+}
+
+// WithRangeFallback includes ranges ending at a commit without an exact review.
+func WithRangeFallback() ListJobsOption {
+	return func(o *listJobsOptions) { o.rangeFallback = true }
 }
 
 // WithGitRef filters jobs by git ref.
@@ -2502,11 +2508,11 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 	if o.historyCheckout != 0 {
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
+		if o.gitRef != "" && !o.rangeFallback {
 			conditions = append(conditions, refReviewSQL)
 		}
-		conditions = append(conditions, `(j.repo_id = ? OR
-			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
+		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','synthesis')))`)
 		args = append(args, o.historyCheckout)
 	}
 	return conditions, args
@@ -2565,7 +2571,11 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	}
 	conditions, args = o.appendHistoryFilter(conditions, args)
 
-	if o.gitRef != "" {
+	if o.gitRef != "" && o.rangeFallback {
+		target, values := reviewTargetSQL(o.gitRef, o.repoIDs, true)
+		conditions = append(conditions, target)
+		args = append(args, values...)
+	} else if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
 	}
@@ -3268,12 +3278,14 @@ func (db *DB) RemapJob(
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.
 type InsertSkippedDesignJobParams struct {
-	WorktreePath string
 	RepoID       int64
 	CommitID     int64 // 0 means no commit (range/dirty); binds as NULL
 	GitRef       string
 	Branch       string
 	SkipReason   string
+	DiffContent  string
+	DirtyFiles   []string
+	WorktreePath string
 }
 
 // nullableCommitID binds a zero CommitID as SQL NULL.
@@ -3345,33 +3357,21 @@ func truncateSkipReasonRunes(s string, n int) string {
 // autoDesignSlotAvailable keeps local producers from creating duplicate jobs.
 const autoDesignSlotAvailable = `NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND commit_id = ?
+	AND commit_id = ? AND git_ref <> 'dirty'
 ) AND NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
 	AND git_ref = ?
 )`
 
+const designJobTypeSQL = `CASE WHEN git_ref = 'dirty' THEN 'dirty' WHEN instr(git_ref, '..') > 0 THEN 'range' ELSE 'review' END`
+
 // InsertSkippedDesignJob records a skipped automatic design review if its slot is free.
 func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
-	machineID, err := db.GetMachineID()
-	if err != nil {
-		return fmt.Errorf("get machine ID: %w", err)
-	}
-	now := time.Now().Format(time.RFC3339)
-	_, err = db.ExecContext(context.Background(), `
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
-		   skip_reason, job_type, source, uuid, source_machine_id,
-		   enqueued_at, finished_at, updated_at, worktree_path)
-		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
-	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, nullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
-	if err != nil {
-		return fmt.Errorf("insert skipped design row: %w", err)
-	}
-	return nil
+	_, err := db.insertAutoDesignJob(context.Background(), EnqueueOpts{
+		RepoID: p.RepoID, CommitID: p.CommitID, GitRef: p.GitRef, Branch: p.Branch, ReviewType: "design",
+		DiffContent: p.DiffContent, DirtyFiles: p.DirtyFiles, WorktreePath: p.WorktreePath,
+	}, JobStatusSkipped, sanitizeSkipReason(p.SkipReason))
+	return err
 }
 
 // EnqueueAutoDesignJob creates a job tagged source='auto_design' (either a
@@ -3380,9 +3380,13 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 // resolve the real execution agent/model before calling — the sentinel
 // is only used when Agent is empty.
 func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
-	jobType := p.JobType
-	if jobType == "" {
-		jobType = JobTypeReview
+	return db.insertAutoDesignJob(context.Background(), p, JobStatusQueued, "")
+}
+
+func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status JobStatus, reason string) (int64, error) {
+	files, err := encodeDirtyFiles(p.DirtyFiles)
+	if err != nil {
+		return 0, err
 	}
 	agentName := p.Agent
 	if agentName == "" {
@@ -3393,21 +3397,40 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 		return 0, fmt.Errorf("get machine ID: %w", err)
 	}
 	now := time.Now().Format(time.RFC3339)
+	var finished any
+	if status == JobStatusSkipped {
+		finished = now
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var id int64
-	err = db.QueryRow(`
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
-		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at, worktree_path)
-		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?, ?
-		WHERE `+autoDesignSlotAvailable+`
-		RETURNING id
-	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, nullString(p.WorktreePath), p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at,
+		   finished_at, skip_reason, dirty_files, worktree_path)
+		SELECT ?, ?, git_ref, ?, ?, ?, ?, COALESCE(?, `+designJobTypeSQL+`),
+		       ?, 'auto_design', ?, ?, ?, ?, ?, ?, ?, ?
+		FROM (SELECT ? AS git_ref)
+		WHERE git_ref = 'dirty' OR `+autoDesignSlotAvailable+` RETURNING id`,
+		p.RepoID, nullableCommitID(p.CommitID), p.Branch, agentName, nullString(p.Model), status, nullString(p.JobType),
+		p.ReviewType, uuid.New(), machineID, now, now, finished, nullString(reason), files, nullString(p.WorktreePath), p.GitRef,
+		p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if p.DiffContent != "" {
+		if err := setJobContent(ctx, tx, id, jobContentDiff, p.DiffContent); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
 }
 
 // PromoteClassifyToDesignReview converts a classify row into a queued
@@ -3431,7 +3454,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET job_type = 'review',
+		SET job_type = `+designJobTypeSQL+`,
 		    status = 'queued',
 		    agent = ?,
 		    model = ?,
@@ -3484,7 +3507,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 	now := finished.Format(time.RFC3339)
 	res, err := db.ExecContext(context.Background(), `
 		UPDATE review_jobs
-		SET job_type = 'review',
+		SET job_type = `+designJobTypeSQL+`,
 		    status = 'skipped',
 		    skip_reason = ?,
 		    error = ?,
@@ -3832,7 +3855,7 @@ func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error)
 		WHERE rj.repo_id = ?
 		  AND rj.review_type = 'design'
 		  AND rj.source = 'auto_design'
-		  AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
+		  AND rj.git_ref <> 'dirty' AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
 	`, repoID, sha, sha).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("query auto-design slot: %w", err)
