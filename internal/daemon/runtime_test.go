@@ -990,6 +990,30 @@ func TestKillDaemonSendsNoRequestToReusedPID(t *testing.T) {
 	assert.NoFileExists(t, path)
 }
 
+// Another program can hold the PID of a record that saved no identity, so a 401
+// from its address proves nothing and gets no shutdown request.
+func TestKillDaemonSendsNoShutdownAfterUnprovenDenial(t *testing.T) {
+	testenv.SetDataDir(t)
+	addr, mux := startMockDaemon(t)
+	var shutdowns atomic.Int32
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		shutdowns.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: os.Getpid(), Network: "tcp", Address: addr})
+	require.NoError(t, err)
+	runtimes, err := ListAllRuntimes()
+	require.NoError(t, err)
+	require.Len(t, runtimes, 1)
+
+	require.ErrorIs(t, KillDaemon(runtimes[0]), ErrDaemonAccessDenied)
+	assert.Zero(t, shutdowns.Load())
+	assert.FileExists(t, path)
+}
+
 func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
 	testenv.SetDataDir(t)
 	var shutdowns atomic.Int32

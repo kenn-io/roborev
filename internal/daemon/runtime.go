@@ -726,7 +726,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	for _, candidate := range info.PreferredEndpoints() {
 		candidate.startupAuth = startupAuth
 		ping, err := ProbeDaemon(candidate, 2*time.Second)
-		if errors.Is(err, ErrDaemonAccessDenied) || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
+		if errors.Is(err, ErrDaemonAccessDenied) && (proven || info.PID <= 0) || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
 			ep, selected = candidate, true
 			break
 		}
