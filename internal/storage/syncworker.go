@@ -459,10 +459,7 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	// If not connected, attempt to connect now
 	if pool == nil {
 		connectTimeout := 30 * time.Second
-		if _, err := w.connect(parent, connectTimeout); err != nil {
-			if parent.Err() != nil {
-				return nil, parent.Err()
-			}
+		if _, err := w.connect(context.Background(), connectTimeout); err != nil {
 			// Log full error server-side, return generic error to caller
 			// (connection errors may contain credentials or host details)
 			log.Printf("Sync: connection failed: %v", err)

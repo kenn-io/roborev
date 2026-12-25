@@ -790,37 +790,36 @@ func TestSyncNowCanceledWhileWaitingForPull(t *testing.T) {
 	})
 }
 
-func TestSyncNowCanceledDuringConnect(t *testing.T) {
+func TestSyncNowCanceledDuringConnectKeepsAuthError(t *testing.T) {
 	t.Parallel()
-	pool, accepted, _ := newSyncHealthPool(t, &atomic.Bool{})
-	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: pool.pool.Config().ConnString()})
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: "postgres://test:test@" + listener.Addr().String() + "/test?sslmode=disable"})
 	worker.running = true
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := worker.SyncNowWithProgress(ctx, nil)
-		done <- err
-	}()
-	// Wait for the stalled TCP handshake, which synctest can't observe.
-	require.Eventually(t, func() bool { return accepted.Load() > 0 }, 5*time.Second, time.Millisecond)
-	cancel()
-	require.Eventually(t, func() bool { return len(done) == 1 }, 3*time.Second, time.Millisecond)
-	require.ErrorIs(t, <-done, context.Canceled)
-}
-
-func TestSyncNowCanceledWhileWaitingForConnect(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		worker := NewSyncWorker(nil, testSyncConfig())
-		worker.running = true
-		require.NoError(t, worker.connectMu.Acquire(t.Context(), 1))
-		defer worker.connectMu.Release(1)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		_, err := worker.SyncNowWithProgress(ctx, nil)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
+	for _, interrupt := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := worker.SyncNowWithProgress(ctx, nil)
+			done <- err
+		}()
+		conn, err := listener.Accept()
+		require.NoError(t, err)
+		backend := pgproto3.NewBackend(conn, conn)
+		_, err = backend.ReceiveStartupMessage()
+		require.NoError(t, err)
+		if interrupt {
+			cancel()
+		}
+		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28P01", Message: "invalid password"})
+		_ = backend.Flush()
+		_ = conn.Close()
+		require.Error(t, <-done)
+		cancel()
+		_, message := worker.HealthCheck()
+		require.Equal(t, "not connected: PostgreSQL authentication or permission denied", message)
+	}
 }
 
 func TestCanceledLocalPullCanResume(t *testing.T) {
