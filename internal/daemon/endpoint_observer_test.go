@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -110,8 +109,11 @@ func TestClientResponseObserverUnixSocket(t *testing.T) {
 		t.Skip("Unix sockets not supported on Windows")
 	}
 	assert := assert.New(t)
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-observer-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
+	// Keep the socket in a private folder and its path short enough for macOS.
+	socketDir, err := os.MkdirTemp("/tmp", "rr-observer-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	sockPath := filepath.Join(socketDir, "d.sock")
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)
 	defer ln.Close()

@@ -2334,7 +2334,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 
 	_, err := tx.Exec(`
 		UPDATE review_jobs AS sj
-		SET source = 'auto_design_duplicate'
+		SET source = ?
 		WHERE sj.repo_id = ?
 		  AND sj.source = 'auto_design'
 		  AND EXISTS (
@@ -2352,7 +2352,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 				)
 			  )
 		  )
-	`, sourceRepoID, targetRepoID)
+	`, JobSourceAutoDesignDuplicate, sourceRepoID, targetRepoID)
 	if err != nil {
 		return fmt.Errorf("demote duplicate auto-design jobs: %w", err)
 	}

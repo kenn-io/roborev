@@ -473,7 +473,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 	return nil
 }
 
-func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssignment) error {
+func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
 	if err := validateExperimentAssignment(
 		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
 		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
@@ -481,15 +481,8 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 	); err != nil {
 		return err
 	}
-	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string
-	err = tx.QueryRowContext(ctx, `
+	err := s.queryRow(ctx, `
 		SELECT experiment_id, arm, subject_hash, effective_config_hash,
 		       effective_config_json
 		FROM experiment_assignments
@@ -507,7 +500,7 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 		return fmt.Errorf("conflicting experiment assignment for %s/%s",
 			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
 	}
-	_, err = tx.ExecContext(ctx, `
+	_, err = s.exec(ctx, `
 		INSERT INTO experiment_assignments (
 			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 			effective_config_hash, effective_config_json, assigned_at, source_machine_id, synced_at
@@ -517,8 +510,5 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 		assignment.Arm, assignment.SubjectHash, assignment.EffectiveConfigHash,
 		assignment.EffectiveConfigJSON, assignment.AssignedAt.Format(time.RFC3339), assignment.SourceMachineID,
 		time.Now().UTC().Format(time.RFC3339))
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }

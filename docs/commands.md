@@ -288,6 +288,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -945,6 +950,9 @@ See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
 
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
+
 ```bash
 roborev refine                   # Fix failed reviews on branch
 roborev refine --max-iterations 5
@@ -1039,8 +1047,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1048,6 +1059,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
@@ -1175,7 +1190,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
@@ -1962,6 +1977,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |

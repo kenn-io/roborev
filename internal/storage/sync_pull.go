@@ -3,20 +3,14 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"time"
 )
-
-// A queued foreground write waits at most one budget plus the current row
-// and its commit before the pull yields the write gate.
-const pullTxBudget = 500 * time.Microsecond
 
 // pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
 	db      *DB
 	conn    *sql.Conn
-	started time.Time
-	budget  time.Duration
+	active  bool
 	jobs    bool
 	changed bool
 	cancels []func()
@@ -28,7 +22,7 @@ func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pullSession{db: db, conn: conn, budget: pullTxBudget}, nil
+	return &pullSession{db: db, conn: conn}, nil
 }
 
 // pullOne runs one row in its own transaction for callers outside the sync worker.
@@ -57,7 +51,7 @@ func (s *pullSession) close() {
 }
 
 func (s *pullSession) begin(ctx context.Context, jobs bool) error {
-	if !s.started.IsZero() {
+	if s.active {
 		return nil
 	}
 	// Attempt changes always lock attempts before entering the write gate.
@@ -74,7 +68,7 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		return err
 	}
 	s.jobs = jobs
-	s.started = time.Now()
+	s.active = true
 	return nil
 }
 
@@ -83,13 +77,13 @@ func (s *pullSession) reset() {
 		s.db.attempts.mu.Unlock()
 	}
 	s.jobs = false
-	s.started = time.Time{}
+	s.active = false
 	s.changed = false
 	s.cancels = nil
 }
 
 func (s *pullSession) rollback() {
-	if !s.started.IsZero() {
+	if s.active {
 		// rollbackConn discards the connection if SQLite cannot roll back.
 		_ = rollbackConn(s.conn)
 		s.reset()
@@ -97,7 +91,7 @@ func (s *pullSession) rollback() {
 }
 
 func (s *pullSession) commit(ctx context.Context) error {
-	if s.started.IsZero() {
+	if !s.active {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -120,15 +114,12 @@ func (s *pullSession) commit(ctx context.Context) error {
 	return nil
 }
 
-func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) error {
+func (s *pullSession) finishRow(changed bool, err error) error {
 	if err != nil {
 		s.rollback()
 		return err
 	}
 	s.changed = s.changed || changed
-	if time.Since(s.started) >= s.budget {
-		return s.commit(ctx)
-	}
 	return nil
 }
 
