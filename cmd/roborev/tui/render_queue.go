@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2/table"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 
@@ -1047,10 +1048,7 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 		}
 	}
 
-	sessionID := stripControlChars(job.SessionID)
-	if runes := []rune(sessionID); len(runes) > 12 {
-		sessionID = string(runes[:12])
-	}
+	sessionID := textcut.PrefixRunes(stripControlChars(job.SessionID), 12)
 
 	requestedModel := stripControlChars(job.RequestedModel)
 	requestedProvider := stripControlChars(job.RequestedProvider)
@@ -1213,28 +1211,16 @@ func statusLabel(job storage.ReviewJob) string {
 		return "Done"
 	case storage.JobStatusSkipped:
 		if job.SkipReason != "" {
-			return "skipped: " + truncateReason(job.SkipReason, 40)
+			reason := job.SkipReason
+			if textcut.PrefixRunes(reason, 40) != reason {
+				reason = textcut.PrefixRunes(reason, 39) + "…"
+			}
+			return "skipped: " + reason
 		}
 		return "skipped"
 	default:
 		return string(job.Status)
 	}
-}
-
-// truncateReason returns reason truncated to maxLen runes, with an ellipsis
-// appended when it had to be cut.
-func truncateReason(reason string, maxLen int) string {
-	if maxLen <= 0 {
-		return reason
-	}
-	runes := []rune(reason)
-	if len(runes) <= maxLen {
-		return reason
-	}
-	if maxLen <= 1 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-1]) + "…"
 }
 
 // statusColor returns the foreground color for the Status column.

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	gitrepo "go.kenn.io/kit/git/repo"
-
 	internalgit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -75,7 +73,7 @@ func detachedBranchLabel(job storage.ReviewJob) string {
 	if (job.IsFixJob() || job.IsSynthesisJob()) && job.CommitID == nil && !isCommitSHA(ref) {
 		return ""
 	}
-	return detachedLabelPrefix + gitrepo.ShortSHA(ref) + ")"
+	return detachedLabelPrefix + internalgit.ShortSHA(ref) + ")"
 }
 
 // isCommitSHA reports whether ref looks like an abbreviated or full commit

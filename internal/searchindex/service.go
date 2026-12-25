@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/kit/search/rrf"
 	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -722,26 +723,31 @@ func searchHit(
 }
 
 // originalExcerpt restores the review's spelling in a lexical excerpt, which the
-// index returns folded, keeping the marks that show where text was cut.
+// index returns folded, keeping the marks that show where text was cut. An
+// excerpt with no closing mark runs to the end, so the caller's cut is the only
+// one.
 func originalExcerpt(content, excerpt string) string {
-	if strings.Contains(content, excerpt) {
-		return excerpt
-	}
-	body, head, tail := excerpt, "", ""
-	for _, mark := range []string{" … ", "… "} {
-		if rest, ok := strings.CutPrefix(body, mark); ok {
-			body, head = rest, mark
-			break
-		}
-	}
-	if rest, ok := strings.CutSuffix(body, " … "); ok {
-		body, tail = rest, " … "
-	}
-	start, end, _ := textmatch.Find(content, body, true)
+	body, cut := strings.CutSuffix(excerpt, " … ")
+	head := ""
+	start := strings.Index(content, body)
+	end := start + len(body)
 	if start < 0 {
-		return excerpt
+		for _, mark := range []string{" … ", "… "} {
+			if rest, ok := strings.CutPrefix(body, mark); ok {
+				body, head = rest, mark
+				break
+			}
+		}
+		start, end, _ = textmatch.Find(content, body, true)
 	}
-	return head + content[start:end] + tail
+	switch {
+	case start < 0:
+		return excerpt
+	case cut:
+		whole := textcut.PrefixBytes(content, end)
+		return head + whole[min(start, len(whole)):] + " … "
+	}
+	return head + content[start:]
 }
 
 func sourceMatchesFilters(source storage.SearchReviewSource, filters SearchFilters) bool {
@@ -775,7 +781,7 @@ func semanticPageBounded(resultCount, requestedLimit int, ceilingReached bool) b
 }
 
 func sanitizePlainExcerpt(value string) string {
-	return truncateRunes(sanitizeControls(value), excerptRuneLimit)
+	return textcut.PrefixRunes(sanitizeControls(value), excerptRuneLimit)
 }
 
 func sanitizeControls(value string) string {
@@ -786,14 +792,6 @@ func sanitizeControls(value string) string {
 		}
 		return -1
 	}, value)
-}
-
-func truncateRunes(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit])
 }
 
 func (service *Service) semanticReason(err error) string {

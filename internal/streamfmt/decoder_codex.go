@@ -54,10 +54,7 @@ func (d *codexDecoder) Decode(line string) []Event {
 		if !render {
 			return nil
 		}
-		if len(command) > 80 {
-			command = command[:77] + "..."
-		}
-		return []Event{{Kind: EventTool, Name: "Bash", Arg: command}}
+		return []Event{{Kind: EventTool, Name: "Bash", Arg: shortenDetail(command)}}
 	case "file_change":
 		if streamEvent.Type == "item.completed" {
 			return []Event{{Kind: EventTool, Name: "Edit"}}

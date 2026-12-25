@@ -19,11 +19,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	googlegithub "github.com/google/go-github/v93/github"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -3622,7 +3622,7 @@ func (p *CIPoller) retryDueReviewAttempt(
 func logExcerpt(excerpt string) string {
 	preview := strings.ReplaceAll(excerpt, "\n", " ")
 	preview = strings.ReplaceAll(preview, "\r", "")
-	return truncateRunes(preview, 200)
+	return textcut.PrefixRunes(preview, 200)
 }
 
 func (p *CIPoller) retryAttemptPR(
@@ -4370,19 +4370,6 @@ func formatPRDiscussionSource(comment ghpkg.PRDiscussionComment) string {
 	}
 }
 
-func truncateUTF8(text string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(text) <= maxBytes {
-		return text
-	}
-	for maxBytes > 0 && !utf8.RuneStart(text[maxBytes]) {
-		maxBytes--
-	}
-	return text[:maxBytes]
-}
-
 // setCommitStatus posts a commit status check via the GitHub API.
 func (p *CIPoller) setCommitStatus(ghRepo, sha, state, description string) error {
 	if strings.TrimSpace(p.githubTokenForRepo(ghRepo)) == "" {
@@ -4514,7 +4501,7 @@ func appendPanelPRFooterWithNotice(body string, foldAt *reviewpkg.CommentFold, n
 		footer = formatCompactPanelPRFooter(review.Job, review.Agent, members, includeCosts)
 	}
 	if len(footer)+len(notice)+len(panelCommentTruncSuffix) > maxLen {
-		footer = truncateUTF8(footer, max(maxLen-len(notice)-len(panelCommentTruncSuffix), 0))
+		footer = textcut.PrefixBytes(footer, max(maxLen-len(notice)-len(panelCommentTruncSuffix), 0))
 	}
 	suffix := strings.TrimRight(notice, "\n") + footer
 	body = truncatePanelPRBodyForFooter(body, foldAt, suffix, maxLen)

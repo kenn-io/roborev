@@ -1,3 +1,4 @@
+import { truncate } from "@kenn-io/kit-ui/utils/time";
 import type { ReviewJob } from "../api/generated/models";
 import type { SessionCapabilities } from "../api/session";
 import { parseCostUsd } from "./roborev-usage";
@@ -14,10 +15,16 @@ const TERMINAL_STATUSES = new Set([
 const RERUNNABLE_STATUSES = new Set(["done", "failed", "canceled", "skipped"]);
 
 export function shortRef(ref: string): string {
-  return ref
-    .split("..")
-    .map((part) => (part.length > 10 ? part.slice(0, 8) : part))
-    .join("..");
+  return (
+    ref
+      .split("..")
+      // Eight units of the ref, without the "…" that truncate appends. A longer first
+      // character leaves nothing to show, so keep the whole ref.
+      .map((part) =>
+        part.length > 10 ? truncate(part, 9).slice(0, -1) || part : part,
+      )
+      .join("..")
+  );
 }
 
 export function isTerminalStatus(status: string): boolean {

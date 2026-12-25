@@ -10,6 +10,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/daemon"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -22,7 +25,7 @@ var errNotFound = errors.New("not found")
 // readErrorBody reads a JSON error response body and returns the "error" or "detail" field,
 // falling back to the raw body text or HTTP status.
 func readErrorBody(body io.Reader, status string) string {
-	data, err := io.ReadAll(io.LimitReader(body, 1024))
+	data, err := io.ReadAll(io.LimitReader(body, 1024+utf8.UTFMax))
 	if err != nil || len(data) == 0 {
 		return status
 	}
@@ -35,7 +38,7 @@ func readErrorBody(body io.Reader, status string) string {
 			return msg
 		}
 	}
-	if s := strings.TrimSpace(string(data)); s != "" {
+	if s := strings.TrimSpace(textcut.PrefixBytes(string(data), 1024)); s != "" {
 		return s
 	}
 	return status

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
+
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -147,7 +149,7 @@ func BuildInsightsPrompt(data InsightsData) string {
 	guidelines := data.Guidelines
 	if guidelineCap := promptBudget / 10; len(guidelines) > guidelineCap {
 		sb.WriteString(InsightsGuidelinesTruncated + "\n\n")
-		guidelines = truncateUTF8(guidelines, guidelineCap)
+		guidelines = textcut.PrefixBytes(guidelines, guidelineCap)
 	} else if guidelines == "" {
 		guidelines = "(No review guidelines configured for this project)"
 	}
@@ -229,7 +231,7 @@ func BuildInsightsPrompt(data InsightsData) string {
 
 		output := r.Output
 		if len(output) > maxOutput {
-			output = output[:maxOutput] + "\n... (truncated)"
+			output = textcut.PrefixBytes(output, maxOutput) + "\n... (truncated)"
 		}
 		entry.WriteString(output)
 		if !strings.HasSuffix(output, "\n") {

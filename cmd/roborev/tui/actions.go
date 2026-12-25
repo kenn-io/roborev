@@ -515,7 +515,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	// Stage and commit
 	commitMsg := fmt.Sprintf("fix: apply roborev fix job #%d", jobID)
 	if parentJobID > 0 {
-		ref := gitrepo.ShortSHA(jobDetail.GitRef)
+		ref := robogit.ShortSHA(jobDetail.GitRef)
 		commitMsg = fmt.Sprintf("fix: apply roborev fix for %s (job #%d)", ref, jobID)
 	}
 	if err := commitPatch(ctx, targetDir, patch, commitMsg, commitOpts); err != nil {

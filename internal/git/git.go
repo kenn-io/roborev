@@ -26,6 +26,7 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -3262,10 +3263,7 @@ func isHex(s string) bool {
 // ShortSHA returns the first 7 characters of a SHA hash, or
 // the full string if shorter. Matches git's default abbreviation.
 func ShortSHA(sha string) string {
-	if len(sha) > 7 {
-		return sha[:7]
-	}
-	return sha
+	return textcut.PrefixBytes(sha, 7)
 }
 
 // LooksLikeSHA returns true if s looks like a git commit SHA (7-40 hex chars,

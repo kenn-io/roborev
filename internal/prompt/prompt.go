@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -741,19 +741,6 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
-		maxBytes--
-	}
-	return s[:maxBytes]
-}
-
 type buildOpts struct {
 	// nil defers review-document creation until a prebuilt prompt is executed.
 	// A non-nil value supplies the prepared path, or an empty string for no history.
@@ -1035,7 +1022,7 @@ func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars i
 		return nil
 	}
 	if maxChars > 0 && len(body) > maxChars {
-		body = strings.TrimSpace(truncateUTF8(body, maxChars)) + "\n\n_[kata context truncated]_"
+		body = strings.TrimSpace(textcut.PrefixBytes(body, maxChars)) + "\n\n_[kata context truncated]_"
 	}
 	intro := kataIntroCurrent
 	if mode == config.KataModeOpen {

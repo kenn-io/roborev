@@ -3,6 +3,8 @@ package prompt
 import (
 	"fmt"
 	"strings"
+
+	"go.kenn.io/kit/textcut"
 )
 
 const classifySystemPrompt = `You are a routing classifier. Given a code change, decide whether it warrants a design review.
@@ -80,7 +82,7 @@ func BuildClassifyPrompt(in ClassifyInput) (string, error) {
 	if in.MaxBytes > 0 && b.Len()+len(diff)+len(tail) > in.MaxBytes {
 		avail := max(in.MaxBytes-b.Len()-len(tail)-len("\n... (truncated)\n"), 0)
 		if avail < len(diff) {
-			diff = diff[:avail]
+			diff = textcut.PrefixBytes(diff, avail)
 			diff += "\n... (truncated)\n"
 		}
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -312,7 +313,7 @@ func postCommitCmd() *cobra.Command {
 				return failed(fmt.Sprintf(
 					"daemon returned %d: %s",
 					resp.StatusCode,
-					truncateBytes(body, 200),
+					shortResponseBody(body),
 				), daemonErrorMessage(resp.StatusCode, body), singleCommit)
 			}
 
@@ -522,11 +523,11 @@ func hookLog(repo, outcome, message string) {
 	_, _ = f.Write(data)
 }
 
-func truncateBytes(b []byte, max int) string {
-	if len(b) <= max {
-		return string(b)
+func shortResponseBody(body []byte) string {
+	if len(body) <= 200 {
+		return string(body)
 	}
-	return string(b[:max]) + "..."
+	return textcut.PrefixBytes(string(body), 200) + "..."
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {

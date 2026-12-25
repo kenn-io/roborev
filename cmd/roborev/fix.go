@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/auth"
@@ -1141,19 +1142,13 @@ func isConnectionError(err error) bool {
 }
 
 // truncateString truncates s to maxLen characters, adding "..." if truncated.
-// It operates on Unicode runes to avoid cutting multi-byte characters.
+// It keeps each character whole.
 func truncateString(s string, maxLen int) string {
-	if maxLen <= 0 {
-		return ""
+	head := textcut.PrefixRunes(s, maxLen)
+	if head == s || maxLen <= 3 {
+		return head
 	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	if maxLen <= 3 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-3]) + "..."
+	return textcut.PrefixRunes(s, maxLen-3) + "..."
 }
 
 // firstLine returns the first non-empty line of s, truncated to 80 chars.

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kit/textcut"
+
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review/autotype"
@@ -134,33 +136,7 @@ func sanitizeClassifierReason(reason string) string {
 			b.WriteRune(r)
 		}
 	}
-	cleaned := strings.TrimSpace(b.String())
-	if utf8RuneCount(cleaned) > classifyReasonMaxLen {
-		cleaned = truncateRunes(cleaned, classifyReasonMaxLen)
-	}
-	return cleaned
-}
-
-func utf8RuneCount(s string) int {
-	n := 0
-	for range s {
-		n++
-	}
-	return n
-}
-
-func truncateRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == n {
-			return s[:i]
-		}
-		count++
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(b.String()), classifyReasonMaxLen)
 }
 
 // splitMessage returns (subject, body) from a commit message.

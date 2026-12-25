@@ -415,8 +415,8 @@ func TestUpsertMRComment_RecoversWhenFailedCreateLanded(t *testing.T) {
 	// it does not show up as: a duplicated truncation suffix — re-preparing
 	// pushes the old suffix past the cut, so it is discarded rather than doubled
 	// — or a length change, since TruncateComment returns exactly MaxCommentLen
-	// for an oversized all-ASCII body like this one (a multi-byte rune
-	// straddling the cut would cost 1-3 bytes to TrimPartialRune). Re-escaping
+	// for an oversized all-ASCII body like this one (a multi-byte character
+	// straddling the cut would be dropped whole). Re-escaping
 	// is not observable at any size either: neutralizeQuickActions is idempotent
 	// and this body has no slash.
 	body := strings.Repeat("x", review.MaxCommentLen)

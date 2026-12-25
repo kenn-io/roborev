@@ -263,7 +263,7 @@ Examples:
 						sha = resolvedSHA
 					}
 					query.Set("sha", sha)
-					displayRef = gitrepo.ShortSHA(sha)
+					displayRef = git.ShortSHA(sha)
 					if id, err := strconv.ParseInt(arg, 10, 64); resolvedSHA != "" && err == nil && id > 0 {
 						numericRefJobID = id
 						numericRefArg = arg
