@@ -6,5 +6,6 @@ export interface ResolvedRepo {
   agent_hook_snoozed_until?: string;
   identity: string;
   name: string;
+  review_state?: string;
   root_path: string;
 }

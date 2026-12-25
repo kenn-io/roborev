@@ -83,6 +83,29 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 	require.NoError(t, install())
 }
 
+func TestAgentHookInstallChangesBinary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	install := func(args ...string) string {
+		cmd := agentHookCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs(append([]string{"install", "--agent", "claude", "--config", path}, args...))
+		require.NoError(t, cmd.Execute())
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(body)
+	}
+	a, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "first-roborev"), "first-roborev"))
+	require.NoError(t, err)
+	b, err := exec.LookPath(filepath.Join(writeFakeAgentBinary(t, "second-roborev"), "second-roborev"))
+	require.NoError(t, err)
+	assert.Contains(t, install("--binary", a), "first-roborev")
+	second := install("--binary", b)
+	assert.Contains(t, second, "second-roborev")
+	assert.NotContains(t, second, "first-roborev")
+	assert.Equal(t, second, install("--binary", " "))
+	assert.Equal(t, second, install())
+}
+
 func TestAgentHookInstallBareBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

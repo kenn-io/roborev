@@ -567,7 +567,7 @@ func TestMCPWriteToolsPersistThroughBothBackends(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(agenthook.StatePath()), 0o700))
 			require.NoError(t, os.WriteFile(agenthook.StatePath(), state, 0o600))
 			server, db := newMCPTestServer(t, true)
-			repo := filepath.ToSlash(t.TempDir())
+			repo := filepath.ToSlash(testutil.NewTestRepo(t).Root)
 			job := seedCompletedReview(t, db, repo)
 			api := httptest.NewServer(server.httpServer.Handler)
 			t.Cleanup(api.Close)

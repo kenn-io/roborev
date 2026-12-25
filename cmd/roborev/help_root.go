@@ -161,7 +161,7 @@ Output and errors:
   Exit codes: 0 success; 1 runtime failure or a completed FAIL review;
   2 invocation/usage error; 3 export cursor can no longer be resumed
   (discard it and backfill); 4 invalid user-supplied value. Displaying a FAIL
-  with job show succeeds; doctor/quickstart report failed diagnosis with exit 1.
+  with job show succeeds; doctor reports a failed diagnosis with exit 1.
 
 Environment:
   ROBOREV_DATA_DIR changes the local config, runtime, database and log directory.
