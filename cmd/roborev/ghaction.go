@@ -44,8 +44,8 @@ After generating the workflow, add repository secrets ` +
 				return err
 			}
 			// A list such as "," from two unset variables names no agent.
-			if cmd.Flags().Changed("agent") &&
-				len(splitTrimmed(strings.Join(agentFlags, ","))) == 0 {
+			agentList := strings.Join(agentFlags, ",")
+			if cmd.Flags().Changed("agent") && len(splitTrimmed(agentList)) == 0 {
 				return validationErr(cmd, errors.New("invalid --agent: blank value"))
 			}
 			root, err := gitrepo.Root(cmd.Context(), ".")
@@ -56,7 +56,7 @@ After generating the workflow, add repository secrets ` +
 			}
 
 			cfg := resolveWorkflowConfig(
-				root, strings.Join(agentFlags, ","), roborevVersion, includeDrafts)
+				root, agentList, roborevVersion, includeDrafts)
 
 			if outputPath == "" {
 				outputPath = filepath.Join(

@@ -57,4 +57,9 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		assert.Equal(t, 4, code, "%q", list)
 		assert.Contains(t, diagnostics, "invalid --agent: blank value", "%q", list)
 	}
+
+	// Without --fix, nothing is edited, so a blank base is still auto-detected.
+	_, _, diagnostics := executeCLISearch("analyze", "refactor", "--branch", "--base=")
+
+	assert.NotContains(t, diagnostics, "invalid --base")
 }
