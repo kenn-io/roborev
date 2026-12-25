@@ -52,11 +52,6 @@ func TestGhActionCmd(t *testing.T) {
 			expectedContains: bothAgents,
 		},
 		{
-			name:             "blank items beside a named agent",
-			flags:            []string{"--agent", "", "--agent", "claude-code,"},
-			expectedContains: []string{"ANTHROPIC_API_KEY", "@anthropic-ai/claude-code@latest"},
-		},
-		{
 			name:             "default flags",
 			flags:            []string{},
 			expectedContains: []string{"OPENAI_API_KEY", "@openai/codex@latest", "roborev ci review"},

@@ -40,6 +40,9 @@ Review types, reasoning level, severity filter, and other ` +
 After generating the workflow, add repository secrets ` +
 			`for your agent API keys.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "agent"); err != nil {
+				return err
+			}
 			// A list such as "," from two unset variables names no agent.
 			if cmd.Flags().Changed("agent") &&
 				len(splitTrimmed(strings.Join(agentFlags, ","))) == 0 {
