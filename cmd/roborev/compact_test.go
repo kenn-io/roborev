@@ -208,6 +208,20 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 	assert.Equal(t, repo.Dir, receivedRepo, "repo: want main repo path")
 }
 
+func TestCompactDryRunStdout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("a.txt", "a", "initial")
+	chdir(t, repo.Dir)
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}})
+	}).Build()
+
+	out := runForStdout(t, compactCmd(), "--dry-run", "--all-branches")
+
+	assert.Contains(t, out, "Would verify and consolidate up to 1 open reviews\n")
+	assert.Contains(t, out, "Run without --dry-run to execute.\n")
+}
+
 func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	t.Run("eligible limit and lineage", func(t *testing.T) {
 		repo := newTestGitRepo(t)
