@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
@@ -639,9 +639,9 @@ func printScopedConfig(kvs []config.KeyValue, origin string, showOrigin bool) er
 }
 
 func printConfigRows(rows []config.KeyValueOrigin, showOrigin bool) error {
-	var w *tabwriter.Writer
+	var w *texttable.Writer
 	if showOrigin {
-		w = tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		w = texttable.NewWriter(os.Stdout)
 	}
 	for _, row := range rows {
 		val := row.Value

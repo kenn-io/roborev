@@ -20,6 +20,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/processcheck"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -64,7 +65,7 @@ var (
 	getAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
 	listAllRuntimes             = daemon.ListJudgedRuntimes
 	cleanupZombieDaemons        = daemon.CleanupZombieDaemons
-	isPIDAliveForUpdate         = isPIDAliveForUpdateDefault
+	isPIDAliveForUpdate         = processcheck.IsDaemonAlive
 	startDaemonForEnsure        = startDaemon
 	startDaemonDetached         = startDetachedDaemon
 	stopDaemonForUpdate         = stopDaemon

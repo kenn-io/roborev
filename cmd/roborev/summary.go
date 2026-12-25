@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -197,7 +197,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	// Agent breakdown
 	if len(s.Agents) > 0 {
 		cmd.Println("Agent Breakdown")
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := texttable.NewWriter(cmd.OutOrStdout())
 		fmt.Fprintf(w, "  Agent\tJobs\tPass\tFail\tErrors\tPass Rate\tMedian\n")
 		for _, a := range s.Agents {
 			passRate := "-"
@@ -246,7 +246,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	if len(s.Repos) > 0 {
 		cmd.Println("Repos")
 		labels := repoLabels(s.Repos)
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := texttable.NewWriter(cmd.OutOrStdout())
 		fmt.Fprintf(w, "  Repo\tJobs\tPass\tFail\tAddressed\n")
 		for i, r := range s.Repos {
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\n",
@@ -559,7 +559,7 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 			break
 		}
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := texttable.NewWriter(cmd.OutOrStdout())
 	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled")
 	if showRefuteReasons {
 		fmt.Fprint(w, "\tFalse-positive\tSpurious\tRisk-accepted\tUnspecified")
@@ -657,7 +657,7 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 			break
 		}
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := texttable.NewWriter(cmd.OutOrStdout())
 	if showRepo {
 		fmt.Fprint(w, "  Repo\tPanel\tMember\tRuns\tAttributed\tStructured\tSkipped\tRaised\tCited\tAgreed\tSolo")
 	} else {

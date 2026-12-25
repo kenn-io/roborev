@@ -1,4 +1,4 @@
-package main
+package processcheck
 
 import (
 	"encoding/binary"

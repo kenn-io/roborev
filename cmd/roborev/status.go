@@ -8,12 +8,12 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
@@ -286,7 +286,7 @@ func statusCmd() *cobra.Command {
 
 			if len(status.ActiveSnoozes) > 0 {
 				fmt.Println("Active Snoozes:")
-				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+				w := texttable.NewWriter(os.Stdout)
 				fmt.Fprintln(w, "  Repo\tWorktree\tBranch\tUntil")
 				for _, snooze := range status.ActiveSnoozes {
 					fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n",
@@ -304,7 +304,7 @@ func statusCmd() *cobra.Command {
 
 			if len(jobs) > 0 {
 				fmt.Println("Recent Jobs:")
-				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+				w := texttable.NewWriter(os.Stdout)
 				fmt.Fprintf(w, "  ID\tSHA\tRepo\tAgent\tStatus\tTime\n")
 				for _, j := range jobs {
 					elapsed := ""

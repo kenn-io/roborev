@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/tui/termtext"
 
 	"go.kenn.io/roborev/internal/agent"
 )
@@ -75,11 +77,12 @@ Examples:
 			}
 
 			var passed, failed, skipped int
+			width := nameColumnWidth(names)
 
 			for _, name := range names {
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 				if err != nil {
-					fmt.Printf("  - %-14s %s\n", name, err)
+					fmt.Printf("  - %s %s\n", padName(name, width), err)
 					skipped++
 					continue
 				}
@@ -92,7 +95,7 @@ Examples:
 				}
 
 				path, _ := pathenv.LookPath(cmdName)
-				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
+				fmt.Printf("  ? %s %s (%s) ... ", padName(name, width), cmdName, path)
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
@@ -139,4 +142,23 @@ Examples:
 		"use a 33KB+ prompt to test Windows command-line limits")
 
 	return cmd
+}
+
+// nameColumnWidth is 14 terminal cells, widened to fit a selected name whose
+// cells differ from its character count. A longer plain name pushes out only
+// its own row.
+func nameColumnWidth(names []string) int {
+	width := 14
+	for _, name := range names {
+		if w := termtext.DisplayWidth(name); w != utf8.RuneCountInString(name) {
+			width = max(width, w)
+		}
+	}
+	return width
+}
+
+// padName pads an agent name to width terminal cells, so a wide name keeps the
+// next column in line.
+func padName(name string, width int) string {
+	return name + strings.Repeat(" ", max(0, width-termtext.DisplayWidth(name)))
 }
