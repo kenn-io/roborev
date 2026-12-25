@@ -1,14 +1,12 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/editor"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -126,34 +125,10 @@ Examples:
 
 			// If no message provided, open editor
 			if message == "" {
-				editor := cmp.Or(strings.TrimSpace(os.Getenv("VISUAL")), strings.TrimSpace(os.Getenv("EDITOR")), "vim")
-
-				tmpfile, err := os.CreateTemp("", "roborev-comment-*.md")
-				if err != nil {
-					return fmt.Errorf("create temp file: %w", err)
+				var err error
+				if message, err = editor.Edit(ctx, "roborev-comment-*.md"); err != nil {
+					return err
 				}
-				tmpfile.Close()
-				defer os.Remove(tmpfile.Name())
-
-				var editorCmd *exec.Cmd
-				// Preserve unquoted executable paths containing spaces.
-				if resolved, lookupErr := exec.LookPath(editor); lookupErr == nil {
-					editorCmd = exec.CommandContext(ctx, resolved, tmpfile.Name())
-				} else {
-					editorCmd = editorCommand(ctx, editor, tmpfile.Name())
-				}
-				editorCmd.Stdin = os.Stdin
-				editorCmd.Stdout = os.Stdout
-				editorCmd.Stderr = os.Stderr
-				if err := editorCmd.Run(); err != nil {
-					return fmt.Errorf("editor failed: %w", err)
-				}
-
-				content, err := os.ReadFile(tmpfile.Name())
-				if err != nil {
-					return fmt.Errorf("read comment: %w", err)
-				}
-				message = strings.TrimSpace(string(content))
 			}
 
 			if message == "" {
