@@ -93,6 +93,7 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"analyze", "--list", "extra"}, 2, "roborev analyze --help"},
 		{[]string{"analyze", "--show-prompt", "security", "extra"}, 2, "roborev analyze --help"},
 		{[]string{"agent", "hook", "reset", "example-session", "--all"}, 2, "roborev agent hook reset --help"},
+		{[]string{"comment", "42", "-m", "looks", "good"}, 2, "roborev comment --help"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var out, stderr strings.Builder
