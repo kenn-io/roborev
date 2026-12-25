@@ -297,18 +297,28 @@ func selectKataPublicationHook(hooks []config.HookConfig, branch, source string)
 	return chosen, true, nil
 }
 
-// HookEvents are the event types the daemon broadcasts to [[hooks]]. Add an
+// reviewEvents are the event types the daemon broadcasts to [[hooks]]. Add an
 // event here when the daemon starts publishing it, so configuration checks
 // such as roborev doctor accept hooks that subscribe to it.
-var HookEvents = []string{
+var reviewEvents = []string{
 	"review.started", "review.completed", "review.failed", "review.canceled",
 	"review.closed", "review.reopened", "review.commented", "review.remapped",
 }
 
+// HookEvents lists the events delivered to this hook type.
+func HookEvents(kind string) []string {
+	if kind == "kata" || kind == "beads" {
+		return []string{"review.completed", "review.failed"}
+	}
+	return append(reviewEvents, "goal_review.enqueued", "goal_review.started", "goal_review.completed",
+		"goal_review.failed", "goal_review.canceled", "goal_review.closed", "goal_review.reopened",
+		"goal_review.commented", "goal_review.watch_error")
+}
+
 // HookEventFires reports whether a hook's event pattern matches any event the
 // daemon broadcasts.
-func HookEventFires(pattern string) bool {
-	return slices.ContainsFunc(HookEvents, func(event string) bool {
+func HookEventFires(pattern, kind string) bool {
+	return slices.ContainsFunc(HookEvents(kind), func(event string) bool {
 		return matchEvent(pattern, event)
 	})
 }

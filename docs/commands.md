@@ -155,12 +155,14 @@ selection. Remote history is read-only and omits this hint.
 jobs. Queued and running jobs keep their prompts. Read a stored prompt with
 `roborev job show --prompt --job <id>`, including failed and canceled jobs.
 
-A skipped job prints its skip reason and exits 0. When a job looked up by ID has
-no review for any other reason, `job show` exits 1 with an error that gives the
-job's state, unless `--prompt` finds a stored prompt to print. A queued or
-running job's hint points to `roborev job wait --job <id>`. A canceled job says
-so, and a failed job includes its failure reason. A job ID the daemon does not
-know reports `job <id> not found`.
+A skipped job prints its skip reason and exits 0. When a job has no review for
+any other reason, `job show` exits 1 with an error that gives the job's state,
+unless `--prompt` finds a stored prompt to print. A queued or running job's hint
+points to `roborev job wait --job <id>`. A canceled job says so, and a failed
+job includes its failure reason. For a commit or no argument (HEAD), `job show`
+reports the state of the commit's newest review job. Inside a repository,
+`no review found` means the commit has no review job. A job ID the daemon does
+not know reports `job <id> not found`.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
@@ -391,6 +393,11 @@ status check temporarily fails or the daemon restarts on the same address. If
 the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
 job may still be running.
 
+If the local queue pauses while your job is queued, these commands show how to
+resume it and keep waiting. So do `run --wait`, `analyze --wait`,
+`analyze --fix`, `compact --wait`, and `report insights`. `--quiet` hides the
+message. `job wait` also omits it for multiple jobs or a remote daemon.
+
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
 ## Viewing Reviews
@@ -475,9 +482,8 @@ prints a note on stderr that names the commit and the job. With `--json`, a
 failed command leaves out the note so stderr holds only the JSON error. Use
 `--job` to skip the ref lookup.
 
-When the argument is a numeric job ID, `--prompt` can display the stored prompt
-while the job is queued or running; review output does not exist until the job
-completes.
+`--prompt` accepts a job ID, a commit, or no argument (HEAD). It also prints the
+stored prompt of a queued, running, failed, or canceled job that has no review.
 
 `roborev job show` displays review comments after the review output when
 comments exist, matching the layout in the TUI review detail view. For custom
@@ -2289,7 +2295,7 @@ modified new hook.
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
-| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Mutually exclusive with `--command` |
+| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Replaces the path in an existing hook, even if the old program still runs. Mutually exclusive with `--command` |
 
 If another manager owns a hook with roborev's marker, Kit leaves it alone and
 reports the conflict. Use `roborev agent setup --check` to inspect Claude Code

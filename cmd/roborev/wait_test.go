@@ -325,11 +325,10 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 	setupFastPolling(t)
 
 	repo := newTestGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.CommitFile("subdir/42", "content", "initial commit")
 
 	// "42" is not a valid git ref, so the wait command should fall back to
 	// treating it as a numeric job ID and query by id (not git_ref).
-	var lastJobsQuery string
 	mock := mockConfig{
 		Jobs: []storage.ReviewJob{{ID: 42, GitRef: "abc", Agent: "test", Status: "done"}},
 		Review: &storage.Review{
@@ -337,17 +336,16 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 			ID:          1, JobID: 42, Agent: "test", Output: "No issues found.",
 		},
 		OnJobsQuery: func(r *http.Request) {
-			lastJobsQuery = r.URL.RawQuery
+			assert.Equal(t, "42", r.URL.Query().Get("id"))
 		},
 	}
 
 	daemonFromHandler(t, newWaitMockHandler(mock))
 	chdir(t, repo.Dir)
+	t.Chdir("subdir")
 
 	_, err := runWait(t, "42", "--quiet")
 	require.NoError(t, err)
-	// The final poll should query by id=42, not git_ref=42
-	assert.Contains(t, lastJobsQuery, "id=42")
 }
 
 func TestWaitMultipleJobIDs(t *testing.T) {
@@ -582,6 +580,24 @@ func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "review", "underlying cause should remain accessible")
 }
 
+func TestWaitBareRepository(t *testing.T) {
+	env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+		Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+	}))
+	bare := t.TempDir()
+	env.repo.Run("clone", "--bare", env.repo.Dir, bare)
+	t.Chdir(bare)
+	for _, args := range [][]string{{}, {"HEAD"}, {"HEAD", "1"}, {"--sha", "HEAD"}} {
+		_, err := runWait(t, args...)
+		require.NoError(t, err, "args: %v", args)
+	}
+	for _, args := range [][]string{{"missing"}, {"missing", "1"}, {"--sha", "missing"}} {
+		_, err := runWait(t, args...)
+		require.ErrorContains(t, err, "git ref", "args: %v", args)
+	}
+}
+
 func TestWaitLookupNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
@@ -738,4 +754,29 @@ func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, out, "No job found for HEAD")
+}
+
+func TestWaitOutsideRepositoryWithServer(t *testing.T) {
+	chdir(t, t.TempDir())
+	patchServerAddr(t, "127.0.0.1:7374")
+	cmd := waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "roborev --server '127.0.0.1:7374' wait 42")
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	require.Contains(t, exit.hint, "roborev --server '127.0.0.1:7374' wait --job 42")
+}
+
+func TestWaitOutsideRepository(t *testing.T) {
+	chdir(t, t.TempDir())
+	cmd := waitCmd()
+	cmd.SetArgs([]string{})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+	cmd = waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+	cmd = waitCmd()
+	cmd.SetArgs([]string{"HEAD", "abc"})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
 }

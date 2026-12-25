@@ -349,3 +349,16 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 		require.ErrorIs(t, command.Execute(), context.DeadlineExceeded)
 	})
 }
+
+func TestLogCmd_MissingRaw(t *testing.T) {
+	setupIsolatedDataDir(t)
+	logTestAPI(t, nil)
+	cmd := logCmd()
+	cmd.SetArgs([]string{"--raw", "99999"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "no log file stored for job 99999")
+	assert.Contains(t, err.Error(), "not have been written yet")
+	assert.Contains(t, err.Error(), "job log clean")
+	assert.Contains(t, err.Error(), "job_log_retention_days")
+	assert.NotContains(t, err.Error(), "--raw")
+}

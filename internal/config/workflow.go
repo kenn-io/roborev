@@ -585,6 +585,30 @@ func ResolveAgentForWorkflowFromConfig(
 	return "codex"
 }
 
+// HasExplicitReviewAgent reports whether the review agent was configured
+// rather than supplied by the built-in default.
+func HasExplicitReviewAgent(repoRoot string, global *Config) bool {
+	global = global.ForRepo(repoRoot)
+	if repoCfg, err := LoadRepoConfig(repoRoot); err == nil {
+		reasoning := ""
+		if resolved, resolveErr := ResolveReviewReasoningFromConfig("", repoCfg, global); resolveErr == nil {
+			reasoning = resolved
+		}
+		if repoCfg != nil && strings.TrimSpace(repoCfg.Agent) != "" {
+			return true
+		}
+		if HasWorkflowAgentOverrideFromConfig(repoCfg, global, "review", reasoning) {
+			return true
+		}
+	}
+	if raw, err := LoadRawGlobal(); err == nil {
+		if v, ok := raw["default_agent"].(string); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // HasWorkflowAgentOverrideFromConfig reports whether repo/global config has a
 // workflow-specific primary agent override for the given workflow and reasoning
 // level. It intentionally excludes generic repo agent and global default_agent
@@ -734,6 +758,9 @@ func resolveBackupWorkflowValue(
 	workflow string,
 	isAgent, includeGlobalDefault bool,
 ) string {
+	if workflowAllowsAnalyzeFallback(workflow + "_backup") {
+		workflow = "review"
+	}
 	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, isAgent); ok {
 		return value
 	}

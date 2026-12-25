@@ -813,11 +813,13 @@ func TestShowSkippedCommit(t *testing.T) {
 	const reason = "all changed files are excluded by exclude_patterns"
 	skippedReview := storage.ReviewJob{ID: 1, Agent: "test", JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: reason}
 	for _, tc := range []struct {
-		name string
-		args []string
-		jobs []storage.ReviewJob
-		want string // empty means the lookup reports no review
+		name    string
+		args    []string
+		jobs    []storage.ReviewJob
+		want    string
+		wantErr string
 	}{
+		{name: "queued prompt", args: []string{"--prompt"}, jobs: []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, Prompt: "Inspect changes"}}, want: "Inspect changes"},
 		{name: "head by default", jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
 		{name: "head ref", args: []string{"HEAD"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
 		{name: "full sha", args: []string{"<sha>"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
@@ -832,8 +834,14 @@ func TestShowSkippedCommit(t *testing.T) {
 			want: "Job 1 was skipped: " + reason,
 		},
 		{
-			name: "newer review still running",
-			jobs: []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}, skippedReview},
+			name:    "failed",
+			jobs:    []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed, Error: "agent failed"}},
+			wantErr: "job 1 has no review: it failed: agent failed",
+		},
+		{
+			name:    "newer review still running",
+			wantErr: "job 2 has no review yet: it is running",
+			jobs:    []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}, skippedReview},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -860,16 +868,19 @@ func TestShowSkippedCommit(t *testing.T) {
 				}
 			}
 
-			if tc.want == "" {
+			if tc.wantErr != "" {
 				cmd := showCmd()
 				cmd.SetArgs(args)
 				var err error
 				captureStdout(t, func() { err = cmd.Execute() })
-				require.ErrorContains(t, err, "no review found for "+sha[:7])
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 
 			assert.Contains(t, runShowCmd(t, args...), tc.want)
+			if slices.Contains(args, "--prompt") {
+				return
+			}
 			var review storage.Review
 			require.NoError(t, json.Unmarshal([]byte(runShowCmd(t, append(args, "--json")...)), &review))
 			require.NotNil(t, review.Job)
@@ -899,20 +910,22 @@ func TestShowNoComments(t *testing.T) {
 
 func TestShowNumericRefFallback(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		refStatus  int
-		jobStatus  int
-		wantOutput string
-		wantError  string
-		wantNote   bool
-		wantCalls  []string
+		name          string
+		args          []string
+		refStatus     int
+		metadataError bool
+		jobStatus     int
+		wantOutput    string
+		wantError     string
+		wantNote      bool
+		wantCalls     []string
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
-		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "job"}},
-		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
+		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
+		{name: "metadata error still retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, metadataError: true, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
+		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
-		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
+		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "metadata", "job"}},
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -955,7 +968,11 @@ func TestShowNumericRefFallback(t *testing.T) {
 						}
 					}
 				case "/api/jobs":
-					record("prompt")
+					record("metadata")
+					if tc.metadataError {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
 					assert.Equal(t, "12345", r.URL.Query().Get("id"))
 					writeJobs(w, []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}})
 				}
@@ -985,12 +1002,37 @@ func TestShowNumericRefFallback(t *testing.T) {
 	}
 }
 
+func TestShowNumericRefMissingJob(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.Run("tag", "42")
+	chdir(t, repo.Dir)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs" {
+			writeJobs(w, nil)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	cmd := showCmd()
+	cmd.SetArgs([]string{"42"})
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	require.ErrorContains(t, cmd.Execute(), "no review found for "+repo.Run("rev-parse", "42")[:7])
+	assert.Contains(t, stderr.String(), "; trying job 42\n")
+}
+
 func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
 	repo.Run("tag", "42")
+	sha := repo.Run("rev-parse", "42")
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
+			if r.URL.Query().Get("git_ref") == sha {
+				writeJobs(w, []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued}})
+				return
+			}
 			writeJobs(w, nil)
 			return
 		}
@@ -1015,7 +1057,7 @@ func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 		} `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), "stderr: %s", stderr.String())
-	assert.Equal(t, "job 42 not found", envelope.Error.Message)
+	assert.Equal(t, "job 2 has no review yet: it is queued", envelope.Error.Message)
 }
 
 func TestShowFoldedFindings(t *testing.T) {

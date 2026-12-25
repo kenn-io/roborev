@@ -135,7 +135,7 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 			}
 			continue
 		}
-		if strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
+		if doc.reproduces(text, minSeverity) {
 			return doc, nil
 		}
 	}
@@ -156,6 +156,17 @@ func (r Document) storedMarkdown(minSeverity string) string {
 	}
 	head := "## Summary\n\n" + strings.TrimSpace(r.Summary)
 	return head + "\n\n" + renderedAssessment + verdictLabel(r.Verdict) + strings.TrimPrefix(current, head)
+}
+
+// reproduces reports whether text is how roborev rendered the document.
+// Released versions also repeated a summary that already said no issues were
+// found.
+func (r Document) reproduces(text, minSeverity string) bool {
+	rendered := strings.TrimSpace(r.storedMarkdown(minSeverity))
+	if len(r.Findings) == 0 && r.Summary == renderedNoIssues && text == rendered+"\n\n"+renderedNoIssues {
+		return true
+	}
+	return text == rendered
 }
 
 // renderedFindingsCandidates lists where the findings section may start: each
@@ -183,7 +194,7 @@ func parseRenderedCandidate(lines []string, findingsAt int, opts ParseMarkdownOp
 			header = trimBlankLines(header[:len(header)-1])
 		}
 	}
-	if findingsAt < 0 && len(header) > 0 && header[len(header)-1] == renderedNoIssues {
+	if findingsAt < 0 && len(header) > 1 && header[len(header)-1] == renderedNoIssues {
 		header = trimBlankLines(header[:len(header)-1])
 	}
 	doc := Document{SchemaVersion: SchemaVersion, Findings: []Finding{}}

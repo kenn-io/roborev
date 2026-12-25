@@ -4418,6 +4418,7 @@ type ResolvedRepo struct {
 	AgentHookSnoozedUntil *time.Time `json:"agent_hook_snoozed_until,omitempty"`
 	Identity              string     `json:"identity" validate:"required"`
 	Name                  string     `json:"name" validate:"required"`
+	ReviewState           *string    `json:"review_state,omitempty"`
 	RootPath              string     `json:"root_path" validate:"required"`
 }
 

@@ -14,10 +14,10 @@ import (
 )
 
 // repairRegisteredHooks reconciles roborev-managed git hooks in registered
-// repos against the running binary. Upgrades performed by older updaters or
-// outside `roborev update` (install scripts, manual downloads) leave hooks
-// pointing at a stale binary; repairing at daemon startup self-heals them
-// because the post-upgrade daemon always runs the new binary.
+// repos at daemon startup. It updates outdated hook scripts but keeps the
+// program a hook names while that program can run, even an older roborev. A
+// hook whose program is missing, or sits in a mise or Homebrew version folder,
+// gets the path from daemonHookBinary instead.
 func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
 	binary, err := daemonHookBinary()
 	if errors.Is(err, errEphemeralDaemon) {
@@ -62,7 +62,7 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		}
 		return
 	}
-	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath); err != nil {
+	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath, true); err != nil {
 		log.Printf("Warning: failed to repair hooks in %s: %v", root, err)
 	}
 	for _, name := range githook.HookNames[1:] {
@@ -77,7 +77,7 @@ func inactiveCompanion(ctx context.Context, root, name string) bool {
 }
 
 // ReadOnlyHookWarnings collects hook diagnostics without writing anything:
-// outdated version markers, hooks baked with a binary other than binaryPath,
+// outdated version markers, hooks whose binary needs replacing,
 // and inactive companion hooks. The daemon logs them for repos whose hooks
 // directory it must not write; the doctor command reports them for the
 // current repo.

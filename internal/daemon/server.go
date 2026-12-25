@@ -2492,12 +2492,17 @@ func (s *Server) humaResolveRepo(
 		return &ResolveRepoOutput{}, nil
 	}
 
+	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
 	resp := &ResolveRepoOutput{}
 	resp.Body.Tracked = true
 	resp.Body.Repo = &ResolvedRepo{
-		RootPath: resolved.RootPath,
-		Identity: resolved.Identity,
-		Name:     resolved.Name,
+		ReviewState: state,
+		RootPath:    resolved.RootPath,
+		Identity:    resolved.Identity,
+		Name:        resolved.Name,
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
@@ -2506,7 +2511,7 @@ func (s *Server) humaResolveRepo(
 }
 
 func (s *Server) humaSetAgentHookSnooze(
-	_ context.Context, input *AgentHookSnoozeInput,
+	ctx context.Context, input *AgentHookSnoozeInput,
 ) (*AgentHookSnoozeOutput, error) {
 	req := input.Body
 	if strings.TrimSpace(req.RepoPath) == "" ||
@@ -2516,11 +2521,19 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
+	if !filepath.IsAbs(req.WorktreePath) {
+		return nil, huma.Error400BadRequest("worktree_path must be absolute")
+	}
+	root, rootErr := gitrepo.Root(ctx, req.WorktreePath)
+	if req.Enabled && rootErr != nil {
+		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
+	}
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
-		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
-		)
+		if rootErr != nil {
+			root = req.WorktreePath
+		}
+		err := s.db.ClearAgentHookSnooze(req.RepoPath, root, req.Branch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
 		}
@@ -2538,7 +2551,7 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 	snooze, err := s.db.SetAgentHookSnooze(
-		req.RepoPath, req.WorktreePath, req.Branch, req.SnoozedUntil,
+		req.RepoPath, root, req.Branch, req.SnoozedUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository is not tracked")
@@ -3585,6 +3598,12 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// PostCommitBranchExcluded applies the same exclusions as a post-commit review.
+func PostCommitBranchExcluded(root, branch string) bool {
+	cfg, _ := config.LoadRepoConfig(root)
+	return isBranchExcluded(root, cfg, branch, storage.JobSourcePostCommit)
 }
 
 // Manual reviews bypass exclusions. Stored-prompt jobs also omit the

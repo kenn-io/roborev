@@ -44,12 +44,23 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		assert.Empty(t, repo.Run("status", "--porcelain"))
 	})
 
+	t.Run("keeps a working shim", func(t *testing.T) {
+		repo := testutil.NewTestRepo(t)
+		shim := writeFakeBinary(t, "my shim")
+		repo.WriteHook(githook.GeneratePostCommitWithBinary(shim))
+		repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+		body, err := os.ReadFile(repo.HookPath)
+		require.NoError(t, err)
+		assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
+	})
+
 	t.Run("rewrites stale managed hook to current binary", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 		oldBinary := writeFakeBinary(t, "roborev")
 		newBinary := writeFakeBinary(t, "roborev")
 		repo.WriteHook(githook.GeneratePostCommitWithBinary(oldBinary))
+		require.NoError(t, os.Remove(oldBinary))
 
 		repairRepoHooksAtStartup(t.Context(), repo.Root, newBinary)
 
@@ -69,6 +80,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 		repo.Run("config", "core.hooksPath", ".githooks")
 		stale := githook.GeneratePostCommitWithBinary(oldBinary)
+		require.NoError(t, os.Remove(oldBinary))
 		hookPath := filepath.Join(hooksDir, "post-commit")
 		require.NoError(t, os.WriteFile(hookPath, []byte(stale), 0o755))
 
@@ -100,6 +112,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 		repo.Run("config", "core.hooksPath", ".githooks")
 		stale := githook.GeneratePostCommitWithBinary(oldBinary)
+		require.NoError(t, os.Remove(oldBinary))
 		hookPath := filepath.Join(hooksDir, "post-commit")
 		require.NoError(t, os.WriteFile(hookPath, []byte(stale), 0o755))
 		repo.Run("branch", "hooks-wt")
@@ -120,6 +133,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		oldBinary := writeFakeBinary(t, "roborev")
 		newBinary := writeFakeBinary(t, "roborev")
 		repo.WriteHook(githook.GeneratePostCommitWithBinary(oldBinary))
+		require.NoError(t, os.Remove(oldBinary))
 		repo.Run("branch", "hooks-wt")
 		wtDir := filepath.Join(t.TempDir(), "wt")
 		repo.Run("worktree", "add", wtDir, "hooks-wt")
@@ -158,7 +172,9 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		oldBinary := writeFakeBinary(t, "roborev")
 		require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: oldBinary}))
 
-		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+		current := writeFakeBinary(t, "roborev")
+		require.NoError(t, os.Remove(oldBinary))
+		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, current)
 		require.Len(t, warnings, len(githook.HookNames))
 		for i, name := range githook.HookNames {
 			assert.Contains(t, warnings[i], name)
