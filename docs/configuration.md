@@ -2336,6 +2336,12 @@ to stderr. If startup times out, the error includes the log path and latest
 message; the child process may still be initializing. Check that log before
 retrying.
 
+If the daemon can't start, the command shows the error the daemon logged and the
+log path. This includes `roborev daemon restart` and the restart after
+`roborev update`. While the daemon is stopped, `roborev daemon status` and
+`roborev doctor` name the startup log. A daemon run by a service manager logs
+there instead.
+
 !!! warning "Use `--no-daemon` with system services"
 
     If you manage the daemon with systemd or launchd, use `roborev init --no-daemon`

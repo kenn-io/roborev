@@ -273,7 +273,7 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 		{
 			name: "startup failure", readyAfter: 3 * time.Minute,
 			startupLog:  "Opening database\nError: invalid daemon configuration\n",
-			wantMessage: "Error: invalid daemon configuration", wantTimeout: true,
+			wantMessage: "invalid daemon configuration", wantTimeout: true,
 		},
 		{name: "timeout without new logs", readyAfter: 3 * time.Minute, wantTimeout: true},
 	} {
@@ -587,7 +587,8 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 				}
 				startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
 					require.NotNil(t, opts.Exited)
-					_, err := io.WriteString(opts.Stderr, "synthetic startup failure\n")
+					_, err := io.WriteString(opts.Stderr, "Error: synthetic startup failure\n"+
+						"hint: run 'roborev daemon run --help' for usage and examples\n")
 					require.NoError(t, err)
 					go func() {
 						time.Sleep(time.Second)
@@ -601,8 +602,8 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 					require.NoError(t, err)
 				} else {
 					require.ErrorIs(t, err, failure)
-					assert.Contains(t, err.Error(), "synthetic startup failure")
-					assert.Contains(t, err.Error(), "Startup log:")
+					assert.Contains(t, err.Error(), "synthetic child failure: synthetic startup failure\nStartup log:")
+					assert.NotContains(t, err.Error(), "daemon run --help")
 					var exit *exitError
 					require.ErrorAs(t, err, &exit)
 					assert.Contains(t, exit.hint, "roborev doctor")
@@ -913,7 +914,8 @@ func TestStartUpdatedDaemonSetsNeutralWorkingDirectory(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, startUpdatedDaemon(binDir))
+	_, err := startUpdatedDaemon(binDir)
+	require.NoError(t, err)
 	wantExe := filepath.Join(binDir, "roborev")
 	if runtime.GOOS == "windows" {
 		wantExe += ".exe"

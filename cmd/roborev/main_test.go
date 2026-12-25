@@ -599,9 +599,9 @@ func stubRestartVars(t *testing.T) *restartStubs {
 		s.stopCalls++
 		return nil
 	}
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		s.startCalls++
-		return nil
+		return daemonLaunch{}, nil
 	}
 	return s
 }

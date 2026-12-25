@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 func updateTestEndpoint(t *testing.T, handler http.Handler) daemon.DaemonEndpoint {
@@ -235,10 +236,10 @@ func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {
 	stubs := stubRestartVars(t)
 	started := false
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		stubs.startCalls++
 		started = true
-		return nil
+		return daemonLaunch{}, nil
 	}
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if !started {
@@ -282,10 +283,10 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 	isPIDAliveForUpdate = func(pid int) bool {
 		return pid == 100 && probes.Load() < 15
 	}
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		stubs.startCalls++
 		started.Store(true)
-		return nil
+		return daemonLaunch{}, nil
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -296,6 +297,33 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, stubs.startCalls)
+}
+
+func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
+	testenv.SetDataDir(t)
+	stubRestartVars(t)
+	updateRestartWaitTimeout = 5 * time.Millisecond
+	updateRestartPollInterval = time.Millisecond
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return nil, os.ErrNotExist
+	}
+	oldSpawn := startDaemonDetached
+	t.Cleanup(func() { startDaemonDetached = oldSpawn })
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		_, err := io.WriteString(opts.Stderr, "Error: synthetic startup failure\n")
+		return err
+	}
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
+		return spawnDaemon(t.Context(), detachedDaemonOptions{})
+	}
+
+	err := restartAndVerifyUpdatedDaemon(
+		t.Context(), "/tmp/bin", "v0.65.0",
+		&daemon.RuntimeInfo{PID: 100}, nil,
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not become ready: synthetic startup failure\nStartup log: "+daemonStderrLogPath())
 }
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {

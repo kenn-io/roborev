@@ -376,12 +376,17 @@ func restartAndVerifyUpdatedDaemon(
 	if owner != nil {
 		info, err = startServiceReplacement(ctx, owner)
 	} else {
+		var launch daemonLaunch
 		if replacementPID == 0 {
-			if err := startUpdatedDaemon(binDir); err != nil {
+			launch, err = startUpdatedDaemon(binDir)
+			if err != nil {
 				return fmt.Errorf("start updated daemon: %w", err)
 			}
 		}
 		info, err = waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+		if err != nil && launch.logPath != "" && ctx.Err() == nil {
+			err = launch.failure(err)
+		}
 	}
 	if err != nil {
 		return err
