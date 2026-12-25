@@ -215,7 +215,9 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		return sqlquery.Query{SQL: `SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`}
 	}
 	predicate := filterPredicate(filters)
-	exact := `instr(char(10) || roborev_fold(d.identifiers) || char(10), char(10) || ? || char(10)) > 0`
+	// Folding ASCII only lowercases it, and lower is much faster.
+	exact := `instr(char(10) || CASE WHEN octet_length(d.identifiers) = length(d.identifiers)
+		THEN lower(d.identifiers) ELSE roborev_fold(d.identifiers) END || char(10), char(10) || ? || char(10)) > 0`
 	exactArgs := []any{query}
 	if isSHAPrefix(query) {
 		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'
