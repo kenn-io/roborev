@@ -81,9 +81,7 @@ describe("RepoTreePicker", () => {
 
   it("filters repositories however their letters are typed", async () => {
     repoApi.listRepos.mockResolvedValue({
-      repos: [
-        { root_path: "/workspace/a", name: "Müller", count: 1 },
-      ],
+      repos: [{ root_path: "/workspace/a", name: "Müller", count: 1 }],
     });
     render(RepoTreePicker);
     await fireEvent.click(screen.getByRole("button", { name: /all repos/i }));
