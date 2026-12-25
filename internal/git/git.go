@@ -2850,6 +2850,23 @@ func CheckSingleCommitReview(ctx context.Context, repoPath, sha string) error {
 	return err
 }
 
+// ResolveRangeStart resolves the start of a review range. "<first>^" names no
+// commit when <first> has no parent to show, so it falls back to RootReviewBase.
+func ResolveRangeStart(
+	ctx context.Context, repoPath, ref string, resolve func(string) (string, error),
+) (string, error) {
+	sha, err := resolve(ref)
+	if err == nil {
+		return sha, nil
+	}
+	if before, ok := strings.CutSuffix(ref, "^"); ok {
+		if first, resolveErr := resolve(before + "^{commit}"); resolveErr == nil {
+			return RootReviewBase(ctx, repoPath, first)
+		}
+	}
+	return "", err
+}
+
 // RootReviewBase handles a failed parent lookup. Git hides parents at a
 // shallow boundary, but only a true root can be reviewed against an empty tree.
 func RootReviewBase(ctx context.Context, repoPath, sha string) (string, error) {

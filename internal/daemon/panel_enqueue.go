@@ -259,16 +259,9 @@ func (s *Server) descriptorForRange(
 	ctx context.Context, in freezeInputs,
 ) (targetDescriptor, *RawJSONOutput) {
 	parts := strings.SplitN(in.gitRef, "..", 2)
-	startSHA, err := in.metadata.Resolve(parts[0])
+	startSHA, err := git.ResolveRangeStart(ctx, in.checkoutRoot, parts[0], in.metadata.Resolve)
 	if err != nil {
-		if before, ok := strings.CutSuffix(parts[0], "^"); ok {
-			if first, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
-				startSHA, err = git.RootReviewBase(ctx, in.checkoutRoot, first)
-			}
-		}
-		if err != nil {
-			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
-		}
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
 	}
 	endSHA, err := in.metadata.Resolve(parts[1])
 	if err != nil {

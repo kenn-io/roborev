@@ -510,7 +510,7 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	if rest, ok := strings.CutPrefix(end, "."); ok {
 		separator, end = "...", rest
 	}
-	start, err := resolve(start)
+	start, err := git.ResolveRangeStart(ctx, repoPath, start, resolve)
 	if err != nil {
 		return "", err
 	}
