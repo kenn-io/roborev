@@ -192,6 +192,18 @@ func (h *branchReviewHarness) takeStatuses() []branchStatus {
 	return statuses
 }
 
+func TestLandedCommitsWithShowSignature(t *testing.T) {
+	repo := testutil.NewRepoWithShowSignature(t)
+	cursor := repo.HeadSHA()
+	repo.Run("commit", "--allow-empty", "-S", "-m", "signed")
+	head := repo.HeadSHA()
+
+	commits, onBranch, err := landedCommits(t.Context(), repo.Root, cursor, head)
+	require.NoError(t, err)
+	require.True(t, onBranch)
+	assert.Equal(t, []landedCommit{{sha: head, parent: cursor}}, commits)
+}
+
 func TestCIDefaultBranchReviewsEachLandedCommitOnce(t *testing.T) {
 	assert := assert.New(t)
 	h := newFetchingBranchReviewHarness(t)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gittest "go.kenn.io/kit/git/test"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -1507,6 +1508,17 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitTestGitRepo(t, repoDir)
+	checkRangeFromRootCommit(t, repoDir)
+}
+
+func TestHandleEnqueueRangeFromRootCommitSHA256(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	checkRangeFromRootCommit(t, repo.Root)
+}
+
+func checkRangeFromRootCommit(t *testing.T, repoDir string) {
+	t.Helper()
 
 	// Get the root commit SHA
 	rootSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
@@ -1515,14 +1527,8 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	// Add a second commit so we have a range
 	testFile := filepath.Join(repoDir, "second.txt")
 	require.NoError(t, os.WriteFile(testFile, []byte("second"), 0o644))
-	for _, args := range [][]string{
-		{"git", "-C", repoDir, "add", "."},
-		{"git", "-C", repoDir, "commit", "-m", "second"},
-	} {
-		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%v: %s", args, out)
-	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "second")
 	endSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
 	require.NoError(t, err, "resolve end SHA")
 
@@ -1544,7 +1550,8 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	testutil.DecodeJSON(t, w, &job)
 
 	// The stored range should use the empty tree SHA as the start
-	expectedRef := gitpkg.EmptyTreeSHA + ".." + endSHA
+	tree := runGit(t, repoDir, "hash-object", "-t", "tree", "--stdin")
+	expectedRef := strings.TrimSpace(tree) + ".." + endSHA
 	assert.Equal(t, expectedRef, job.GitRef)
 }
 
@@ -1578,6 +1585,30 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid start commit")
 }
 
+func TestHandleEnqueueSingleCommitShallowBoundary(t *testing.T) {
+	source := testutil.NewTestRepoWithCommit(t)
+	source.CommitFile("one.go", "package p\n", "one")
+	clone := filepath.Join(t.TempDir(), "shallow")
+	source.Run("clone", "--quiet", "--depth", "1", "--no-local", "file://"+source.Root, clone)
+
+	server, _, _ := newTestServer(t)
+	req := EnqueueRequest{RepoPath: clone, GitRef: "HEAD", Agent: "test"}
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	// Fetching the parent separately leaves HEAD at the shallow boundary.
+	source.Run("branch", "parent", "HEAD^")
+	source.Run("-C", clone, "fetch", "--depth", "1", "origin", "parent")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	source.Run("-C", clone, "fetch", "--unshallow")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
 // TestHandleEnqueueRangeShallowBoundaryRejects covers "roborev review <start>
 // <end>" in a shallow clone whose oldest commit is <start>. Its parent was not
 // fetched, so <start>^ does not resolve, but <start> is not a root commit:
@@ -1605,7 +1636,7 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "is not in this clone")
+	assert.Contains(t, w.Body.String(), "before its parent")
 }
 
 func TestJobIDQueryParsing(t *testing.T) {

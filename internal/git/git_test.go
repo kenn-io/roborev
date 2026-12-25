@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -1513,6 +1515,43 @@ func TestGetUpstream(t *testing.T) {
 	})
 }
 
+func collectReviewDiffs(t *testing.T, repo *TestRepo, base string) map[string]string {
+	t.Helper()
+	ctx := t.Context()
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.CommitAll("change notes")
+	head := repo.HeadSHA()
+
+	commit, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+
+	return map[string]string{
+		"dirty":  dirty,
+		"commit": commit,
+		"range":  rangeDiff,
+	}
+}
+
+func TestReviewDiffsIgnoreUserDiffConfig(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "diff.external", "echo external")
+	repo.Run("config", "color.diff", "always")
+	repo.Run("config", "diff.noprefix", "true")
+	repo.WriteFile("notes.txt", "old note\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new note\n")
+
+	for name, diff := range collectReviewDiffs(t, repo, repo.HeadSHA()) {
+		assert.Contains(t, diff, "--- a/notes.txt\n+++ b/notes.txt\n", name)
+		assert.Contains(t, diff, "-old note\n+new note\n", name)
+		assert.NotContains(t, diff, "\x1b", name)
+	}
+}
+
 func TestGetDirtyDiff(t *testing.T) {
 	t.Run("includes tracked file changes", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
@@ -1559,6 +1598,171 @@ func TestGetDirtyDiff(t *testing.T) {
 		assert.Contains(t, diff, "binary.bin", "expected dirty diff to include binary.bin")
 		assert.Contains(t, diff, "Binary file", "expected dirty diff to include binary file marker")
 	})
+}
+
+func TestGetDirtyDiffUnreadableUntrackedFile(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("blocked", "hidden\n")
+	repo.WriteFile("readable", "visible\n")
+	path := filepath.Join(repo.Dir, "blocked")
+	require.NoError(t, os.Chmod(path, 0))
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("current user can read files with mode 000")
+	} else {
+		require.ErrorIs(t, err, fs.ErrPermission)
+	}
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "blocked")
+	assert.Contains(t, diff, "+visible")
+}
+
+func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
+	for _, name := range []string{"-", " script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && name != "-" && name != " script" && name != "café" {
+				t.Skip("invalid Windows filename")
+			}
+			repo := NewTestRepoWithCommit(t)
+			err := os.WriteFile(filepath.Join(repo.Dir, name), []byte("exact"), 0o644)
+			if !utf8.ValidString(name) && errors.Is(err, syscall.EILSEQ) {
+				t.Skipf("filesystem rejects invalid UTF-8 filenames: %v", err)
+			}
+			require.NoError(t, err)
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+
+			repo.Run("reset", "--quiet")
+			repo.WriteFile("ordinary", "ordinary\n")
+			diff, err = GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
+	if runtime.GOOS != "windows" {
+		repo := NewTestRepoWithCommit(t)
+		repo.WriteFile("script", "plain\n")
+		repo.WriteFile("script ", "spaced")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		repo.Run("add", ".")
+		assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+	}
+}
+
+func TestGetDirtyDiffSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("target", "private contents\n", "add target")
+	require.NoError(t, os.Symlink("target", filepath.Join(repo.Dir, "link")))
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "new file mode 120000\n")
+	assert.Contains(t, diff, "+target\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffSymlinkToDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	target := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(target, "null"), []byte("private contents\n"), 0o644))
+	require.NoError(t, os.Symlink(target, filepath.Join(repo.Dir, "link")))
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "diff --git a/link b/link\nnew file mode 120000\n")
+	assert.Contains(t, diff, "+"+target+"\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffSparseCheckout(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("sparse-checkout", "set", "kept")
+	repo.WriteFile("outside/new.txt", "outside cone\n")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+outside cone")
+}
+
+func TestGetDirtyDiffLinkedWorktree(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			repo := &TestRepo{T: t, Dir: t.TempDir()}
+			repo.Run("init", "--object-format="+format)
+			repo.Run("-c", "user.name=Test", "-c", "user.email=test@example.com",
+				"commit", "--allow-empty", "-m", "initial")
+			worktree := repo.AddWorktree("linked")
+			worktree.WriteFile("new.txt", "from worktree\n")
+
+			diff, err := GetDirtyDiff(worktree.Dir)
+			require.NoError(t, err)
+			assert.Contains(t, diff, "+from worktree")
+			assert.Equal(t, "?? new.txt", strings.TrimSpace(worktree.Run("status", "--porcelain")))
+		})
+	}
+}
+
+func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("new.txt", "content\n")
+	objects := filepath.Join(repo.Dir, ".git", "objects")
+	require.NoError(t, os.Chmod(objects, 0o555))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
+	if f, err := os.CreateTemp(objects, "probe"); err == nil {
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Remove(f.Name()))
+		t.Skip("current user can write to read-only directories")
+	}
+
+	_, err := GetDirtyDiff(repo.Dir)
+	require.ErrorContains(t, err, "git add --intent-to-add")
+}
+
+func TestGetDirtyDiffModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes and symlinks")
+	}
+	for _, mode := range []string{"true", "false"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := NewTestRepoWithCommit(t)
+			repo.Run("config", "core.filemode", mode)
+			repo.WriteFile("empty", "")
+			repo.WriteFile("script", "run\n")
+			repo.WriteFile("binary", "a\x00b")
+			for _, name := range []string{"script", "binary"} {
+				require.NoError(t, os.Chmod(filepath.Join(repo.Dir, name), 0o755))
+			}
+			require.NoError(t, os.Symlink("script", filepath.Join(repo.Dir, "link")))
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
+}
+
+func TestGetDirtyDiffSHA256NoCommits(t *testing.T) {
+	repo := &TestRepo{T: t, Dir: t.TempDir()}
+	repo.Run("init", "--object-format=sha256")
+	repo.WriteFile("new.txt", "staged content\n")
+	repo.Run("add", "new.txt")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+staged content")
 }
 
 func TestGetDirtyDiffNoCommits(t *testing.T) {
@@ -1719,6 +1923,32 @@ func TestTrailingSlashExcludesSubmodule(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"x"}, paths, "pattern %q", pattern)
 	}
+}
+
+func TestReviewDiffsIgnoreForcedColor(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "color.diff", "always")
+	repo.WriteFile("notes.txt", "old\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new\n")
+
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	repo.CommitAll("change notes")
+	commit, err := GetDiffCtx(t.Context(), repo.Dir, "HEAD")
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
+	require.NoError(t, err)
+
+	for _, diff := range []string{dirty, commit, rangeDiff} {
+		assert.NotContains(t, diff, "\x1b")
+		assert.Contains(t, diff, "\n-old\n+new\n")
+	}
+
+	patchID := GetPatchID(repo.Dir, "HEAD")
+	require.NotEmpty(t, patchID)
+	repo.Run("config", "color.diff", "never")
+	assert.Equal(t, GetPatchID(repo.Dir, "HEAD"), patchID)
 }
 
 func TestGetDiffExcludes(t *testing.T) {
