@@ -114,6 +114,9 @@ func TestFormatCost(t *testing.T) {
 	assert.Equal(t, "<$0.01",
 		Usage{CostUSD: 0.003, HasCost: true}.FormatCost(),
 		"a tiny spend is not shown as free")
+	assert.Equal(t, ">$0.00",
+		Usage{CostUSD: 0.003, HasCost: true, ExpectedProviderSessions: 1}.FormatCost(),
+		"a tiny partial spend is a lower bound")
 }
 
 func TestFormatUSD(t *testing.T) {
@@ -127,8 +130,10 @@ func TestFormatUSD(t *testing.T) {
 		{0.01, "≥$0.01"},
 		{12.5, "≥$12.50"},
 	} {
-		assert.Equal(t, tt.want, FormatUSD("≥", tt.usd))
+		assert.Equal(t, tt.want, FormatUSD("≥", tt.usd, false))
 	}
+	assert.Equal(t, ">$0.00", FormatUSD("~", 0.003, true))
+	assert.Equal(t, "≥$0.00", FormatUSD("≥", 0, true))
 }
 
 func TestParseJSON(t *testing.T) {

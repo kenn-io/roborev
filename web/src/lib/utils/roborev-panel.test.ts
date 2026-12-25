@@ -5,6 +5,7 @@ import {
   canRerunJob,
   isPanelParent,
   isTerminalStatus,
+  panelCostPartial,
   panelCostUsd,
   panelElapsedStart,
   panelReviewHeader,
@@ -159,6 +160,32 @@ describe("panelStatusLabel", () => {
 
   it("returns null for non-panel jobs", () => {
     expect(panelStatusLabel(makeJob())).toBeNull();
+  });
+});
+
+describe("panelCostPartial", () => {
+  const priced = JSON.stringify({ has_cost: true, cost_usd: 0.001 });
+  const parent = (overrides: Partial<PanelSummary>): ReviewJob =>
+    makeJob({
+      token_usage: priced,
+      panel_role: "synthesis",
+      panel_summary: makeSummary(overrides),
+    });
+
+  it("is partial when a panel member's cost is unknown", () => {
+    expect(
+      panelCostPartial(parent({ members_cost_known: true }), undefined),
+    ).toBe(true);
+    expect(panelCostPartial(parent({}), [makeJob()])).toBe(true);
+  });
+
+  it("is complete when every part is priced", () => {
+    expect(
+      panelCostPartial(parent({ members_cost_complete: true }), undefined),
+    ).toBe(false);
+    expect(
+      panelCostPartial(parent({}), [makeJob({ token_usage: priced })]),
+    ).toBe(false);
   });
 });
 

@@ -15,7 +15,7 @@ func TestFormatCICostPartialSpend(t *testing.T) {
 	cost := storage.CostAggregate{TotalUSD: 4, JobsTotal: 1}
 	assert.Equal(t, "$4.00 (0/1 eligible jobs priced)", formatCICost(cost))
 	cost.TotalUSD = 0.003
-	assert.Equal(t, "<$0.01 (0/1 eligible jobs priced)", formatCICost(cost))
+	assert.Equal(t, ">$0.00 (0/1 eligible jobs priced)", formatCICost(cost))
 }
 
 func TestPrintSummary_CI(t *testing.T) {

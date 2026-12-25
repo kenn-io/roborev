@@ -1095,6 +1095,21 @@ func TestTUIQueueCostCellDistinguishesMissingAmountFromZero(t *testing.T) {
 		"an explicit zero remains a priced free run")
 }
 
+func TestTUIQueueCostCellMarksSubCentPartialPanel(t *testing.T) {
+	m := newModel(testEndpoint, withExternalIODisabled())
+	run := uuid.New()
+	panel := storage.ReviewJob{
+		JobType:      storage.JobTypeSynthesis,
+		PanelRunUUID: &run,
+		TokenUsage:   `{"has_cost":true,"cost_usd":0.001}`,
+		PanelSummary: &storage.PanelSummary{MembersTotal: 2, MembersWithCost: 1, MembersCostUSD: 0.001},
+	}
+	assert.Equal(t, ">$0.00", m.jobCostCell(panel))
+
+	panel.PanelSummary.MembersCostComplete = true
+	assert.Equal(t, "<$0.01", m.jobCostCell(panel))
+}
+
 func TestTUIQueueTableRendersWithinWidth(t *testing.T) {
 	t.Parallel()
 	widths := []int{80, 100, 120, 200}

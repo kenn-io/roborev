@@ -194,10 +194,14 @@ func (u Usage) FormatSummary() string {
 }
 
 // FormatUSD renders a dollar amount to the cent after prefix. A spend above
-// zero and under a cent reads "<$0.01" without the prefix, so it is not
-// mistaken for free.
-func FormatUSD(prefix string, usd float64) string {
+// zero and under a cent drops the prefix and reads "<$0.01", so it is not
+// mistaken for free, or ">$0.00" when partial, since unpriced work may have
+// cost more.
+func FormatUSD(prefix string, usd float64, partial bool) string {
 	if usd > 0 && usd < 0.01 {
+		if partial {
+			return ">$0.00"
+		}
 		return "<$0.01"
 	}
 	return fmt.Sprintf("%s$%.2f", prefix, usd)
@@ -210,7 +214,7 @@ func (u Usage) FormatCost() string {
 	if !u.HasCost {
 		return ""
 	}
-	return FormatUSD("~", u.CostUSD)
+	return FormatUSD("~", u.CostUSD, !u.CostComplete())
 }
 
 // CostComplete reports whether the recorded dollars cover every expected

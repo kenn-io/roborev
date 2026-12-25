@@ -1,6 +1,6 @@
 import type { ReviewJob } from "../api/generated/models";
 import type { SessionCapabilities } from "../api/session";
-import { parseCostUsd } from "./roborev-usage";
+import { parseCostUsd, parseTokenUsage } from "./roborev-usage";
 
 const TERMINAL_STATUSES = new Set([
   "done",
@@ -106,6 +106,24 @@ export function panelCostUsd(
     }
   }
   return hasAnyCost ? total : null;
+}
+
+// Whether panelCostUsd leaves out work whose cost is unknown.
+export function panelCostPartial(
+  job: ReviewJob,
+  members: ReviewJob[] | undefined,
+): boolean {
+  const unpriced = (usage: string | undefined): boolean => {
+    const parsed = parseTokenUsage(usage);
+    return parsed?.costUsd == null || parsed.costPartial === true;
+  };
+  if (unpriced(job.token_usage)) return true;
+  if (!isPanelParent(job)) return false;
+
+  const summary = job.panel_summary;
+  if (summary?.members_cost_complete) return false;
+  if (summary?.members_cost_known || !members?.length) return true;
+  return members.some((member) => unpriced(member.token_usage));
 }
 
 export function panelElapsedStart(

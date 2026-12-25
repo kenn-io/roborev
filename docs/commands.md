@@ -1523,7 +1523,8 @@ invoked an agent do not reduce cost coverage. A fully priced zero-dollar
 execution counts as priced. A partly priced execution adds its recorded dollars
 to spend and leaves coverage incomplete. Cost per confirmed finding is
 unavailable without confirmed findings. Partial prices show a lower bound such
-as `≥$2.00 (0/1 priced)`. A spend above zero and under one cent reads `<$0.01`.
+as `≥$2.00 (0/1 priced)`. A spend above zero and under one cent reads `<$0.01`,
+or `>$0.00` if partial.
 The human output always shows total retained spend for completed reviews only,
 with priced/eligible coverage when any execution is eligible, including clean
 reviews that produce no severity row; it reads `unavailable` when nothing was
@@ -1553,7 +1554,7 @@ Cost is approximate and partial by design. roborev sums stored `cost_usd` values
 from jobs where an agent actually ran, so the result is a lower bound when some
 agents or models do not report cost. Human output shows coverage, for example
 `Approx cost: ~$12.50  (8/10 jobs fully priced)`. A spend above zero and under
-one cent reads `<$0.01`. JSON output includes `total_usd`, `jobs_with_cost`,
+one cent reads `<$0.01`, or `>$0.00` if partial. JSON output includes `total_usd`, `jobs_with_cost`,
 `jobs_total`, and `complete`.
 
 `report cost`, the cost total in `report summary`, and the aggregate cost in the
@@ -1802,7 +1803,8 @@ estimate (e.g. `118.0k ctx · 28.8k out · ~$0.42`), and the TUI queue displays 
 default-visible "Cost" column with the per-job estimate. The cost column stays
 blank for unpriced models and for jobs whose usage has not yet been fetched. The
 tilde marks the value as a model-pricing estimate rather than a billed amount. A
-spend above zero and under one cent reads `<$0.01`. AgentsView versions without
+spend above zero and under one cent reads `<$0.01`, or `>$0.00` if partial.
+AgentsView versions without
 cost support still provide token counts.
 
 Background fixes with **Plan first** track separate planning and implementation

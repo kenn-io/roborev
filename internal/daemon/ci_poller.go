@@ -4693,7 +4693,7 @@ func formatPanelTotal(synth *storage.ReviewJob, members []storage.BatchReviewRes
 		case priced == total:
 			parts = append(parts, tokens.Usage{CostUSD: cost, HasCost: true}.FormatCost())
 		default:
-			parts = append(parts, "cost partial "+tokens.Usage{CostUSD: cost, HasCost: true}.FormatCost())
+			parts = append(parts, "cost partial "+tokens.FormatUSD("~", cost, true))
 		}
 	}
 

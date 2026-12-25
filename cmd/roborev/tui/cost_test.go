@@ -29,6 +29,14 @@ func TestCostSegmentText(t *testing.T) {
 	text, show = m.costSegmentText()
 	assert.True(show)
 	assert.Equal("~$1.23", text)
+
+	m.cost = &storage.CostAggregate{TotalUSD: 0.003, JobsWithCost: 1, JobsTotal: 1, Complete: true}
+	text, _ = m.costSegmentText()
+	assert.Equal("<$0.01", text)
+
+	m.cost = &storage.CostAggregate{TotalUSD: 0.003, JobsWithCost: 1, JobsTotal: 2}
+	text, _ = m.costSegmentText()
+	assert.Equal(">$0.00 (1/2)", text)
 }
 
 func TestHandleCostMsgStaleGuard(t *testing.T) {

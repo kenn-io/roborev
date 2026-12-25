@@ -117,8 +117,8 @@ func formatCostLine(c storage.CostAggregate) string {
 		return "No eligible agent-spend jobs in scope yet."
 	}
 	if c.Complete {
-		return "Approx cost: " + tokens.FormatUSD("~", c.TotalUSD)
+		return "Approx cost: " + tokens.FormatUSD("~", c.TotalUSD, false)
 	}
 	return fmt.Sprintf("Approx cost: %s  (%d/%d jobs fully priced)",
-		tokens.FormatUSD("~", c.TotalUSD), c.JobsWithCost, c.JobsTotal)
+		tokens.FormatUSD("~", c.TotalUSD, true), c.JobsWithCost, c.JobsTotal)
 }

@@ -62,6 +62,24 @@ describe("JobRow", () => {
   });
 
   it.each([
+    ["fully priced", {}, "<$0.01"],
+    ["partly priced", { expected_provider_sessions: 1 }, ">$0.00"],
+  ])("does not show a %s sub-cent cost as free", (_name, fields, expected) => {
+    render(JobRow, {
+      props: {
+        job: makeJob(
+          JSON.stringify({ cost_usd: 0.003, has_cost: true, ...fields }),
+        ),
+        selected: false,
+        highlighted: false,
+        onclick: () => {},
+      },
+    });
+
+    expect(screen.getByText(expected)).toBeTruthy();
+  });
+
+  it.each([
     [
       "groups critical with high, then medium and low",
       { critical: 1, high: 2, medium: 0, low: 4 },

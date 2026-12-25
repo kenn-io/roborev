@@ -2,6 +2,7 @@
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import type { ReviewJob } from "../../api/generated/models";
   import {
+    panelCostPartial,
     panelCostUsd,
     panelElapsedStart,
     panelStatusLabel,
@@ -74,7 +75,7 @@
   function formatCost(j: ReviewJob): string {
     const cost = panelCostUsd(j, members);
     if (cost === null) return "--";
-    return formatApproxCost(cost);
+    return formatApproxCost(cost, panelCostPartial(j, members));
   }
 
   // Grouped like the TUI's findings column: critical and high together,

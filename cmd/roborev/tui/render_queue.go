@@ -300,9 +300,9 @@ func (m model) costSegmentText() (string, bool) {
 		return "", false
 	}
 	if m.cost.Complete {
-		return tokens.FormatUSD("~", m.cost.TotalUSD), true
+		return tokens.FormatUSD("~", m.cost.TotalUSD, false), true
 	}
-	return fmt.Sprintf("%s (%d/%d)", tokens.FormatUSD("~", m.cost.TotalUSD), m.cost.JobsWithCost, m.cost.JobsTotal), true
+	return fmt.Sprintf("%s (%d/%d)", tokens.FormatUSD("~", m.cost.TotalUSD, true), m.cost.JobsWithCost, m.cost.JobsTotal), true
 }
 
 func (m model) activeSnooze(now time.Time) *storage.AgentHookSnooze {
@@ -1154,7 +1154,9 @@ func (m model) jobElapsedStart(job storage.ReviewJob) (time.Time, bool) {
 func (m model) jobCostCell(job storage.ReviewJob) string {
 	total := 0.0
 	hasCost := false
-	if tu := tokens.ParseJSON(job.TokenUsage); tu != nil && tu.HasCost {
+	tu := tokens.ParseJSON(job.TokenUsage)
+	partial := tu == nil || !tu.CostComplete()
+	if tu != nil && tu.HasCost {
 		total += tu.CostUSD
 		hasCost = true
 	}
@@ -1163,19 +1165,20 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 		if !hasCost {
 			return ""
 		}
-		return tokens.Usage{CostUSD: total, HasCost: true}.FormatCost()
+		return tokens.FormatUSD("~", total, partial)
 	}
 
 	members := m.panelMembers[*job.PanelRunUUID]
 	if len(members) == 0 {
 		if job.PanelSummary != nil &&
 			(job.PanelSummary.MembersCostComplete || job.PanelSummary.MembersWithCost > 0) {
-			return tokens.Usage{CostUSD: total + job.PanelSummary.MembersCostUSD, HasCost: true}.FormatCost()
+			return tokens.FormatUSD("~", total+job.PanelSummary.MembersCostUSD,
+				partial || !job.PanelSummary.MembersCostComplete)
 		}
 		if !hasCost {
 			return ""
 		}
-		return tokens.Usage{CostUSD: total, HasCost: true}.FormatCost()
+		return tokens.FormatUSD("~", total, true)
 	}
 
 	memberTotal := 0.0
@@ -1183,10 +1186,12 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 		tu := tokens.ParseJSON(member.TokenUsage)
 		if tu == nil || !tu.HasCost {
 			if job.PanelSummary != nil && job.PanelSummary.MembersCostComplete {
-				return tokens.Usage{CostUSD: total + job.PanelSummary.MembersCostUSD, HasCost: true}.FormatCost()
+				return tokens.FormatUSD("~", total+job.PanelSummary.MembersCostUSD, partial)
 			}
+			partial = true
 			continue
 		}
+		partial = partial || !tu.CostComplete()
 		memberTotal += tu.CostUSD
 		hasCost = true
 	}
@@ -1194,7 +1199,7 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 	if !hasCost {
 		return ""
 	}
-	return tokens.Usage{CostUSD: total + memberTotal, HasCost: true}.FormatCost()
+	return tokens.FormatUSD("~", total+memberTotal, partial)
 }
 
 // statusLabel returns a capitalized display label for the job status.

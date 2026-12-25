@@ -272,10 +272,10 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	if s.Cost.JobsTotal > 0 {
 		cmd.Println("Cost")
 		if s.Cost.Complete {
-			cmd.Printf("  Approx: %s\n", tokens.FormatUSD("~", s.Cost.TotalUSD))
+			cmd.Printf("  Approx: %s\n", tokens.FormatUSD("~", s.Cost.TotalUSD, false))
 		} else {
 			cmd.Printf("  Approx: %s  (%d/%d jobs fully priced)\n",
-				tokens.FormatUSD("~", s.Cost.TotalUSD), s.Cost.JobsWithCost, s.Cost.JobsTotal)
+				tokens.FormatUSD("~", s.Cost.TotalUSD, true), s.Cost.JobsWithCost, s.Cost.JobsTotal)
 		}
 		cmd.Println()
 	}
@@ -336,7 +336,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 func formatCICost(cost storage.CostAggregate) string {
 	amount := "unavailable"
 	if cost.HasUsableSpend() {
-		amount = tokens.FormatUSD("", cost.TotalUSD)
+		amount = tokens.FormatUSD("", cost.TotalUSD, !cost.Complete)
 	}
 	return fmt.Sprintf("%s (%d/%d eligible jobs priced)", amount, cost.JobsWithCost, cost.JobsTotal)
 }
@@ -613,9 +613,9 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 
 func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
 	if cost.Complete {
-		return tokens.FormatUSD("~", amount)
+		return tokens.FormatUSD("~", amount, false)
 	}
-	return fmt.Sprintf("%s (%d/%d priced)", tokens.FormatUSD("≥", amount), cost.JobsWithCost, cost.JobsTotal)
+	return fmt.Sprintf("%s (%d/%d priced)", tokens.FormatUSD("≥", amount, true), cost.JobsWithCost, cost.JobsTotal)
 }
 
 func memberRepoLabels(rows []storage.MemberStatsRow) ([]string, bool) {

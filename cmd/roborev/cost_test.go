@@ -20,11 +20,11 @@ func TestFormatCostLine(t *testing.T) {
 		formatCostLine(storage.CostAggregate{TotalUSD: 0.25, JobsWithCost: 1, JobsTotal: 1, Complete: true}),
 	)
 	assert.Equal(
-		"Approx cost: <$0.01  (1/2 jobs fully priced)",
+		"Approx cost: >$0.00  (1/2 jobs fully priced)",
 		formatCostLine(storage.CostAggregate{TotalUSD: 0.003, JobsWithCost: 1, JobsTotal: 2}),
 	)
 	assert.Equal(
-		"<$0.01 (1/2 priced)",
+		">$0.00 (1/2 priced)",
 		formatFindingSpend(storage.CostAggregate{JobsWithCost: 1, JobsTotal: 2}, 0.003),
 	)
 	assert.Equal(
