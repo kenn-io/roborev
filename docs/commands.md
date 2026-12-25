@@ -432,10 +432,9 @@ review of a range ending at that commit.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
-[same repository](guides/repository-management.md#multiple-clones), preferring
-other reviews over
-[automatic design reviews](/docs/configuration/#auto-design-review) and ignoring
-the decisions about whether to run them. Use `--job` to select a specific run,
+[same repository](guides/repository-management.md#multiple-clones), ignoring
+[automatic design reviews](/docs/configuration/#auto-design-review) and the
+decisions about whether to run them. Use `--job` to select a specific run,
 including either of those.
 
 `roborev job list` includes committed reviews from those checkouts. Pass

@@ -248,9 +248,9 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 // reviewsCommit reports whether a job reviews the commit named by its git_ref.
 // Fix and task jobs, including rebuttals, copy the reviewed commit's ref but
-// produce no review of that commit.
+// produce no review of that commit. Automatic design reviews don't count either.
 func reviewsCommit(job storage.ReviewJob) bool {
-	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
+	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask && job.Source != storage.JobSourceAutoDesign
 }
 
 // getCommentsForJob fetches comments for a job

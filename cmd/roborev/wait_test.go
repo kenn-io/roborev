@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -716,4 +718,24 @@ func TestWaitAnnotatedTags(t *testing.T) {
 			assert.Equal(t, want, lookups)
 		})
 	}
+}
+
+func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	stored, err := db.GetOrCreateRepo(repo.Dir)
+	require.NoError(t, err)
+	completeRefineReview(t, db, storage.EnqueueOpts{
+		RepoID: stored.ID, GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview,
+		ReviewType: "design", Source: storage.JobSourceAutoDesign,
+	}, "No issues found.")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+
+	out, err := runWait(t, "HEAD")
+
+	require.Error(t, err)
+	assert.Contains(t, out, "No job found for HEAD")
 }
