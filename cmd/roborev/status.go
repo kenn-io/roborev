@@ -118,9 +118,6 @@ func statusCmd() *cobra.Command {
 					return writeJSONResult(statusJSONResult{Running: false})
 				}
 				fmt.Println("Daemon: not running")
-				if log := stoppedDaemonLog(); log != "" {
-					fmt.Printf("Startup log: %s\n", log)
-				}
 				fmt.Println()
 				_, advice := daemonStartAdvice()
 				fmt.Printf("hint: %s\n", advice)

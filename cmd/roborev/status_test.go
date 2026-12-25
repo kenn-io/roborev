@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -534,27 +533,4 @@ func TestStatusIgnoredHooks(t *testing.T) {
 	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, global)
-}
-
-func TestStoppedDaemonNamesStartupLog(t *testing.T) {
-	testenv.SetDataDir(t)
-	t.Setenv("ROBOREV_NO_AUTOSTART", "")
-	logPath := daemonStderrLogPath()
-	status := func() string {
-		return captureStdout(t, func() {
-			require.NoError(t, statusCmd().Execute())
-		})
-	}
-
-	assert.NotContains(t, status(), "Startup log:", "no log exists yet")
-
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte("Error: synthetic startup failure\n"), 0o600))
-	assert.Contains(t, status(), "Daemon: not running\nStartup log: "+logPath+"\n")
-	checks := checkDoctorDaemon(loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint())))
-	require.Len(t, checks, 1)
-	assert.Contains(t, checks[0].Details, "startup log: "+logPath)
-
-	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
-	assert.NotContains(t, status(), "Startup log:", "a service manager holds its daemon's log")
 }

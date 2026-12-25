@@ -806,19 +806,6 @@ func (l daemonLaunch) latestMessage() string {
 	return summary
 }
 
-// stoppedDaemonLog returns the startup log to name when the local daemon is not
-// running, or "" when there is none or a service manager holds the daemon's log.
-func stoppedDaemonLog() string {
-	if _, managed := managedDaemon(); managed || serverAddr != "" {
-		return ""
-	}
-	path := daemonStderrLogPath()
-	if _, err := os.Stat(path); err != nil {
-		return ""
-	}
-	return path
-}
-
 func findDaemonForStart(ctx context.Context) (*daemon.RuntimeInfo, error) {
 	info, err := getAnyRunningDaemonForStart(ctx)
 	if errors.Is(err, os.ErrNotExist) && !daemon.IsDaemonAccessError(err) {
@@ -841,13 +828,8 @@ func daemonStartupContenderExists() (bool, error) {
 	return daemonDatabaseOwnerExists(storage.DefaultDBPath())
 }
 
-func daemonStderrLogPath() string {
-	return filepath.Join(config.DataDir(), "logs", "daemon.stderr.log")
-}
-
 func openDetachedDaemonLogs() (*os.File, *os.File, func(), error) {
-	stderrPath := daemonStderrLogPath()
-	logDir := filepath.Dir(stderrPath)
+	logDir := filepath.Join(config.DataDir(), "logs")
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, nil, nil, fmt.Errorf("create daemon log directory: %w", err)
 	}
@@ -855,7 +837,7 @@ func openDetachedDaemonLogs() (*os.File, *os.File, func(), error) {
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open daemon stdout log: %w", err)
 	}
-	stderr, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	stderr, err := os.OpenFile(filepath.Join(logDir, "daemon.stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		_ = stdout.Close()
 		return nil, nil, nil, fmt.Errorf("open daemon stderr log: %w", err)

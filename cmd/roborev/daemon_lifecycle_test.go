@@ -640,7 +640,7 @@ func TestStartDaemonChildExitWithoutLoggedError(t *testing.T) {
 		err := startDaemon()
 
 		require.ErrorIs(t, err, failure)
-		assert.Contains(t, err.Error(), "exit status 2\nStartup log: "+daemonStderrLogPath()+
+		assert.Contains(t, err.Error(), "exit status 2\nStartup log: "+filepath.Join(config.DataDir(), "logs", "daemon.stderr.log")+
 			"\nLatest startup message: panic: synthetic crash")
 	})
 }
