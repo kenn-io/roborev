@@ -55,6 +55,9 @@ func searchCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "repo", "branch", "since", "verdict"); err != nil {
+				return err
+			}
 			query := strings.TrimSpace(strings.Join(args, " "))
 			if err := validateSearchOpts(query, opts); err != nil {
 				return searchUsageError(cmd, err)

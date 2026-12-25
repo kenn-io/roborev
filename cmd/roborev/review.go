@@ -103,6 +103,9 @@ Examples:
 				defer func() { err = quietExit(cmd, err) }()
 			}
 
+			if err := rejectBlank(cmd, "base"); err != nil {
+				return err
+			}
 			// Default to current directory
 			if repoPath == "" {
 				repoPath = "."

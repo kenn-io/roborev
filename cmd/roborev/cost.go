@@ -40,6 +40,9 @@ Examples:
   roborev cost --since 30d         # Last 30 days
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "repo", "branch"); err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			if err := validateReportSince(cmd, since); err != nil {
 				return err

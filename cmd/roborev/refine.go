@@ -96,6 +96,9 @@ Use --list to preview which reviews would be refined without running.
 Use --branch to validate the current branch before refining.
 Use --all-branches to discover and refine all branches with failed reviews.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := rejectBlank(cmd, "branch", "since", "min-severity"); err != nil {
+				return err
+			}
 			// --fast is shorthand for --reasoning fast
 			opts.reasoning = resolveReasoningWithFast(
 				opts.reasoning, fast,

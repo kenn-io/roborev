@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -132,7 +133,7 @@ unstructured Markdown reviews).`),
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
 			}
-			if err := rejectEmptyExportValues(cmd, "since", "until", "updated-since", "repo", "project"); err != nil {
+			if err := cliflag.RejectBlank(cmd, "since", "until", "updated-since", "repo", "project"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
@@ -168,18 +169,6 @@ unstructured Markdown reviews).`),
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd
-}
-
-// rejectEmptyExportValues stops an explicit empty time bound or filter, such as
-// one read from an unset shell variable, from widening the export.
-func rejectEmptyExportValues(cmd *cobra.Command, names ...string) error {
-	for _, name := range names {
-		flag := cmd.Flags().Lookup(name)
-		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
-			return fmt.Errorf("invalid --%s: empty value", name)
-		}
-	}
-	return nil
 }
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -59,7 +60,7 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
 				return err
 			}
-			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
+			if err := cliflag.RejectBlank(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")

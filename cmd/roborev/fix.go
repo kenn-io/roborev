@@ -111,6 +111,9 @@ Examples:
 `,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "branch", "min-severity"); err != nil {
+				return err
+			}
 			// Migrate stale relative core.hooksPath to absolute
 			// so linked worktrees resolve hooks correctly. Best-
 			// effort: runs from a CLI path the user invokes

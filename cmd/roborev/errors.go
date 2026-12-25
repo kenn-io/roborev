@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -36,6 +37,12 @@ func commandError(cmd *cobra.Command, err error, code int, kind string) error {
 
 func validationErr(cmd *cobra.Command, err error) error {
 	return commandError(cmd, err, 4, "validation")
+}
+
+// rejectBlank stops an option set to a blank value, such as one read from an
+// unset shell variable, from being taken as if it were left off.
+func rejectBlank(cmd *cobra.Command, names ...string) error {
+	return validationErr(cmd, cliflag.RejectBlank(cmd, names...))
 }
 
 func invalidValue(err error) error {

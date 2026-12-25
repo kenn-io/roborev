@@ -900,9 +900,9 @@ func TestExportCmdsRejectEmptyValues(t *testing.T) {
 			code := executeCLI(root, append([]string{"export", tc.name}, args...))
 
 			assert.Equal(t, 1, code, "%s %q", tc.name, args)
-			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")
+			assert.Contains(t, diagnostics.String(), "invalid "+flag+": blank value")
 			assert.Empty(t, out.String())
 		}
 	}
-	assert.Zero(t, calls.Load(), "empty value reached the daemon")
+	assert.Zero(t, calls.Load(), "blank value reached the daemon")
 }

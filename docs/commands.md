@@ -176,6 +176,11 @@ output.
 | 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
+An option that narrows what a command reads or changes is refused when blank,
+such as `--branch "$BRANCH"` with `BRANCH` unset, with
+`invalid --branch: blank value`. Leave the option off to get its default. Export
+commands exit 1 for this error and other commands exit 4.
+
 ### Environment
 
 | Variable | Purpose |

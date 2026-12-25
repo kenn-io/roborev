@@ -131,7 +131,10 @@ throughout conversion.`),
 		},
 	})
 	for _, subcmd := range cmd.Commands() {
-		subcmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		subcmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+			if err := rejectBlank(cmd, "db"); err != nil {
+				return err
+			}
 			if dbPath == "" {
 				return nil
 			}
