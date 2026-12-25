@@ -1,4 +1,4 @@
-package browser
+package main
 
 import (
 	"errors"
@@ -22,22 +22,22 @@ func TestOpenBrowserUsesPlatformCommandWithoutShell(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.goos, func(t *testing.T) {
-			originalGOOS := goos
-			originalStart := startCommand
-			goos = tt.goos
+			originalGOOS := browserGOOS
+			originalStart := startBrowserCommand
+			browserGOOS = tt.goos
 			var gotName string
 			var gotArgs []string
-			startCommand = func(name string, args ...string) (func() error, error) {
+			startBrowserCommand = func(name string, args ...string) (func() error, error) {
 				gotName = name
 				gotArgs = append([]string(nil), args...)
 				return func() error { return nil }, nil
 			}
 			t.Cleanup(func() {
-				goos = originalGOOS
-				startCommand = originalStart
+				browserGOOS = originalGOOS
+				startBrowserCommand = originalStart
 			})
 
-			require.NoError(t, platformOpen("https://example.com/reviews"))
+			require.NoError(t, platformOpenBrowserURL("https://example.com/reviews"))
 			assert.Equal(t, tt.wantName, gotName)
 			assert.Equal(t, tt.wantArgs, gotArgs)
 			assert.NotEqual(t, "sh", gotName)
@@ -48,11 +48,11 @@ func TestOpenBrowserUsesPlatformCommandWithoutShell(t *testing.T) {
 
 func TestOpenBrowserDoesNotWaitForLongRunningOpener(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		originalGOOS := goos
-		originalStart := startCommand
-		goos = "linux"
+		originalGOOS := browserGOOS
+		originalStart := startBrowserCommand
+		browserGOOS = "linux"
 		release := make(chan struct{})
-		startCommand = func(string, ...string) (func() error, error) {
+		startBrowserCommand = func(string, ...string) (func() error, error) {
 			return func() error {
 				<-release
 				return nil
@@ -60,28 +60,28 @@ func TestOpenBrowserDoesNotWaitForLongRunningOpener(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			close(release)
-			goos = originalGOOS
-			startCommand = originalStart
+			browserGOOS = originalGOOS
+			startBrowserCommand = originalStart
 		})
 
 		start := time.Now()
-		require.NoError(t, platformOpen("https://example.com/reviews"))
-		assert.Equal(t, openerFailureWindow, time.Since(start))
+		require.NoError(t, platformOpenBrowserURL("https://example.com/reviews"))
+		assert.Equal(t, browserOpenerFailureWindow, time.Since(start))
 	})
 }
 
 func TestOpenBrowserReturnsStartFailure(t *testing.T) {
-	originalGOOS := goos
-	originalStart := startCommand
-	goos = "linux"
+	originalGOOS := browserGOOS
+	originalStart := startBrowserCommand
+	browserGOOS = "linux"
 	want := errors.New("opener unavailable")
-	startCommand = func(string, ...string) (func() error, error) {
+	startBrowserCommand = func(string, ...string) (func() error, error) {
 		return nil, want
 	}
 	t.Cleanup(func() {
-		goos = originalGOOS
-		startCommand = originalStart
+		browserGOOS = originalGOOS
+		startBrowserCommand = originalStart
 	})
 
-	require.ErrorIs(t, platformOpen("https://example.com/reviews"), want)
+	require.ErrorIs(t, platformOpenBrowserURL("https://example.com/reviews"), want)
 }

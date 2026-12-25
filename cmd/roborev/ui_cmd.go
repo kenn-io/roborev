@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.kenn.io/roborev/cmd/roborev/internal/browser"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -43,7 +42,7 @@ func uiCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Opening %s\n", target)
-			if err := browser.Open(target); err != nil {
+			if err := openBrowserURL(target); err != nil {
 				return fmt.Errorf("could not open %s: %w; open this URL manually", target, err)
 			}
 			return nil
