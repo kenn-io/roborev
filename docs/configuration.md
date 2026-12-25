@@ -1809,7 +1809,8 @@ The daemon automatically watches `~/.roborev/config.toml` for changes. Most
 settings take effect immediately without restarting the daemon.
 
 **Settings that require daemon restart:** `server_addr`, the `[web]` section,
-the `[mcp]` section, the `[sync]` section, and the `[search]` section.
+the `[mcp]` section, the `[sync]` section, the `[search]` section, and
+`poll_interval` in the `[ci]` section.
 
 Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
