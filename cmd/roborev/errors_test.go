@@ -86,6 +86,15 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"fix", "--list", "--batch"}, 2, "roborev fix --help"},
 		{[]string{"wait", "--sha", "HEAD", "42"}, 2, "roborev wait --help"},
 		{[]string{"search"}, 2, "roborev search --help"},
+		{[]string{"pause", "../other-repo"}, 2, "roborev pause --help"},
+		{[]string{"daemon", "resume", "../other-repo"}, 2, "roborev daemon resume --help"},
+		{[]string{"review", "HEAD", "HEAD", "HEAD"}, 2, "roborev review --help"},
+		{[]string{"review", "--dirty", "HEAD"}, 2, "roborev review --help"},
+		{[]string{"analyze", "--list", "extra"}, 2, "roborev analyze --help"},
+		{[]string{"analyze", "--show-prompt", "security", "extra"}, 2, "roborev analyze --help"},
+		{[]string{"agent", "hook", "reset", "example-session", "--all"}, 2, "roborev agent hook reset --help"},
+		{[]string{"agent", "hook", "reset", "--all", ""}, 2, "roborev agent hook reset --help"},
+		{[]string{"comment", "42", "-m", "looks", "good"}, 2, "roborev comment --help"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			var out, stderr strings.Builder
@@ -98,6 +107,17 @@ func TestCLIUsageRecovery(t *testing.T) {
 			assert.Contains(t, stderr.String(), "hint:")
 			assert.Contains(t, stderr.String(), tc.help)
 			assert.NotContains(t, stderr.String(), "Usage:")
+		})
+	}
+}
+
+// Commands reject extra words unless they declare that they take them.
+func TestCLIWordsReachCommandsThatTakeThem(t *testing.T) {
+	for _, line := range []string{"run explain this code", "prompt explain this code", "review HEAD~1 HEAD"} {
+		t.Run(line, func(t *testing.T) {
+			cmd, words, err := newRootCmd().Find(strings.Fields(line))
+			require.NoError(t, err)
+			require.NoError(t, cmd.ValidateArgs(words))
 		})
 	}
 }

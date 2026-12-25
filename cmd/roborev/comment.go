@@ -52,6 +52,9 @@ Examples:
 			if err := rebuttalOpts.validate(); err != nil {
 				return usageErr(cmd, err)
 			}
+			if len(args) > 1 && cmd.Flags().Changed("message") {
+				return usageErr(cmd, fmt.Errorf("cannot specify a message argument with --message"))
+			}
 			ref := args[0]
 
 			// Check if ref is a job ID (numeric) or SHA

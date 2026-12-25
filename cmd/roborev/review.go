@@ -96,6 +96,7 @@ Examples:
   roborev review --type test-value # Find worthless tests in HEAD
   roborev review --type exhaustive  # Default review that reports every supportable finding
 `,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			ctx := cmd.Context()
 			// In quiet mode, any error becomes a silent non-zero exit

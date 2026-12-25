@@ -135,13 +135,13 @@ To fix an existing analysis job, use: roborev fix <job_id>
 `,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if listTypes {
-				return nil
+				return cobra.NoArgs(cmd, args)
 			}
 			if showPrompt {
 				if len(args) < 1 {
 					return fmt.Errorf("--show-prompt requires an analysis type")
 				}
-				return nil
+				return cobra.MaximumNArgs(1)(cmd, args)
 			}
 			if branch != "" {
 				if len(args) < 1 {
