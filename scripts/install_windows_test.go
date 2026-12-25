@@ -100,8 +100,7 @@ try {
     Get-Content -Raw ./install.ps1 | Invoke-Expression
     throw 'Expected the final rename to fail'
 } catch {
-    if (!$script:stagedPath -or $_.Exception.Message -notlike "Could not replace *") { throw }
-    if (!$_.Exception.Message.Contains($script:stagedPath)) { throw }
+    if (!$script:stagedPath -or $_.Exception.Message -notlike "Could not replace *being used by another process*") { throw }
 }
 exit 0
 `)
