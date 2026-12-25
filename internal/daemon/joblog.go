@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
@@ -466,20 +467,14 @@ func (w *jobLogWriter) handleWriteFailureLocked(err error) {
 }
 
 func (w *jobLogWriter) bufferLocked(p []byte) {
-	if len(p) == 0 {
-		return
-	}
-	if w.buf.Len() >= maxBufferedJobLogBytes {
-		w.dropped += len(p)
-		return
-	}
 	remaining := maxBufferedJobLogBytes - w.buf.Len()
-	if len(p) <= remaining {
-		_, _ = w.buf.Write(p)
-		return
+	// Once anything is dropped, a later short write mustn't land after the gap.
+	if w.dropped > w.noticed {
+		remaining = 0
 	}
-	_, _ = w.buf.Write(p[:remaining])
-	w.dropped += len(p) - remaining
+	kept := textcut.PrefixBytes(string(p), max(0, remaining))
+	_, _ = w.buf.WriteString(kept)
+	w.dropped += len(p) - len(kept)
 }
 
 func (w *jobLogWriter) flushBufferLocked(buf *bytes.Buffer) error {

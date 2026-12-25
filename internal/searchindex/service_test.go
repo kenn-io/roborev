@@ -202,6 +202,30 @@ func TestServiceUnspacedExcerptKeepsFlagsWhole(t *testing.T) {
 	assert.True(t, strings.HasSuffix(result.Hits[0].Excerpt, "🇺🇸"), "excerpt: %q", result.Hits[0].Excerpt)
 }
 
+// Folding and control removal can shrink the SQL cut below the rune limit.
+func TestServiceUnspacedExcerptKeepsFlagsWholeWhenTextShrinks(t *testing.T) {
+	for name, padding := range map[string]string{
+		"folded": "x" + strings.Repeat("ß", 100), "carriage returns": strings.Repeat("a\r\n", 51),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "検索x"+padding+strings.Repeat("🇺🇸", excerptRuneLimit),
+				queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt := result.Hits[0].Excerpt
+			assert.True(t, strings.HasSuffix(excerpt, "🇺🇸"), "excerpt: %q", excerpt)
+		})
+	}
+}
+
 func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
 	want := strings.Repeat("界", excerptRuneLimit)
 	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))
