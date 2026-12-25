@@ -23,7 +23,9 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	}{
 		{[]string{"insights"}, "branch"},
 		{[]string{"insights"}, "since"},
+		{[]string{"fix"}, "branch"},
 		{[]string{"fix"}, "min-severity"},
+		{[]string{"compact"}, "branch"},
 		{[]string{"refine"}, "branch"},
 		{[]string{"refine"}, "since"},
 		{[]string{"refine"}, "min-severity"},
@@ -71,7 +73,9 @@ func TestBlankOptionsPassOnPreviews(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 
 	for _, args := range [][]string{
+		{"fix", "--list", "--branch="},
 		{"fix", "--list", "--min-severity="},
+		{"compact", "--dry-run", "--branch="},
 		{"refine", "--list", "--branch="},
 		{"refine", "--list", "--since="},
 		{"refine", "--list", "--min-severity="},

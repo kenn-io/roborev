@@ -101,6 +101,9 @@ Examples:
 			if cmd.Flags().Changed("branch") && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
+			if err := rejectBlank(cmd, "branch"); err != nil && !dryRun {
+				return err
+			}
 
 			return runCompact(cmd, compactOptions{
 				agentName:   agentName,
