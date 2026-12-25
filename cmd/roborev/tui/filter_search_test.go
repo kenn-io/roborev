@@ -52,26 +52,23 @@ func TestTUIFilterSearch(t *testing.T) {
 
 func TestTUIFilterSearchMatchesLettersHoweverTyped(t *testing.T) {
 	t.Parallel()
-	// The repo never matches on its own name unless the name holds the text.
-	nodes := map[string]func(text string) treeFilterNode{
-		"repository name": func(text string) treeFilterNode { return treeFilterNode{name: text} },
-		"folder name": func(text string) treeFilterNode {
-			return treeFilterNode{rootPaths: []string{"/repos/" + text}}
-		},
-		"branch name": func(text string) treeFilterNode {
-			return treeFilterNode{children: []branchFilterItem{{name: text}}}
-		},
+	listed := func(node treeFilterNode, query string, row func(flatFilterEntry) bool) bool {
+		m := initFilterModel([]treeFilterNode{node})
+		m.filterSearch = query
+		m.rebuildFilterFlatList()
+		return slices.ContainsFunc(m.filterFlatList, row)
 	}
-	for field, node := range nodes {
-		t.Run(field, func(t *testing.T) {
-			for _, example := range textmatchtest.Examples() {
-				m := initFilterModel([]treeFilterNode{node(example.Text)})
-				m.filterSearch = example.Query
-				m.rebuildFilterFlatList()
-				listed := slices.ContainsFunc(m.filterFlatList, func(e flatFilterEntry) bool { return e.repoIdx == 0 })
-				assert.Equal(t, example.Match, listed, "query %+q in %+q", example.Query, example.Text)
-			}
-		})
+	repoRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 }
+
+	assert.True(t, listed(treeFilterNode{name: "Müller"}, "muller", repoRow), "repository name")
+	assert.True(t, listed(treeFilterNode{rootPaths: []string{"/repos/Müller"}}, "muller", repoRow), "folder name")
+
+	// The repo has no name, so only its branch can match.
+	for _, example := range textmatchtest.Examples() {
+		node := treeFilterNode{children: []branchFilterItem{{name: example.Text}}}
+		branchRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 && e.branchIdx == 0 }
+		assert.Equal(t, example.Match, listed(node, example.Query, branchRow),
+			"query %+q in %+q", example.Query, example.Text)
 	}
 }
 

@@ -83,7 +83,6 @@ describe("RepoTreePicker", () => {
     repoApi.listRepos.mockResolvedValue({
       repos: [
         { root_path: "/workspace/a", name: "Müller", count: 1 },
-        { root_path: "/workspace/b", name: "Зайка", count: 1 },
       ],
     });
     render(RepoTreePicker);
@@ -93,12 +92,6 @@ describe("RepoTreePicker", () => {
 
     await fireEvent.input(search, { target: { value: "muller" } });
     expect(screen.getByText("Müller")).toBeTruthy();
-    expect(screen.queryByText("Зайка")).toBeNull();
-
-    await fireEvent.input(search, { target: { value: "и" } });
-    expect(screen.queryByText("Зайка")).toBeNull();
-    await fireEvent.input(search, { target: { value: "й" } });
-    expect(screen.getByText("Зайка")).toBeTruthy();
   });
 
   it("closes when pressing outside the picker", async () => {

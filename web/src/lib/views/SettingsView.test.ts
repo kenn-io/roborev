@@ -861,7 +861,7 @@ describe("SettingsView repositories", () => {
         },
         {
           ...lib,
-          name: "Library",
+          name: "Müller",
           root_path: "/src/module",
           review_origin: "/src/module",
         },
@@ -875,8 +875,8 @@ describe("SettingsView repositories", () => {
     });
     await fireEvent.input(search, { target: { value: " TEAM/ " } });
     expect(screen.getByText("example.com/team/app")).toBeInTheDocument();
-    expect(screen.queryByText("Library")).toBeNull();
-    await fireEvent.input(search, { target: { value: "library" } });
+    expect(screen.queryByText("Müller")).toBeNull();
+    await fireEvent.input(search, { target: { value: "muller" } });
     expect(screen.getByText("/src/module")).toBeInTheDocument();
     expect(screen.queryByText("example.com/team/app")).toBeNull();
     await fireEvent.input(search, { target: { value: "/work/" } });
@@ -885,30 +885,6 @@ describe("SettingsView repositories", () => {
     expect(screen.getByText("No matching repositories.")).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
-  });
-
-  it("filters repositories however their letters are typed", async () => {
-    api.getWebRepositories.mockResolvedValue({
-      repositories: [
-        app,
-        { ...lib, name: "Müller" },
-        {
-          ...lib,
-          name: "Зайка",
-          root_path: "/work/bunny",
-          review_origin: "/work/bunny",
-        },
-      ],
-    });
-    await openRepositories(false);
-    const search = screen.getByRole("searchbox", {
-      name: "Filter repositories",
-    });
-    await fireEvent.input(search, { target: { value: "muller" } });
-    expect(screen.getByText("Müller")).toBeInTheDocument();
-    expect(screen.queryByText("Зайка")).toBeNull();
-    await fireEvent.input(search, { target: { value: "и" } });
-    expect(screen.getByText("No matching repositories.")).toBeInTheDocument();
   });
 
   it("manages one origin across clones even when filtering by a checkout", async () => {

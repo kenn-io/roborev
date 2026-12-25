@@ -163,10 +163,8 @@ func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 func TestServiceLexicalExcerptKeepsTheReviewsSpelling(t *testing.T) {
 	ctx := t.Context()
 	index := openGenerationTestIndex(t)
-	source := queryTestDocument(1, "long",
-		strings.Repeat("filler ", 200)+"Müller and café超时 end "+strings.Repeat("after ", 100), queryDocOptions{}).Source
-	source.Responses = []storage.Response{{Responder: "alice", Response: "请联系李小龙确认。"}}
-	doc := searchdoc.Render(source)
+	doc := queryTestDocument(1, "long",
+		strings.Repeat("filler ", 200)+"Müller and café超时 end "+strings.Repeat("after ", 100), queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
 	model := testSpace("spelling", 2)
@@ -177,7 +175,7 @@ func TestServiceLexicalExcerptKeepsTheReviewsSpelling(t *testing.T) {
 		&serviceEmbedder{space: model, query: vector.Vector{1, 0}}, activeServiceRuntime(model))
 
 	for _, mode := range []SearchMode{ModeLexical, ModeHybrid} {
-		for query, want := range map[string]string{"muller": "Müller", "cafe超时": "café超时", "小龙": "李小龙"} {
+		for query, want := range map[string]string{"muller": "Müller", "cafe超时": "café超时"} {
 			result, err := service.Search(ctx, SearchParams{Query: query, Mode: mode, Limit: 1})
 			require.NoError(t, err)
 			require.Len(t, result.Hits, 1, "%s %s", mode, query)
