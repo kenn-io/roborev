@@ -66,7 +66,7 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error { return nil }
 	updateSkillsForUpdateCommand = func(context.Context, string) error { return nil }
 	installedSkillsForUpdateCommand = func() bool { return true }
-	waitLegacyDaemonExitForCommand = func(context.Context, int) error { return nil }
+	waitLegacyDaemonExitForCommand = func(context.Context, *daemon.RuntimeInfo) error { return nil }
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
 	return info
 }
@@ -332,8 +332,8 @@ func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 
 func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 	stubUpdateCommand(t)
-	oldAlive := isPIDAliveForUpdate
-	t.Cleanup(func() { isPIDAliveForUpdate = oldAlive })
+	oldStale := runtimeStale
+	t.Cleanup(func() { runtimeStale = oldStale })
 	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
 	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
@@ -342,7 +342,7 @@ func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{{PID: 42, SourcePath: runtimePath}}, nil
 	}
-	isPIDAliveForUpdate = func(int) bool { return false }
+	runtimeStale = func(*daemon.RuntimeInfo) bool { return true }
 
 	info, err := discoverDaemonForUpdate()
 
@@ -455,9 +455,9 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 	}))
 	runtimeInfo := &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return runtimeInfo, nil }
-	waitLegacyDaemonExitForCommand = func(_ context.Context, pid int) error {
+	waitLegacyDaemonExitForCommand = func(_ context.Context, previous *daemon.RuntimeInfo) error {
 		waitCalls.Add(1)
-		assert.Equal(t, runtimeInfo.PID, pid)
+		assert.Same(t, runtimeInfo, previous)
 		return nil
 	}
 	restartUpdatedDaemonForCommand = func(

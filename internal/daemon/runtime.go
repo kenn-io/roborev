@@ -703,7 +703,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	// may start a replacement daemon on the same endpoint immediately.
 	confirmedDead := func() bool {
 		if info.PID > 0 {
-			return !isProcessAlive(info.PID)
+			return info.hasStaleProcess()
 		}
 		alive, err := ProbeDaemonAlive(ep)
 		return !alive && !IsDaemonAccessError(err)
@@ -713,18 +713,9 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		removeRuntimeFile()
 		return nil
 	}
-	identity := processUnknown
-	if info.PID > 0 {
-		if !isProcessAlive(info.PID) {
-			removeRuntimeFile()
-			return nil
-		}
-		identity = identifyProcess(info.PID)
-		if identity == processNotRoborev {
-			removeRuntimeFile()
-			return nil
-		}
-	}
+	// Only a matching saved identity proves the PID is still this daemon.
+	// Records without one rely on the ping PID check below.
+	proven := kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()) == kitdaemon.ProcessIdentityMatch
 
 	// Prefer the private Unix socket so auth_key stays off TCP. A cleaner can
 	// delete the socket file while the daemon runs, so fall back to the next
@@ -746,7 +737,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		}
 	}
 	if !selected && info.PID > 0 {
-		if identity == processUnknown {
+		if !proven {
 			if len(answeredByOther) == 0 {
 				// The process is alive, but nothing proves what it is. Keep
 				// the record so the daemon stays discoverable.
@@ -757,7 +748,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			removeRuntimeFile()
 			return nil
 		}
-		// The process is roborev but did not answer yet; keep the published
+		// The process is our daemon but did not answer yet; keep the published
 		// endpoint that no other daemon claimed and let shutdown retry.
 		//
 		// Known edge case, deliberately ignored: if the socket file was
@@ -888,19 +879,6 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 		if IsDaemonAccessError(probeErr) {
 			continue
 		}
-		if info.PID > 0 && identifyProcess(info.PID) == processNotRoborev {
-			if ep.IsUnix() && ep.Address != target.Address {
-				os.Remove(ep.Address)
-			}
-			if info.SourcePath != "" {
-				os.Remove(info.SourcePath)
-			} else {
-				RemoveRuntimeForPID(info.PID)
-			}
-			cleaned++
-			continue
-		}
-
 		// Never stop an unresponsive live process during cleanup: it may be
 		// running a review. Records without a PID are safe to remove only when
 		// their endpoint is also confirmed dead.
