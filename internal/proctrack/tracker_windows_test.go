@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 )
 
 // The test binary doubles as a program that starts a helper sharing its output,
-// writes both PIDs to a file, and sleeps.
+// writes both PIDs to a file, and exits once its input closes.
 func TestMain(m *testing.M) {
 	switch os.Getenv("PROCTRACK_HELPER") {
 	case "":
@@ -41,6 +42,8 @@ func TestMain(m *testing.M) {
 		if err := os.Rename(pidFile+".tmp", pidFile); err != nil {
 			os.Exit(2)
 		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
 	time.Sleep(time.Minute)
 	os.Exit(0)
@@ -58,12 +61,10 @@ func openProcess(t *testing.T, pid int) windows.Handle {
 	return handle
 }
 
-func TestCancelStopsHelper(t *testing.T) {
-	ctx, scope := New(t.Context(), 0)
-	t.Cleanup(func() { assert.NoError(t, scope.Close()) })
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+// startProgram starts the program as a tracked root and returns it, its input,
+// and handles on the program and its helper.
+func startProgram(ctx context.Context, t *testing.T) (*Process, io.Closer, map[string]windows.Handle) {
+	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	pidFile := filepath.Join(t.TempDir(), "pids")
@@ -73,6 +74,8 @@ func TestCancelStopsHelper(t *testing.T) {
 	cmd.Stdout = &out
 	// Without it, a surviving helper holds the output open until it exits.
 	cmd.WaitDelay = 5 * time.Second
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
 	proc, err := Start(ctx, cmd)
 	require.NoError(t, err)
 
@@ -86,17 +89,39 @@ func TestCancelStopsHelper(t *testing.T) {
 		_, err = fmt.Sscan(string(data), &program, &helper)
 		return err == nil
 	}, 30*time.Second, 10*time.Millisecond)
-	handles := map[string]windows.Handle{
+	return proc, stdin, map[string]windows.Handle{
 		"program": openProcess(t, program),
 		"helper":  openProcess(t, helper),
 	}
+}
 
-	cancel()
-	require.Error(t, proc.Wait())
-
+func assertExited(t *testing.T, handles map[string]windows.Handle) {
+	t.Helper()
 	for name, handle := range handles {
 		state, err := windows.WaitForSingleObject(handle, 5000)
 		require.NoError(t, err)
 		assert.Equal(t, uint32(windows.WAIT_OBJECT_0), state, "%s still running", name)
 	}
+}
+
+func TestCancelStopsHelper(t *testing.T) {
+	ctx, scope := New(t.Context(), 0)
+	t.Cleanup(func() { assert.NoError(t, scope.Close()) })
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	proc, _, handles := startProgram(ctx, t)
+
+	cancel()
+	require.Error(t, proc.Wait())
+	assertExited(t, handles)
+}
+
+func TestExitStopsHelper(t *testing.T) {
+	ctx, scope := New(t.Context(), 0)
+	t.Cleanup(func() { assert.NoError(t, scope.Close()) })
+	proc, stdin, handles := startProgram(ctx, t)
+
+	require.NoError(t, stdin.Close())
+	require.NoError(t, proc.Wait())
+	assertExited(t, handles)
 }
