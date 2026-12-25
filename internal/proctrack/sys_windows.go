@@ -3,19 +3,26 @@ package proctrack
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 
 	"go.kenn.io/kit/processtree"
-	"golang.org/x/sys/windows"
 )
 
 // errUnsupported reports the process table Windows memory sampling would need.
 var errUnsupported = errors.New("process memory tracking is not supported on Windows")
 
-const supported = true
+const (
+	supported         = true
+	samplingSupported = false
+)
+
+type platformRoot struct {
+	tree *processtree.Tree // the root's Job Object
+}
 
 // start starts the root in its own Job Object.
-func (r *root) start(cmd *exec.Cmd) error {
+func (r *platformRoot) start(cmd *exec.Cmd) error {
 	tree, err := processtree.New(cmd)
 	if err != nil {
 		return err
@@ -29,17 +36,16 @@ func (r *root) start(cmd *exec.Cmd) error {
 }
 
 // kill stops whatever is still in the root's Job Object. It may be called again.
-func (r *root) kill() error { return r.tree.Close() }
+func (r *platformRoot) kill(int) error { return r.tree.Close() }
 
 // waitExit blocks until pid has exited. The caller's unreaped command keeps a
 // handle open, so the PID cannot name another process.
 func waitExit(pid int) error {
-	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return fmt.Errorf("open process %d: %w", pid, err)
 	}
-	defer func() { _ = windows.CloseHandle(handle) }()
-	if _, err := windows.WaitForSingleObject(handle, windows.INFINITE); err != nil {
+	if _, err := proc.Wait(); err != nil {
 		return fmt.Errorf("wait for process %d: %w", pid, err)
 	}
 	return nil

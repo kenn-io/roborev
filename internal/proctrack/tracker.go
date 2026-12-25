@@ -1,8 +1,9 @@
 // Package proctrack gives a job attempt ownership of the processes it starts.
 // Each tracked root runs in its own process group on Linux and macOS, and in
 // its own Job Object on Windows. When a root exits, what it left there is
-// stopped; when the attempt ends, everything it still owns is stopped. With a
-// memory limit, on Linux and macOS only, a shared sampler sums the attempt's
+// stopped; when the attempt ends, everything it still owns is stopped. On
+// Windows that is everything the root started, detached services included. With
+// a memory limit, on Linux and macOS only, a shared sampler sums the attempt's
 // resident memory and stops and cancels the attempt when the sum exceeds the
 // limit.
 //
@@ -17,12 +18,9 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	"go.kenn.io/kit/processtree"
 )
 
 // ErrClosed is returned by Start after the scope's cleanup has begun. The
@@ -70,12 +68,13 @@ type root struct {
 	stop       func()
 	registered time.Time // when Start registered the root's group
 	handedOff  chan struct{}
-	tree       *processtree.Tree //nolint:unused // the root's Job Object; Windows only
+	platformRoot
 }
 
 // New starts tracking processes for one job attempt. limitBytes is the summed
 // RSS limit; 0 disables sampling but keeps process ownership. Windows has no
-// limit and ignores it. Call Close when the attempt ends. On unsupported platforms New returns ctx and a nil scope.
+// limit and ignores it. Call Close when the attempt ends. On unsupported
+// platforms New returns ctx and a nil scope.
 func New(ctx context.Context, limitBytes uint64) (context.Context, *Scope) {
 	if !supported {
 		return ctx, nil
@@ -84,7 +83,7 @@ func New(ctx context.Context, limitBytes uint64) (context.Context, *Scope) {
 	t.cond = sync.NewCond(&t.mu)
 	ctx, s := newScope(ctx, t, nil)
 	t.attempt = s
-	if limitBytes > 0 && runtime.GOOS != "windows" {
+	if limitBytes > 0 && samplingSupported {
 		startSampling(t)
 	}
 	return ctx, s
@@ -199,7 +198,7 @@ func (s *Scope) cleanup() error {
 			waits = append(waits, r)
 			if r.stop != nil {
 				stops = append(stops, r.stop)
-			} else if err := r.kill(); err != nil {
+			} else if err := r.kill(r.pid); err != nil {
 				errs = append(errs, fmt.Errorf("process group %d: %w", pgid, err))
 			}
 		}
@@ -364,7 +363,7 @@ func (r *root) watch() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if waitErr == nil && r.stop == nil {
-		if err := r.kill(); err != nil {
+		if err := r.kill(r.pid); err != nil {
 			log.Printf("stop process group %d: %v", r.pid, err)
 		}
 	}

@@ -8,16 +8,21 @@ import (
 	"syscall"
 )
 
-const supported = true
+const (
+	supported         = true
+	samplingSupported = true
+)
+
+type platformRoot struct{}
 
 // start starts the root in its own process group.
-func (r *root) start(cmd *exec.Cmd) error {
+func (*platformRoot) start(cmd *exec.Cmd) error {
 	setProcessGroup(cmd)
 	return cmd.Start()
 }
 
 // kill stops the root's process group.
-func (r *root) kill() error { return killGroup(r.pid) }
+func (*platformRoot) kill(pid int) error { return killGroup(pid) }
 
 func setProcessGroup(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
