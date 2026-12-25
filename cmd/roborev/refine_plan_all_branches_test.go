@@ -103,7 +103,7 @@ func TestRefineAllBranchesSkipsDefaultBranchReviews(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
-	assert.Contains(t, output, "refine main with `roborev refine --since <commit>^`")
+	assert.Contains(t, output, "check out main, then run `roborev refine --since <commit>^`")
 
 	listCmd, listed := newTestCmd(t)
 	listCmd.SetContext(t.Context())

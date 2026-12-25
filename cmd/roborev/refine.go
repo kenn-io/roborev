@@ -1524,7 +1524,7 @@ func runRefineAllBranches(
 	}
 
 	if defaultBranch != "" {
-		fmt.Printf("Skipping default-branch reviews; refine %s with `roborev refine --since <commit>^`.\n", defaultBranch)
+		fmt.Printf("Skipping default-branch reviews; check out %s, then run `roborev refine --since <commit>^`.\n", defaultBranch)
 	}
 
 	if len(branchNewest) == 0 {
