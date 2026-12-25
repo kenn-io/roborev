@@ -410,6 +410,9 @@ reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
 
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
+
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
 [same repository](guides/repository-management.md#multiple-clones). Use `--job`
@@ -950,6 +953,9 @@ See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
 
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
+
 ```bash
 roborev refine                   # Fix failed reviews on branch
 roborev refine --max-iterations 5
@@ -1044,8 +1050,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1053,6 +1062,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including

@@ -89,6 +89,21 @@ func TestSearchLexicalTreatsPathsHyphensQuotesAndKeywordsLiterally(t *testing.T)
 	}
 }
 
+func TestSearchRangeSHAPrefixes(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	source := queryTestDocument(1, "range", "ordinary review", queryDocOptions{}).Source
+	source.CommitSHA = ""
+	source.GitRef = strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{searchdoc.Render(source)}, nil)
+	require.NoError(t, err)
+	for _, prefix := range []string{"aaaaaaa", "BBBBBBBBBB"} {
+		hits, err := flatten(index.SearchLexical(t.Context(), prefix, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		assert.Contains(t, hits[0].MatchedIn(), MatchIdentifier)
+	}
+}
+
 func TestSearchLexicalRanksIdentifiersAndSHAPrefixesBeforeBM25(t *testing.T) {
 	ctx := t.Context()
 	index := openGenerationTestIndex(t)

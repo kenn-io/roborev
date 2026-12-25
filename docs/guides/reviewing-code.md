@@ -500,6 +500,9 @@ A positional argument is resolved as a git ref first (so numeric SHAs like
 `123456` are handled correctly), then as a numeric job ID. Use `--sha` or
 `--job` to disambiguate when needed.
 
+If a commit has no review of its own, `job wait` uses the newest review of a
+range ending at that commit.
+
 ### Agent Review-Fix Loops
 
 `roborev job wait` is designed for coding agents running review-fix refinement

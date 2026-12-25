@@ -348,7 +348,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		if explicitBranch {
 			filterBranch = branchFilter
 		}
-		allJobs = filterReachableJobs(ctx,
+		allJobs = review.FilterReachableJobs(ctx,
 			roots.worktreeRoot, filterBranch, allJobs,
 		)
 	}

@@ -963,6 +963,20 @@ func TestFindCompatibleReusableSessionHistory(t *testing.T) {
 	})
 }
 
+func TestHandleEnqueueOtherBranchTarget(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	base := repo.CommitFile("base", "base", "base")
+	repo.Run("checkout", "-b", "feature")
+	tip := repo.CommitFile("feature", "feature", "feature")
+	repo.Run("checkout", "-b", "other", base)
+	for _, ref := range []string{tip, base + ".." + tip} {
+		req := EnqueueRequest{RepoPath: repo.Root, GitRef: ref, Agent: "test", Branch: "other"}
+		job := enqueueViaHTTP(t, server, req)
+		assert.Empty(t, job.Branch)
+	}
+}
+
 func TestHandleEnqueueBranchFallback(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 
