@@ -132,7 +132,7 @@ throughout conversion.`),
 	})
 	for _, subcmd := range cmd.Commands() {
 		subcmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
-			if err := rejectBlank(cmd, "db", "postgres-url"); err != nil {
+			if err := rejectBlank(cmd, "db", "postgres-url"); err != nil && cmd.Name() != "export" && !dryRun {
 				return err
 			}
 			if dbPath == "" {

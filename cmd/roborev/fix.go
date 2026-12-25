@@ -110,9 +110,6 @@ Examples:
 `,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "min-severity"); err != nil {
-				return err
-			}
 			// Migrate stale relative core.hooksPath to absolute
 			// so linked worktrees resolve hooks correctly. Best-
 			// effort: runs from a CLI path the user invokes
@@ -143,7 +140,7 @@ Examples:
 					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
 				}
 			}
-			if allBranches && branch != "" {
+			if allBranches && cmd.Flags().Changed("branch") {
 				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
 			}
 			if allBranches && len(args) > 0 {
@@ -185,6 +182,9 @@ Examples:
 					cmd, effectiveBranch,
 					allBranches, branch != "", newestFirst, quiet,
 				)
+			}
+			if err := rejectBlank(cmd, "min-severity"); err != nil {
+				return err
 			}
 			opts := fixOptions{
 				agentName:     agentName,

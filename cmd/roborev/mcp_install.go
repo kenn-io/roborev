@@ -19,7 +19,7 @@ func mcpInstallCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "install", Short: "Install roborev MCP configuration for coding agents", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := rejectBlank(cmd, "agent"); err != nil {
+			if err := rejectBlank(cmd, "agent"); err != nil && !opts.DryRun {
 				return err
 			}
 			selected := strings.ToLower(strings.TrimSpace(agent))

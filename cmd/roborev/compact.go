@@ -98,7 +98,7 @@ Examples:
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Validate flags
-			if branch != "" && allBranches {
+			if cmd.Flags().Changed("branch") && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
 
