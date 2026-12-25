@@ -890,14 +890,14 @@ func dropMissingHereAndReport(
 ) ([]storage.ReviewJob, error) {
 	kept, skipped, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	if err == nil && len(seen) == 0 {
-		reportSkippedDefaultBranchReviews(out, skipped)
+		reportSkippedDefaultBranchReviews(out, skipped, " to include them")
 	}
 	return kept, err
 }
 
-func reportSkippedDefaultBranchReviews(out io.Writer, skipped int) {
+func reportSkippedDefaultBranchReviews(out io.Writer, skipped int, then string) {
 	if skipped > 0 {
-		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local default branch; check out and pull the default branch to include them.\n", skipped)
+		fmt.Fprintf(out, "Skipped %d default-branch review(s) of commits not on your local default branch; check out and pull the default branch%s.\n", skipped, then)
 	}
 }
 

@@ -1324,7 +1324,7 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string, stderr 
 		}
 		eligible = append(eligible, job)
 	}
-	reportSkippedDefaultBranchReviews(stderr, skipped)
+	reportSkippedDefaultBranchReviews(stderr, skipped, ", then run `roborev refine --since <commit>^` there")
 	return eligible, ctx.Err()
 }
 

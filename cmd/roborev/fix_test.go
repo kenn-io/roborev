@@ -4429,6 +4429,7 @@ func TestDefaultBranchReviewLists(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, base[:7]+".."+head[:7])
 	assert.Contains(t, stderr.String(), "Skipped 1 default-branch review")
+	assert.Contains(t, stderr.String(), "pull the default branch, then run `roborev refine --since <commit>^` there")
 	assert.NotContains(t, out, "Missing bounds check")
 }
 
