@@ -511,7 +511,7 @@ func runControlledUpdate(
 			if errors.Is(err, context.Canceled) || operationCtx.Err() != nil {
 				return installedUpdateInterruption(session, err)
 			}
-			return withHint(fmt.Errorf("restart updated daemon: %w", err), "run roborev daemon restart")
+			return withHint(fmt.Errorf("restart updated daemon: %w", err), "run 'roborev daemon restart'")
 		}
 		printUpdatePhase(out, "Daemon", "restarted ("+info.LatestVersion+")")
 	}
