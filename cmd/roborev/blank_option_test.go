@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // A blank value, as from an unset shell variable, must not be read as if the
@@ -22,6 +24,8 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		routes[path] = count
 	}
 	NewMockDaemon(t, MockRefineHooks{Routes: routes})
+	// The hook commands check their options only inside a repository.
+	t.Chdir(testutil.NewTestRepo(t).Root)
 
 	for _, tc := range []struct {
 		args []string
@@ -58,6 +62,7 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"ci", "review"}, "review-types"},
 		{[]string{"ci", "review"}, "min-severity"},
 		{[]string{"agent", "setup"}, "agent"},
+		{[]string{"init", "gh-action"}, "agent"},
 		{[]string{"post-commit"}, "base"},
 		{[]string{"enqueue"}, "base"},
 	} {
