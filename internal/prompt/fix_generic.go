@@ -48,6 +48,7 @@ func BuildGenericFixPrompt(
 	sb.WriteString("1. Verify the code still compiles/passes linting\n")
 	sb.WriteString("2. Run any relevant tests to ensure nothing is broken\n")
 	sb.WriteString("3. Create a git commit with a descriptive message summarizing the changes\n")
+	sb.WriteString(config.NoChangesInstruction)
 	sb.WriteString(autofix.FormatCommitMetadataInstructions(metadata))
 	return autofix.AppendGuidelines(sb.String(), fixGuidelines)
 }

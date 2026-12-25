@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -372,13 +373,16 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
 		ids        []int64
+		recheck    bool
 	}{
-		{"job", "fetch job 7", []int64{7, 8}},
-		{"incomplete", "job 7 is not complete (status: failed)", []int64{7, 8}},
-		{"review", "fetch review 7", []int64{7}},
+		{"job", "fetch job 7", []int64{7, 8}, false},
+		{"incomplete", "job 7 is not complete (status: failed)", []int64{7, 8}, false},
+		{"review", "fetch review 7", []int64{7}, false},
+		{"review recheck", "fetch review 7", []int64{7}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			var reads atomic.Int32
 			_ = newMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "7", r.URL.Query().Get("id"))
@@ -393,11 +397,15 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
+					if tc.recheck && reads.Add(1) == 1 {
+						writeJSON(w, storage.Review{Output: "High: cancellation missing"})
+						return
+					}
 					http.Error(w, "temporary fetch failure", http.StatusBadGateway)
 				}).Build()
 
 			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-				return runFixBatch(cmd, tc.ids, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
+				return runFixBatch(cmd, tc.ids, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true, openOnly: tc.recheck}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 			})
 
 			require.ErrorContains(t, err, tc.want)

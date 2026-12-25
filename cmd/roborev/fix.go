@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -288,6 +289,7 @@ Examples:
 }
 
 type fixOptions struct {
+	openOnly      bool
 	agentName     string
 	model         string
 	reasoning     string
@@ -432,15 +434,6 @@ func classifyFixAgentError(a agent.Agent, err error, classify agent.LimitClassif
 	return classify(agent.CanonicalName(a.Name()), err.Error())
 }
 
-// fixJobResult contains the outcome of a fix operation.
-type fixJobResult struct {
-	CommitCreated bool
-	NewCommitSHA  string
-	EnqueueFailed bool
-	NoChanges     bool
-	AgentOutput   string
-}
-
 // detectNewCommit checks whether HEAD has moved past headBefore.
 func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, bool) {
 	head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
@@ -455,7 +448,7 @@ func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, 
 
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
-func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
+func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*autofix.Result, error) {
 	out := params.Output
 	if out == nil {
 		out = io.Discard
@@ -487,6 +480,11 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
 
+	if config.ReportsNoChanges(agentOutput) {
+		sha, _ := detectNewCommit(ctx, params.RepoRoot, headBefore)
+		return &autofix.Result{NoChanges: true, OtherCommit: sha, AgentOutput: agentOutput}, nil
+	}
+
 	snapshotAfter := func() (map[string]string, string, error) {
 		sha, committed := detectNewCommit(ctx, params.RepoRoot, headBefore)
 		if committed && sha != switchHead {
@@ -511,15 +509,15 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, err
 	}
 	if sha != "" {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		return &autofix.Result{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	uncommittedResult := func() (*fixJobResult, error) {
+	uncommittedResult := func() (*autofix.Result, error) {
 		unchanged, err := git.DirtyFilesUnchanged(ctx, params.RepoRoot, before, after)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot after fix: %w", err)
 		}
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: unchanged}, nil
+		return &autofix.Result{AgentOutput: agentOutput, NoChanges: unchanged}, nil
 	}
 	changed := autofix.ChangedFiles(before, after)
 	if headBefore == "" || len(changed) == 0 {
@@ -563,7 +561,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, err
 	}
 	if sha != "" {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		return &autofix.Result{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 	if retryErr != nil {
 		if len(autofix.ChangedFiles(before, after)) > 0 {
@@ -752,10 +750,10 @@ func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen ma
 //
 // branch is used for the API query filter (current branch, explicit
 // --branch, or "" for --all-branches). allBranches controls local
-// filtering: when true, filterReachableJobs is skipped entirely.
+// filtering: when true, review.FilterReachableJobs is skipped entirely.
 // When false and the user passed --branch, the explicit branch is
 // forwarded as a branchOverride for branch-field matching. When false
-// and no --branch was passed, "" is used so filterReachableJobs falls
+// and no --branch was passed, "" is used so review.FilterReachableJobs falls
 // back to commit-graph reachability.
 //
 // explicitBranch should be true when the caller set --branch (as
@@ -775,6 +773,7 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 		return err
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 
 	for {
@@ -807,6 +806,16 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	}
 }
 
+func (opts fixOptions) skipClosed(cmd *cobra.Command, id int64, closed bool) bool {
+	if !opts.openOnly || !closed {
+		return false
+	}
+	if !opts.quiet {
+		cmd.Printf("Skipping job %d (review closed)\n", id)
+	}
+	return true
+}
+
 // discoverOpenJobIDs returns the IDs of open fix candidates for the current
 // repository that are not in seen, oldest first unless newestFirst.
 func discoverOpenJobIDs(
@@ -815,7 +824,7 @@ func discoverOpenJobIDs(
 ) ([]int64, error) {
 	// When the branch was auto-resolved (not passed via --branch), skip the
 	// API-level branch filter so jobs from merged branches are included.
-	// filterReachableJobs then uses commit-graph reachability for SHA/range
+	// review.FilterReachableJobs then uses commit-graph reachability for SHA/range
 	// refs; with --branch X it uses branch-field matching (cross-branch from
 	// a worktree). --all-branches skips only the branch filter.
 	filterBranch := ""
@@ -827,7 +836,7 @@ func discoverOpenJobIDs(
 		return nil, err
 	}
 	if !allBranches {
-		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+		jobs = review.FilterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
 	}
 	jobs, err = dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	if err != nil {
@@ -899,142 +908,6 @@ func otherCloneJobApplies(
 	}
 	_, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
 	return err == nil, nil
-}
-
-// filterReachableJobs returns only those jobs relevant to the current worktree
-// by matching the job's stored Branch field against the current (or overridden)
-// branch. In the default current-branch path, branchless jobs are also included
-// when they are dirty or their reviewed ref belongs to the current branch
-// lineage, matching the agent hook's commit-scoped actionable-review check.
-// Branchless compact results are a broader exception the hook does not share:
-// they belong to the whole repository, so they are included on any branch and
-// on a detached HEAD.
-// branchOverride is the explicit --branch value for non-mutating flows (e.g.
-// --list). Mutating flows (fix, --batch) pass "" so that the current branch is
-// auto-detected. Callers that want all branches (--all-branches) skip this
-// function entirely.
-func filterReachableJobs(
-	ctx context.Context,
-	worktreeRoot, branchOverride string,
-	jobs []storage.ReviewJob,
-) []storage.ReviewJob {
-	matchBranch := branchOverride
-	if matchBranch == "" {
-		matchBranch = gitrepo.CurrentBranch(ctx, worktreeRoot)
-	}
-	allowBranchlessLineage := branchOverride == "" && matchBranch != ""
-	var lineageMatcher *git.BranchLineageMatcher
-	lineageMatcherLoaded := false
-	lineageMatches := func(ref string) bool {
-		if !lineageMatcherLoaded {
-			lineageMatcherLoaded = true
-			lineageMatcher, _ = git.NewBranchLineageMatcherCtx(ctx, worktreeRoot, matchBranch, "HEAD")
-			refs := make([]string, 0, len(jobs))
-			for _, j := range jobs {
-				refs = append(refs, j.GitRef)
-			}
-			if lineageMatcher != nil && lineageMatcher.ResolveRefs(ctx, refs) != nil {
-				lineageMatcher = nil
-			}
-		}
-		return lineageMatcher != nil && lineageMatcher.Matches(ref)
-	}
-	var detachedRefs map[string]struct{}
-	if matchBranch == "" {
-		detachedRefs = detachedHeadReviewRefs(ctx, worktreeRoot)
-	}
-	var filtered []storage.ReviewJob
-	for _, j := range jobs {
-		if branchMatch(matchBranch, j.Branch) {
-			filtered = append(filtered, j)
-			continue
-		}
-		if allowBranchlessLineage && branchlessJobMatchesCurrentLineage(j, lineageMatches) {
-			filtered = append(filtered, j)
-			continue
-		}
-		if len(detachedRefs) > 0 && jobMatchesDetachedRef(ctx, worktreeRoot, detachedRefs, j) {
-			filtered = append(filtered, j)
-		}
-	}
-	return filtered
-}
-
-// branchMatch returns true when a job's branch matches the target.
-// Both must be known and equal. Branchless lineage matching is handled
-// separately for the default current-branch path.
-func branchMatch(matchBranch, jobBranch string) bool {
-	if matchBranch == "" || jobBranch == "" {
-		return false
-	}
-	return jobBranch == matchBranch
-}
-
-func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches func(string) bool) bool {
-	if strings.TrimSpace(job.Branch) != "" {
-		return false
-	}
-	if job.JobType == storage.JobTypeCompact {
-		return true
-	}
-	ref := strings.TrimSpace(job.GitRef)
-	if ref == "" || ref == "dirty" {
-		return true
-	}
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = strings.TrimSpace(end)
-	}
-	if ref == "" {
-		return false
-	}
-	return lineageMatches != nil && lineageMatches(ref)
-}
-
-func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string]struct{} {
-	head, err := gitrepo.Resolve(ctx, worktreeRoot, "HEAD")
-	if err != nil {
-		return nil
-	}
-
-	refs := make(map[string]struct{})
-	seen := make(map[string]struct{})
-	stack := []string{head}
-	for len(stack) > 0 {
-		sha := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if _, ok := seen[sha]; ok {
-			continue
-		}
-		seen[sha] = struct{}{}
-		refs[sha] = struct{}{}
-		if git.GetBranchName(worktreeRoot, sha) != "" {
-			continue
-		}
-		parents, err := git.GetCommitParents(worktreeRoot, sha)
-		if err == nil {
-			stack = append(stack, parents...)
-		}
-	}
-	return refs
-}
-
-func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob) bool {
-	if job.JobType == storage.JobTypeCompact && job.Branch == "" {
-		return true
-	}
-	if job.GitRef == "" || job.GitRef == "dirty" {
-		return false
-	}
-	ref := job.GitRef
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = end
-	}
-	sha, err := gitrepo.Resolve(ctx, worktreeRoot, ref)
-	if err != nil {
-		return false
-	}
-	_, ok := refs[sha]
-	return ok
 }
 
 func queryOpenJobs(
@@ -1384,6 +1257,9 @@ func fixSingleJob(cmd *cobra.Command, roots currentRepoRoots, jobID int64, opts 
 		return fmt.Errorf("fetch review: %w", err)
 	}
 
+	if opts.skipClosed(cmd, jobID, review.Closed) {
+		return nil
+	}
 	if review.IncompletePanel() {
 		if !opts.quiet {
 			cmd.Println(incompletePanelMessage(jobID))
@@ -1495,11 +1371,11 @@ func fixSingleJob(cmd *cobra.Command, roots currentRepoRoots, jobID int64, opts 
 		return err
 	}
 
-	responseText := buildFixOutcomeResponse(
-		result, "`roborev fix` command", fixCfg.FixGuidelines,
+	responseText := result.Response(
+		"`roborev fix` command", fixCfg.FixGuidelines,
 	)
-	return result.recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.keptState(minSev, job), opts.quiet,
+	return recordAndCloseFixJob(
+		ctx, result, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, keptState(result, minSev, job), opts.quiet,
 	)
 }
 
@@ -1510,7 +1386,7 @@ func fixSingleJob(cmd *cobra.Command, roots currentRepoRoots, jobID int64, opts 
 func runFixStep(
 	ctx context.Context, cmd *cobra.Command, tracker *fixSessionTracker,
 	opts fixOptions, addr string, resuming bool, p fixJobParams, fixPrompt string,
-) (*fixJobResult, error) {
+) (*autofix.Result, error) {
 	agentName := p.Agent.Name()
 	if !opts.quiet {
 		if resuming {
@@ -1549,6 +1425,7 @@ func runFixStep(
 		flush()
 		if !opts.quiet {
 			reportAgentSwitch(cmd.OutOrStdout(), agentName, err, backup.Name())
+			warnUncommittedFixChanges(ctx, p.RepoRoot, "Warning: The working tree has uncommitted changes.", cmd.OutOrStderr())
 		}
 		p.Agent, agentName = backup, backup.Name()
 		startOutput()
@@ -1599,6 +1476,9 @@ func runFixStep(
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
+			if result.OtherCommit != "" {
+				cmd.Println(autofix.OtherCommitMessage(result.OtherCommit))
+			}
 		} else {
 			warnUncommittedFixChanges(ctx, p.RepoRoot, "\nWarning: Changes were made but not committed. Please review and commit manually.", cmd.OutOrStderr())
 		}
@@ -1642,6 +1522,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 		return tracker.firstFailure
 	}
 
+	opts.openOnly = true
 	seen := make(map[int64]bool)
 	for {
 		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
@@ -1770,6 +1651,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			continue
 		}
+		if opts.skipClosed(cmd, id, review.Closed) {
+			continue
+		}
 		if review.IncompletePanel() {
 			if !opts.quiet {
 				cmd.Println(incompletePanelMessage(id))
@@ -1849,6 +1733,28 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 	}
 
 	for i, batch := range batches {
+		if opts.openOnly {
+			open := batch[:0]
+			for _, entry := range batch {
+				review, err := fetchReview(ctx, batchAddr, entry.JobID)
+				if err != nil {
+					if daemon.IsDaemonAccessError(err) {
+						return fmt.Errorf("fetch review %d: %w", entry.JobID, err)
+					}
+					if err := skipFixJob(cmd, opts, tracker, fmt.Errorf("fetch review %d: %w", entry.JobID, err), "skipping job %d: %v", entry.JobID, err); err != nil {
+						return err
+					}
+					continue
+				}
+				if !opts.skipClosed(cmd, entry.JobID, review.Closed) {
+					open = append(open, entry)
+				}
+			}
+			batch = open
+			if len(batch) == 0 {
+				continue
+			}
+		}
 		batchJobIDs := make([]int64, len(batch))
 		for j, e := range batch {
 			batchJobIDs[j] = e.JobID
@@ -1931,13 +1837,13 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if batchSize > 0 {
 			flagLabel = "--batch-size"
 		}
-		responseText := buildBatchFixOutcomeResponse(
-			result, fmt.Sprintf("`roborev fix %s`", flagLabel), cfg.FixGuidelines,
+		responseText := result.BatchResponse(
+			fmt.Sprintf("`roborev fix %s`", flagLabel), cfg.FixGuidelines,
 		)
 		for _, e := range batch {
-			if err := result.recordAndCloseFixJob(
-				ctx, cmd, batchAddr, e.JobID, responseText,
-				cfg.FixGuidelines, result.keptState(minSev, e.Job), opts.quiet,
+			if err := recordAndCloseFixJob(
+				ctx, result, cmd, batchAddr, e.JobID, responseText,
+				cfg.FixGuidelines, keptState(result, minSev, e.Job), opts.quiet,
 			); err != nil {
 				_ = skipFixJob(cmd, opts, tracker, err, "%v", err) // errs only under --plan-only
 			}
@@ -2055,11 +1961,11 @@ func legacyCommentLookupTarget(commitID int64, gitRef string) (int64, string) {
 
 // keptState returns "" if the run should close job. Otherwise it returns the
 // state the job keeps.
-func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
+func keptState(r *autofix.Result, minSev string, job *storage.ReviewJob) string {
 	if !r.NoChanges && !r.EnqueueFailed {
 		return ""
 	}
-	if r.NoChanges && config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput) {
+	if !r.EnqueueFailed && r.NoChanges && config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput) {
 		return ""
 	}
 	if job.Closed != nil && *job.Closed {
@@ -2068,53 +1974,8 @@ func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
 	return "open"
 }
 
-func buildFixOutcomeResponse(
-	result *fixJobResult, commandLabel, fixGuidelines string,
-) string {
-	includeReport := result.NoChanges || strings.TrimSpace(fixGuidelines) != ""
-	status := "Fix applied"
-	if includeReport {
-		switch {
-		case result.CommitCreated:
-			status = "Changes applied"
-		case result.NoChanges:
-			status = "No changes applied"
-		default:
-			status = "No commit created"
-		}
-	}
-
-	response := fmt.Sprintf("%s via %s", status, commandLabel)
-	if result.CommitCreated {
-		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
-	}
-	if includeReport {
-		if report := strings.TrimSpace(result.AgentOutput); report != "" {
-			response += "\n\nAgent report:\n" + report
-		}
-	}
-	return response
-}
-
-func buildBatchFixOutcomeResponse(
-	result *fixJobResult, commandLabel, fixGuidelines string,
-) string {
-	if result.NoChanges || strings.TrimSpace(fixGuidelines) == "" {
-		return buildFixOutcomeResponse(result, commandLabel, fixGuidelines)
-	}
-
-	response := fmt.Sprintf("Batch outcome recorded via %s", commandLabel)
-	if result.CommitCreated {
-		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
-	}
-	if report := strings.TrimSpace(result.AgentOutput); report != "" {
-		response += "\n\nAgent report:\n" + report
-	}
-	return response
-}
-
-func (r *fixJobResult) recordAndCloseFixJob(
-	ctx context.Context,
+func recordAndCloseFixJob(
+	ctx context.Context, r *autofix.Result,
 	cmd *cobra.Command,
 	serverAddr string,
 	jobID int64,
@@ -2230,6 +2091,12 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		return ctx.Err()
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
+
+	client := daemon.NewHTTPClient(getDaemonEndpoint())
+	job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
+	if job != nil {
+		return nil
+	}
 
 	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath: repoPath,

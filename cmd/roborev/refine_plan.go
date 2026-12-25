@@ -173,6 +173,8 @@ func planRefineReviewAtTarget(
 	comments []storage.Response,
 	failed map[string]bool,
 ) (err error) {
+	ctx, release := holdSignals(ctx)
+	defer release()
 	planningRepoPath := repoPath
 	if opts.allBranches {
 		worktree, createErr := gitworktree.Create(ctx, repoPath, target, gitworktree.Options{

@@ -44,7 +44,7 @@ func buildBatchPromptFooter(metadata config.FixCommitMetadata, fixGuidelines str
 	if strings.TrimSpace(fixGuidelines) != "" {
 		footer = batchPromptFooterWithGuidelines
 	}
-	return autofix.AppendGuidelines(footer+autofix.FormatCommitMetadataInstructions(metadata), fixGuidelines)
+	return autofix.AppendGuidelines(footer+config.NoChangesInstruction+autofix.FormatCommitMetadataInstructions(metadata), fixGuidelines)
 }
 
 // batchEntrySize returns the size of a single entry in the batch prompt.
