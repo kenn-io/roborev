@@ -128,6 +128,13 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 	assert.FileExists(t, runtimes[0].SourcePath)
 }
 
+func TestRecordWithUncomparableIdentityIsNotJudgedByName(t *testing.T) {
+	info := &RuntimeInfo{PID: os.Getpid(), SourcePath: "daemon.json", processIdentity: "other-format"}
+	require.Equal(t, kitdaemon.ProcessIdentityUnknown, kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()))
+
+	assert.False(t, info.Stale())
+}
+
 func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {
 	testenv.SetDataDir(t)
 	reused := otherProcessIdentity(t)
