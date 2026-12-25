@@ -102,22 +102,22 @@ func (r *RuntimeInfo) unidentified() bool {
 	return r.processIdentity == "" && r.processIdentityV2 == ""
 }
 
-// removeRecord deletes the runtime file. A replacement that reuses the PID
-// writes the same path, so a file now carrying another identity stays.
-func (r *RuntimeInfo) removeRecord() {
+// RemoveRecord deletes the runtime file. A replacement that reuses the PID
+// writes the same path, so a file now carrying another identity stays, and
+// RemoveRecord returns false.
+func (r *RuntimeInfo) RemoveRecord() bool {
 	if r.SourcePath == "" {
-		if r.PID > 0 {
-			RemoveRuntimeForPID(r.PID)
-		}
-		return
+		RemoveRuntimeForPID(r.PID)
+		return true
 	}
 	if rec, err := runtimeStore().Read(r.SourcePath); err == nil {
 		saved := rec.ProcessIdentity != "" || rec.ProcessIdentityV2 != ""
 		if saved && (rec.ProcessIdentity != r.processIdentity || rec.ProcessIdentityV2 != r.processIdentityV2) {
-			return
+			return false
 		}
 	}
 	os.Remove(r.SourcePath)
+	return true
 }
 
 // Endpoint returns a DaemonEndpoint for this runtime.
@@ -739,7 +739,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	}
 	// Reject dead and reused PIDs before any endpoint receives credentials.
 	if info.hasStaleProcess() {
-		info.removeRecord()
+		info.RemoveRecord()
 		return nil
 	}
 	// A matching saved identity proves the PID is still this daemon, as does the
@@ -775,7 +775,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			}
 			// A different daemon answers the published endpoints, so this
 			// record no longer describes a reachable roborev daemon.
-			info.removeRecord()
+			info.RemoveRecord()
 			return nil
 		}
 		// The process is our daemon but did not answer yet; keep the published
@@ -797,7 +797,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		}
 	}
 	if info.PID <= 0 && confirmedDead() {
-		info.removeRecord()
+		info.RemoveRecord()
 		return nil
 	}
 
@@ -813,7 +813,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			return err
 		}
 		waitForGracefulDaemonExit(200*time.Millisecond, confirmedDead)
-		info.removeRecord()
+		info.RemoveRecord()
 		return nil
 	}
 	return fmt.Errorf("daemon shutdown was not accepted")
@@ -893,7 +893,7 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 				// Clean up non-matching sockets only when the PID is dead.
 				os.Remove(ep.Address)
 			}
-			info.removeRecord()
+			info.RemoveRecord()
 			cleaned++
 			continue
 		}

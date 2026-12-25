@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -148,6 +150,41 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 			assert.FileExists(t, path)
 		})
 	}
+}
+
+// A renamed build whose record saved no identity fails the roborev name check,
+// but still runs "daemon run", so its ping decides.
+func TestRenamedDaemonWithoutIdentityKeepsRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh to start a process with the command line of a renamed daemon")
+	}
+	testenv.SetDataDir(t)
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo ready; read -r line", "rr", "daemon", "run")
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	})
+	// Output shows the child has its own command line.
+	_, err = bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+
+	addr, mux := startMockDaemon(t)
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, cmd.Process.Pid)
+	})
+	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: cmd.Process.Pid, Network: "tcp", Address: addr})
+	require.NoError(t, err)
+
+	found, err := GetAnyRunningDaemon()
+	require.NoError(t, err)
+	assert.Equal(t, cmd.Process.Pid, found.PID)
+	assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
+	assert.FileExists(t, path)
 }
 
 func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {

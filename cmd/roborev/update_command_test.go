@@ -17,8 +17,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/update"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -350,6 +352,42 @@ func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 	assert.Nil(t, info)
 	_, err = os.Stat(runtimePath)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// A replacement that reuses the old PID can publish its record after update
+// listed the old one.
+func TestDiscoverDaemonForUpdateKeepsRecordPublishedAfterListing(t *testing.T) {
+	stubUpdateCommand(t)
+	testenv.SetDataDir(t)
+	oldIdentity, ok := kitdaemon.ReadProcessIdentity(os.Getppid())
+	if !ok {
+		t.Skip("parent process identity unavailable")
+	}
+	endpoint := kitdaemon.Endpoint{Network: "tcp", Address: "127.0.0.1:1"}
+	replacement := kitdaemon.NewRuntimeRecord("roborev", "next", endpoint)
+	old := replacement
+	if old.ProcessIdentityV2 != "" {
+		old.ProcessIdentityV2 = oldIdentity
+	} else {
+		old.ProcessIdentity = oldIdentity
+	}
+	path, err := daemon.RuntimeStore().Write(old)
+	require.NoError(t, err)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return nil, errors.New("probe failed")
+	}
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+		listed, err := daemon.ListAllRuntimes()
+		require.NoError(t, err)
+		_, err = daemon.RuntimeStore().Write(replacement)
+		require.NoError(t, err)
+		return listed, nil
+	}
+
+	_, err = discoverDaemonForUpdate()
+
+	require.ErrorContains(t, err, "not responsive")
+	assert.FileExists(t, path)
 }
 
 func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {

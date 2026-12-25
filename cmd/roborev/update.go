@@ -504,11 +504,9 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 		if runtimeInfo == nil || runtimeInfo.PID <= 0 {
 			continue
 		}
-		if !runtimeStale(runtimeInfo) {
+		// A record RemoveRecord keeps was published after the listing.
+		if !runtimeStale(runtimeInfo) || !runtimeInfo.RemoveRecord() {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
-		}
-		if runtimeInfo.SourcePath != "" {
-			_ = os.Remove(runtimeInfo.SourcePath)
 		}
 	}
 	return nil, nil
