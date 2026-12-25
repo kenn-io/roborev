@@ -140,7 +140,7 @@ Examples:
 					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
 				}
 			}
-			if allBranches && cmd.Flags().Changed("branch") {
+			if allBranches && branch != "" {
 				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
 			}
 			if allBranches && len(args) > 0 {
@@ -183,7 +183,7 @@ Examples:
 					allBranches, branch != "", newestFirst, quiet,
 				)
 			}
-			if err := rejectBlank(cmd, "branch", "min-severity"); err != nil {
+			if err := rejectBlank(cmd, "min-severity"); err != nil {
 				return err
 			}
 			opts := fixOptions{

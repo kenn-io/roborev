@@ -98,11 +98,8 @@ Examples:
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Validate flags
-			if cmd.Flags().Changed("branch") && allBranches {
+			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
-			}
-			if err := rejectBlank(cmd, "branch"); err != nil && !dryRun {
-				return err
 			}
 
 			return runCompact(cmd, compactOptions{

@@ -179,7 +179,7 @@ output.
 | 4 | Invalid user-supplied value. |
 
 A blank value that would widen what a command changes or uploads is refused,
-such as `--branch="$BRANCH"` with `BRANCH` unset. Leave the option off to get
+such as `--min-severity="$LEVEL"` with `LEVEL` unset. Leave the option off to get
 its default.
 
 ### Environment
