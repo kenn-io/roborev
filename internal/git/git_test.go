@@ -1718,7 +1718,10 @@ func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
 	}
 	repo := NewTestRepoWithCommit(t)
 	repo.WriteFile("new.txt", "content\n")
-	objects := filepath.Join(repo.Dir, ".git", "objects")
+	// git add --intent-to-add writes the empty blob e69de29 into this folder,
+	// which another object in the repo may already have created.
+	objects := filepath.Join(repo.Dir, ".git", "objects", "e6")
+	require.NoError(t, os.MkdirAll(objects, 0o755))
 	require.NoError(t, os.Chmod(objects, 0o555))
 	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
 	if f, err := os.CreateTemp(objects, "probe"); err == nil {
