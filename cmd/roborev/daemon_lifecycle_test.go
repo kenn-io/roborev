@@ -621,6 +621,30 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 	}
 }
 
+func TestStartDaemonChildExitWithoutLoggedError(t *testing.T) {
+	testenv.SetDataDir(t)
+	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
+	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("exit status 2")
+		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			return nil, os.ErrNotExist
+		}
+		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+			_, err := io.WriteString(opts.Stderr, "Opening database\npanic: synthetic crash\n")
+			require.NoError(t, err)
+			go opts.Exited(failure)
+			return nil
+		}
+
+		err := startDaemon()
+
+		require.ErrorIs(t, err, failure)
+		assert.Contains(t, err.Error(), "exit status 2\nStartup log: "+daemonStderrLogPath()+
+			"\nLatest startup message: panic: synthetic crash")
+	})
+}
+
 func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
 	testenv.SetDataDir(t)
 	owner, err := lockDaemonDatabase(storage.DefaultDBPath())

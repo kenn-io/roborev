@@ -776,12 +776,13 @@ func (l daemonLaunch) startupError() string {
 }
 
 // failure adds the daemon's logged error and the log path to err. The reason
-// joins the first line, which is all the hook warning and doctor show.
+// joins the first line, which is all the hook warning and doctor show. With no
+// logged error, such as after a panic, the latest message stands in.
 func (l daemonLaunch) failure(err error) error {
 	if reason := l.startupError(); reason != "" {
-		err = fmt.Errorf("%w: %s", err, reason)
+		return fmt.Errorf("%w: %s\nStartup log: %s", err, reason, l.logPath)
 	}
-	return fmt.Errorf("%w\nStartup log: %s", err, l.logPath)
+	return fmt.Errorf("%w%s", err, l.latestMessage())
 }
 
 // latestMessage reports the startup log's last line from this launch.
