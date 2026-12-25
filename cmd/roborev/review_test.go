@@ -550,56 +550,6 @@ func TestReviewBranchFlag(t *testing.T) {
 		}
 	})
 
-	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
-		repo.CommitFile("file.txt", "initial", "initial")
-		repo.CheckoutNewBranch("refs/heads/topic")
-		base := repo.CommitFile("file.txt", "common", "common")
-		repo.Run("branch", "baseline")
-		repo.SetBranchConfig("refs/heads/topic", "base", "baseline")
-		tip := repo.CommitFile("file.txt", "tip", "tip")
-		repo.Run("checkout", "main")
-
-		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/refs/heads/topic", "--quiet")
-		require.NoError(t, err)
-		req := <-reqCh
-		assert.Equal(t, base+".."+tip, req.GitRef)
-		assert.Equal(t, "refs/heads/topic", req.Branch)
-	})
-
-	t.Run("search revisions, branch parents, and remote refs with tracing", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
-		base := repo.CommitFile("file.txt", "base", "initial")
-		repo.CheckoutNewBranch("feature")
-		tip := repo.CommitFile("file.txt", "tip", "fix parser")
-		repo.SetRef("refs/remotes/origin/topic", tip)
-		repo.CommitFile("file.txt", "next", "next")
-		repo.Run("checkout", "main")
-		repo.Run("config", "trace2.normalTarget", "2")
-
-		for _, name := range []string{":/fix parser", "origin/topic", "refs/heads/feature~1"} {
-			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--base", "main", "--quiet")
-			require.NoError(t, err)
-			assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
-		}
-	})
-
-	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
-		repo, mux := setupTestEnvironment(t)
-		reqCh := mockEnqueue(t, mux)
-		base := repo.CommitFile("file.txt", "base", "initial")
-		repo.CheckoutNewBranch("feature")
-		tip := repo.CommitFile("file.txt", "tip", "tip")
-		repo.SetRef("refs/remotes/origin/topic", tip)
-		repo.SetRef("refs/tags/origin/topic", base)
-
-		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=origin/topic", "--base", "main", "--quiet")
-		require.ErrorContains(t, err, "specify a full ref")
-		assert.Empty(t, reqCh)
-	})
-
 	t.Run("branch on default branch fails", func(t *testing.T) {
 		repo, _ := setupTestEnvironment(t)
 

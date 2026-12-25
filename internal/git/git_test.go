@@ -3539,6 +3539,45 @@ func TestGitErrorsIncludeGitStderr(t *testing.T) {
 	assert.ErrorContains(t, err, "'no-such-ref'")
 }
 
+func TestResolveBranchTarget(t *testing.T) {
+	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.Run("branch", "refs/heads/topic")
+
+		name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, "refs/heads/refs/heads/topic")
+		require.NoError(t, err)
+		assert.Equal(t, "refs/heads/refs/heads/topic", name)
+		assert.Equal(t, repo.HeadSHA(), sha)
+	})
+
+	t.Run("search revisions, branch parents, and remote refs with tracing", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.CheckoutNewBranch("feature")
+		repo.CommitFile("file.txt", "tip", "fix parser")
+		tip := repo.HeadSHA()
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.CommitFile("file.txt", "next", "next")
+		repo.Run("checkout", "main")
+		repo.Run("config", "trace2.normalTarget", "2")
+
+		for _, ref := range []string{":/fix parser", "origin/topic", "refs/heads/feature~1"} {
+			name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, ref)
+			require.NoError(t, err)
+			assert.Equal(t, ref, name)
+			assert.Equal(t, tip, sha)
+		}
+	})
+
+	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/remotes/origin/topic", repo.HeadSHA())
+		repo.SetRef("refs/tags/origin/topic", repo.HeadSHA())
+
+		_, _, err := ResolveBranchTarget(t.Context(), repo.Dir, "origin/topic")
+		require.ErrorContains(t, err, "specify a full ref")
+	})
+}
+
 func TestResolveSHAsCtx(t *testing.T) {
 	assert := assert.New(t)
 	repo := NewTestRepoWithCommit(t)
