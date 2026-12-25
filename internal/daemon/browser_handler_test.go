@@ -40,6 +40,13 @@ func TestProjectBrowserReviewJobDisplaysFixPlanPrompt(t *testing.T) {
 	)
 }
 
+func TestProjectBrowserReviewJobKeepsAgentInvoked(t *testing.T) {
+	t.Parallel()
+	body, err := json.Marshal(projectBrowserReviewJob(storage.ReviewJob{AgentInvoked: true}, BrowserPrincipal{}))
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"agent_invoked":true`)
+}
+
 func TestProjectBrowserReviewJobKeepsFindingCounts(t *testing.T) {
 	t.Parallel()
 	counts := &storage.FindingCounts{Critical: 1, High: 2, Medium: 3, Low: 4}
