@@ -823,8 +823,19 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			splitListWidth = cfg.TUI.SplitListWidth
 			layoutPref = cfg.TUI.Layout
 
+			hidden, order, version := cfg.HiddenColumns, cfg.ColumnOrder, cfg.ColumnConfigVersion
 			if migrateColumnConfig(cfg) {
-				if err := config.SaveGlobal(cfg); err != nil {
+				if err := config.EditGlobal(func(doc map[string]any) {
+					if !slices.Equal(hidden, cfg.HiddenColumns) {
+						setColumnNames(doc, "hidden_columns", cfg.HiddenColumns)
+					}
+					if !slices.Equal(order, cfg.ColumnOrder) {
+						setColumnNames(doc, "column_order", cfg.ColumnOrder)
+					}
+					if version != cfg.ColumnConfigVersion {
+						setSetting(doc, "column_config_version", cfg.ColumnConfigVersion)
+					}
+				}); err != nil {
 					log.Printf("warning: failed to save migrated config: %v", err)
 				}
 			}

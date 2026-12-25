@@ -1,12 +1,11 @@
 package prompt
 
 import (
-	"bufio"
 	"fmt"
 	"math"
-	"strings"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/review/autotype"
 )
 
 // exhaustiveFindingsPer100Lines sets how many findings an exhaustive review is
@@ -28,7 +27,7 @@ func exhaustiveInstruction(reviewType, diff string) string {
 	if reviewType != config.ReviewTypeExhaustive {
 		return ""
 	}
-	lines := countChangedLines(diff)
+	lines := autotype.CountChangedLines(diff)
 	return fmt.Sprintf(`
 
 ## Exhaustive review
@@ -46,25 +45,4 @@ several kinds of problem; a clean change may have fewer.
 func expectedFindings(changedLines int) int {
 	n := int(math.Round(float64(changedLines) * exhaustiveFindingsPer100Lines / 100))
 	return min(max(n, 1), maxExpectedFindings)
-}
-
-// countChangedLines counts the added and removed lines in a git diff. Only
-// lines inside hunks count, so a removed line that reads "-- x" is not
-// mistaken for a "--- a/file" header.
-func countChangedLines(diff string) int {
-	n, inHunk := 0, false
-	scanner := bufio.NewScanner(strings.NewReader(diff))
-	scanner.Buffer(make([]byte, 0, 64*1024), math.MaxInt32)
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			inHunk = false
-		case strings.HasPrefix(line, "@@"):
-			inHunk = true
-		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
-			n++
-		}
-	}
-	return n
 }
