@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -227,7 +228,54 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 		return nil
 	})
 	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
-	assert.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
+	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
+
+	branchless := completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: head, JobType: storage.JobTypeReview}, "High: missing cancellation check")
+	preview, listed := newTestCmd(t)
+	preview.SetContext(t.Context())
+	require.NoError(t, runRefineList(preview, refineOptions{branch: "feature"}))
+	assert.Contains(t, listed.String(), fmt.Sprintf("Job #%d\n", branchless))
+	repo.Run("checkout", "main")
+	for _, all := range []bool{false, true} {
+		cmd, out := newTestCmd(t)
+		cmd.SetContext(t.Context())
+		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
+		if all {
+			assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", branchless))
+		} else {
+			assert.NotContains(t, out.String(), fmt.Sprintf("Job #%d\n", branchless))
+		}
+	}
+}
+
+func TestRefineListBranchlessDirtyReviews(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	chdir(t, repo.Dir)
+	verdict := "F"
+	dirty := storage.ReviewJob{ID: 1, RepoPath: repo.Dir, GitRef: "dirty", JobType: storage.JobTypeDirty, Status: storage.JobStatusDone, Verdict: &verdict}
+	panel := dirty
+	panel.ID, panel.JobType = 2, storage.JobTypeSynthesis
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{dirty, panel}).WithReview(dirty.ID, "ordinary").WithReview(panel.ID, "combined").Build()
+
+	cmd, out := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	require.NoError(t, runRefineList(cmd, refineOptions{branch: "main"}))
+	assert.Contains(t, out.String(), "Job #1\n")
+	assert.Contains(t, out.String(), "Job #2\n")
+}
+
+func TestRefineKeepsOnlyLocalBranchlessCompactReviews(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	verdict := "F"
+	local := storage.ReviewJob{ID: 1, RepoPath: repo.Dir, JobType: storage.JobTypeCompact, Status: storage.JobStatusDone, Verdict: &verdict}
+	other := local
+	other.ID, other.RepoPath = 2, t.TempDir()
+	newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{local, other}).Build()
+
+	jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, "main")
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, local.ID, jobs[0].ID)
 }
 
 func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
@@ -418,4 +466,34 @@ func TestRefineListDetachedHistory(t *testing.T) {
 	assert.NotContains(t, out.String(), "Job #5")
 	assert.NotContains(t, out.String(), "Job #6")
 	assert.NotContains(t, out.String(), "Job #3")
+}
+
+func TestRefineNamedCommitWithoutDaemonStatus(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	job := storage.ReviewJob{
+		ID: 1, RepoPath: repo.Dir, SourceMachineID: new(uuid.New()), JobType: storage.JobTypeReview,
+		Branch: "main", GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, Verdict: new("F"),
+	}
+	NewMockDaemon(t, MockRefineHooks{
+		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			writeJobs(w, []storage.ReviewJob{job})
+			return true
+		},
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		},
+	})
+
+	for _, tc := range []struct{ recorded, requested string }{
+		{"main", "main"},
+		{"main", ""},
+		{"", "main"},
+	} {
+		job.Branch = tc.recorded
+		jobs, err := queryRefineBranchFailures(t.Context(), repo.Dir, tc.requested)
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		assert.Equal(t, job.ID, jobs[0].ID)
+	}
 }

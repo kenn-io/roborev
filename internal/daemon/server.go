@@ -1809,6 +1809,9 @@ func (s *Server) humaListJobs(
 	scope := append(remoteJobOptions(ctx), historyOpts...)
 	if input.GitRef != "" {
 		scope = append(scope, storage.WithGitRef(input.GitRef))
+		if input.RangeFallback && input.SharedHistory {
+			scope = append(scope, storage.WithRangeFallback())
+		}
 	}
 	if input.Search != "" {
 		scope = append(scope, storage.WithSearch(input.Search))
@@ -2046,7 +2049,7 @@ func (s *Server) humaGetReview(
 				ids = []int64{id}
 			}
 		}
-		review, err = s.db.ReviewByRef(ctx, input.SHA, ids)
+		review, err = s.db.LookupReviewByRef(ctx, input.SHA, ids, input.RangeFallback)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",
@@ -3438,6 +3441,16 @@ func (s *Server) humaEnqueue(
 			)
 			descriptor.branch = inferred
 			req.Branch = inferred
+		}
+	}
+
+	// Manual reviews default to the checkout branch even for an explicit
+	// ref. Leave unrelated targets branchless so fix can check reachability.
+	if currentBranch != "" && descriptor.branch == currentBranch && descriptor.sessionSHA != "" &&
+		req.Source != "post_commit" {
+		if onBranch, err := gitrepo.IsAncestor(ctx, checkoutRoot, descriptor.sessionSHA, "refs/heads/"+currentBranch); err != nil || !onBranch {
+			descriptor.branch = ""
+			req.Branch = ""
 		}
 	}
 
