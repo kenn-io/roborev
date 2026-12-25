@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 func TestProjectBrowserReviewJobDisplaysFixPlanPrompt(t *testing.T) {
@@ -641,6 +642,32 @@ func TestBrowserHandlerProjectsSafeTokenUsage(t *testing.T) {
 		"cost_usd": 0.347212,
 		"has_cost": true
 	}`, response.Jobs[0].TokenUsage)
+}
+
+func TestProjectBrowserReviewJobMarksPartialCost(t *testing.T) {
+	const session = "SENTINEL_PROVIDER_SESSION"
+	const counts = `"input_tokens":0,"cached_input_tokens":0,"cache_creation_tokens":0,` +
+		`"total_output_tokens":0,"peak_context_tokens":0,"cost_usd":0.003,"has_cost":true`
+	for _, tc := range []struct {
+		name     string
+		expected int
+		want     string
+	}{
+		{"every session priced", 1, `{` + counts + `}`},
+		{"a session unpriced", 2, `{` + counts + `,"cost_partial":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := tokens.ToJSON(&tokens.Usage{
+				CostUSD: 0.003, HasCost: true,
+				ProviderSessionIDs:       []string{session},
+				ExpectedProviderSessions: tc.expected,
+			})
+
+			projected := projectBrowserReviewJob(storage.ReviewJob{TokenUsage: stored}, BrowserPrincipal{})
+
+			assert.JSONEq(t, tc.want, projected.TokenUsage)
+		})
+	}
 }
 
 func TestBrowserHandlerRateLimitsRepeatedLoginAttempts(t *testing.T) {

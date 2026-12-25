@@ -63,7 +63,7 @@ describe("JobRow", () => {
 
   it.each([
     ["fully priced", {}, "<$0.01"],
-    ["partly priced", { expected_provider_sessions: 1 }, ">$0.00"],
+    ["partly priced", { cost_partial: true }, ">$0.00"],
   ])("does not show a %s sub-cent cost as free", (_name, fields, expected) => {
     render(JobRow, {
       props: {

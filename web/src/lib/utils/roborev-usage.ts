@@ -42,12 +42,7 @@ export function parseTokenUsage(
     costUsd: record.has_cost === true ? num("cost_usd") : null,
   };
   const hasAnyField = Object.values(usage).some((value) => value !== null);
-  const sessions = record.provider_session_ids;
-  if (
-    usage.costUsd !== null &&
-    (num("expected_provider_sessions") ?? 0) >
-      (Array.isArray(sessions) ? sessions.length : 0)
-  ) {
+  if (usage.costUsd !== null && record.cost_partial === true) {
     usage.costPartial = true;
   }
   return hasAnyField ? usage : null;

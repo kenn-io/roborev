@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 type routeKey struct {
@@ -261,6 +262,8 @@ type browserTokenUsage struct {
 	PeakContextTokens   *int64   `json:"peak_context_tokens,omitempty"`
 	CostUSD             *float64 `json:"cost_usd,omitempty"`
 	HasCost             bool     `json:"has_cost,omitempty"`
+	// CostPartial is set when CostUSD misses a provider session.
+	CostPartial bool `json:"cost_partial,omitzero"`
 }
 
 type browserJobsResponse struct {
@@ -325,8 +328,8 @@ func projectBrowserTokenUsage(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
-	var usage browserTokenUsage
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+	usage, err := decodeBrowserTokenUsage(raw)
+	if err != nil {
 		return ""
 	}
 	if usage.InputTokens == nil && usage.CachedInputTokens == nil &&
@@ -339,6 +342,18 @@ func projectBrowserTokenUsage(raw string) string {
 		return ""
 	}
 	return string(projected)
+}
+
+// decodeBrowserTokenUsage judges cost completeness from the stored usage,
+// because the projection drops the session identifiers it depends on.
+func decodeBrowserTokenUsage(raw string) (browserTokenUsage, error) {
+	var usage browserTokenUsage
+	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+		return usage, err
+	}
+	stored := tokens.ParseJSON(raw)
+	usage.CostPartial = usage.HasCost && stored != nil && !stored.CostComplete()
+	return usage, nil
 }
 
 func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Handler) {
