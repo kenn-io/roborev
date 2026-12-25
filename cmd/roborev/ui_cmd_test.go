@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/browser"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -192,12 +193,12 @@ func TestUICmdMatchesExplicitServerToItsRuntime(t *testing.T) {
 
 	var opened string
 	originalEnsure := uiEnsureDaemon
-	originalOpen := openBrowserURL
+	originalOpen := browser.Open
 	uiEnsureDaemon = func() error { return nil }
-	openBrowserURL = func(target string) error { opened = target; return nil }
+	browser.Open = func(target string) error { opened = target; return nil }
 	t.Cleanup(func() {
 		uiEnsureDaemon = originalEnsure
-		openBrowserURL = originalOpen
+		browser.Open = originalOpen
 	})
 
 	require.NoError(t, uiCmd().Execute())
@@ -216,7 +217,7 @@ func TestUICmdMatchesEquivalentLoopbackServerToProbedDaemonPID(t *testing.T) {
 	originalServerAddr := serverAddr
 	originalParsed := parsedServerEndpoint
 	originalList := uiListAllRuntimes
-	originalOpen := openBrowserURL
+	originalOpen := browser.Open
 	runtimeAddress := strings.TrimPrefix(probe.URL, "http://")
 	serverAddr = strings.Replace(runtimeAddress, "127.0.0.1", "localhost", 1)
 	parsedServerEndpoint = nil
@@ -227,12 +228,12 @@ func TestUICmdMatchesEquivalentLoopbackServerToProbedDaemonPID(t *testing.T) {
 		}, nil
 	}
 	var opened string
-	openBrowserURL = func(target string) error { opened = target; return nil }
+	browser.Open = func(target string) error { opened = target; return nil }
 	t.Cleanup(func() {
 		serverAddr = originalServerAddr
 		parsedServerEndpoint = originalParsed
 		uiListAllRuntimes = originalList
-		openBrowserURL = originalOpen
+		browser.Open = originalOpen
 	})
 
 	require.NoError(t, uiCmd().Execute())
@@ -267,18 +268,18 @@ func withUICommandDependencies(
 	t.Helper()
 	originalEnsure := uiEnsureDaemon
 	originalDiscover := uiGetAnyRunningDaemon
-	originalOpen := openBrowserURL
+	originalOpen := browser.Open
 	originalServerAddr := serverAddr
 	originalParsed := parsedServerEndpoint
 	serverAddr = ""
 	parsedServerEndpoint = nil
 	uiEnsureDaemon = ensure
 	uiGetAnyRunningDaemon = discover
-	openBrowserURL = open
+	browser.Open = open
 	t.Cleanup(func() {
 		uiEnsureDaemon = originalEnsure
 		uiGetAnyRunningDaemon = originalDiscover
-		openBrowserURL = originalOpen
+		browser.Open = originalOpen
 		serverAddr = originalServerAddr
 		parsedServerEndpoint = originalParsed
 	})
