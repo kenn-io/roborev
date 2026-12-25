@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
 )
@@ -325,7 +323,7 @@ func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
 	)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not become ready: synthetic startup failure\nStartup log: "+filepath.Join(config.DataDir(), "logs", "daemon.stderr.log"))
+	assert.Contains(t, err.Error(), "did not become ready: synthetic startup failure\nStartup log: "+daemonStderrLogPath())
 }
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {
