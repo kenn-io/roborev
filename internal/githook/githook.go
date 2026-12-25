@@ -31,8 +31,9 @@ type BinaryResolution struct {
 
 // InstallOptions configures hook installation.
 type InstallOptions struct {
-	Force      bool
-	BinaryPath string
+	Force       bool
+	BinaryPath  string
+	KeepWorking bool // Prefer the hook's working executable over BinaryPath.
 }
 
 type binaryResolverDeps struct {
@@ -572,6 +573,11 @@ func Install(hooksDir, hookName string, force bool) error {
 func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 	hookPath := filepath.Join(hooksDir, hookName)
 	versionMarker := VersionMarker(hookName)
+	if opts.KeepWorking {
+		if current := installedWorkingBinary(hookPath); current != "" {
+			opts.BinaryPath = current
+		}
+	}
 	resolution, err := ResolveRoborevPath(opts.BinaryPath)
 	if err != nil {
 		return err

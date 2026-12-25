@@ -4974,6 +4974,8 @@ components:
           type: string
         name:
           type: string
+        review_state:
+          type: string
         root_path:
           type: string
       required:

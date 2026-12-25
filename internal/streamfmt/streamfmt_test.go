@@ -750,3 +750,29 @@ func TestLooksLikeJSON(t *testing.T) {
 		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
 	}
 }
+
+func TestRenderMarkdownLinesTags(t *testing.T) {
+	const input = "Expected Array<User> here; remove the <div> wrapper."
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), input)
+}
+
+func TestRenderMarkdownLinesInlineEntities(t *testing.T) {
+	const input = "Replace `&` with `&amp;` and `<` with `&lt;`."
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	assert.Contains(t, got, "&amp;")
+	assert.Contains(t, got, "&lt;")
+}
+
+func TestRenderMarkdownLinesTableLinkCode(t *testing.T) {
+	const input = "| Command |\n| --- |\n| [Use `&amp;`](https://example.com) |"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Use &amp;")
+}
+
+func TestRenderMarkdownLinesImageCode(t *testing.T) {
+	const input = "![Run `a && b`](test.png)"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Run a && b")
+}

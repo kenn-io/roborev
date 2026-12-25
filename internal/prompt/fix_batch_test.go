@@ -57,7 +57,7 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 		},
 		{
 			JobID: 456,
-			Job:   &storage.ReviewJob{GitRef: "deadbeef1234", JobType: storage.JobTypeReview},
+			Job:   &storage.ReviewJob{GitRef: "deadbeef1234..abcdef123456", JobType: storage.JobTypeReview},
 			Review: &storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Missing error check in bar.go"), Output: "Missing error check in bar.go",
 			},
@@ -78,8 +78,8 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 			"## Review 1 (Job 123 — abc123d)",
 			"Reviewed git ref: \"abc123def456\".",
 			"Found bug in foo.go",
-			"## Review 2 (Job 456 — deadbee)",
-			"Reviewed git ref: \"deadbeef1234\".",
+			"## Review 2 (Job 456 — deadbee..abcdef1)",
+			"Reviewed git ref: \"deadbeef1234..abcdef123456\".",
 			"Missing error check in bar.go",
 			"inspect the relevant repository history",
 			"## Instructions",

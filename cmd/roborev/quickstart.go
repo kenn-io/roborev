@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -62,10 +62,34 @@ func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstar
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
 	grokPath := agenthook.DefaultGrokHooksPath()
 
+	registered, repo := checkRepoRegistered(ctx, repoRoot, inGitRepo, daemonUp)
+	hook := checkPostCommitHook(ctx, repoRoot, inGitRepo)
+	if inGitRepo {
+		var reasons []string
+		var state string
+		if repo != nil && repo.ReviewState != nil {
+			state = *repo.ReviewState
+		}
+		switch state {
+		case storage.RepoReviewsPaused:
+			reasons = append(reasons, "automatic reviews are paused for this repository; resume them in the web UI under Settings")
+		case storage.RepoReviewsRemoved:
+			reasons = append(reasons, "automatic reviews are off because this repository was removed in the web UI")
+		}
+		if branch := gitrepo.CurrentBranch(ctx, repoRoot); branch != "" && daemon.PostCommitBranchExcluded(repoRoot, branch) {
+			reasons = append(reasons, fmt.Sprintf("branch %q is excluded from automatic reviews in .roborev.toml", branch))
+		}
+		if len(reasons) > 0 {
+			hook.Details += "; " + strings.Join(reasons, "; ")
+			if hook.Status == statusOK {
+				hook.Status = "disabled"
+			}
+		}
+	}
 	checks := []quickstartCheck{
 		checkDaemon(probeErr),
-		checkPostCommitHook(ctx, repoRoot, inGitRepo),
-		checkRepoRegistered(repoRoot, inGitRepo, daemonUp),
+		hook,
+		registered,
 		checkRepoConfig(repoRoot, inGitRepo, agent),
 		checkConfiguredAgent(repoRoot, inGitRepo, agent),
 		checkNativeAgentHook(ctx, "agent_hook_claude", "claude"),
@@ -150,55 +174,42 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		return c
 	}
 	c.Status = statusOK
-	c.Details = "every commit is auto-reviewed"
+	c.Details = "post-commit hook installed"
 	return c
 }
 
-func checkRepoRegistered(repoRoot string, inGitRepo, daemonUp bool) quickstartCheck {
+func checkRepoRegistered(ctx context.Context, repoRoot string, inGitRepo, daemonUp bool) (quickstartCheck, *generated.ResolvedRepo) {
 	c := quickstartCheck{ID: "repo_registered"}
 	if !inGitRepo {
 		c.Status = statusUnknown
-		return c
+		return c, nil
 	}
 	if !daemonUp {
 		c.Status = statusUnknown
 		c.Details = "daemon unreachable; cannot verify registration"
-		return c
+		return c, nil
 	}
-	tracked, err := repoTracked(repoRoot)
+	resolved, err := repoTracked(ctx, repoRoot)
 	if err != nil {
 		c.Status = statusUnknown
 		c.Details = fmt.Sprintf("could not query daemon: %v", err)
-		return c
+		return c, nil
 	}
-	if tracked {
+	if resolved.Tracked {
 		c.Status = statusOK
 		c.Details = "repo is registered with the daemon"
-		return c
+		return c, resolved.Repo
 	}
 	c.Status = statusMissing
 	c.Details = "repo is not registered with the daemon"
 	c.FixCommand = "roborev init"
-	return c
+	return c, nil
 }
 
-func repoTracked(repoRoot string) (bool, error) {
-	ep := getDaemonEndpoint()
-	resp, err := ep.APIClient(5*time.Second).ResolveRepoRaw(context.Background(), &generated.ResolveRepoRequestOptions{Query: &generated.ResolveRepoQuery{Path: new(repoRoot)}})
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, fmt.Errorf("resolve repo: daemon returned %s", resp.Status)
-	}
-	var body struct {
-		Tracked bool `json:"tracked"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &body); err != nil {
-		return false, err
-	}
-	return body.Tracked, nil
+func repoTracked(ctx context.Context, repoRoot string) (*generated.ResolveRepoResponse, error) {
+	return getDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
+		Query: &generated.ResolveRepoQuery{Path: new(repoRoot)},
+	})
 }
 
 func checkRepoConfig(repoRoot string, inGitRepo bool, agent string) quickstartCheck {
@@ -228,27 +239,8 @@ func checkConfiguredAgent(repoRoot string, inGitRepo bool, agent string) quickst
 		c.Status = statusUnknown
 		return c
 	}
-	explicit := false
 	global, _ := loadClientConfig()
-	global = global.ForRepo(repoRoot)
-	if repoCfg, err := config.LoadRepoConfig(repoRoot); err == nil {
-		reasoning := ""
-		if resolved, resolveErr := config.ResolveReviewReasoningFromConfig("", repoCfg, global); resolveErr == nil {
-			reasoning = resolved
-		}
-		if repoCfg != nil && strings.TrimSpace(repoCfg.Agent) != "" {
-			explicit = true
-		}
-		if config.HasWorkflowAgentOverrideFromConfig(repoCfg, global, "review", reasoning) {
-			explicit = true
-		}
-	}
-	if raw, err := config.LoadRawGlobal(); err == nil {
-		if v, ok := raw["default_agent"].(string); ok && strings.TrimSpace(v) != "" {
-			explicit = true
-		}
-	}
-	if explicit {
+	if config.HasExplicitReviewAgent(repoRoot, global) {
 		c.Status = statusOK
 		c.Details = fmt.Sprintf("review agent: %s", agent)
 		return c
@@ -280,7 +272,7 @@ func checkAgentHook(id, path, agent, fix string) quickstartCheck {
 
 func checkSkills() quickstartCheck {
 	c := quickstartCheck{ID: "skills_installed"}
-	installedFor := agentsWithRequiredQuickstartSkills(skills.Status())
+	installedFor := skills.AgentsWithFixAndRefine(skills.Status())
 	if len(installedFor) > 0 {
 		c.Status = statusOK
 		c.Details = "roborev fix/refine skills installed for " + strings.Join(installedFor, " and ")
@@ -290,40 +282,4 @@ func checkSkills() quickstartCheck {
 	c.Details = "roborev fix/refine skills not installed"
 	c.FixCommand = "roborev skills install"
 	return c
-}
-
-func agentsWithRequiredQuickstartSkills(statuses []skills.AgentStatus) []string {
-	required := []string{"roborev-fix", "roborev-refine"}
-	labels := map[skills.Agent]string{
-		skills.AgentClaude: "Claude Code",
-		skills.AgentCodex:  "Codex",
-		skills.AgentDroid:  "Factory Droid",
-		skills.AgentGrok:   "Grok Build",
-		skills.AgentPi:     "Pi",
-		skills.AgentZcode:  "ZCode",
-	}
-	var installedFor []string
-	for _, status := range statuses {
-		if !status.Available {
-			continue
-		}
-		complete := true
-		for _, name := range required {
-			if status.Skills[name] == skills.SkillMissing {
-				complete = false
-				break
-			}
-		}
-		if !complete {
-			continue
-		}
-		label := labels[status.Agent]
-		if label == "" {
-			label = string(status.Agent)
-		}
-		if label != "" {
-			installedFor = append(installedFor, label)
-		}
-	}
-	return installedFor
 }

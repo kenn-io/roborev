@@ -270,3 +270,26 @@ func TestParseMarkdownRefusesFindingsHiddenBehindASecondHeading(t *testing.T) {
 	require.ErrorAs(t, err, &refusal)
 	assert.Equal(t, RefusalUnrecognizedContent, refusal.Reason)
 }
+
+func TestParseMarkdownReadsBothCleanSummaryForms(t *testing.T) {
+	const single = "## Summary\n\nNo issues found."
+	const assessed = single + "\n\n**Agent assessment:** Pass"
+	tests := map[string]struct {
+		markdown string
+		verdict  string
+	}{
+		"single":                      {markdown: single},
+		"single with an assessment":   {markdown: assessed, verdict: VerdictPass},
+		"repeated":                    {markdown: single + "\n\nNo issues found."},
+		"repeated with an assessment": {markdown: assessed + "\n\nNo issues found.", verdict: VerdictPass},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseMarkdown(tt.markdown, ParseMarkdownOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, Document{
+				SchemaVersion: SchemaVersion, Summary: "No issues found.", Verdict: tt.verdict, Findings: []Finding{},
+			}, got)
+		})
+	}
+}

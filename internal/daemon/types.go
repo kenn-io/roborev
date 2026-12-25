@@ -523,6 +523,7 @@ type ResolveRepoInput struct {
 
 // ResolvedRepo is the tracked repo metadata returned by GET /api/repos/resolve.
 type ResolvedRepo struct {
+	ReviewState           string     `json:"review_state,omitempty"`
 	RootPath              string     `json:"root_path"`
 	Identity              string     `json:"identity"`
 	Name                  string     `json:"name"`

@@ -3857,6 +3857,28 @@ func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
 	assert.Empty(t, gotModel, "resolveBackupModel(fix job) = %q, want empty", gotModel)
 }
 
+func TestFailoverWorkflow_CustomTypeNamedLikeASetting(t *testing.T) {
+	// "analyze" and "backup" share a prefix with primary settings but have no
+	// backup settings of their own, so they use the review backup.
+	cfg := config.DefaultConfig()
+	cfg.ReviewBackupAgent = "test"
+	cfg.ReviewBackupModel = "review-model"
+	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+
+	for _, reviewType := range []string{"analyze", "backup"} {
+		t.Run(reviewType, func(t *testing.T) {
+			job := &storage.ReviewJob{
+				Agent:      "codex",
+				RepoPath:   t.TempDir(),
+				ReviewType: reviewType,
+			}
+
+			assert.Equal(t, "test", pool.resolveBackupAgent(job))
+			assert.Equal(t, "review-model", pool.resolveBackupModel(job))
+		})
+	}
+}
+
 func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)

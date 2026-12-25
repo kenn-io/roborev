@@ -138,7 +138,7 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {
-			if err := githook.Install(hooksDir, name, false); err != nil {
+			if err := githook.InstallWithOptions(hooksDir, name, githook.InstallOptions{KeepWorking: true}); err != nil {
 				// Non-shell hooks are a persistent condition;
 				// don't warn on every invocation.
 				if !errors.Is(err, githook.ErrNonShellHook) {

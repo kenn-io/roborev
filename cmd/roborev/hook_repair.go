@@ -80,7 +80,7 @@ func repairHooks(ctx context.Context, opts repairHookOptions) error {
 				continue
 			}
 		}
-		found, err := githook.RepairRepoHooks(ctx, root, resolution.Path)
+		found, err := githook.RepairRepoHooks(ctx, root, resolution.Path, opts.gitDirOnly)
 		if err != nil {
 			warnings = append(warnings, fmt.Errorf("%s: %w", root, err))
 			continue

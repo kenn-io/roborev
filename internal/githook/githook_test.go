@@ -1562,7 +1562,7 @@ func TestRepairHuskyWrapper(t *testing.T) {
 	user := filepath.Join(dir, hookPostCommit)
 	require.NoError(t, os.WriteFile(user, []byte("echo existing\n"), 0o644))
 
-	found, err := RepairRepoHooks(t.Context(), repo.Root, binary)
+	found, err := RepairRepoHooks(t.Context(), repo.Root, binary, false)
 	require.NoError(t, err)
 	require.True(t, found)
 	data, err := os.ReadFile(path)

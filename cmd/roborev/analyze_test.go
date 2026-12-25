@@ -715,7 +715,7 @@ func TestWaitForAnalysisJob_Timeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the job stays queued, so only the context ends the poll
 	defer cancel()
 
-	_, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), 42)
+	_, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), 42, nil)
 	require.Error(t, err, "expected timeout error")
 	require.ErrorContains(t, err, "context deadline exceeded", "expected context deadline error")
 }
@@ -768,16 +768,13 @@ func TestMarkJobClosed(t *testing.T) {
 }
 
 func TestRunFixAgent(t *testing.T) {
-	tmpDir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
-
+	env := setupConfigEnv(t, `fix_agent = "test"`, "")
 	cmd, output := newTestCmd(t)
 
-	// Use the built-in test agent
-	_, err := runFixAgent(cmd, tmpDir, "test", "", "fast", "Fix the issues", false)
+	_, err := runFixAgent(cmd, env.RepoDir, "", "", "fast", "Fix the issues", false, true)
 	require.NoError(t, err, "runFixAgent failed: %v")
 
-	// Test agent should produce output
+	assert.Contains(t, output.String(), "Running fix agent (test) to apply changes...")
 	require.NotZero(t, output.Len(), "expected output from test agent")
 }
 
