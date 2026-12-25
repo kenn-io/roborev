@@ -79,11 +79,6 @@ func TestClassifyCommandLine(t *testing.T) {
 					want:    processNotRoborev,
 				},
 				{
-					name:    "renamed daemon run returns unknown",
-					cmdLine: `C:\Tools\rr.exe daemon run`,
-					want:    processUnknown,
-				},
-				{
 					name:    "case insensitive match",
 					cmdLine: `C:\ROBOREV\ROBOREV.EXE DAEMON RUN`,
 					want:    processIsRoborev,

@@ -152,78 +152,111 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 	}
 }
 
-// A renamed build whose record saved no identity fails the roborev name check,
-// but still runs "daemon run", so its ping decides.
-func TestRenamedDaemonWithoutIdentityKeepsRecord(t *testing.T) {
+// startWithCommandLine starts a process whose command line ends in args, and
+// which runs until the returned function is called and lingers briefly after.
+func startWithCommandLine(t *testing.T, args ...string) (int, func()) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("uses sh to start a process with the command line of a renamed daemon")
+		t.Skip("uses sh to choose a process's command line")
 	}
-	testenv.SetDataDir(t)
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo ready; read -r line", "rr", "daemon", "run")
+	cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", "echo ready; read -r line; sleep 0.3"}, args...)...)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = cmd.Wait()
-	})
 	// Output shows the child has its own command line.
 	_, err = bufio.NewReader(stdout).ReadString('\n')
 	require.NoError(t, err)
+	// Reap the child as soon as it exits, so it stops counting as alive.
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	stop := func() { _ = stdin.Close() }
+	t.Cleanup(func() {
+		stop()
+		<-exited
+	})
+	return cmd.Process.Pid, stop
+}
 
+// A renamed build whose record saved no identity fails the roborev name check,
+// so its ping decides.
+func TestRenamedDaemonWithoutIdentityKeepsRecord(t *testing.T) {
+	testenv.SetDataDir(t)
+	pid, _ := startWithCommandLine(t, "rr", "daemon", "run")
 	addr, mux := startMockDaemon(t)
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, cmd.Process.Pid)
+		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, pid)
 	})
-	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: cmd.Process.Pid, Network: "tcp", Address: addr})
+	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: pid, Network: "tcp", Address: addr})
 	require.NoError(t, err)
 
 	found, err := GetAnyRunningDaemon()
 	require.NoError(t, err)
-	assert.Equal(t, cmd.Process.Pid, found.PID)
+	assert.Equal(t, pid, found.PID)
 	assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
 	assert.FileExists(t, path)
 }
 
+// Another program that also takes "daemon run" can hold a leftover record's
+// PID. Nothing answers, so the record goes and startup is not blocked.
+func TestCleanupRemovesRecordHeldByAnotherDaemonRun(t *testing.T) {
+	testenv.SetDataDir(t)
+	pid, _ := startWithCommandLine(t, "kata", "daemon", "run")
+	addr, _ := startMockDaemon(t)
+	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: pid, Network: "tcp", Address: addr})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, CleanupZombieDaemons(DaemonEndpoint{}))
+	assert.NoFileExists(t, path)
+}
+
 func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {
 	testenv.SetDataDir(t)
+	reused := otherProcessIdentity(t)
 	addr, mux := startMockDaemon(t)
 	ep := DaemonEndpoint{Network: "tcp", Address: addr}
-	// A record without an identity, so the command-line probe decides liveness.
-	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: os.Getpid(), Network: "tcp", Address: addr})
+	path, err := runtimeStore().Write(kitdaemon.NewRuntimeRecord(daemonServiceName, "test", ep.kitEndpoint()))
 	require.NoError(t, err)
 	runtimes, err := ListAllRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 
-	var shutdowns atomic.Int32
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 	})
-	// The replacement reuses the PID and publishes its record at the same path.
+	// The daemon exits, and a replacement reuses its PID and publishes its
+	// record at the same path.
 	mux.HandleFunc("/api/shutdown", func(http.ResponseWriter, *http.Request) {
-		shutdowns.Add(1)
+		runtimes[0].processIdentity, runtimes[0].processIdentityV2 = "", reused
 		_, err := runtimeStore().Write(kitdaemon.NewRuntimeRecord(daemonServiceName, "next", ep.kitEndpoint()))
 		assert.NoError(t, err)
 	})
-	// The old daemon outlives the accepted request for a few polls.
-	polls := 0
-	mockIdentifyProcess(t, func(int) processIdentity {
-		if shutdowns.Load() == 0 {
-			return processIsRoborev
-		}
-		if polls++; polls < 3 {
-			return processIsRoborev
-		}
-		return processNotRoborev
-	})
 
 	require.NoError(t, KillDaemon(runtimes[0]))
-	assert.Equal(t, 3, polls)
-	assert.EqualValues(t, 1, shutdowns.Load())
 	assert.FileExists(t, path)
+}
+
+func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
+	testenv.SetDataDir(t)
+	pid, stop := startWithCommandLine(t, "roborev", "daemon", "run")
+	addr, mux := startMockDaemon(t)
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, pid)
+	})
+	var shutdowns atomic.Int32
+	mux.HandleFunc("/api/shutdown", func(http.ResponseWriter, *http.Request) {
+		shutdowns.Add(1)
+		// The daemon accepts, then takes a moment to exit.
+		stop()
+	})
+
+	require.NoError(t, KillDaemon(&RuntimeInfo{PID: pid, Network: "tcp", Address: addr}))
+	assert.False(t, kitdaemon.ProcessAlive(pid), "returned while the daemon was still running")
+	assert.EqualValues(t, 1, shutdowns.Load())
 }
 
 // A daemon that saved no identity and misses its ping is still asked to stop
@@ -1001,22 +1034,29 @@ func TestKillDaemonDoesNotRemoveReusedUnixSocket(t *testing.T) {
 	assert.FileExists(t, socketPath)
 }
 
-func TestKillDaemonSendsNoRequestToNonRoborevPID(t *testing.T) {
+func TestKillDaemonDoesNotShutDownNonRoborevPID(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reused bool
+		// A record with no identity is pinged before its command line counts.
+		pings int32
 	}{
 		{name: "saved identity does not match", reused: true},
-		{name: "no identity and a non-roborev command line"},
+		{name: "no identity and a non-roborev command line", pings: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testenv.SetDataDir(t)
 			writeAuthClientConfig(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 			mockIdentifyProcess(t, func(int) processIdentity { return processNotRoborev })
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
-				fmt.Fprint(w, `{"ok":true,"service":"roborev"}`)
+			var pings, shutdowns atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/shutdown" {
+					shutdowns.Add(1)
+				} else {
+					pings.Add(1)
+				}
+				// Nothing on the recorded port answers as a daemon.
+				w.WriteHeader(http.StatusNotFound)
 			}))
 			defer server.Close()
 			runtimePath := filepath.Join(t.TempDir(), "daemon.json")
@@ -1029,7 +1069,8 @@ func TestKillDaemonSendsNoRequestToNonRoborevPID(t *testing.T) {
 			}
 
 			require.NoError(t, KillDaemon(info))
-			assert.Zero(t, requests.Load(), "the endpoint must not receive the key")
+			assert.Equal(t, tc.pings, pings.Load())
+			assert.Zero(t, shutdowns.Load())
 			assert.NoFileExists(t, runtimePath)
 		})
 	}

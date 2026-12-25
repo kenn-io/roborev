@@ -107,15 +107,6 @@ func classifyCommandLine(cmdLine string) processIdentity {
 		return processIsRoborev
 	}
 	// We got command line but it's not roborev daemon
-	return otherCommandIdentity(cmdLine)
-}
-
-// otherCommandIdentity judges a command line that is not a roborev daemon's. A
-// renamed build still runs "daemon run", so that one can't be told apart.
-func otherCommandIdentity(cmdStr string) processIdentity {
-	if isDaemonRunCommand(cmdStr) {
-		return processUnknown
-	}
 	return processNotRoborev
 }
 
@@ -124,14 +115,13 @@ func otherCommandIdentity(cmdStr string) processIdentity {
 // CLI commands like "roborev daemon status" or "roborev daemon status --output run".
 // Case-insensitive for Windows compatibility.
 func isRoborevDaemonCommand(cmdLine string) bool {
+	cmdLower := strings.ToLower(cmdLine)
 	// Must contain roborev somewhere (binary name or path)
-	return strings.Contains(strings.ToLower(cmdLine), "roborev") && isDaemonRunCommand(cmdLine)
-}
-
-// isDaemonRunCommand checks for "daemon run" under any binary name.
-func isDaemonRunCommand(cmdLine string) bool {
+	if !strings.Contains(cmdLower, "roborev") {
+		return false
+	}
 	// Tokenize and look for "daemon" followed by "run" as first subcommand
-	fields := strings.Fields(strings.ToLower(cmdLine))
+	fields := strings.Fields(cmdLower)
 	foundDaemon := false
 	for _, field := range fields {
 		// A launcher may quote each argument: roborev.exe "daemon" "run".

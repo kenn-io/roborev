@@ -102,6 +102,13 @@ func (r *RuntimeInfo) unidentified() bool {
 	return r.processIdentity == "" && r.processIdentityV2 == ""
 }
 
+// OtherProgram reports that a record with no saved identity names a process
+// whose command line isn't a roborev daemon's. A renamed daemon reads the same
+// way, so ask only after nothing answers.
+func (r *RuntimeInfo) OtherProgram() bool {
+	return r.PID > 0 && r.unidentified() && identifyProcess(r.PID) == processNotRoborev
+}
+
 // RemoveRecord deletes the runtime file. A replacement that reuses the PID
 // writes the same path, so a file now carrying another identity stays, and
 // RemoveRecord returns false.
@@ -604,9 +611,7 @@ func IsDaemonAlive(ep DaemonEndpoint) bool {
 }
 
 // hasStaleProcess rejects dead or reused PIDs before sending credentials.
-// Older record files may lack an identity; only then does a command line that is
-// not a roborev daemon prove the PID was reused. A renamed daemon fails that
-// check, so a saved identity that can't be compared keeps the record.
+// An unknown identity is not proof of a mismatch; older records may lack it.
 // Stale reports that the recorded process exited or its PID now belongs to
 // another process, so the record's endpoints must not receive credentials.
 func (r *RuntimeInfo) Stale() bool {
@@ -614,21 +619,8 @@ func (r *RuntimeInfo) Stale() bool {
 }
 
 func (r *RuntimeInfo) hasStaleProcess() bool {
-	if r.PID <= 0 {
-		return false
-	}
 	rec := r.processRecord()
-	if !kitdaemon.RuntimeProcessAlive(rec) {
-		return true
-	}
-	switch kitdaemon.CompareRuntimeProcessIdentity(rec) {
-	case kitdaemon.ProcessIdentityMatch:
-		return false
-	case kitdaemon.ProcessIdentityMismatch:
-		return true
-	default:
-		return r.SourcePath != "" && r.unidentified() && identifyProcess(r.PID) == processNotRoborev
-	}
+	return r.PID > 0 && (!kitdaemon.RuntimeProcessAlive(rec) || kitdaemon.CompareRuntimeProcessIdentity(rec) == kitdaemon.ProcessIdentityMismatch)
 }
 
 func probeRuntimeAlive(info *RuntimeInfo) (bool, error) {
@@ -768,13 +760,13 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	}
 	if !selected && info.PID > 0 {
 		if !proven {
-			if len(answeredByOther) == 0 {
+			if len(answeredByOther) == 0 && !info.OtherProgram() {
 				// The process is alive, but nothing proves what it is. Keep
 				// the record so the daemon stays discoverable.
 				return probeErr
 			}
-			// A different daemon answers the published endpoints, so this
-			// record no longer describes a reachable roborev daemon.
+			// A different daemon answers the published endpoints, or another
+			// program holds the PID, so this record names no reachable daemon.
 			info.RemoveRecord()
 			return nil
 		}
@@ -907,8 +899,9 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 		}
 		// Never stop an unresponsive live process during cleanup: it may be
 		// running a review. Records without a PID are safe to remove only when
-		// their endpoint is also confirmed dead.
-		if info.PID <= 0 && KillDaemon(info) == nil {
+		// their endpoint is also confirmed dead, and a record another program's
+		// PID holds only now that nothing answered.
+		if info.PID <= 0 && KillDaemon(info) == nil || info.OtherProgram() && info.RemoveRecord() {
 			cleaned++
 		}
 	}

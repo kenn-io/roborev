@@ -38,7 +38,7 @@ func identifyProcessImpl(pid int) processIdentity {
 			return processIsRoborev
 		}
 		// We got cmdline but it's not roborev daemon
-		return otherCommandIdentity(cmdStr)
+		return processNotRoborev
 	}
 
 	// Fall back to ps (macOS/BSD)
@@ -59,15 +59,6 @@ func identifyProcessImpl(pid int) processIdentity {
 		return processIsRoborev
 	}
 	// We got ps output but it's not roborev daemon
-	return otherCommandIdentity(cmdStr)
-}
-
-// otherCommandIdentity judges a command line that is not a roborev daemon's. A
-// renamed build still runs "daemon run", so that one can't be told apart.
-func otherCommandIdentity(cmdStr string) processIdentity {
-	if isDaemonRunCommand(cmdStr) {
-		return processUnknown
-	}
 	return processNotRoborev
 }
 
@@ -76,11 +67,9 @@ func otherCommandIdentity(cmdStr string) processIdentity {
 // CLI commands like "roborev daemon status" or "roborev daemon status --output run".
 func isRoborevDaemonCommand(cmdStr string) bool {
 	// Must contain roborev somewhere (binary name or path)
-	return strings.Contains(cmdStr, "roborev") && isDaemonRunCommand(cmdStr)
-}
-
-// isDaemonRunCommand checks for "daemon run" under any binary name.
-func isDaemonRunCommand(cmdStr string) bool {
+	if !strings.Contains(cmdStr, "roborev") {
+		return false
+	}
 	// Tokenize and look for "daemon" followed by "run" as first subcommand
 	fields := strings.Fields(cmdStr)
 	foundDaemon := false

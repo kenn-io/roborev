@@ -390,6 +390,26 @@ func TestDiscoverDaemonForUpdateKeepsRecordPublishedAfterListing(t *testing.T) {
 	assert.FileExists(t, path)
 }
 
+func TestDiscoverDaemonForUpdateRemovesRecordHeldByAnotherProgram(t *testing.T) {
+	stubUpdateCommand(t)
+	testenv.SetDataDir(t)
+	// The test binary holds the PID, and the record saved no identity.
+	path, err := daemon.RuntimeStore().Write(kitdaemon.RuntimeRecord{
+		PID: os.Getpid(), Network: "tcp", Address: "127.0.0.1:1",
+	})
+	require.NoError(t, err)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return nil, errors.New("probe failed")
+	}
+	listAllRuntimes = daemon.ListAllRuntimes
+
+	info, err := discoverDaemonForUpdate()
+
+	require.NoError(t, err)
+	assert.Nil(t, info)
+	assert.NoFileExists(t, path)
+}
+
 func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {
 	stubUpdateCommand(t)
 	var releaseCalls atomic.Int32
