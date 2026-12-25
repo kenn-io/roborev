@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	gitrepo "go.kenn.io/kit/git/repo"
-
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -51,7 +50,7 @@ func buildBatchPromptFooter(metadata config.FixCommitMetadata, fixGuidelines str
 // The index parameter is the 1-based position in the batch.
 func batchEntrySize(index int, e FixBatchEntry) int {
 	toolAttempts, userComments, plans := SplitResponses(e.Comments)
-	size := len(fmt.Sprintf("## Review %d (Job %d — %s)\n\n%s\n\n", index, e.JobID, gitrepo.ShortSHA(e.Job.GitRef), e.Review.Output))
+	size := len(fmt.Sprintf("## Review %d (Job %d — %s)\n\n%s\n\n", index, e.JobID, git.ShortRef(e.Job.GitRef), e.Review.Output))
 	size += len(autofix.FormatReviewedRef(ReviewedRefForFix(e.Job)))
 	size += len(FormatPlans(plans))
 	size += len(FormatToolAttempts(toolAttempts))
@@ -124,7 +123,7 @@ func BuildBatchFixPrompt(
 
 	for i, e := range entries {
 		toolAttempts, userComments, plans := SplitResponses(e.Comments)
-		fmt.Fprintf(&sb, "## Review %d (Job %d — %s)\n\n", i+1, e.JobID, gitrepo.ShortSHA(e.Job.GitRef))
+		fmt.Fprintf(&sb, "## Review %d (Job %d — %s)\n\n", i+1, e.JobID, git.ShortRef(e.Job.GitRef))
 		sb.WriteString(autofix.FormatReviewedRef(ReviewedRefForFix(e.Job)))
 		sb.WriteString(e.Review.Output)
 		sb.WriteString("\n\n")
