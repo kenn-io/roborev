@@ -1,4 +1,4 @@
-package main
+package autofix
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func formatFixCommitMetadataInstructions(metadata config.FixCommitMetadata) string {
+func FormatCommitMetadataInstructions(metadata config.FixCommitMetadata) string {
 	if metadata.Empty() {
 		return ""
 	}
