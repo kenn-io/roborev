@@ -141,7 +141,7 @@
   // Windows "Copy as path" wraps a path in quotes, which are not part of it.
   const initFolder = $derived(
     (local ? path.trim() : genericFolder).replace(
-      /^"((?:[A-Za-z]:|\\\\)[^"]*)"$/,
+      /^\s*"((?:[A-Za-z]:|\\\\)[^"]*)"\s*$/,
       "$1",
     ),
   );

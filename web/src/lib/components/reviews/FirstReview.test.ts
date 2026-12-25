@@ -889,7 +889,7 @@ describe("first review", () => {
     expect(await copied("PowerShell")).toBe(
       "Set-Location -LiteralPath '/work/my repo'; if ($?) { roborev init }",
     );
-    await type('"D:\\my repo"');
+    await type(' "D:\\my repo" ');
     expect(await copied("PowerShell")).toBe(
       "Set-Location -LiteralPath 'D:\\my repo'; if ($?) { roborev init }",
     );
