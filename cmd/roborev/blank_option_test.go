@@ -17,7 +17,7 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	routes := map[string]http.HandlerFunc{}
 	for _, path := range []string{
 		"/api/cost", "/api/summary", "/api/jobs", "/api/search",
-		"/api/stream/events", "/api/enqueue",
+		"/api/stream/events", "/api/enqueue", "/api/experiments/example/report",
 	} {
 		routes[path] = count
 	}
@@ -29,6 +29,10 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	}{
 		{[]string{"cost"}, "repo"},
 		{[]string{"cost"}, "branch"},
+		{[]string{"cost"}, "since"},
+		{[]string{"summary"}, "since"},
+		{[]string{"report", "experiment", "example"}, "since"},
+		{[]string{"report", "experiment", "example"}, "until"},
 		{[]string{"summary"}, "repo"},
 		{[]string{"summary"}, "branch"},
 		{[]string{"insights"}, "repo"},
@@ -76,7 +80,11 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"cost"}, "server"},
 	} {
 		flag := "--" + tc.flag
-		for _, blank := range []string{flag + "=", flag + "= "} {
+		blanks := []string{flag + "=", flag + "= "}
+		if tc.args[0] == "ci" && (tc.flag == "agent" || tc.flag == "review-types") {
+			blanks = append(blanks, flag+"=,", flag+"=codex, ")
+		}
+		for _, blank := range blanks {
 			args := append(append([]string{}, tc.args...), blank)
 			var out, diagnostics bytes.Buffer
 			root := newRootCmd()

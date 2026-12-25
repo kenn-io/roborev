@@ -288,7 +288,7 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 		message string
 	}{
 		{[]string{"--since", "2026-01-01"}, "since must be an RFC3339 timestamp"},
-		{[]string{"--until="}, "until must be an RFC3339 timestamp"},
+		{[]string{"--until="}, "invalid --until: blank value"},
 		{[]string{"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, "since must not be after until"},
 		{[]string{"--min-subjects", "0"}, "min_subjects must be a positive integer"},
 		{[]string{"--json", "--since", "2026-01-01"}, `"validation"`},

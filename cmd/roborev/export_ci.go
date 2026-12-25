@@ -45,7 +45,8 @@ next_cursor value from a previous export to resume strictly after that
 position. --cursor cannot be used with --since; --until and --limit still
 apply.
 
-An empty --since or --until, or a --since later than --until, is an error.
+A blank (empty or whitespace-only) --cursor, --since, or --until, or a --since
+later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its panel was removed or changed. Discard it and backfill with

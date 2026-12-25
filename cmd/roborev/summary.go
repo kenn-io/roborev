@@ -21,7 +21,7 @@ import (
 )
 
 func validateReportSince(cmd *cobra.Command, since string) error {
-	if since == "" && !cmd.Flags().Changed("since") {
+	if since == "" {
 		return nil
 	}
 	if _, err := daemon.ParseReportDuration(since); err != nil {
@@ -60,7 +60,7 @@ Examples:
   roborev summary --json              # Structured output for scripting
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "repo", "branch"); err != nil {
+			if err := rejectBlank(cmd, "repo", "branch", "since"); err != nil {
 				return err
 			}
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {

@@ -102,8 +102,8 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
-An empty --since, --until, --updated-since, --repo, or --project, or a --since
-later than --until, is an error.
+A blank (empty or whitespace-only) --cursor, --since, --until, --updated-since,
+--repo, or --project, or a --since later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
