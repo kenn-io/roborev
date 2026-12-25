@@ -20,32 +20,69 @@ import (
 )
 
 func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
-	var finished atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Close idle connections so the fake clock can advance between polls.
-		w.Header().Set("Connection", "close")
-		switch r.URL.Path {
-		case "/api/jobs":
-			status := storage.JobStatusRunning
-			if finished.Load() {
-				status = storage.JobStatusDone
-			}
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
-		case "/api/review":
-			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	ep := mustParseEndpoint(t, server.URL)
-	synctest.Test(t, func(t *testing.T) {
-		const duration = 10500 * time.Millisecond
-		finish := time.Now().Add(duration)
-		time.AfterFunc(duration, func() { finished.Store(true) })
-		require.NoError(t, waitForJob(&cobra.Command{}, ep, 7, true, false))
-		assert.LessOrEqual(t, time.Since(finish), time.Second)
-	})
+	cases := []struct {
+		name string
+		wait func(ctx context.Context, ep daemon.DaemonEndpoint) error
+	}{
+		{
+			name: "waitForJob",
+			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+				return waitForJob(&cobra.Command{}, ep, 7, true, false)
+			},
+		},
+		{
+			name: "waitForPromptJob",
+			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+				return waitForPromptJob(&cobra.Command{}, ep, 7, true, promptPollInterval)
+			},
+		},
+		{
+			name: "waitForJobCompletion",
+			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+				_, err := waitForJobCompletion(ctx, ep.BaseURL(), 7, nil)
+				return err
+			},
+		},
+		{
+			name: "waitForAnalysisJob",
+			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+				_, err := waitForAnalysisJob(ctx, ep, 7, nil)
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var finished atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Close idle connections so the fake clock can advance between polls.
+				w.Header().Set("Connection", "close")
+				switch r.URL.Path {
+				case "/api/jobs":
+					status := storage.JobStatusRunning
+					if finished.Load() {
+						status = storage.JobStatusDone
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+				case "/api/review":
+					writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			patchServerAddr(t, server.URL)
+			ep := mustParseEndpoint(t, server.URL)
+			synctest.Test(t, func(t *testing.T) {
+				const duration = 10500 * time.Millisecond
+				finish := time.Now().Add(duration)
+				time.AfterFunc(duration, func() { finished.Store(true) })
+				require.NoError(t, tc.wait(t.Context(), ep))
+				assert.LessOrEqual(t, time.Since(finish), time.Second)
+			})
+		})
+	}
 }
 
 // The daemon restarts mid-wait (an update, a crash, a service restart). Its

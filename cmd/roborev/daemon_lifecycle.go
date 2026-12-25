@@ -35,7 +35,7 @@ import (
 var lifecycleOut io.Writer = os.Stderr
 
 var (
-	// Review waits use a fixed interval. Other job polls and stream reconnects back off to the maximum.
+	// Job waits poll at least every pollStartInterval; only stream reconnects back off to pollMaxInterval.
 	pollStartInterval = 1 * time.Second
 	pollMaxInterval   = 5 * time.Second
 
