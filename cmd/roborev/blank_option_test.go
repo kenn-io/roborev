@@ -49,7 +49,6 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"refine"}, "since"},
 		{[]string{"refine"}, "min-severity"},
 		{[]string{"compact", "--all-branches"}, "branch"},
-		{[]string{"review", "--branch"}, "base"},
 		{[]string{"analyze", "refactor", "--branch"}, "base"},
 		{[]string{"tui"}, "branch"},
 		{[]string{"check-agents"}, "agent"},

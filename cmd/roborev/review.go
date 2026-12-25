@@ -104,9 +104,6 @@ Examples:
 				defer func() { err = quietExit(cmd, err) }()
 			}
 
-			if err := rejectBlank(cmd, "base", "min-severity"); err != nil {
-				return err
-			}
 			// Default to current directory
 			if repoPath == "" {
 				repoPath = "."
@@ -160,6 +157,9 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
 			}
 
+			if err := rejectBlank(cmd, "min-severity"); err != nil {
+				return err
+			}
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
 				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
