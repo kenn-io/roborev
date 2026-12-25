@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -154,7 +155,7 @@ const MaxCommentLen = 60000
 const CommentTruncSuffix = "\n\n...(truncated — comment exceeded size limit)"
 
 // TruncateComment caps a forge comment body at MaxCommentLen, replacing
-// the overflow with CommentTruncSuffix and keeping the cut UTF-8 safe.
+// the overflow with CommentTruncSuffix and keeping each character whole.
 func TruncateComment(body string) string {
 	return TruncateCommentTo(body, nil, MaxCommentLen, CommentTruncSuffix)
 }
@@ -169,7 +170,7 @@ func TruncateCommentTo(body string, fold *CommentFold, limit int, suffix string)
 	if fold != nil && budget > fold.Start {
 		return truncateFold(body, fold, limit, suffix)
 	}
-	return TrimPartialRune(body[:budget]) + suffix
+	return textcut.PrefixBytes(body, budget) + suffix
 }
 
 func truncateFold(body string, fold *CommentFold, limit int, suffix string) string {
@@ -178,40 +179,10 @@ func truncateFold(body string, fold *CommentFold, limit int, suffix string) stri
 		notice += " Full review: `" + fold.FullReviewReference + "`"
 	}
 	if limit < len(notice)+len(suffix) {
-		return TrimPartialRune(body[:min(fold.Start, max(limit-len(suffix), 0))]) + suffix
+		return textcut.PrefixBytes(body, min(fold.Start, max(limit-len(suffix), 0))) + suffix
 	}
 	budget := max(limit-len(suffix)-len(notice), 0)
-	return TrimPartialRune(body[:min(fold.Start, budget)]) + notice + suffix
-}
-
-// TrimPartialRune removes a trailing incomplete UTF-8 sequence that
-// may result from slicing a string at an arbitrary byte offset. Only
-// the last rune is inspected — pre-existing invalid bytes elsewhere
-// in the string are left untouched.
-func TrimPartialRune(s string) string {
-	if len(s) == 0 {
-		return s
-	}
-	r, size := utf8.DecodeLastRuneInString(s)
-	if r == utf8.RuneError && size == 1 {
-		// Walk back past continuation bytes of the broken
-		// sequence (at most 3 bytes for a 4-byte rune).
-		i := len(s) - 1
-		for i > 0 && !utf8.RuneStart(s[i]) {
-			i--
-		}
-		// i now points at a rune-start byte. If it decodes to a
-		// valid rune, the trailing bytes are orphan continuation
-		// bytes — trim only those, keeping the valid rune.
-		if r2, sz := utf8.DecodeRuneInString(s[i:]); r2 != utf8.RuneError || sz > 1 {
-			return s[:i+sz]
-		}
-		// The rune-start byte itself is part of the broken
-		// sequence (e.g., a multi-byte lead with too few
-		// continuation bytes). Trim from i.
-		return s[:i]
-	}
-	return s
+	return textcut.PrefixBytes(body, min(fold.Start, budget)) + notice + suffix
 }
 
 // QuotaErrorPrefix is prepended to error messages when a review
@@ -311,7 +282,7 @@ func NoVerdict(output string) *NoVerdictError {
 func NoVerdictMessage(err *NoVerdictError) string {
 	output := strings.TrimSpace(err.Output)
 	if len(output) > noVerdictOutputLimit {
-		output = output[:noVerdictOutputLimit] + "\n[truncated]"
+		output = textcut.PrefixBytes(output, noVerdictOutputLimit) + "\n[truncated]"
 	}
 	if output == "" {
 		return NoVerdictErrorPrefix + err.Error()

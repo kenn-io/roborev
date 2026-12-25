@@ -201,10 +201,11 @@ func identifierFTSQuery(query string) string {
 }
 
 // unspacedExcerpt keeps 80 characters before word, or starts at the top for
-// identifier-only hits.
+// identifier-only hits. It returns one code point past the limit so the caller
+// can tell whether the last character is whole.
 func unspacedExcerpt(word string) sqlquery.Predicate {
 	around := fmt.Sprintf(`CASE WHEN instr(review_fts.content, ?) > 81 THEN '… ' ELSE '' END ||
-    substr(review_fts.content, max(1, instr(review_fts.content, ?) - 80), %d)`, excerptRuneLimit)
+    substr(review_fts.content, max(1, instr(review_fts.content, ?) - 80), %d)`, excerptRuneLimit+1)
 	return sqlquery.Predicate{SQL: around, Args: []any{word, word}}
 }
 

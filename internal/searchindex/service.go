@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/kit/search/rrf"
 	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -775,7 +776,7 @@ func semanticPageBounded(resultCount, requestedLimit int, ceilingReached bool) b
 }
 
 func sanitizePlainExcerpt(value string) string {
-	return truncateRunes(sanitizeControls(value), excerptRuneLimit)
+	return textcut.PrefixRunes(sanitizeControls(value), excerptRuneLimit)
 }
 
 func sanitizeControls(value string) string {
@@ -786,14 +787,6 @@ func sanitizeControls(value string) string {
 		}
 		return -1
 	}, value)
-}
-
-func truncateRunes(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit])
 }
 
 func (service *Service) semanticReason(err error) string {

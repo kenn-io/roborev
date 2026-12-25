@@ -2507,11 +2507,12 @@ func TestTruncateString(t *testing.T) {
 		{"hello", 0, ""},
 		{"hello", -1, ""},
 		// Unicode handling: ensure multi-byte characters aren't split
-		{"こんにちは世界", 5, "こん..."},      // Japanese: maxLen=5, output is 2 chars + "..." = 5 runes
-		{"こんにちは", 10, "こんにちは"},       // Japanese: fits within limit
-		{"Hello 世界!", 8, "Hello..."}, // Mixed ASCII and Unicode
-		{"🎉🎊🎁🎄🎅", 3, "🎉🎊🎁"},          // Emoji: exactly 3 runes
-		{"🎉🎊🎁🎄🎅", 4, "🎉..."},         // Emoji: truncate with ellipsis
+		{"こんにちは世界", 5, "こん..."},          // Japanese: maxLen=5, output is 2 chars + "..." = 5 runes
+		{"こんにちは", 10, "こんにちは"},           // Japanese: fits within limit
+		{"Hello 世界!", 8, "Hello..."},     // Mixed ASCII and Unicode
+		{"🎉🎊🎁🎄🎅", 3, "🎉🎊🎁"},              // Emoji: exactly 3 runes
+		{"🎉🎊🎁🎄🎅", 4, "🎉..."},             // Emoji: truncate with ellipsis
+		{"cafe\u0301 noir", 7, "caf..."}, // Accent stays with its letter
 	}
 
 	for _, tt := range tests {

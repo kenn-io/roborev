@@ -186,6 +186,22 @@ func TestServiceLexicalExcerptKeepsTheReviewsSpelling(t *testing.T) {
 	}
 }
 
+// Unspaced scripts are cut in SQL, which can end inside a two-part emoji.
+func TestServiceUnspacedExcerptKeepsFlagsWhole(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "group", "検索x"+strings.Repeat("🇺🇸", excerptRuneLimit), queryDocOptions{})
+	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	service := NewService(newServiceStore(doc), index, nil,
+		&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+	result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, result.Hits, 1)
+	assert.True(t, strings.HasSuffix(result.Hits[0].Excerpt, "🇺🇸"), "excerpt: %q", result.Hits[0].Excerpt)
+}
+
 func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
 	want := strings.Repeat("界", excerptRuneLimit)
 	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))

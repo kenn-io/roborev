@@ -9,6 +9,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/rivo/uniseg"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 	"go.kenn.io/kit/tui/splitlayout"
@@ -338,12 +339,9 @@ func (m model) renderReviewView() string {
 			// height. " > " (3) + "_" (1) = 4 overhead, so the input
 			// itself may use innerWidth-6.
 			maxInputLen := innerWidth - 6
-			if runewidth.StringWidth(inputDisplay) > maxInputLen {
-				runes := []rune(inputDisplay)
-				for runewidth.StringWidth(string(runes)) > maxInputLen {
-					runes = runes[1:]
-				}
-				inputDisplay = string(runes)
+			// Cut from the left so the cursor end is visible.
+			for inputDisplay != "" && runewidth.StringWidth(inputDisplay) > maxInputLen {
+				_, inputDisplay, _, _ = uniseg.FirstGraphemeClusterInString(inputDisplay, -1)
 			}
 			content := fmt.Sprintf(" > %s_", inputDisplay)
 			boxStyle := lipgloss.NewStyle().

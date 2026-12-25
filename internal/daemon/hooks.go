@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -551,9 +552,9 @@ func (hr *HookRunner) postWebhook(webhookURL string, event Event) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024+utf8.UTFMax))
 		if len(body) > 0 {
-			hr.logger.Printf("Webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(string(body)))
+			hr.logger.Printf("Webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(textcut.PrefixBytes(string(body), 1024)))
 			return
 		}
 		hr.logger.Printf("Webhook error (url=%q): status %s", safeURL, resp.Status)
@@ -793,11 +794,7 @@ func capBody(body string, jobID int64) string {
 		return body
 	}
 	marker := fmt.Sprintf("\n\n_[truncated; see roborev show %d]_", jobID)
-	keep := max(kataHookMaxBodyBytes-len(marker), 0)
-	for keep > 0 && !utf8.RuneStart(body[keep]) {
-		keep--
-	}
-	return body[:keep] + marker
+	return textcut.PrefixBytes(body, kataHookMaxBodyBytes-len(marker)) + marker
 }
 
 func dedupeStrings(in []string) []string {

@@ -21,6 +21,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -3336,33 +3337,7 @@ func sanitizeSkipReason(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	cleaned := strings.TrimSpace(b.String())
-	if skipReasonRuneCount(cleaned) > skipReasonMaxLen {
-		cleaned = truncateSkipReasonRunes(cleaned, skipReasonMaxLen)
-	}
-	return cleaned
-}
-
-func skipReasonRuneCount(s string) int {
-	n := 0
-	for range s {
-		n++
-	}
-	return n
-}
-
-func truncateSkipReasonRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == n {
-			return s[:i]
-		}
-		count++
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(b.String()), skipReasonMaxLen)
 }
 
 // autoDesignSlotAvailable keeps local producers from creating duplicate jobs.

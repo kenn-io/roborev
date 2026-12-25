@@ -17,8 +17,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -503,8 +505,8 @@ func fetchForSessionHTTP(
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		detail := strings.TrimSpace(string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048+utf8.UTFMax))
+		detail := strings.TrimSpace(textcut.PrefixBytes(string(body), 2048))
 		if providerOutageStatus(resp.StatusCode) {
 			return nil, fmt.Errorf("%w: usage endpoint HTTP %s: %s", ErrUsageProviderOutage, resp.Status, detail)
 		}

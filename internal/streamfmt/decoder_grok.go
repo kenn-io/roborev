@@ -180,9 +180,7 @@ func (d *grokDecoder) decodeToolUpdate(
 	if message == "" {
 		message = "tool failed"
 	}
-	if len(message) > 80 {
-		message = message[:77] + "..."
-	}
+	message = shortenDetail(message)
 
 	var cached *grokToolInfo
 	if info, ok := d.toolByID[streamEvent.ToolCallID]; ok {

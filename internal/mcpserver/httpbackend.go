@@ -12,7 +12,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"uuid"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -368,8 +371,8 @@ func (b *HTTPBackend) getJSON(call func(*roborevclient.Client) (*http.Response, 
 }
 
 func httpStatusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-	message := strings.TrimSpace(string(body))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+utf8.UTFMax))
+	message := strings.TrimSpace(textcut.PrefixBytes(string(body), maxErrorBodyBytes))
 	// Huma problem responses carry "detail"; legacy handlers carry "error".
 	var parsed struct {
 		Detail string `json:"detail"`
