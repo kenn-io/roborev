@@ -1322,7 +1322,7 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 // A detached HEAD has no branch to select by, so only reviews of commits in its
 // history apply.
 func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.ReviewJob, error) {
-	jobs, err := queryRefineFailures(ctx, root, "")
+	jobs, err := queryRefineFailures(ctx, refineRoots(ctx, root), "")
 	if err != nil {
 		return nil, err
 	}

@@ -230,7 +230,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
 	require.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 
-	branchless := fail(other.ID, head, "")
+	branchless := completeRefineReview(t, db, storage.EnqueueOpts{RepoID: other.ID, GitRef: head, JobType: storage.JobTypeReview}, "High: missing cancellation check")
 	preview, listed := newTestCmd(t)
 	preview.SetContext(t.Context())
 	require.NoError(t, runRefineList(preview, refineOptions{branch: "feature"}))
