@@ -27,6 +27,9 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 				c.Fix = "check [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
 			}
 		} else {
+			if log := stoppedDaemonLog(); log != "" {
+				c.Details = append(c.Details, "startup log: "+log)
+			}
 			command, advice := daemonStartAdvice()
 			c.Fix = command
 			if command == "" {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 func updateTestEndpoint(t *testing.T, handler http.Handler) daemon.DaemonEndpoint {
@@ -235,10 +237,10 @@ func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {
 	stubs := stubRestartVars(t)
 	started := false
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		stubs.startCalls++
 		started = true
-		return nil
+		return daemonLaunch{}, nil
 	}
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if !started {
@@ -282,10 +284,10 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 	isPIDAliveForUpdate = func(pid int) bool {
 		return pid == 100 && probes.Load() < 15
 	}
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		stubs.startCalls++
 		started.Store(true)
-		return nil
+		return daemonLaunch{}, nil
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -296,6 +298,82 @@ func TestRestartAndVerifyUpdatedDaemonWaitsBeyondReadinessTimeoutForShutdown(
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, stubs.startCalls)
+}
+
+func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
+	testenv.SetDataDir(t)
+	stubRestartVars(t)
+	updateRestartWaitTimeout = 5 * time.Millisecond
+	updateRestartPollInterval = time.Millisecond
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return nil, os.ErrNotExist
+	}
+	oldSpawn := startDaemonDetached
+	t.Cleanup(func() { startDaemonDetached = oldSpawn })
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		_, err := io.WriteString(opts.Stderr, "Error: synthetic startup failure\n")
+		return err
+	}
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
+		return spawnDaemon(t.Context(), detachedDaemonOptions{})
+	}
+
+	err := restartAndVerifyUpdatedDaemon(
+		t.Context(), "/tmp/bin", "v0.65.0",
+		&daemon.RuntimeInfo{PID: 100}, nil,
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not become ready: synthetic startup failure\nStartup log: "+daemonStderrLogPath())
+}
+
+func TestRestartAndVerifyUpdatedDaemonHoldsStartLockWhileWaiting(t *testing.T) {
+	testenv.SetDataDir(t)
+	stubRestartVars(t)
+	oldSpawn := startDaemonDetached
+	t.Cleanup(func() { startDaemonDetached = oldSpawn })
+	spawns := 0
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		spawns++
+		if spawns == 1 {
+			_, err := io.WriteString(opts.Stderr, "synthetic migration running\n")
+			return err
+		}
+		_, err := io.WriteString(opts.Stderr, "Error: database is already owned by a daemon\n")
+		opts.Exited(errors.New("exit status 1"))
+		return err
+	}
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
+		return spawnDaemon(t.Context(), detachedDaemonOptions{})
+	}
+	var otherCommand sync.Once
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		if spawns == 1 {
+			// Another command starts a daemon mid-wait if the start lock is free.
+			otherCommand.Do(func() {
+				release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+				require.NoError(t, err)
+				if free {
+					release()
+					require.Error(t, startDaemon())
+				}
+			})
+		}
+		return nil, os.ErrNotExist
+	}
+
+	err := restartAndVerifyUpdatedDaemon(
+		t.Context(), "/tmp/bin", "v0.65.0",
+		&daemon.RuntimeInfo{PID: 100}, nil,
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Latest startup message: synthetic migration running")
+	assert.NotContains(t, err.Error(), "database is already owned")
+	release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+	require.NoError(t, err)
+	require.True(t, free, "the start lock stays held after the restart")
+	release()
 }
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {

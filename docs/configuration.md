@@ -2332,9 +2332,16 @@ managed alongside other system services, set up a system service.
 Daemon startup waits up to two minutes for database migrations and readiness.
 While waiting, the CLI reports elapsed time, the startup log path, and the
 latest log message from the current attempt every 15 seconds. These notices go
-to stderr. If startup times out, the error includes the log path and latest
-message; the child process may still be initializing. Check that log before
-retrying.
+to stderr. If startup times out, the error includes the log path and the error
+the daemon logged, or its latest message if it logged no error. The daemon may
+still be initializing, so check that log before retrying.
+
+If the daemon exits during startup, the command that started it shows the error
+the daemon logged, or its latest message if it logged no error, and the log
+path. `roborev daemon restart` and `roborev update` do the same when the new
+daemon fails to start. While the daemon is stopped, `roborev daemon status` and
+`roborev doctor` show the startup log path. If a service manager runs the
+daemon, they omit the path; check the service's own log.
 
 !!! warning "Use `--no-daemon` with system services"
 

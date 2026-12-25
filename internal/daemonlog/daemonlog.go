@@ -1,4 +1,5 @@
-package main
+// Package daemonlog writes the daemon's size-bounded log files.
+package daemonlog
 
 import (
 	"bytes"
@@ -13,10 +14,11 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-const maxDaemonLogBytes = 10 * 1024 * 1024
+// MaxBytes is the size at which the daemon log rotates.
+const MaxBytes = 10 * 1024 * 1024
 
 // daemonLogFile is owned by the standard logger, which serializes writes.
-// setupDaemonLogging restores the logger before closing its file.
+// Setup restores the logger before closing its file.
 type daemonLogFile struct {
 	file     *os.File
 	path     string
@@ -48,8 +50,8 @@ func daemonLogLockPath(dir string) string {
 	return filepath.Join(dir, "daemon.log.lock")
 }
 
-// daemonLogOwnerExists checks whether another daemon owns the shared log lock.
-func daemonLogOwnerExists(dir string) (bool, error) {
+// OwnerExists checks whether another daemon owns the shared log lock.
+func OwnerExists(dir string) (bool, error) {
 	owner := flock.New(daemonLogLockPath(dir))
 	locked, err := owner.TryLock()
 	if err != nil {
@@ -61,7 +63,9 @@ func daemonLogOwnerExists(dir string) (bool, error) {
 	return false, owner.Close()
 }
 
-func setupDaemonLogging(dir string, stderr io.Writer, maxBytes int64) (_ func() error, setupErr error) {
+// Setup sends the standard logger to stderr and to daemon.log in dir, and
+// returns a function that restores the logger and releases the log files.
+func Setup(dir string, stderr io.Writer, maxBytes int64) (_ func() error, setupErr error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create daemon log directory: %w", err)
 	}
