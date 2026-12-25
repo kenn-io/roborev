@@ -1577,14 +1577,14 @@ func (m model) saveColumnOptions() tea.Cmd {
 		// Write only what differs from the file, so defaults stay unwritten.
 		if err := config.EditGlobal(func(doc map[string]any) {
 			if !maps.Equal(parseHiddenColumns(cfg.HiddenColumns), parseHiddenColumns(hidden)) {
-				doc["hidden_columns"] = hidden
-				doc["column_config_version"] = 1
+				setSetting(doc, "hidden_columns", hidden)
+				setSetting(doc, "column_config_version", 1)
 			}
 			if cfg.ColumnBorders != borders {
-				doc["column_borders"] = borders
+				setSetting(doc, "column_borders", borders)
 			}
 			if cfg.MouseEnabled != mouseEnabled {
-				doc["mouse_enabled"] = mouseEnabled
+				setSetting(doc, "mouse_enabled", mouseEnabled)
 			}
 			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
 				setColumnNames(doc, "column_order", colOrd)
@@ -1593,7 +1593,7 @@ func (m model) saveColumnOptions() tea.Cmd {
 				setColumnNames(doc, "task_column_order", taskColOrd)
 			}
 			if cfg.Advanced.TasksEnabled != tasksEnabled {
-				configTable(doc, "advanced")["tasks_enabled"] = tasksEnabled
+				setSetting(configTable(doc, "advanced"), "tasks_enabled", tasksEnabled)
 			}
 		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
@@ -1602,18 +1602,38 @@ func (m model) saveColumnOptions() tea.Cmd {
 	}
 }
 
+// settingKey returns the spelling the file already uses for a setting or table,
+// or name when the file has none. The loader ignores capitals, so writing a
+// second spelling would leave which value loads to chance.
+func settingKey(doc map[string]any, name string) string {
+	if _, ok := doc[name]; ok {
+		return name
+	}
+	for key := range doc {
+		if strings.EqualFold(key, name) {
+			return key
+		}
+	}
+	return name
+}
+
+func setSetting(doc map[string]any, name string, value any) {
+	doc[settingKey(doc, name)] = value
+}
+
 // setColumnNames stores a column list, removing the setting when the list is
 // empty so the built-in default applies.
 func setColumnNames(doc map[string]any, key string, names []string) {
 	if len(names) == 0 {
-		delete(doc, key)
+		delete(doc, settingKey(doc, key))
 		return
 	}
-	doc[key] = names
+	setSetting(doc, key, names)
 }
 
 // configTable returns the named table of a decoded config, adding it if absent.
 func configTable(doc map[string]any, name string) map[string]any {
+	name = settingKey(doc, name)
 	table, ok := doc[name].(map[string]any)
 	if !ok {
 		table = map[string]any{}

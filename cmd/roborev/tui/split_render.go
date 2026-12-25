@@ -278,7 +278,7 @@ func (m model) saveSplitListWidth() tea.Cmd {
 	width := m.splitListWidth
 	return func() tea.Msg {
 		if err := config.EditGlobal(func(doc map[string]any) {
-			configTable(doc, "tui")["split_list_width"] = width
+			setSetting(configTable(doc, "tui"), "split_list_width", width)
 		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
 		}

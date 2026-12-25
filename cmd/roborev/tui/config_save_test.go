@@ -60,6 +60,34 @@ func TestViewChangesKeepTheRestOfTheConfigFile(t *testing.T) { //nolint:parallel
 				close(newModel(localhostEndpoint).sseStop)
 			},
 		},
+		{
+			name:   "resize with a capitalized table",
+			before: kept + "[TUI]\nSplit_List_Width = 40\n",
+			want:   kept + "[TUI]\nSplit_List_Width = 50\n",
+			act: func(t *testing.T) {
+				m := disabled()
+				m.splitListWidth = 50
+				save(t, m.saveSplitListWidth())
+			},
+		},
+		{
+			name:   "turn borders on with a capitalized setting",
+			before: "Column_Borders = false\n" + kept,
+			want:   "Column_Borders = true\n" + kept,
+			act: func(t *testing.T) {
+				m := disabled()
+				m.colBordersOn = true
+				save(t, m.saveColumnOptions())
+			},
+		},
+		{
+			name:   "migrate a capitalized old setting",
+			before: kept + "Hidden_Columns = ['addressed']\ncolumn_order = [] # keep\n",
+			want:   kept + "column_order = [] # keep\n",
+			act: func(t *testing.T) {
+				close(newModel(localhostEndpoint).sseStop)
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
