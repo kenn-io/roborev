@@ -157,7 +157,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		return nil
 	}
 
-	if parent.CommitID != nil {
+	if parent.GitRef != "dirty" && parent.CommitID != nil {
 		c, err := s.db.GetCommitByID(*parent.CommitID)
 		if err == nil && c != nil {
 			if has, err := s.db.HasAutoDesignSlotForCommit(parent.RepoID, c.SHA); err == nil && has {
@@ -172,46 +172,11 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		return nil
 	}
 
-	// Resolve heuristic inputs. Per spec policy, git-lookup failures
-	// on a real-commit review must degrade to classifier-ambiguous,
-	// NOT to a heuristic skip decision that an empty diff would
-	// naturally produce (MinDiffLines would treat 0 lines as
-	// "trivial"). When DiffContent is already provided inline (dirty
-	// review) or JobType isn't a single-commit review, skip git
-	// entirely — the caller carries what we need and git-based
-	// file/diff lookup doesn't apply.
-	diff := derefString(parent.DiffContent)
-	var files []string
-	if diff == "" && parent.JobType == storage.JobTypeReview && parent.GitRef != "" && parent.GitRef != "dirty" {
-		inputsIncomplete := false
-		var err error
-		diff, err = git.GetDiffCtx(ctx, parent.RepoPath, parent.GitRef)
-		if err != nil {
-			log.Printf("auto-design: git.GetDiff(%s) failed, deferring to classifier: %v", parent.GitRef, err)
-			inputsIncomplete = true
-			diff = ""
-		}
-		if !inputsIncomplete {
-			files, err = git.GetFilesChangedCtx(ctx, parent.RepoPath, parent.GitRef)
-			if err != nil {
-				log.Printf("auto-design: git.GetFilesChanged(%s) failed, deferring to classifier: %v", parent.GitRef, err)
-				inputsIncomplete = true
-				files = nil
-			}
-		}
-		if inputsIncomplete {
-			return s.enqueueClassifyJob(parent)
-		}
+	in, err := autoDesignInput(ctx, parent)
+	if err != nil {
+		log.Printf("auto-design: incomplete inputs for %s, deferring to classifier: %v", parent.GitRef, err)
+		return s.enqueueClassifyJob(parent)
 	}
-
-	in := autotype.Input{
-		RepoPath:     parent.RepoPath,
-		GitRef:       parent.GitRef,
-		Diff:         diff,
-		Message:      classifierCommitMessage(ctx, parent.RepoPath, parent.GitRef, parent.CommitSubject),
-		ChangedFiles: files,
-	}
-
 	d, err := autotype.Classify(ctx, in, h, autotype.ErrOnClassifier{})
 	switch {
 	case err == nil && d.Method == autotype.MethodHeuristic:
@@ -239,33 +204,49 @@ func autoDesignEnabledForSource(repoPath, source string, cfg *config.Config) boo
 	return source == autoDesignHookSource && config.ResolveAutoDesignHookEnabled(repoPath, cfg)
 }
 
+// Classifier jobs have their own job type, so resolve the subject by ref.
+func autoDesignInput(ctx context.Context, job *storage.ReviewJob) (autotype.Input, error) {
+	in := autotype.Input{RepoPath: job.RepoPath, GitRef: job.GitRef}
+	if job.GitRef == "dirty" {
+		in.Diff = derefString(job.DiffContent)
+		in.ChangedFiles = job.DirtyFiles
+		return in, nil
+	}
+	var err error
+	if git.IsRange(job.GitRef) {
+		in.Diff, err = git.GetRangeDiffCtx(ctx, job.RepoPath, job.GitRef)
+		if commits, e := git.GetRangeCommitsCtx(ctx, job.RepoPath, job.GitRef); e == nil && len(commits) == 1 {
+			in.Message = classifierCommitMessage(ctx, job.RepoPath, commits[0], "")
+		}
+	} else {
+		in.Message = classifierCommitMessage(ctx, job.RepoPath, job.GitRef, job.CommitSubject)
+		in.Diff, err = git.GetDiffCtx(ctx, job.RepoPath, job.GitRef)
+	}
+	files, pathErr := git.DiffPathsCtx(ctx, job.RepoPath, job.GitRef, nil)
+	in.ChangedFiles = files
+	return in, errors.Join(err, pathErr)
+}
+
+func autoDesignOpts(parent *storage.ReviewJob) storage.EnqueueOpts {
+	opts := storage.EnqueueOpts{RepoID: parent.RepoID, CommitID: parent.CommitIDValue(), GitRef: parent.GitRef, Branch: parent.Branch, JobType: parent.JobType, ReviewType: "design", WorktreePath: parent.WorktreePath}
+	if parent.GitRef == "dirty" {
+		opts.DiffContent = derefString(parent.DiffContent)
+		opts.DirtyFiles = parent.DirtyFiles
+	}
+	return opts
+}
+
 func (s *Server) enqueueClassifyJob(parent *storage.ReviewJob) error {
-	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:       parent.RepoID,
-		CommitID:     parent.CommitIDValue(),
-		GitRef:       parent.GitRef,
-		Branch:       parent.Branch,
-		WorktreePath: parent.WorktreePath,
-		JobType:      storage.JobTypeClassify,
-		ReviewType:   "design",
-	})
+	opts := autoDesignOpts(parent)
+	opts.JobType = storage.JobTypeClassify
+	_, err := s.db.EnqueueAutoDesignJob(opts)
 	return err
 }
 
 func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob, configPath string) error {
-	cfg := s.autoDesignConfig()
-	designAgent, designModel := resolveDesignAgent(configPath, cfg)
-	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:       parent.RepoID,
-		CommitID:     parent.CommitIDValue(),
-		GitRef:       parent.GitRef,
-		Branch:       parent.Branch,
-		WorktreePath: parent.WorktreePath,
-		Agent:        designAgent,
-		Model:        designModel,
-		JobType:      storage.JobTypeReview,
-		ReviewType:   "design",
-	})
+	opts := autoDesignOpts(parent)
+	opts.Agent, opts.Model = resolveDesignAgent(configPath, s.autoDesignConfig())
+	_, err := s.db.EnqueueAutoDesignJob(opts)
 	return err
 }
 
@@ -320,12 +301,10 @@ func resolveDesignFollowUpAgentFromConfig(
 }
 
 func (s *Server) insertSkippedDesign(parent *storage.ReviewJob, reason string) error {
+	opts := autoDesignOpts(parent)
 	return s.db.InsertSkippedDesignJob(storage.InsertSkippedDesignJobParams{
-		RepoID:       parent.RepoID,
-		CommitID:     parent.CommitIDValue(),
-		GitRef:       parent.GitRef,
-		Branch:       parent.Branch,
-		SkipReason:   reason,
-		WorktreePath: parent.WorktreePath,
+		RepoID: opts.RepoID, CommitID: opts.CommitID, GitRef: opts.GitRef, Branch: opts.Branch,
+		DiffContent: opts.DiffContent, DirtyFiles: opts.DirtyFiles, WorktreePath: opts.WorktreePath,
+		SkipReason: reason,
 	})
 }

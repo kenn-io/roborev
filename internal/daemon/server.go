@@ -3327,23 +3327,14 @@ func (s *Server) humaEnqueue(
 	req.ReviewType = canonical[0]
 
 	currentBranch := metadata.CurrentBranch()
-	// A post-commit request's explicit branch names the branch being
-	// reviewed, which can differ from the checkout's branch (for example a
-	// pre-push flush of another branch). Exclusion policy must follow the
-	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review. Manual reviews keep the checkout-branch check:
-	// excluded_branches applies to automatic reviews only.
+	// A hook, analysis, or compact can target a different branch than
+	// the checkout. Compact and insights jobs can also have no branch.
 	branchToCheck := currentBranch
-	if req.Source == "post_commit" && req.Branch != "" {
+	if req.JobType == storage.JobTypeInsights || req.JobType == storage.JobTypeCompact ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "")) {
 		branchToCheck = req.Branch
-	} else if req.JobType == storage.JobTypeInsights {
-		if req.Branch != "" {
-			branchToCheck = req.Branch
-		} else {
-			branchToCheck = ""
-		}
 	}
-	if req.ReviewSettings == nil && branchToCheck != "" &&
+	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
@@ -3425,7 +3416,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
+			if exclusionsApply(req) && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3560,6 +3551,13 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// Manual reviews bypass exclusions. Stored-prompt jobs also omit the
+// source, and insights builds its prompt after enqueue.
+func exclusionsApply(req EnqueueRequest) bool {
+	return req.ReviewSettings == nil &&
+		(req.Source != "" || req.CustomPrompt != "" || req.JobType == storage.JobTypeInsights)
 }
 
 func isBranchExcluded(
@@ -3770,7 +3768,7 @@ func (s *Server) finishSingleEnqueue(
 	ctx context.Context, job *storage.ReviewJob,
 	agentName string, in singleAgentInputs,
 ) {
-	if in.req.ReviewPrompt == "" && job.JobType == storage.JobTypeReview &&
+	if in.req.ReviewPrompt == "" && job.IsReviewJob() &&
 		config.IsGeneralReviewType(in.req.ReviewType) {
 		if err := s.maybeDispatchAutoDesign(ctx, job); err != nil {
 			log.Printf("auto-design dispatch failed: %v", err)

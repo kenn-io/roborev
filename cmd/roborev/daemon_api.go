@@ -114,3 +114,36 @@ func newDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client
 	}
 	return api
 }
+
+type enqueueResult struct {
+	storage.ReviewJob
+	skip daemon.EnqueueSkippedResponse
+}
+
+func decodeEnqueueResponse(resp *http.Response) (*enqueueResult, error) {
+	defer resp.Body.Close()
+	if err := checkDaemonResponse(resp, "enqueue failed", http.StatusOK, http.StatusCreated); err != nil {
+		return nil, err
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		var skipped daemon.EnqueueSkippedResponse
+		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
+			return &enqueueResult{skip: skipped}, nil
+		}
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("enqueue failed: %s", body)
+	}
+
+	var job storage.ReviewJob
+	if err := json.Unmarshal(body, &job); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	return &enqueueResult{ReviewJob: job}, nil
+}

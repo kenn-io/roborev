@@ -60,14 +60,14 @@ func TestIntegration_PullCursorFailureRollsBackPage(t *testing.T) { //nolint:par
 func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 2)
-	_, err := env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET source = 'auto_design', review_type = 'design' WHERE uuid = md5('job-1')::uuid`)
+	_, err := env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET job_type = 'range', git_ref = 'base..tip', source = 'auto_design', review_type = 'design' WHERE uuid = md5('job-1')::uuid`)
 	require.NoError(t, err)
 	var identity string
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT identity FROM repos LIMIT 1`).Scan(&identity))
 	db := openTestDB(t)
 	repo := createRepo(t, db, "/synthetic/repo")
 	require.NoError(t, db.SetRepoIdentity(repo.ID, identity))
-	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, GitRef: "main", ReviewType: "design"})
+	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, GitRef: "base..tip", ReviewType: "design"})
 	require.NoError(t, err)
 	require.NotZero(t, id)
 	_, err = db.ClaimJob("worker")
@@ -77,14 +77,13 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	cur := pushCursor{}
 	require.NoError(t, worker.syncPass(time.Minute, &cur))
 	var remoteJobs int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM review_jobs WHERE source = 'auto_design' AND job_type = 'review'`).Scan(&remoteJobs))
-	assert.Equal(t, 1, remoteJobs, "PostgreSQL rejects the conflicting local upload")
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM review_jobs WHERE source = 'auto_design' AND job_type = 'range'`).Scan(&remoteJobs))
+	assert.Equal(t, 2, remoteJobs)
 	localMachine, err := db.GetMachineID()
 	require.NoError(t, err)
 	pending, err := db.GetJobsToSync(localMachine, 10)
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	assert.Equal(t, id, pending[0].ID)
+	assert.Empty(t, pending)
 	for table, want := range map[string]int{"review_jobs": 3, "reviews": 3, "responses": 2} {
 		var count int
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&count))
@@ -105,6 +104,31 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 		assert.Equal(t, want, count, table)
 	}
 	var agent string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT agent FROM review_jobs WHERE source = 'auto_design' AND job_type = 'review' AND id != ?`, id).Scan(&agent))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT agent FROM review_jobs WHERE source = 'auto_design' AND job_type = 'range' AND id != ?`, id).Scan(&agent))
 	assert.Equal(t, "updated", agent)
+}
+
+func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	seedPullHistory(t, env.Pool, 2)
+	_, err := env.Pool.pool.Exec(ctx, `DELETE FROM schema_version WHERE version > 28;
+ CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup ON review_jobs(repo_id,commit_id,review_type) WHERE source='auto_design';
+ CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id,git_ref,review_type) WHERE source='auto_design'`)
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	var version int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version))
+	assert.GreaterOrEqual(t, version, 29)
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	var indexes int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname IN ('idx_review_jobs_auto_design_dedup', 'idx_review_jobs_auto_design_dedup_ref')`).Scan(&indexes))
+	assert.Zero(t, indexes)
+	var repoID int64
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, "SELECT repo_id FROM review_jobs LIMIT 1").Scan(&repoID))
+	base := createTestCommit(t, env.Pool.pool, TestCommitOpts{RepoID: repoID})
+	result, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET commit_id=$1,source='auto_design',review_type='design',git_ref='dirty',job_type='dirty' WHERE git_ref='main'`, base)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, result.RowsAffected())
 }

@@ -1001,6 +1001,24 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 			assert.Equal(t, int64(42), job.ID, "job.ID")
 		})
 	}
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			ts, _ := newMockServer(t, MockServerOpts{
+				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, "enqueue rejected", code)
+				},
+			})
+			_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "prompt", "", "refactor", nil, analyzeOptions{})
+			if code == http.StatusUnauthorized {
+				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+				return
+			}
+			var status *daemon.StatusError
+			require.ErrorAs(t, err, &status)
+			assert.Equal(t, code, status.Code)
+		})
+	}
 }
 
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
@@ -1265,6 +1283,13 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
 
+	t.Run("full local ref uses short branch name", func(t *testing.T) {
+		ts, gotBranch := captureBranch(t)
+		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "refs/heads/topic/foo"})
+		require.NoError(t, err)
+		assert.Equal(t, "topic/foo", *gotBranch)
+	})
+
 	t.Run("named branch overrides current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
@@ -1522,6 +1547,61 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 
 		err := cmd.Execute()
 		require.ErrorContains(t, err, "cannot specify file patterns with --branch")
+	})
+}
+
+func TestAnalyzeSkipped(t *testing.T) {
+	const reason = "branch excluded from reviews"
+	server := newRunTestServer(t, mockServerConfig{skipReason: reason})
+	ep := mustParseEndpoint(t, server.URL)
+	files := map[string]string{"a.go": "package a", "b.go": "package a"}
+	dir := writeTestFiles(t, files)
+	for _, tc := range []struct {
+		name string
+		opts analyzeOptions
+	}{
+		{"wait", analyzeOptions{wait: true}},
+		{"quiet fix", analyzeOptions{quiet: true, fix: true}},
+		{"per-file JSON", analyzeOptions{perFile: true, jsonOutput: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, out := newTestCmd(t)
+			run := runSingleAnalysis
+			if tc.opts.perFile {
+				run = runPerFileAnalysis
+			}
+			require.NoError(t, run(t.Context(), cmd, ep, dir, analyze.GetType("refactor"), files, tc.opts, config.DefaultMaxPromptSize))
+			switch {
+			case tc.opts.jsonOutput:
+				assert.JSONEq(t, `{"skipped":true,"reason":"branch excluded from reviews"}`, out.String())
+			case tc.opts.quiet:
+				assert.Empty(t, out.String())
+			default:
+				assert.Contains(t, out.String(), reason)
+			}
+		})
+	}
+
+	t.Run("partial per-file JSON", func(t *testing.T) {
+		var calls atomic.Int32
+		server, _ := newMockServer(t, MockServerOpts{OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{"id":42,"agent":"test"}`)
+				return
+			}
+			fmt.Fprint(w, `{"skipped":true,"reason":"branch excluded"}`)
+		}})
+		cmd, out := newTestCmd(t)
+		var stderr strings.Builder
+		cmd.SetErr(&stderr)
+		opts := analyzeOptions{perFile: true, jsonOutput: true}
+		require.NoError(t, runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, server.URL), dir, analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize))
+		var result AnalyzeResult
+		require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+		assert.Equal(t, []AnalyzeJobInfo{{ID: 42, Agent: "test", File: "a.go"}}, result.Jobs)
+		assert.Equal(t, []string{"a.go"}, result.Files)
+		assert.Contains(t, stderr.String(), "branch excluded")
 	})
 }
 

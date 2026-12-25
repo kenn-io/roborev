@@ -288,7 +288,7 @@ func (s *Server) descriptorForRange(
 	}
 
 	fullRef := startSHA + ".." + endSHA
-	if in.req.ReviewSettings == nil {
+	if exclusionsApply(in.req) {
 		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
 			return targetDescriptor{}, skip
 		}
@@ -353,7 +353,7 @@ func (s *Server) descriptorForSingleCommit(
 	sha = info.SHA
 
 	fullMessage := info.Subject + "\n" + info.Body
-	if in.req.ReviewSettings == nil && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
+	if exclusionsApply(in.req) && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
@@ -705,7 +705,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	if !config.IsGeneralReviewType(in.req.ReviewType) ||
 		panelHasDesignMember(members) ||
 		len(memberJobs) == 0 ||
-		memberJobs[0].JobType != storage.JobTypeReview {
+		!memberJobs[0].IsReviewJob() {
 		return
 	}
 	parent := *memberJobs[0]
