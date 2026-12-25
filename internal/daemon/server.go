@@ -3998,7 +3998,7 @@ func (s *Server) humaRemap(
 
 // DirtyFixHint directs users to fix uncommitted changes in place.
 func DirtyFixHint(jobID int64) string {
-	return fmt.Sprintf("For uncommitted changes, run roborev fix %d in your checkout (add --server <address> if you chose a daemon address)", jobID)
+	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
 }
 
 func (s *Server) humaFixJob(
@@ -4020,10 +4020,6 @@ func (s *Server) humaFixJob(
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
 	req.GitRef = strings.TrimSpace(req.GitRef)
-	if parentJob.GitRef == "dirty" && req.StaleJobID <= 0 && (req.GitRef == "" || req.GitRef == "dirty") {
-		return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
-	}
-
 	missing, err := s.missingCheckout(parentJob.RepoID)
 	if err != nil {
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
@@ -4090,6 +4086,9 @@ func (s *Server) humaFixJob(
 		}
 		if review.IncompletePanel() {
 			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
+		}
+		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
+			return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()

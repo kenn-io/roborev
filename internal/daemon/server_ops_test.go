@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -449,6 +450,24 @@ func TestHandleFixJobDirtyReview(t *testing.T) {
 	req.GitRef = "HEAD"
 	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
 	assertHandlerStatus(t, w, http.StatusCreated)
+}
+
+func TestHandleFixJobIncompleteDirtyPanel(t *testing.T) {
+	t.Parallel()
+	server, db, tmpDir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(tmpDir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "dirty", Agent: "test", JobType: storage.JobTypeSynthesis})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{Verdict: storage.VerdictFail, StructuredOutput: jsontext.Value(
+		`{"schema_version":4,"source_labels":["test"],"summary":"Incomplete","verdict":"fail","findings":[]}`,
+	)}))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: job.ID}))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), "rerun the panel")
 }
 
 func TestHandleFixJobStaleValidation(t *testing.T) {
