@@ -480,6 +480,10 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 	if err != nil {
 		return err
 	}
+	if keepBusy && len(runtimes) > 0 {
+		// Recovery can wait minutes on the silent daemon, so a git hook leaves it alone.
+		return fmt.Errorf("daemon (pid %d) is running but not answering; stop that process", runtimes[0].PID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), daemonStartTimeout)
 	defer cancel()
 	for _, info := range runtimes {

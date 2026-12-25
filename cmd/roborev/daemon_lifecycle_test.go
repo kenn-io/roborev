@@ -66,6 +66,20 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 	assert.Equal(t, "127.0.0.1:1", got.Address)
 }
 
+func TestEnsureDaemonForHookLeavesSilentDaemon(t *testing.T) {
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
+	starts := 0
+	startDaemonForEnsure = func() error { starts++; return nil }
+
+	err := ensureDaemonForHook()
+
+	require.EqualError(t, err, fmt.Sprintf("daemon (pid %d) is running but not answering; stop that process", os.Getpid()))
+	assert.Zero(t, starts)
+}
+
 func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
