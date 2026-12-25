@@ -59,6 +59,8 @@ components:
         job_id:
           format: int64
           type: integer
+        repo_path:
+          type: string
         sha:
           type: string
       required:

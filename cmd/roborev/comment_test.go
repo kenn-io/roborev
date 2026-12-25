@@ -242,3 +242,32 @@ func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
 }
+
+func TestCommentCheckout(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	wantRoot := normalizeTestPath(t, repo.Root)
+	sha := repo.CommitFile("file", "content", "initial")
+	t.Cleanup(repo.Chdir())
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/comment" {
+			return
+		}
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, sha, body["sha"])
+		assert.Equal(t, wantRoot, body["repo_path"])
+		w.WriteHeader(http.StatusConflict)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"detail": "use roborev job comment --job <id>"}))
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"HEAD", "after"})
+	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
+
+	wt := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", wt, "HEAD")
+	repo.CommitFile("file", "updated", "advance main")
+	t.Chdir(wt)
+	cmd = commentCmd()
+	cmd.SetArgs([]string{"HEAD", "after"})
+	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
+}

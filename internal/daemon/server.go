@@ -3153,6 +3153,23 @@ func (s *Server) humaAddComment(
 		source = storage.ResponseSourceRemoteBrowser
 	}
 
+	var repoID int64
+	if input.Body.JobID == 0 && input.Body.RepoPath != "" {
+		id, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve repository history", err)
+		}
+		repoID = id
+		if input.Body.SHA == "dirty" {
+			ids = []int64{id}
+		}
+		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
+			input.Body.JobID = review.JobID
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, storage.ErrLegacyReviewMigration) {
+			return nil, huma.Error500InternalServerError("look up review", err)
+		}
+	}
+
 	if input.Body.JobID != 0 {
 		if input.Body.ExpectedReviewUUID != nil {
 			resp, err = s.db.AddCommentToJobWithSourceIfReviewUUID(
@@ -3189,11 +3206,24 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
-		if commitErr != nil {
+		var commit *storage.Commit
+		var commitErr error
+		if input.Body.RepoPath != "" {
+			commit, commitErr = s.db.GetCommitByRepoAndSHA(repoID, input.Body.SHA)
+		} else {
+			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
+		}
+		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
+			return nil, huma.Error409Conflict("commit matches multiple checkouts; use roborev job comment --job <id>")
+		}
+		if errors.Is(commitErr, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"commit not found",
 			)
+		}
+
+		if commitErr != nil {
+			return nil, huma.Error500InternalServerError("look up commit", commitErr)
 		}
 
 		resp, err = s.db.AddCommentWithSource(
@@ -3512,9 +3542,13 @@ func (s *Server) humaEnqueue(
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
+			reason := ReviewsPausedReason
+			if state == storage.RepoReviewsRemoved {
+				reason = "this repository was removed from roborev"
+			}
 			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 				Skipped: true,
-				Reason:  "reviews are paused for this repository",
+				Reason:  reason,
 			})
 		}
 	}

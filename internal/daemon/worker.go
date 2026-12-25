@@ -867,19 +867,22 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if job.WorktreePath != "" && repoPath == job.WorktreePath {
 			checkout.eventWorktreePath = job.WorktreePath
 		}
-		// Dirty panels have synthesis jobs with a "dirty" ref, even though
-		// IsDirtyJob only identifies the member jobs themselves.
-		committedReview := (job.IsReviewJob() || job.IsSynthesisJob()) &&
-			!job.IsDirtyJob() && job.GitRef != "dirty"
-		if !committedReview {
-			return checkout, nil
-		}
-		exact, err := needsExactCheckout(job, repoPath, cfg)
-		if err != nil {
-			return preparedJobCheckout{}, err
-		}
-		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
-			return checkout, nil
+		compactOtherBranch := job.JobType == storage.JobTypeCompact && job.Branch != "" && gitpkg.GetCurrentBranchCtx(ctx, repoPath) != job.Branch
+		if !compactOtherBranch {
+			// Dirty panels have synthesis jobs with a "dirty" ref, even though
+			// IsDirtyJob only identifies the member jobs themselves.
+			committedReview := (job.IsReviewJob() || job.IsSynthesisJob()) &&
+				!job.IsDirtyJob() && job.GitRef != "dirty"
+			if !committedReview {
+				return checkout, nil
+			}
+			exact, err := needsExactCheckout(job, repoPath, cfg)
+			if err != nil {
+				return preparedJobCheckout{}, err
+			}
+			if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
+				return checkout, nil
+			}
 		}
 		checkout.isolatedLocalReview = true
 	}
@@ -1013,6 +1016,22 @@ func (wp *WorkerPool) jobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 	return true, nil
 }
 
+func checkoutRef(ctx context.Context, job *storage.ReviewJob, runner gitcmd.Runner) (string, error) {
+	if job.JobType == storage.JobTypeCompact && job.Branch != "" {
+		// Pin the exact branch tip so Git can't fall back to a similarly named tag.
+		tip, err := runner.Output(ctx, job.RepoPath, "show-ref", "--verify", "--hash", "refs/heads/"+job.Branch)
+		if err != nil {
+			return "", fmt.Errorf("resolve compact branch %q: %w", job.Branch, err)
+		}
+		return strings.TrimSpace(string(tip)), nil
+	}
+	ref := strings.TrimSpace(headOf(job.GitRef))
+	if ref == "" {
+		return "", fmt.Errorf("job %d has empty checkout ref", job.ID)
+	}
+	return ref, nil
+}
+
 // createExactCheckout shares the CI checkout lifecycle, including its on-disk
 // directory and marker format so startup cleanup handles all detached reviews.
 // A zero setupRunner uses kit's isolated gitcmd.New configuration.
@@ -1020,9 +1039,9 @@ func (wp *WorkerPool) createExactCheckout(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 	setupRunner gitcmd.Runner,
 ) (string, func(), error) {
-	headRef := strings.TrimSpace(headOf(job.GitRef))
-	if headRef == "" {
-		return "", nil, fmt.Errorf("job %d has empty checkout ref", job.ID)
+	headRef, err := checkoutRef(ctx, job, setupRunner)
+	if err != nil {
+		return "", nil, err
 	}
 	commonDir, err := gitpkg.ResolveGitCommonDir(job.RepoPath)
 	if err != nil {

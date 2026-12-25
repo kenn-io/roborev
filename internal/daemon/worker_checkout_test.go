@@ -245,6 +245,47 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 	}
 }
 
+func TestCompactBranchCheckout(t *testing.T) {
+	for _, state := range []string{"caller", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			setupTestEnv(t)
+			repo := testutil.NewGitRepo(t)
+			repo.CommitFile("guard.txt", "main", "base")
+			repo.Checkout("-b", "feature")
+			repo.CommitFile("guard.txt", "feature", "change guard")
+			repo.Checkout("-")
+			branch := "feature"
+			var caller string
+			const want = "pending"
+			switch state {
+			case "caller":
+				caller = filepath.Join(t.TempDir(), "caller")
+				repo.Run("worktree", "add", caller, "feature")
+				require.NoError(t, os.WriteFile(filepath.Join(caller, "guard.txt"), []byte(want), 0o644))
+			case "missing":
+				branch = "missing"
+				repo.Run("tag", "refs/heads/"+branch)
+			}
+			cfg := config.DefaultConfig()
+			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: caller, GitRef: "compact", Branch: branch, JobType: storage.JobTypeCompact}
+			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
+			if state == "missing" {
+				require.ErrorContains(t, err, branch)
+				assert.NoDirExists(t, ciWorktreeParentDir())
+				return
+			}
+			require.NoError(t, err)
+			if checkout.cleanup != nil {
+				t.Cleanup(checkout.cleanup)
+			}
+			data, err := os.ReadFile(filepath.Join(checkout.agentRepoPath, "guard.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(data))
+		})
+	}
+}
+
 func TestPrepareLocalReviewCheckout(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := testutil.NewGitRepo(t)
