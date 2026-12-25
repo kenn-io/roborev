@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -96,6 +97,9 @@ func otherProcessIdentity(t *testing.T) kitdaemon.ProcessIdentity {
 	if !ok {
 		t.Skip("parent process identity unavailable")
 	}
+	require.Equal(t, kitdaemon.ProcessIdentityMismatch, kitdaemon.CompareRuntimeProcessIdentity(
+		kitdaemon.RuntimeRecord{PID: os.Getpid(), ProcessIdentityV2: identity},
+	))
 	return identity
 }
 
@@ -142,14 +146,15 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 	}
 }
 
-// startLingeringProcess starts a process that runs until the returned function
-// is called and lingers briefly after.
-func startLingeringProcess(t *testing.T) (int, func()) {
+// startLingeringProcess starts a process that runs until stop is called and
+// lingers briefly after. It ends with an error on exited if the file stop named
+// was gone by then.
+func startLingeringProcess(t *testing.T) (pid int, stop func(watch string), exited <-chan error) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh")
 	}
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo ready; read -r line; sleep 0.3")
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", `echo ready; read -r watch; sleep 0.3; [ -z "$watch" ] || [ -f "$watch" ]`)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	stdout, err := cmd.StdoutPipe()
@@ -159,44 +164,54 @@ func startLingeringProcess(t *testing.T) (int, func()) {
 	_, err = bufio.NewReader(stdout).ReadString('\n')
 	require.NoError(t, err)
 	// Reap the child as soon as it exits, so it stops counting as alive.
-	exited := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
-		close(exited)
+		done <- cmd.Wait()
+		close(done)
 	}()
-	stop := func() { _ = stdin.Close() }
+	stop = func(watch string) {
+		_, _ = io.WriteString(stdin, watch+"\n")
+		_ = stdin.Close()
+	}
 	t.Cleanup(func() {
-		stop()
-		<-exited
+		stop("")
+		<-done
 	})
-	return cmd.Process.Pid, stop
+	return cmd.Process.Pid, stop, done
 }
 
-func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {
+// A replacement that reuses the PID publishes its record at the same path, so
+// stop must not remove the file while that PID is alive.
+func TestKillDaemonKeepsSamePIDReplacementRecord(t *testing.T) {
 	testenv.SetDataDir(t)
 	reused := otherProcessIdentity(t)
+	pid, stop, exited := startLingeringProcess(t)
 	addr, mux := startMockDaemon(t)
-	ep := DaemonEndpoint{Network: "tcp", Address: addr}
-	_, err := runtimeStore().Write(kitdaemon.NewRuntimeRecord(daemonServiceName, "test", ep.kitEndpoint()))
+	rec := kitdaemon.RuntimeRecord{PID: pid, Network: "tcp", Address: addr}
+	path, err := runtimeStore().Write(rec)
 	require.NoError(t, err)
 	runtimes, err := ListAllRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
+		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, pid)
 	})
-	// The daemon exits, and another process reuses its PID.
 	mux.HandleFunc("/api/shutdown", func(http.ResponseWriter, *http.Request) {
 		runtimes[0].processIdentity, runtimes[0].processIdentityV2 = "", reused
+		rec.Version = "next"
+		_, err := runtimeStore().Write(rec)
+		assert.NoError(t, err)
+		stop(path)
 	})
 
 	require.NoError(t, KillDaemon(runtimes[0]))
+	assert.NoError(t, <-exited, "the record was removed while the replacement ran")
 }
 
 func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
 	testenv.SetDataDir(t)
-	pid, stop := startLingeringProcess(t)
+	pid, stop, _ := startLingeringProcess(t)
 	addr, mux := startMockDaemon(t)
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, pid)
@@ -205,7 +220,7 @@ func TestKillDaemonWaitsForAcceptedDaemonToExit(t *testing.T) {
 	mux.HandleFunc("/api/shutdown", func(http.ResponseWriter, *http.Request) {
 		shutdowns.Add(1)
 		// The daemon accepts, then takes a moment to exit.
-		stop()
+		stop("")
 	})
 
 	require.NoError(t, KillDaemon(&RuntimeInfo{PID: pid, Network: "tcp", Address: addr}))

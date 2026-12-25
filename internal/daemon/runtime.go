@@ -703,7 +703,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	// may start a replacement daemon on the same endpoint immediately.
 	confirmedDead := func() bool {
 		if info.PID > 0 {
-			return info.hasStaleProcess()
+			return !kitdaemon.ProcessAlive(info.PID)
 		}
 		alive, err := ProbeDaemonAlive(ep)
 		return !alive && !IsDaemonAccessError(err)
