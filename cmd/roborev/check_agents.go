@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathenv"
@@ -76,12 +77,7 @@ Examples:
 			}
 
 			var passed, failed, skipped int
-			// The name column fits the widest selected name, and is at least 14
-			// terminal cells.
-			width := 14
-			for _, name := range names {
-				width = max(width, termtext.DisplayWidth(name))
-			}
+			width := nameColumnWidth(names)
 
 			for _, name := range names {
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
@@ -148,8 +144,21 @@ Examples:
 	return cmd
 }
 
+// nameColumnWidth is 14 terminal cells, widened to fit a selected name whose
+// cells differ from its character count. A longer plain name pushes out only
+// its own row.
+func nameColumnWidth(names []string) int {
+	width := 14
+	for _, name := range names {
+		if w := termtext.DisplayWidth(name); w != utf8.RuneCountInString(name) {
+			width = max(width, w)
+		}
+	}
+	return width
+}
+
 // padName pads an agent name to width terminal cells, so a wide name keeps the
 // next column in line.
 func padName(name string, width int) string {
-	return name + strings.Repeat(" ", width-termtext.DisplayWidth(name))
+	return name + strings.Repeat(" ", max(0, width-termtext.DisplayWidth(name)))
 }

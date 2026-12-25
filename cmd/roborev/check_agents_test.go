@@ -164,6 +164,19 @@ func TestCheckAgentsAlignsWideNames(t *testing.T) {
 	assert.Contains(t, output, "  ? acp.日本語レビュー long-acp (")
 }
 
+func TestCheckAgentsLongPlainNamePushesOutOnlyItsRow(t *testing.T) {
+	setupConfigEnv(t, "[acp.goose]\ncommand = 'short-acp'\n"+
+		"[acp.averylongagentname]\ncommand = 'long-acp'\n", "")
+	t.Setenv("PATH", t.TempDir())
+
+	cmd := checkAgentsCmd()
+	cmd.SetArgs([]string{"--timeout", "1"})
+	output := captureOutput(t, cmd.Execute)
+
+	assert.Contains(t, output, "  - acp.goose      agent ")
+	assert.Contains(t, output, "  - acp.averylongagentname agent ")
+}
+
 func mockCodexArgs(t *testing.T, response string) string {
 	t.Helper()
 	log := filepath.Join(t.TempDir(), "args")

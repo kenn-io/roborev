@@ -300,19 +300,15 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 }
 
 func TestRepoListAlignsWideNames(t *testing.T) {
-	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/repos" {
-				return false
-			}
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{
 				{"name": "日本語レビュー", "root_path": "/src/japanese", "review_count": 3},
 				{"name": "app", "root_path": "/src/app", "review_count": 2},
 			}}))
-			return true
 		},
-	})
+	}})
 	cmd := repoCmd()
 	cmd.SetArgs([]string{"list"})
 
