@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -332,14 +333,17 @@ func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 	assert.NotContains(t, out.String(), "Updated roborev to")
 }
 
-func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
+func TestDiscoverDaemonForUpdateJudgesUnresponsiveRuntime(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		pid  int
+		name     string
+		pid      int
+		probeErr error
+		kept     bool
 	}{
 		{name: "dead PID", pid: math.MaxInt32},
 		// The test binary holds the PID, and the record saved no identity.
 		{name: "another program holds the PID", pid: os.Getpid()},
+		{name: "access denied", pid: os.Getpid(), probeErr: daemon.ErrDaemonAccessDenied, kept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubUpdateCommand(t)
@@ -349,14 +353,19 @@ func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 			})
 			require.NoError(t, err)
 			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-				return nil, errors.New("probe failed")
+				return nil, cmp.Or(tc.probeErr, errors.New("probe failed"))
 			}
 			listAllRuntimes = daemon.ListAllRuntimes
 
 			info, err := discoverDaemonForUpdate()
 
-			require.NoError(t, err)
 			assert.Nil(t, info)
+			if tc.kept {
+				require.ErrorIs(t, err, tc.probeErr)
+				assert.FileExists(t, path)
+				return
+			}
+			require.NoError(t, err)
 			assert.NoFileExists(t, path)
 		})
 	}

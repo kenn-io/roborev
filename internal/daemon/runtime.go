@@ -109,6 +109,16 @@ func (r *RuntimeInfo) OtherProgram() bool {
 	return r.PID > 0 && r.unidentified() && identifyProcess(r.PID) == processNotRoborev
 }
 
+// ping probes one of the record's endpoints. Another program may be listening
+// for a record OtherProgram reports, so it gets no auth_key; a renamed daemon
+// answers its ping without one.
+func (r *RuntimeInfo) ping(ep DaemonEndpoint) (*PingInfo, error) {
+	if r.OtherProgram() {
+		ep = ep.withoutKey()
+	}
+	return ProbeDaemon(ep, 2*time.Second)
+}
+
 // RemoveRecord deletes the runtime file. A replacement that reuses the PID
 // writes the same path, so a file now carrying another identity stays, and
 // RemoveRecord returns false.
@@ -745,20 +755,20 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	var probeErr error
 	for _, candidate := range info.PreferredEndpoints() {
 		candidate.startupAuth = startupAuth
-		ping, err := ProbeDaemon(candidate, 2*time.Second)
-		if errors.Is(err, ErrDaemonAccessDenied) || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
+		ping, err := info.ping(candidate)
+		if errors.Is(err, ErrDaemonAccessDenied) && !info.OtherProgram() || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
 			ep, selected = candidate, true
 			break
 		}
 		if err == nil {
 			answeredByOther[candidate] = true
-		} else {
+		} else if !IsDaemonAccessError(probeErr) {
 			probeErr = err
 		}
 	}
 	if !selected && info.PID > 0 {
 		if !proven {
-			if len(answeredByOther) == 0 && !info.OtherProgram() {
+			if len(answeredByOther) == 0 && (IsDaemonAccessError(probeErr) || !info.OtherProgram()) {
 				// The process is alive, but nothing proves what it is. Keep
 				// the record so the daemon stays discoverable.
 				return probeErr

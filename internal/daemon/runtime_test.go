@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testenv"
 )
 
@@ -126,10 +127,13 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testenv.SetDataDir(t)
+			key := strings.Repeat("0123456789abcdef", 4)
+			writeAuthClientConfig(t, key)
 			mockIdentifyProcess(t, func(int) processIdentity { return tc.command })
 			addr, mux := startMockDaemon(t)
 			var shutdowns atomic.Int32
-			mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, _ *http.Request) {
+			mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer "+key, r.Header.Get("Authorization"))
 				shutdowns.Add(1)
 				w.WriteHeader(http.StatusUnauthorized)
 			})
@@ -163,6 +167,72 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 
 			require.ErrorIs(t, KillDaemon(runtimes[0]), ErrDaemonAccessDenied)
 			assert.EqualValues(t, 1, shutdowns.Load())
+			assert.FileExists(t, path)
+		})
+	}
+}
+
+// Another program can hold the PID of a leftover record that saved no identity,
+// and listen at its address. It gets no auth_key and no shutdown request. A
+// config or permission error proves nothing about it, so the record stays.
+func TestKillDaemonWithholdsAuthKeyFromAnotherProgram(t *testing.T) {
+	key := `auth_key = "` + strings.Repeat("0123456789abcdef", 4) + `"`
+	for _, tc := range []struct {
+		name   string
+		config string
+		status int
+		socket bool  // answer on a Unix socket; the TCP address is closed
+		want   error // nil removes the record
+	}{
+		{name: "not a daemon", config: key, status: http.StatusNotFound},
+		{name: "rejects the ping", config: key, status: http.StatusUnauthorized, want: ErrDaemonAccessDenied},
+		{name: "rejects the first of two endpoints", config: key, status: http.StatusUnauthorized, socket: true, want: ErrDaemonAccessDenied},
+		{name: "unreadable config", config: "invalid = [", status: http.StatusNotFound, want: ErrClientConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testenv.SetDataDir(t)
+			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(tc.config), 0o600))
+			mockIdentifyProcess(t, func(int) processIdentity { return processNotRoborev })
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Empty(t, r.Header.Get("Authorization"))
+				assert.Equal(t, "/api/ping", r.URL.Path)
+				w.WriteHeader(tc.status)
+			}))
+			rec := kitdaemon.RuntimeRecord{PID: os.Getpid(), Network: "tcp"}
+			if tc.socket {
+				if runtime.GOOS == "windows" {
+					t.Skip("publishes no Unix socket")
+				}
+				dir, err := os.MkdirTemp("", "rr")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = os.RemoveAll(dir) })
+				socket := filepath.Join(dir, "d.sock")
+				require.NoError(t, server.Listener.Close())
+				server.Listener, err = (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+				require.NoError(t, err)
+				rec.Address = "127.0.0.1:1"
+				rec.Metadata = map[string]string{
+					runtimeAlternateNetworkKey: "unix", runtimeAlternateAddressKey: socket,
+				}
+			} else {
+				rec.Address = server.Listener.Addr().String()
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+			path, err := runtimeStore().Write(rec)
+			require.NoError(t, err)
+			runtimes, err := ListAllRuntimes()
+			require.NoError(t, err)
+			require.Len(t, runtimes, 1)
+
+			err = KillDaemon(runtimes[0])
+
+			if tc.want == nil {
+				require.NoError(t, err)
+				assert.NoFileExists(t, path)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
 			assert.FileExists(t, path)
 		})
 	}

@@ -505,7 +505,7 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 			continue
 		}
 		// A record RemoveRecord keeps was published after the listing.
-		if !runtimeStale(runtimeInfo) && !runtimeInfo.OtherProgram() || !runtimeInfo.RemoveRecord() {
+		if !runtimeStale(runtimeInfo) && (!runtimeInfo.OtherProgram() || daemon.IsDaemonAccessError(probeErr)) || !runtimeInfo.RemoveRecord() {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
 		}
 	}
