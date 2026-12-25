@@ -727,10 +727,13 @@ func startDaemon() error {
 		}
 		if errors.Is(err, context.DeadlineExceeded) && launch.logPath != "" {
 			// A child that has logged no error is slow, and its latest
-			// message says how far it got.
-			summary := launch.latestMessage()
+			// message says how far it got. A logged error joins the first line.
+			var summary string
 			if reason := launch.startupError(); reason != "" {
-				summary = "\nStartup log: " + launch.logPath + "\nStartup error: " + reason
+				err = fmt.Errorf("%w: %s", err, reason)
+				summary = "\nStartup log: " + launch.logPath
+			} else {
+				summary = launch.latestMessage()
 			}
 			return withHint(fmt.Errorf("failed to start daemon: %w\nDaemon did not become ready within %s; it may still be initializing.%s",
 				err, daemonStartTimeout, summary),

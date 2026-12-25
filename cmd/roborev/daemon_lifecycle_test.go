@@ -263,6 +263,7 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 		startupLog  string
 		wantMessage string
 		wantTimeout bool
+		wantError   string
 	}{
 		{name: "fast startup", readyAfter: time.Second},
 		{
@@ -274,6 +275,13 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 			name: "startup failure", readyAfter: 3 * time.Minute,
 			startupLog:  "Opening database\nError: invalid daemon configuration\n",
 			wantMessage: "invalid daemon configuration", wantTimeout: true,
+			wantError: "context deadline exceeded: invalid daemon configuration\nDaemon did not become ready",
+		},
+		{
+			name: "timeout while initializing", readyAfter: 3 * time.Minute,
+			startupLog:  "Opening database\n",
+			wantMessage: "Opening database", wantTimeout: true,
+			wantError: "Latest startup message: Opening database",
 		},
 		{name: "timeout without new logs", readyAfter: 3 * time.Minute, wantTimeout: true},
 	} {
@@ -314,9 +322,8 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 					assert.Contains(err.Error(), "2m0s")
 					assert.Contains(err.Error(), logPath)
 					assert.NotContains(err.Error(), "previous startup failure")
-					if tc.wantMessage != "" {
-						assert.Contains(err.Error(), tc.wantMessage)
-					}
+					assert.Contains(err.Error(), "it may still be initializing.")
+					assert.Contains(err.Error(), tc.wantError)
 				} else {
 					require.NoError(t, err)
 				}
