@@ -1574,18 +1574,52 @@ func (m model) saveColumnOptions() tea.Cmd {
 		if err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
 		}
-		cfg.HiddenColumns = hidden
-		cfg.ColumnBorders = borders
-		cfg.MouseEnabled = mouseEnabled
-		cfg.ColumnOrder = colOrd
-		cfg.TaskColumnOrder = taskColOrd
-		cfg.Advanced.TasksEnabled = tasksEnabled
-		cfg.ColumnConfigVersion = 1
-		if err := config.SaveGlobal(cfg); err != nil {
+		// Write only what differs from the file, so defaults stay unwritten.
+		if err := config.EditGlobal(func(doc map[string]any) {
+			if !maps.Equal(parseHiddenColumns(cfg.HiddenColumns), parseHiddenColumns(hidden)) {
+				doc["hidden_columns"] = hidden
+				doc["column_config_version"] = 1
+			}
+			if cfg.ColumnBorders != borders {
+				doc["column_borders"] = borders
+			}
+			if cfg.MouseEnabled != mouseEnabled {
+				doc["mouse_enabled"] = mouseEnabled
+			}
+			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
+				setColumnNames(doc, "column_order", colOrd)
+			}
+			if !slices.Equal(parseTaskColumnOrder(cfg.TaskColumnOrder), parseTaskColumnOrder(taskColOrd)) {
+				setColumnNames(doc, "task_column_order", taskColOrd)
+			}
+			if cfg.Advanced.TasksEnabled != tasksEnabled {
+				configTable(doc, "advanced")["tasks_enabled"] = tasksEnabled
+			}
+		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
 		}
 		return nil
 	}
+}
+
+// setColumnNames stores a column list, removing the setting when the list is
+// empty so the built-in default applies.
+func setColumnNames(doc map[string]any, key string, names []string) {
+	if len(names) == 0 {
+		delete(doc, key)
+		return
+	}
+	doc[key] = names
+}
+
+// configTable returns the named table of a decoded config, adding it if absent.
+func configTable(doc map[string]any, name string) map[string]any {
+	table, ok := doc[name].(map[string]any)
+	if !ok {
+		table = map[string]any{}
+		doc[name] = table
+	}
+	return table
 }
 
 // columnOptionsLayout describes where the Table Options menu draws its rows.

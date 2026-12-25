@@ -277,12 +277,9 @@ func (m model) finishSplitDrag() (tea.Model, tea.Cmd) {
 func (m model) saveSplitListWidth() tea.Cmd {
 	width := m.splitListWidth
 	return func() tea.Msg {
-		cfg, err := config.LoadGlobal()
-		if err != nil {
-			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
-		}
-		cfg.TUI.SplitListWidth = width
-		if err := config.SaveGlobal(cfg); err != nil {
+		if err := config.EditGlobal(func(doc map[string]any) {
+			configTable(doc, "tui")["split_list_width"] = width
+		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
 		}
 		return nil

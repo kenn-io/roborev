@@ -824,7 +824,13 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			layoutPref = cfg.TUI.Layout
 
 			if migrateColumnConfig(cfg) {
-				if err := config.SaveGlobal(cfg); err != nil {
+				if err := config.EditGlobal(func(doc map[string]any) {
+					setColumnNames(doc, "hidden_columns", cfg.HiddenColumns)
+					setColumnNames(doc, "column_order", cfg.ColumnOrder)
+					if cfg.ColumnConfigVersion > 0 {
+						doc["column_config_version"] = cfg.ColumnConfigVersion
+					}
+				}); err != nil {
 					log.Printf("warning: failed to save migrated config: %v", err)
 				}
 			}
