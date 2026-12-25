@@ -1,9 +1,6 @@
 package scripts
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -13,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestInstallGoDirectory(t *testing.T) {
@@ -106,17 +104,10 @@ func TestInstallReleaseChecks(t *testing.T) {
 			require := require.New(t)
 			dir := t.TempDir()
 
-			var data bytes.Buffer
-			compressed := gzip.NewWriter(&data)
-			files := tar.NewWriter(compressed)
-			require.NoError(files.WriteHeader(&tar.Header{Name: "roborev", Mode: 0o755, Size: int64(len(tc.program))}))
-			_, err := files.Write([]byte(tc.program))
-			require.NoError(err)
-			require.NoError(files.Close())
-			require.NoError(compressed.Close())
-			require.NoError(os.WriteFile(filepath.Join(dir, archive), data.Bytes(), 0o600))
+			data := testutil.CreateTarGzip(t, []testutil.ArchiveEntry{{Name: "roborev", Content: tc.program, Mode: 0o755}})
+			require.NoError(os.WriteFile(filepath.Join(dir, archive), data, 0o600))
 			if tc.sums != nil {
-				require.NoError(os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(tc.sums(data.Bytes())), 0o600))
+				require.NoError(os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(tc.sums(data)), 0o600))
 			}
 			installed := filepath.Join(dir, "roborev")
 			require.NoError(os.WriteFile(installed, []byte(old), 0o700))
