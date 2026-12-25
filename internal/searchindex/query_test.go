@@ -19,22 +19,34 @@ func TestLiteralQueryQuotesSegmentsAndCountsSearchableWords(t *testing.T) {
 		match string
 		words int
 	}{
-		"foo/bar.go:42":        {`"foo/bar.go:42"`, 1},
-		"retry-safe":           {`"retry-safe"`, 1},
-		`say "hello"`:          {`"say" """hello"""`, 2},
-		"OR NEAR NOT":          {`"OR" "NEAR" "NOT"`, 3},
-		"foo ---":              {`"foo" "---"`, 1},
-		"  alpha\t beta\n ":    {`"alpha" "beta"`, 2},
-		"--- / ::: ":           {"", 0},
-		"\t\n ":                {"", 0},
-		"界/面.go:42 retry-safe": {`"界/面.go:42" "retry-safe"`, 2},
-		"界 ٢":                  {`"界" "٢"`, 2},
+		"foo/bar.go:42":     {`"foo/bar.go:42"`, 1},
+		"retry-safe":        {`"retry-safe"`, 1},
+		`say "hello"`:       {`"say" """hello"""`, 2},
+		"OR NEAR NOT":       {`"OR" "NEAR" "NOT"`, 3},
+		"foo ---":           {`"foo" "---"`, 1},
+		"  alpha\t beta\n ": {`"alpha" "beta"`, 2},
+		"--- / ::: ":        {"", 0},
+		"\t\n ":             {"", 0},
 	}
 	for input, want := range tests {
 		t.Run(fmt.Sprintf("%q", input), func(t *testing.T) {
-			assert.Equal(t, want.match, literalFTSQuery(input))
+			match, words := splitQuery(input)
+			assert.Equal(t, want.match, match)
+			assert.Empty(t, words)
 			assert.Equal(t, want.words, LiteralWordCount(input))
 		})
+	}
+	for input, want := range map[string]struct {
+		match string
+		words []string
+	}{
+		"界/面.go:42 retry-safe": {"", []string{"界/面.go:42", "retry-safe"}},
+		"超时，重试":                {"", []string{"超时", "重试"}},
+	} {
+		match, words := splitQuery(input)
+		assert.Equal(t, want.match, match)
+		assert.Equal(t, want.words, words)
+		assert.Equal(t, 2, LiteralWordCount(input))
 	}
 }
 
@@ -466,4 +478,82 @@ func TestSearchLexicalReturnsProseAfterIdentifierGroupsWhenLimitAllows(t *testin
 	assert.Equal(t, docs[2].DocKey, groups[1].Members[1].DocKey)
 	assert.True(t, groups[1].Members[1].Lexical)
 	assert.Contains(t, groups[1].Members[1].Excerpt, "main in prose")
+}
+
+func TestSearchLexicalUnspacedWords(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	finished := func(hour int) time.Time { return time.Date(2026, 9, 15, hour, 0, 0, 0, time.UTC) }
+	docs := []searchdoc.Document{
+		queryTestDocument(1, "timeout", "retry 处理请求超时后重试", queryDocOptions{finished: finished(3)}),
+		queryTestDocument(2, "name", "李小龙", queryDocOptions{finished: finished(2)}),
+		queryTestDocument(3, "api", "重试前检查API超时", queryDocOptions{finished: finished(1)}),
+		queryTestDocument(4, "branch", "retry", queryDocOptions{branch: "修复-login", finished: finished(6)}),
+		queryTestDocument(5, "exact", "ordinary", queryDocOptions{branch: "修复", finished: finished(4)}),
+		queryTestDocument(6, "text", "需要修复问题", queryDocOptions{finished: finished(5)}),
+		queryTestDocument(7, "apart", "龙 龙", queryDocOptions{finished: finished(7)}),
+	}
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+	for query, ids := range map[string][]int{
+		"超时": {1, 3}, "小龙": {2}, "龙小": {}, "龙-龙": {},
+		"retry 超时": {1}, "超时，重试": {1, 3}, "api超时": {3}, "API 超时": {3}, "修复": {5, 4, 6},
+	} {
+		t.Run(query, func(t *testing.T) {
+			hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+			require.NoError(t, err)
+			require.Len(t, hits, len(ids))
+			for i, id := range ids {
+				assert.Equal(t, docs[id-1].DocKey, hits[i].DocKey)
+			}
+			if query == "修复" {
+				assert.True(t, hits[0].Identifier)
+			}
+		})
+	}
+}
+
+func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "mixed", "retry MÜLLER東京 ａｐｉ超时 需要重试", queryDocOptions{})
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	for _, query := range []string{"ＡＰＩ超时", "retry muller東京 重试", strings.Repeat("超 ", 1000)} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Equal(t, doc.DocKey, hits[0].DocKey)
+	}
+}
+
+func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	var docs []searchdoc.Document
+	for i, group := range []string{"panel", "a", "b", "c", "panel", "closed"} {
+		finished := time.Date(2026, 9, 15, i, 0, 0, 0, time.UTC)
+		docs = append(docs, queryTestDocument(int64(6-i), group, "处理请求超时", queryDocOptions{closed: group == "closed", finished: finished}))
+	}
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+	hits, err := flatten(index.SearchLexical(t.Context(), "超时", SearchFilters{State: StateOpen}, 1))
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.Equal(t, docs[4].DocKey, hits[0].DocKey)
+	assert.Equal(t, docs[0].DocKey, hits[1].DocKey)
+}
+
+func TestSearchLexicalExcerptShowsAFoldedOnlyMatch(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	source := queryTestDocument(1, "long", strings.Repeat("filler ", 200)+"café超时 end", queryDocOptions{}).Source
+	source.Responses = []storage.Response{{Responder: "alice", Response: "请联系李小龙确认。"}}
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{searchdoc.Render(source)}, nil)
+	require.NoError(t, err)
+	for query, want := range map[string]string{"cafe超时": "café超时", "小龙": "李小龙"} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Contains(t, hits[0].Excerpt, want)
+		if query == "小龙" {
+			assert.True(t, strings.HasPrefix(hits[0].Excerpt, "… "))
+		}
+	}
 }

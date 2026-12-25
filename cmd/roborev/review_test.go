@@ -648,7 +648,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		targetRoot := filepath.Join(targetParent, filepath.Base(target))
 		repo.Run("worktree", "add", "-b", "other", otherRoot)
 		repo.Run("worktree", "add", "-b", "feature", targetRoot)
-		runGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
+		testutil.RunGitForCommit(t, targetRoot, "commit", "--allow-empty", "-m", "feature commit")
 
 		// A shared core.worktree value can point Git's reported top level at a
 		// sibling even though target's .git file and HEAD identify target.

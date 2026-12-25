@@ -1574,18 +1574,72 @@ func (m model) saveColumnOptions() tea.Cmd {
 		if err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
 		}
-		cfg.HiddenColumns = hidden
-		cfg.ColumnBorders = borders
-		cfg.MouseEnabled = mouseEnabled
-		cfg.ColumnOrder = colOrd
-		cfg.TaskColumnOrder = taskColOrd
-		cfg.Advanced.TasksEnabled = tasksEnabled
-		cfg.ColumnConfigVersion = 1
-		if err := config.SaveGlobal(cfg); err != nil {
+		// Write only what differs from the file, so defaults stay unwritten.
+		if err := config.EditGlobal(func(doc map[string]any) {
+			if !maps.Equal(parseHiddenColumns(cfg.HiddenColumns), parseHiddenColumns(hidden)) {
+				setSetting(doc, "hidden_columns", hidden)
+				setSetting(doc, "column_config_version", 1)
+			}
+			if cfg.ColumnBorders != borders {
+				setSetting(doc, "column_borders", borders)
+			}
+			if cfg.MouseEnabled != mouseEnabled {
+				setSetting(doc, "mouse_enabled", mouseEnabled)
+			}
+			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
+				setColumnNames(doc, "column_order", colOrd)
+			}
+			if !slices.Equal(parseTaskColumnOrder(cfg.TaskColumnOrder), parseTaskColumnOrder(taskColOrd)) {
+				setColumnNames(doc, "task_column_order", taskColOrd)
+			}
+			if cfg.Advanced.TasksEnabled != tasksEnabled {
+				setSetting(configTable(doc, "advanced"), "tasks_enabled", tasksEnabled)
+			}
+		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
 		}
 		return nil
 	}
+}
+
+// settingKey returns the spelling the file already uses for a setting or table,
+// or name when the file has none. The loader ignores capitals, so writing a
+// second spelling would leave which value loads to chance.
+func settingKey(doc map[string]any, name string) string {
+	if _, ok := doc[name]; ok {
+		return name
+	}
+	for key := range doc {
+		if strings.EqualFold(key, name) {
+			return key
+		}
+	}
+	return name
+}
+
+func setSetting(doc map[string]any, name string, value any) {
+	doc[settingKey(doc, name)] = value
+}
+
+// setColumnNames stores a column list, removing the setting when the list is
+// empty so the built-in default applies.
+func setColumnNames(doc map[string]any, key string, names []string) {
+	if len(names) == 0 {
+		delete(doc, settingKey(doc, key))
+		return
+	}
+	setSetting(doc, key, names)
+}
+
+// configTable returns the named table of a decoded config, adding it if absent.
+func configTable(doc map[string]any, name string) map[string]any {
+	name = settingKey(doc, name)
+	table, ok := doc[name].(map[string]any)
+	if !ok {
+		table = map[string]any{}
+		doc[name] = table
+	}
+	return table
 }
 
 // columnOptionsLayout describes where the Table Options menu draws its rows.

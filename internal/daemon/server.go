@@ -1117,7 +1117,7 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 // SetSyncWorker sets the sync worker for triggering manual syncs
 func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	s.syncWorker = sw
-	sw.SetAfterPullWrite(s.afterSyncPullWrite)
+	sw.SetAfterPullWrite(s.wakeSearchChanges)
 	sw.SetOnSyncFailed(func(reason string) {
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
@@ -1130,7 +1130,7 @@ func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	sw.SetAfterPull(s.captureSetupFinishedTelemetry)
 }
 
-func (s *Server) afterSyncPullWrite() {
+func (s *Server) wakeSearchChanges() {
 	if s.searchReconciler != nil {
 		s.searchReconciler.WakeChanges()
 	}
@@ -3153,6 +3153,23 @@ func (s *Server) humaAddComment(
 		source = storage.ResponseSourceRemoteBrowser
 	}
 
+	var repoID int64
+	if input.Body.JobID == 0 && input.Body.RepoPath != "" {
+		id, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve repository history", err)
+		}
+		repoID = id
+		if input.Body.SHA == "dirty" {
+			ids = []int64{id}
+		}
+		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
+			input.Body.JobID = review.JobID
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, storage.ErrLegacyReviewMigration) {
+			return nil, huma.Error500InternalServerError("look up review", err)
+		}
+	}
+
 	if input.Body.JobID != 0 {
 		if input.Body.ExpectedReviewUUID != nil {
 			resp, err = s.db.AddCommentToJobWithSourceIfReviewUUID(
@@ -3189,11 +3206,24 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
-		if commitErr != nil {
+		var commit *storage.Commit
+		var commitErr error
+		if input.Body.RepoPath != "" {
+			commit, commitErr = s.db.GetCommitByRepoAndSHA(repoID, input.Body.SHA)
+		} else {
+			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
+		}
+		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
+			return nil, huma.Error409Conflict("commit matches multiple checkouts; use roborev job comment --job <id>")
+		}
+		if errors.Is(commitErr, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"commit not found",
 			)
+		}
+
+		if commitErr != nil {
+			return nil, huma.Error500InternalServerError("look up commit", commitErr)
 		}
 
 		resp, err = s.db.AddCommentWithSource(
@@ -3327,23 +3357,14 @@ func (s *Server) humaEnqueue(
 	req.ReviewType = canonical[0]
 
 	currentBranch := metadata.CurrentBranch()
-	// A post-commit request's explicit branch names the branch being
-	// reviewed, which can differ from the checkout's branch (for example a
-	// pre-push flush of another branch). Exclusion policy must follow the
-	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review. Manual reviews keep the checkout-branch check:
-	// excluded_branches applies to automatic reviews only.
+	// A hook, analysis, or compact can target a different branch than
+	// the checkout. Compact and insights jobs can also have no branch.
 	branchToCheck := currentBranch
-	if req.Source == "post_commit" && req.Branch != "" {
+	if req.JobType == storage.JobTypeInsights || req.JobType == storage.JobTypeCompact ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "")) {
 		branchToCheck = req.Branch
-	} else if req.JobType == storage.JobTypeInsights {
-		if req.Branch != "" {
-			branchToCheck = req.Branch
-		} else {
-			branchToCheck = ""
-		}
 	}
-	if req.ReviewSettings == nil && branchToCheck != "" &&
+	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
@@ -3425,7 +3446,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
+			if exclusionsApply(req) && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3521,9 +3542,13 @@ func (s *Server) humaEnqueue(
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
+			reason := ReviewsPausedReason
+			if state == storage.RepoReviewsRemoved {
+				reason = "this repository was removed from roborev"
+			}
 			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 				Skipped: true,
-				Reason:  "reviews are paused for this repository",
+				Reason:  reason,
 			})
 		}
 	}
@@ -3560,6 +3585,13 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// Manual reviews bypass exclusions. Stored-prompt jobs also omit the
+// source, and insights builds its prompt after enqueue.
+func exclusionsApply(req EnqueueRequest) bool {
+	return req.ReviewSettings == nil &&
+		(req.Source != "" || req.CustomPrompt != "" || req.JobType == storage.JobTypeInsights)
 }
 
 func isBranchExcluded(
@@ -3770,7 +3802,7 @@ func (s *Server) finishSingleEnqueue(
 	ctx context.Context, job *storage.ReviewJob,
 	agentName string, in singleAgentInputs,
 ) {
-	if in.req.ReviewPrompt == "" && job.JobType == storage.JobTypeReview &&
+	if in.req.ReviewPrompt == "" && job.IsReviewJob() &&
 		config.IsGeneralReviewType(in.req.ReviewType) {
 		if err := s.maybeDispatchAutoDesign(ctx, job); err != nil {
 			log.Printf("auto-design dispatch failed: %v", err)

@@ -105,17 +105,17 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 	return implementationPrompt, nil
 }
 
-func batchPlanningContext(ctx context.Context, repoPath string, entries []batchEntry) string {
+func batchPlanningContext(ctx context.Context, repoPath string, entries []prompt.FixBatchEntry) string {
 	var findings strings.Builder
 	for _, entry := range entries {
-		review := *entry.review
-		review.Job = entry.job
-		fmt.Fprintf(&findings, "## Job %d\n\n%s\n\n", entry.jobID, prompt.FixPlanReviewContext(ctx, repoPath, &review))
-		attempts, comments, plans := prompt.SplitResponses(entry.comments)
+		review := *entry.Review
+		review.Job = entry.Job
+		fmt.Fprintf(&findings, "## Job %d\n\n%s\n\n", entry.JobID, prompt.FixPlanReviewContext(ctx, repoPath, &review))
+		attempts, comments, plans := prompt.SplitResponses(entry.Comments)
 		findings.WriteString(prompt.FormatPlans(plans))
 		findings.WriteString(prompt.FormatToolAttempts(attempts))
 		findings.WriteString(prompt.FormatUserComments(comments))
-		findings.WriteString(prompt.FormatKataDiscussionSection(entry.kataDiscussion))
+		findings.WriteString(prompt.FormatKataDiscussionSection(entry.KataDiscussion))
 	}
 	return findings.String()
 }

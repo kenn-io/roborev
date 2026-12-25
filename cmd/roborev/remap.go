@@ -107,6 +107,7 @@ new commits. Called automatically by the post-rewrite hook.`,
 				return nil
 			}
 
+			_ = ensureDaemonForHook()
 			ep := getDaemonEndpoint()
 			client := daemon.NewHTTPClient(ep)
 

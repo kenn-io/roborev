@@ -38,6 +38,10 @@ func (f *fakeBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 	return f.statusFn(ctx)
 }
 
+func (f *fakeBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
+	return &storage.Repo{RootPath: path}, nil
+}
+
 func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
 	if f.listReposFn == nil {
 		return nil, nil

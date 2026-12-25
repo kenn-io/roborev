@@ -57,6 +57,7 @@ type AddCommentRequest struct {
 	Commenter          string     `json:"commenter" validate:"required"`
 	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
 	JobID              *int64     `json:"job_id,omitempty"`
+	RepoPath           *string    `json:"repo_path,omitempty"`
 	Sha                *string    `json:"sha,omitempty"`
 }
 

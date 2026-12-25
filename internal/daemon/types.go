@@ -76,6 +76,8 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
+const ReviewsPausedReason = "reviews are paused for this repository"
+
 type EnqueueSkippedResponse struct {
 	Skipped bool   `json:"skipped"`
 	Reason  string `json:"reason"`
@@ -398,6 +400,7 @@ type RerunJobRequest struct {
 
 // AddCommentRequest is the JSON body for POST /api/comment.
 type AddCommentRequest struct {
+	RepoPath           string     `json:"repo_path,omitempty"`
 	SHA                string     `json:"sha,omitempty"`    // Legacy: link to commit by SHA
 	JobID              int64      `json:"job_id,omitempty"` // Preferred: link to job
 	Commenter          string     `json:"commenter"`

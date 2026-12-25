@@ -6,17 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,19 +18,11 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-// TestGitRepo wraps a temporary git repository for test use. Commits fall
-// back to the git CLI when the repository has hooks, so they fire.
-type TestGitRepo struct {
-	*testutil.TestRepo
-	Dir string
-	t   *testing.T
-}
+type TestGitRepo = testutil.TestGitRepo
 
-// newTestGitRepo creates and initializes a temporary git repository.
 func newTestGitRepo(t *testing.T) *TestGitRepo {
 	t.Helper()
-	repo := testutil.NewGitRepo(t)
-	return &TestGitRepo{TestRepo: repo, Dir: repo.Path(), t: t}
+	return testutil.NewTestGitRepo(t)
 }
 
 // chdir changes to dir and registers a t.Cleanup to restore the original directory.
@@ -50,148 +34,6 @@ func chdir(t *testing.T, dir string) {
 	err = os.Chdir(dir)
 	require.NoError(t, err, "Failed to chdir: %v")
 	t.Cleanup(func() { os.Chdir(orig) })
-}
-
-// Run executes a git command in the repo directory and returns trimmed output.
-// It isolates git from the user's global config to prevent flaky tests.
-func (r *TestGitRepo) Run(args ...string) string {
-	r.t.Helper()
-	cmd := exec.CommandContext(r.t.Context(), "git", args...)
-	cmd.Dir = r.Dir
-	// Build a clean environment with only the variables git needs,
-	// avoiding conflicts from inherited duplicates.
-	gitEnv := []string{
-		"HOME=" + r.Dir,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=Test",
-		"GIT_AUTHOR_EMAIL=test@test.com",
-		"GIT_COMMITTER_NAME=Test",
-		"GIT_COMMITTER_EMAIL=test@test.com",
-	}
-	overridden := map[string]bool{
-		"HOME":                true,
-		"GIT_CONFIG_NOSYSTEM": true,
-		"GIT_AUTHOR_NAME":     true,
-		"GIT_AUTHOR_EMAIL":    true,
-		"GIT_COMMITTER_NAME":  true,
-		"GIT_COMMITTER_EMAIL": true,
-	}
-	for _, env := range os.Environ() {
-		if key, _, ok := strings.Cut(env, "="); ok && !overridden[key] {
-			gitEnv = append(gitEnv, env)
-		}
-	}
-	cmd.Env = gitEnv
-	out, err := cmd.CombinedOutput()
-	require.NoError(r.t, err, "git %v failed:\n%s", args, out)
-	return strings.TrimSpace(string(out))
-}
-
-// CommitFile creates or overwrites a file, stages it, and commits with the
-// given message. Returns the full commit SHA.
-func (r *TestGitRepo) CommitFile(name, content, msg string) string {
-	r.t.Helper()
-	fullPath := filepath.Join(r.Dir, name)
-	err := os.MkdirAll(filepath.Dir(fullPath), 0o755)
-	require.NoError(r.t, err)
-	err = os.WriteFile(fullPath, []byte(content), 0o644)
-	require.NoError(r.t, err)
-	return commitPaths(r.t, r.Dir, msg, name)
-}
-
-func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
-	r.t.Helper()
-	r.WriteFiles(files)
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	return commitPaths(r.t, r.Dir, msg, paths...)
-}
-
-func (r *TestGitRepo) SetHeadBranch(branch string) {
-	r.t.Helper()
-	writeGitFile(r.t, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
-}
-
-func (r *TestGitRepo) DetachHead(sha string) {
-	r.t.Helper()
-	writeGitFile(r.t, r.Dir, "HEAD", sha+"\n")
-}
-
-// SetRef writes the ref file directly. testutil's SetRef opens the repo
-// with go-git, which rejects branch config such as a refs/pull merge.
-func (r *TestGitRepo) SetRef(ref, sha string) {
-	r.t.Helper()
-	writeGitFile(r.t, r.Dir, ref, sha+"\n")
-}
-
-func writeGitFile(t *testing.T, repoDir, relPath, content string) {
-	t.Helper()
-	path := filepath.Join(repoDir, ".git", filepath.FromSlash(relPath))
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-}
-
-func commitPaths(t *testing.T, dir, msg string, paths ...string) string {
-	t.Helper()
-	if !canCommitInProcess(dir) {
-		runGitForCommit(t, dir, append([]string{"add"}, paths...)...)
-		runGitForCommit(t, dir, "commit", "-m", msg)
-		return runGitForCommit(t, dir, "rev-parse", "HEAD")
-	}
-
-	repo, err := gogit.PlainOpen(dir)
-	require.NoError(t, err, "open repo %q", dir)
-	wt, err := repo.Worktree()
-	require.NoError(t, err, "open worktree")
-	for _, path := range paths {
-		_, err = wt.Add(filepath.ToSlash(path))
-		require.NoError(t, err, "git add %s", path)
-	}
-	hash, err := wt.Commit(msg, &gogit.CommitOptions{
-		Author: &object.Signature{
-			Name:  testutil.GitUserName,
-			Email: testutil.GitUserEmail,
-			When:  time.Now(),
-		},
-	})
-	require.NoError(t, err, "commit %q", msg)
-	return hash.String()
-}
-
-func canCommitInProcess(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, ".git"))
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	entries, err := os.ReadDir(filepath.Join(dir, ".git", "hooks"))
-	if err != nil {
-		return true
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".sample") {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func runGitForCommit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git %v failed:\n%s", args, out)
-	return strings.TrimSpace(string(out))
-}
-
-// WriteFiles writes the given files to the repository directory.
-func (r *TestGitRepo) WriteFiles(files map[string]string) {
-	r.t.Helper()
-	writeFiles(r.t, r.Dir, files)
 }
 
 // patchServerAddr safely swaps the global serverAddr variable and restores it
@@ -226,20 +68,8 @@ func createTestRepo(t *testing.T, files map[string]string) *TestGitRepo {
 func writeTestFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	writeFiles(t, dir, files)
+	testutil.WriteFiles(t, dir, files)
 	return dir
-}
-
-// writeFiles is a helper to write files to a directory.
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for path, content := range files {
-		fullPath := filepath.Join(dir, path)
-		err := os.MkdirAll(filepath.Dir(fullPath), 0o755)
-		require.NoError(t, err, "mkdir: %v")
-		err = os.WriteFile(fullPath, []byte(content), 0o644)
-		require.NoError(t, err, "write %s: %v", path, err)
-	}
 }
 
 // mockReviewDaemon sets up a mock daemon that returns the given review on
@@ -295,179 +125,12 @@ func newTestCmd(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 	return cmd, &buf
 }
 
-// MockServerState tracks counters for API calls made to a mock server.
-type MockServerState struct {
-	EnqueueCount int32
-	JobsCount    int32
-	ReviewCount  int32
-	CloseCount   int32
-	CommentCount int32
-}
+type MockServerOpts = testutil.MockServerOpts
 
-func (s *MockServerState) Enqueues() int32 { return atomic.LoadInt32(&s.EnqueueCount) }
-func (s *MockServerState) Closes() int32   { return atomic.LoadInt32(&s.CloseCount) }
-func (s *MockServerState) Comments() int32 { return atomic.LoadInt32(&s.CommentCount) }
-
-// MockServerOpts configures the behavior of a mock roborev server.
-type MockServerOpts struct {
-	// JobIDStart is the starting job ID for enqueue responses (0 defaults to 1).
-	JobIDStart int64
-	// Agent is the agent name in responses (default "test").
-	Agent string
-	// DoneAfterPolls is the number of /api/jobs polls before reporting done (default 2).
-	DoneAfterPolls int32
-	// ReviewOutput is the review text returned by /api/review.
-	ReviewOutput string
-	// JobStatusSequence is an optional sequence of job statuses to return on successive /api/jobs polls.
-	JobStatusSequence []storage.JobStatus
-	// JobError is an optional error string to return in the job response.
-	JobError string
-	// JobNotFound, if true, simulates a missing job (returns empty jobs array).
-	JobNotFound bool
-	// OnEnqueue is an optional callback for /api/enqueue requests.
-	OnEnqueue func(w http.ResponseWriter, r *http.Request)
-	// OnJobs is an optional callback for /api/jobs requests. If set, overrides default behavior.
-	OnJobs func(w http.ResponseWriter, r *http.Request)
-	// OnClose is an optional callback for /api/review/close requests.
-	OnClose func(w http.ResponseWriter, r *http.Request)
-}
-
-type mockServerHandler struct {
-	opts  MockServerOpts
-	state *MockServerState
-	jobID int64
-}
-
-func (h *mockServerHandler) handleEnqueue(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if h.opts.OnEnqueue != nil {
-		atomic.AddInt32(&h.state.EnqueueCount, 1)
-		h.opts.OnEnqueue(w, r)
-		return
-	}
-	id := atomic.AddInt64(&h.jobID, 1)
-	atomic.AddInt32(&h.state.EnqueueCount, 1)
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(storage.ReviewJob{
-		ID:     id,
-		Agent:  h.opts.Agent,
-		Status: storage.JobStatusQueued,
-	})
-}
-
-func (h *mockServerHandler) handleJobs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if h.opts.OnJobs != nil {
-		atomic.AddInt32(&h.state.JobsCount, 1)
-		h.opts.OnJobs(w, r)
-		return
-	}
-	count := atomic.AddInt32(&h.state.JobsCount, 1)
-
-	if h.opts.JobNotFound {
-		writeJobs(w, nil)
-		return
-	}
-
-	var status storage.JobStatus
-	if len(h.opts.JobStatusSequence) > 0 {
-		idx := int(count) - 1
-		if idx >= len(h.opts.JobStatusSequence) {
-			idx = len(h.opts.JobStatusSequence) - 1
-		}
-		status = h.opts.JobStatusSequence[idx]
-	} else {
-		status = storage.JobStatusQueued
-		if count >= h.opts.DoneAfterPolls {
-			status = storage.JobStatusDone
-		}
-	}
-
-	writeJobs(w, []storage.ReviewJob{{
-		ID:     atomic.LoadInt64(&h.jobID),
-		Status: status,
-		Error:  h.opts.JobError,
-	}})
-}
-
-func (h *mockServerHandler) handleReview(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	atomic.AddInt32(&h.state.ReviewCount, 1)
-	output := h.opts.ReviewOutput
-	if output == "" {
-		output = "review output"
-	}
-	json.NewEncoder(w).Encode(storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict(output),
-		JobID:       atomic.LoadInt64(&h.jobID),
-		Agent:       h.opts.Agent,
-		Output:      output,
-	})
-}
-
-func (h *mockServerHandler) handleComment(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	atomic.AddInt32(&h.state.CommentCount, 1)
-	w.WriteHeader(http.StatusCreated)
-}
-
-func (h *mockServerHandler) handleClose(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	atomic.AddInt32(&h.state.CloseCount, 1)
-	if h.opts.OnClose != nil {
-		h.opts.OnClose(w, r)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-// newMockServer creates an httptest.Server that mimics the roborev daemon API.
-// It handles /api/enqueue, /api/jobs, /api/review, and /api/review/close.
-func newMockServer(t *testing.T, opts MockServerOpts) (*httptest.Server, *MockServerState) {
+func newMockServer(t *testing.T, opts MockServerOpts) (*httptest.Server, *testutil.MockServerState) {
 	t.Helper()
-	state := &MockServerState{}
-
-	if opts.Agent == "" {
-		opts.Agent = "test"
-	}
-	if opts.DoneAfterPolls == 0 {
-		opts.DoneAfterPolls = 2
-	}
-	jobIDStart := opts.JobIDStart
-	if jobIDStart <= 0 {
-		jobIDStart = 1
-	}
-
-	h := &mockServerHandler{
-		opts:  opts,
-		state: state,
-		jobID: jobIDStart - 1,
-	}
-
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/api/enqueue", h.handleEnqueue)
-	mux.HandleFunc("/api/jobs", h.handleJobs)
-	mux.HandleFunc("/api/review", h.handleReview)
-	mux.HandleFunc("/api/comment", h.handleComment)
-	mux.HandleFunc("/api/review/close", h.handleClose)
-
-	ts := httptest.NewServer(mux)
+	handler, state := testutil.NewMockDaemonHandler(opts)
+	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	return ts, state
 }

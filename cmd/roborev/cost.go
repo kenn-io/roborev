@@ -58,9 +58,11 @@ Examples:
 				}
 				repoPath = root
 			} else if repoPath != "" {
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
 				}
+				repoPath = root
 			}
 
 			params := generated.GetCostQuery{}

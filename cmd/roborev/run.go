@@ -5,8 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,16 +174,16 @@ func validateRunFlags(opts runOptions) error {
 	return nil
 }
 
-// reportRunSkipped emits a skipped-enqueue result: one JSON document in
+// reportEnqueueSkipped emits a skipped-enqueue result: one JSON document in
 // --json mode, the daemon's reason otherwise. The exit code stays zero,
 // mirroring how `roborev insights` reports skipped enqueues.
-func reportRunSkipped(
-	cmd *cobra.Command, opts runOptions, skipped daemon.EnqueueSkippedResponse,
+func reportEnqueueSkipped(
+	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
 ) error {
-	if opts.jsonOutput {
+	if jsonOutput {
 		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
 	}
-	if !opts.quiet {
+	if !quiet {
 		cmd.Println(skipped.Reason)
 	}
 	return nil
@@ -247,27 +245,14 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	result, err := decodeEnqueueResponse(resp)
 	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
+		return err
 	}
-
-	if resp.StatusCode == http.StatusOK {
-		var skipped daemon.EnqueueSkippedResponse
-		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
-			return reportRunSkipped(cmd, opts, skipped)
-		}
+	if result.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.skip)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
-	}
+	job := result.ReviewJob
 
 	if opts.jsonOutput {
 		receipt, err := newRunLaunchReceipt(job)
