@@ -199,7 +199,7 @@ func (s *Scope) cleanup() error {
 			if r.stop != nil {
 				stops = append(stops, r.stop)
 			} else if err := r.kill(r.pid); err != nil {
-				errs = append(errs, fmt.Errorf("process group %d: %w", pgid, err))
+				errs = append(errs, fmt.Errorf("processes of pid %d: %w", pgid, err))
 			}
 		}
 	}
@@ -364,7 +364,7 @@ func (r *root) watch() {
 	defer t.mu.Unlock()
 	if waitErr == nil && r.stop == nil {
 		if err := r.kill(r.pid); err != nil {
-			log.Printf("stop process group %d: %v", r.pid, err)
+			log.Printf("stop processes of pid %d: %v", r.pid, err)
 		}
 	}
 	delete(r.scope.roots, r.pid)
