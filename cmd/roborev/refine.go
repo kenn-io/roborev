@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"os/signal"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 	gitworktree "go.kenn.io/kit/git/worktree"
-	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
@@ -834,9 +833,11 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				return planErr
 			}
 			planCmd := &cobra.Command{}
+			planCtx, release := holdSignals(ctx)
 			planCmd.SetContext(ctx)
 			planCmd.SetOut(os.Stdout)
-			addressPrompt, planErr = planFixAtRevision(ctx, planCmd, repoPath, before.head, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
+			addressPrompt, planErr = planFixAtRevision(planCtx, planCmd, repoPath, before.head, addressAgent, planningPrompt, addressPrompt, []int64{currentFailedReview.JobID}, fixOptions{quiet: opts.quiet}, cfg, failover)
+			release()
 			if planErr != nil {
 				fmt.Printf("Planning error: %v\n", planErr)
 				if _, stateChanged := errors.AsType[*planningStateError](planErr); stateChanged {
@@ -992,7 +993,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 type refineRepoState struct {
 	clean        bool
 	head, branch string
-	submodules   refineSubmoduleSnapshot
+	submodules   autofix.SubmoduleSnapshot
 }
 
 type refineFixStep struct {
@@ -1028,37 +1029,74 @@ func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState,
 		return refineRepoState{}, fmt.Errorf("cannot determine HEAD: %w", err)
 	}
 	branch := gitrepo.CurrentBranch(ctx, repoPath)
-	submodules, err := snapshotRefineSubmodules(ctx, repoPath)
+	submodules, err := autofix.SnapshotSubmodules(ctx, repoPath)
 	if err != nil {
 		return refineRepoState{}, fmt.Errorf("snapshot submodule state: %w", err)
 	}
-	if dirtySubmodules := dirtyRefineSubmodules(submodules); len(dirtySubmodules) > 0 {
+	if dirtySubmodules := autofix.DirtySubmodules(submodules); len(dirtySubmodules) > 0 {
 		return refineRepoState{}, dirtyRefineSubmodulesError(dirtySubmodules)
 	}
 	return refineRepoState{clean: clean, head: head, branch: branch, submodules: submodules}, nil
 }
 
+func refineSignals() []os.Signal {
+	var signals []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			signals = append(signals, sig)
+		}
+	}
+	return signals
+}
+
+// holdSignals lets Git and the agent stop before we remove the checkout.
+// Release only after cleanup, before applying changes or retrying.
+func holdSignals(parent context.Context) (context.Context, func()) {
+	signals := refineSignals()
+	if len(signals) == 0 {
+		return parent, func() {}
+	}
+	// Keep a copy in case release runs before NotifyContext cancels ctx.
+	pending := make(chan os.Signal, 1)
+	signal.Notify(pending, signals...)
+	ctx, stop := signal.NotifyContext(parent, signals...)
+	return ctx, func() {
+		stop()
+		signal.Stop(pending)
+		if len(pending) != 0 {
+			os.Exit(130)
+		}
+	}
+}
+
 // fixInWorktree runs the agent in a temporary worktree and commits its changes
 // to the user's checkout.
-func fixInWorktree(ctx context.Context, step refineFixStep) (refineFixResult, error) {
+func fixInWorktree(parent context.Context, step refineFixStep) (refineFixResult, error) {
 	before, fixer := step.before, step.agent
 retryImplementation:
+	ctx, stopSignals := holdSignals(parent)
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE) // `| tee` can exit first on Ctrl-C
+	release := func() { signal.Stop(pipe); stopSignals() }
 	// Create temp worktree to isolate agent from user's working tree
 	wt, err := createRefineWorktreeAtRef(ctx, step.repoPath, before.head)
 	if err != nil {
+		release()
 		return refineFixResult{}, fmt.Errorf("create worktree: %w", err)
 	}
 	worktreePath := wt.Dir
-	// Not deferred: a retry with the backup agent creates another worktree, so
-	// wt.Close is called before every exit point.
+	cleanup := func() {
+		_ = wt.Close(context.WithoutCancel(ctx))
+		release()
+	}
 
-	submodulesBeforeAgent, err := snapshotRefineSubmodules(ctx, worktreePath)
+	submodulesBeforeAgent, err := autofix.SnapshotSubmodules(ctx, worktreePath)
 	if err != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("snapshot submodule state: %w", err)
 	}
-	if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeAgent); len(dirtySubmodules) > 0 {
-		_ = wt.Close(ctx)
+	if dirtySubmodules := autofix.DirtySubmodules(submodulesBeforeAgent); len(dirtySubmodules) > 0 {
+		cleanup()
 		return refineFixResult{}, dirtyRefineSubmodulesError(dirtySubmodules)
 	}
 
@@ -1066,13 +1104,13 @@ retryImplementation:
 	runner := git.UserConfigRunner()
 	exclusions, _, err := runner.Run(ctx, worktreePath, nil, "rev-parse", "--not", before.head, "--all")
 	if err != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("snapshot worktree refs: %w", err)
 	}
 
 	prepared, prepareErr := step.builder.Prepare(step.prompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: step.repoPath})
 	if prepareErr != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, prepareErr
 	}
 
@@ -1109,42 +1147,46 @@ retryImplementation:
 	if step.liveTimer {
 		timer.stopLive()
 	} else if step.quiet {
-		fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
+		_, err = fmt.Printf("Addressing review (job %d)... %s\n", step.jobID, timer.elapsed())
 	} else {
-		fmt.Printf("Agent completed %s\n", timer.elapsed())
+		_, err = fmt.Printf("Agent completed %s\n", timer.elapsed())
+	}
+	if isBrokenPipe(err) {
+		cleanup()
+		return refineFixResult{}, err
 	}
 
 	// Safety checks on main repo (before applying any changes)
 	if before.clean && !git.IsWorkingTreeClean(step.repoPath) {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
 	}
 	headAfterAgent, resolveErr := gitrepo.Resolve(ctx, step.repoPath, "HEAD")
 	if resolveErr != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("cannot determine HEAD after agent run: %w", resolveErr)
 	}
 	branchAfterAgent := gitrepo.CurrentBranch(ctx, step.repoPath)
 	if headAfterAgent != before.head || branchAfterAgent != before.branch {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("HEAD changed during refine (was %s on %s, now %s on %s) - aborting to prevent applying patch to wrong commit",
 			gitrepo.ShortSHA(before.head), before.branch, gitrepo.ShortSHA(headAfterAgent), branchAfterAgent)
 	}
 
-	changedMainSubmodules, err := changedRefineSubmodules(
-		ctx, step.repoPath, before.submodules,
+	changedMainSubmodules, err := autofix.ChangedSubmodules(
+		ctx, step.repoPath, before.submodules, false,
 	)
 	if err != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("check submodule changes: %w", err)
 	}
 	if len(changedMainSubmodules) > 0 {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, refineSubmoduleChangesError(changedMainSubmodules)
 	}
 
 	if agentErr != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		failed := fixer.Name()
 		if backup := step.failover(); backup != nil {
 			reportAgentSwitch(os.Stdout, failed, agentErr, backup.Name())
@@ -1154,15 +1196,15 @@ retryImplementation:
 		return refineFixResult{output: output, agentErr: agentErr}, nil
 	}
 
-	changedSubmodules, err := changedRefineSubmodules(
-		ctx, worktreePath, submodulesBeforeAgent,
+	changedSubmodules, err := autofix.ChangedSubmodules(
+		ctx, worktreePath, submodulesBeforeAgent, false,
 	)
 	if err != nil {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, fmt.Errorf("check submodule changes: %w", err)
 	}
 	if len(changedSubmodules) > 0 {
-		_ = wt.Close(ctx)
+		cleanup()
 		return refineFixResult{}, refineSubmoduleChangesError(changedSubmodules)
 	}
 
@@ -1171,7 +1213,7 @@ retryImplementation:
 	if !capture {
 		commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
 		if err != nil {
-			_ = wt.Close(ctx)
+			cleanup()
 			return refineFixResult{}, fmt.Errorf("check for new worktree commits: %w", err)
 		}
 		capture = len(commits) > 0
@@ -1180,7 +1222,7 @@ retryImplementation:
 	if capture {
 		patch, err = wt.CapturePatch(ctx)
 	}
-	_ = wt.Close(ctx)
+	cleanup()
 	if err != nil {
 		return refineFixResult{}, fmt.Errorf("capture worktree patch: %w", err)
 	}
@@ -1189,12 +1231,12 @@ retryImplementation:
 	}
 
 	// Stage the patch so new ignore rules can't hide files the agent committed.
-	if _, _, err := git.UserConfigRunner().Run(ctx, step.repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
+	if _, _, err := git.UserConfigRunner().Run(parent, step.repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
 		return refineFixResult{}, fmt.Errorf("apply worktree patch: %w", err)
 	}
 
 	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, summarizeAgentOutput(output))
-	newCommit, err := commitWithHookRetry(ctx, step.repoPath, commitMsg, fixer, step.quiet, step.commit, step.failover)
+	newCommit, err := commitWithHookRetry(parent, step.repoPath, commitMsg, fixer, step.quiet, step.commit, step.failover)
 	if err != nil {
 		return refineFixResult{}, fmt.Errorf("failed to commit changes: %w", err)
 	}
@@ -1210,13 +1252,16 @@ func refineMainRoot(ctx context.Context, root string) string {
 
 // Refine discovers failures in the same committed history as its per-SHA
 // lookup. The daemon keeps uncommitted reviews scoped to this checkout.
-func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+func refineRoots(ctx context.Context, root string) currentRepoRoots {
 	// The worktree supplies the branch, but the main checkout owns its jobs.
-	mainRoot := refineMainRoot(ctx, root)
-	if !utf8.ValidString(root) || !utf8.ValidString(mainRoot) || !utf8.ValidString(branch) {
+	return currentRepoRoots{mainRepoRoot: refineMainRoot(ctx, root), worktreeRoot: root}
+}
+
+func queryRefineFailures(ctx context.Context, roots currentRepoRoots, branch string) ([]storage.ReviewJob, error) {
+	if !utf8.ValidString(roots.worktreeRoot) || !utf8.ValidString(roots.mainRepoRoot) || !utf8.ValidString(branch) {
 		return nil, fmt.Errorf("invalid UTF-8 in repository path or branch")
 	}
-	jobs, err := queryOpenJobMetadata(ctx, mainRoot, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
+	jobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
 	}
@@ -1228,14 +1273,38 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 // A branch recorded by a review may be absent or point to unrelated work
 // here. Preview and branch discovery must agree before attempting checkout.
 func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
-	jobs, err := queryRefineFailures(ctx, root, branch)
+	roots := refineRoots(ctx, root)
+	jobs, err := queryRefineFailures(ctx, roots, branch)
 	if err != nil {
 		return nil, err
 	}
+	isLocal := localJobMatcher(ctx, roots.mainRepoRoot)
 	eligible := jobs[:0]
 	for _, job := range jobs {
-		if job.Branch != "" && !job.IsDirtyJob() {
-			target, err := refineBranchTarget(ctx, root, job)
+		// A review without a branch belongs to the requested branch only
+		// if that branch contains its commit.
+		candidate := job
+		dirty := job.IsDirtyJob() || job.GitRef == "dirty"
+		if candidate.Branch == "" && job.JobType != storage.JobTypeCompact && !dirty {
+			candidate.Branch = branch
+		}
+		local := true
+		if job.JobType == storage.JobTypeCompact || candidate.Branch == "" || dirty {
+			local, err = isLocal(job)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !local {
+			applies, err := otherCloneJobApplies(ctx, root, candidate)
+			if err != nil {
+				return nil, err
+			}
+			if !applies {
+				continue
+			}
+		} else if candidate.Branch != "" && !dirty {
+			target, err := refineBranchTarget(ctx, root, candidate)
 			if err != nil {
 				return nil, err
 			}
@@ -1245,7 +1314,31 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 		}
 		eligible = append(eligible, job)
 	}
-	return eligible, nil
+	return eligible, ctx.Err()
+}
+
+// A detached HEAD has no branch to select by, so only reviews of commits in its
+// history apply.
+func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.ReviewJob, error) {
+	jobs, err := queryRefineFailures(ctx, refineRoots(ctx, root), "")
+	if err != nil {
+		return nil, err
+	}
+	matcher, err := git.NewHeadAncestryMatcherCtx(ctx, root, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		refs = append(refs, job.GitRef)
+	}
+	// A range ending at an annotated tag stores the tag's ID, not the commit's.
+	if err := matcher.ResolveRefs(ctx, refs); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+		return job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
+	}), nil
 }
 
 // runRefineList lists reviews that would be refined, without running.
@@ -1273,9 +1366,17 @@ func runRefineList(
 	} else if branch == "" {
 		branch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch)
-	if err != nil {
-		return err
+	var failed []storage.ReviewJob
+	if !opts.allBranches && branch == "" {
+		failed, err = queryRefineHistoryFailures(ctx, worktreeRoot)
+		if err != nil {
+			return err
+		}
+	} else {
+		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Reverse for oldest-first by default (API returns newest first)
@@ -1675,19 +1776,19 @@ func commitWithHookRetry(
 		return "", fmt.Errorf("cannot determine HEAD: %w", err)
 	}
 	expectedBranch := gitrepo.CurrentBranch(ctx, repoPath)
-	submodulesBeforeRetry, err := snapshotRefineSubmodules(ctx, repoPath)
+	submodulesBeforeRetry, err := autofix.SnapshotSubmodules(ctx, repoPath)
 	if err != nil {
 		return "", fmt.Errorf("snapshot submodule state: %w", err)
 	}
-	if dirtySubmodules := dirtyRefineSubmodules(submodulesBeforeRetry); len(dirtySubmodules) > 0 {
+	if dirtySubmodules := autofix.DirtySubmodules(submodulesBeforeRetry); len(dirtySubmodules) > 0 {
 		return "", dirtyRefineSubmodulesError(dirtySubmodules)
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		sha, err := git.CreateCommitWithOptions(ctx, repoPath, commitMsg, commitOpts)
 		if err == nil {
-			changedSubmodules, err := changedRefineSubmodules(
-				ctx, repoPath, submodulesBeforeRetry,
+			changedSubmodules, err := autofix.ChangedSubmodules(
+				ctx, repoPath, submodulesBeforeRetry, false,
 			)
 			if err != nil {
 				return "", rollbackRefineCommit(
@@ -1700,7 +1801,7 @@ func commitWithHookRetry(
 					ctx, repoPath, expectedHead, sha,
 					refineSubmoduleChangesError(changedSubmodules),
 				)
-				if restoreErr := restoreRefineParentSubmoduleState(
+				if restoreErr := autofix.RestoreParentSubmoduleState(
 					ctx, repoPath, submodulesBeforeRetry, changedSubmodules,
 				); restoreErr != nil {
 					return "", fmt.Errorf("%w; failed to restore parent submodule state: %w", err, restoreErr)
@@ -1717,8 +1818,8 @@ func commitWithHookRetry(
 		if !errors.As(err, &commitErr) || !commitErr.HookFailed {
 			return "", err
 		}
-		changedSubmodules, checkErr := changedRefineSubmodules(
-			ctx, repoPath, submodulesBeforeRetry,
+		changedSubmodules, checkErr := autofix.ChangedSubmodules(
+			ctx, repoPath, submodulesBeforeRetry, true,
 		)
 		if checkErr != nil {
 			return "", fmt.Errorf(
@@ -1727,15 +1828,14 @@ func commitWithHookRetry(
 			)
 		}
 		if len(changedSubmodules) > 0 {
-			err := refineSubmoduleChangesError(changedSubmodules)
-			if restoreErr := restoreRefineParentSubmoduleState(
+			if restoreErr := autofix.RestoreParentSubmoduleState(
 				ctx, repoPath, submodulesBeforeRetry, changedSubmodules,
 			); restoreErr != nil {
-				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w", err, restoreErr)
+				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w; commit hook failed: %w", refineSubmoduleChangesError(changedSubmodules), restoreErr, err)
 			}
-			return "", err
+			return "", fmt.Errorf("roborev refine cannot modify git submodules from the parent repo: %s; commit hook failed: %w", strings.Join(changedSubmodules, ", "), err)
 		}
-		if len(submodulesBeforeRetry.submodules) > 0 {
+		if submodulesBeforeRetry.HasSubmodules() {
 			return "", fmt.Errorf(
 				"cannot automatically retry hooks in repositories with git submodules: %w",
 				err,
@@ -1818,23 +1918,6 @@ func commitWithHookRetry(
 	return "", fmt.Errorf("commit retry loop exited unexpectedly")
 }
 
-type refineSubmoduleState struct {
-	gitlink     string
-	initialized bool
-	head        string
-	status      string
-	artifacts   bool
-}
-
-const refineGitmodulesPath = ".gitmodules"
-
-type refineSubmoduleSnapshot struct {
-	submodules        map[string]refineSubmoduleState
-	gitmodulesExists  bool
-	gitmodulesContent string
-	gitmodulesIndex   string
-}
-
 func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitworktree.Worktree, error) {
 	return gitworktree.Create(ctx, repoPath, ref, gitworktree.Options{
 		Prefix:         "roborev-worktree-",
@@ -1844,253 +1927,12 @@ func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitw
 	})
 }
 
-func snapshotRefineSubmodules(ctx context.Context, repoPath string) (refineSubmoduleSnapshot, error) {
-	gitlinks, gitmodulesIndex, err := readRefineSubmoduleIndex(ctx, repoPath)
-	if err != nil {
-		return refineSubmoduleSnapshot{}, err
-	}
-	gitmodulesExists, gitmodulesContent, err := readRefineGitmodules(repoPath)
-	if err != nil {
-		return refineSubmoduleSnapshot{}, err
-	}
-
-	snapshot := refineSubmoduleSnapshot{
-		submodules:        make(map[string]refineSubmoduleState, len(gitlinks)),
-		gitmodulesExists:  gitmodulesExists,
-		gitmodulesContent: gitmodulesContent,
-		gitmodulesIndex:   gitmodulesIndex,
-	}
-	for path, gitlink := range gitlinks {
-		state := refineSubmoduleState{
-			gitlink: gitlink,
-		}
-		initialized, err := isInitializedRefineSubmodule(ctx, repoPath, path)
-		if err != nil {
-			return refineSubmoduleSnapshot{}, err
-		}
-		state.initialized = initialized
-		if initialized {
-			head, err := refineSubmoduleHead(ctx, repoPath, path)
-			if err != nil {
-				return refineSubmoduleSnapshot{}, err
-			}
-			status, err := refineSubmoduleStatus(ctx, repoPath, path)
-			if err != nil {
-				return refineSubmoduleSnapshot{}, err
-			}
-			state.head = head
-			state.status = status
-		} else {
-			artifacts, err := hasRefineSubmoduleArtifacts(repoPath, path)
-			if err != nil {
-				return refineSubmoduleSnapshot{}, err
-			}
-			state.artifacts = artifacts
-		}
-		snapshot.submodules[path] = state
-	}
-	return snapshot, nil
-}
-
-func changedRefineSubmodules(
-	ctx context.Context,
-	repoPath string,
-	before refineSubmoduleSnapshot,
-) ([]string, error) {
-	current, err := snapshotRefineSubmodules(ctx, repoPath)
-	if err != nil {
-		return nil, err
-	}
-
-	seen := make(map[string]struct{}, len(current.submodules))
-	var changed []string
-	changedSet := make(map[string]struct{})
-	addChanged := func(path string) {
-		if _, ok := changedSet[path]; ok {
-			return
-		}
-		changedSet[path] = struct{}{}
-		changed = append(changed, path)
-	}
-	for path, currentState := range current.submodules {
-		seen[path] = struct{}{}
-		beforeState, ok := before.submodules[path]
-		if !ok || currentState != beforeState {
-			addChanged(path)
-		}
-	}
-	for path := range before.submodules {
-		if _, ok := seen[path]; !ok {
-			addChanged(path)
-		}
-	}
-	if current.gitmodulesExists != before.gitmodulesExists ||
-		current.gitmodulesContent != before.gitmodulesContent ||
-		current.gitmodulesIndex != before.gitmodulesIndex {
-		changedBeforeGitmodules := len(changed)
-		for path := range current.submodules {
-			addChanged(path)
-		}
-		for path := range before.submodules {
-			addChanged(path)
-		}
-		if len(changed) == changedBeforeGitmodules {
-			addChanged(refineGitmodulesPath)
-		}
-	}
-
-	sort.Strings(changed)
-	return changed, nil
-}
-
-func dirtyRefineSubmodules(snapshot refineSubmoduleSnapshot) []string {
-	var paths []string
-	for path, state := range snapshot.submodules {
-		if state.initialized {
-			if state.status != "" || (state.head != "" && state.gitlink != "" && state.head != state.gitlink) {
-				paths = append(paths, path)
-			}
-			continue
-		}
-		if state.artifacts {
-			paths = append(paths, path)
-		}
-	}
-	sort.Strings(paths)
-	return paths
-}
-
-func refineGitCmd(ctx context.Context, args ...string) *exec.Cmd {
-	return procutil.CommandContext(ctx, "git", args...)
-}
-
-// readRefineSubmoduleIndex returns the gitlink of every submodule and the blob
-// of .gitmodules (empty when untracked) from one read of the index.
-func readRefineSubmoduleIndex(ctx context.Context, repoPath string) (gitlinks map[string]string, gitmodules string, err error) {
-	cmd := refineGitCmd(ctx, "-C", repoPath, "ls-files", "--stage", "-z")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, "", fmt.Errorf(
-			"git ls-files for submodules: %w: %s",
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-
-	gitlinks = make(map[string]string)
-	for record := range strings.SplitSeq(string(out), "\x00") {
-		if record == "" {
-			continue
-		}
-		metadata, path, ok := strings.Cut(record, "\t")
-		if !ok {
-			return nil, "", fmt.Errorf("git ls-files returned malformed output: %s", record)
-		}
-		fields := strings.Fields(metadata)
-		if len(fields) < 2 {
-			return nil, "", fmt.Errorf("git ls-files returned malformed metadata: %s", metadata)
-		}
-		if fields[0] == "160000" {
-			gitlinks[path] = fields[1]
-		}
-		// An unmerged file has one record per stage; keep the first.
-		if path == refineGitmodulesPath && gitmodules == "" {
-			gitmodules = fields[1]
-		}
-	}
-	return gitlinks, gitmodules, nil
-}
-
-func isInitializedRefineSubmodule(ctx context.Context, repoPath, path string) (bool, error) {
-	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
-	cmd := refineGitCmd(ctx, "-C", submodulePath, "rev-parse", "--show-toplevel")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
-			return false, nil
-		}
-		return false, fmt.Errorf(
-			"git rev-parse --show-toplevel for submodule %s: %w: %s",
-			path,
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	return sameRefinePath(strings.TrimSpace(string(out)), submodulePath), nil
-}
-
-func refineSubmoduleHead(ctx context.Context, repoPath, path string) (string, error) {
-	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "rev-parse", "HEAD")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf(
-			"git rev-parse HEAD for submodule %s: %w: %s",
-			path,
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func refineSubmoduleStatus(ctx context.Context, repoPath, path string) (string, error) {
-	cmd := refineGitCmd(ctx, "-C", filepath.Join(repoPath, filepath.FromSlash(path)), "status", "--porcelain")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf(
-			"git status for submodule %s: %w: %s",
-			path,
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func hasRefineSubmoduleArtifacts(repoPath, path string) (bool, error) {
-	entries, err := os.ReadDir(filepath.Join(repoPath, filepath.FromSlash(path)))
-	if err == nil {
-		return len(entries) > 0, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, fmt.Errorf("read submodule path %s: %w", path, err)
-}
-
-func readRefineGitmodules(repoPath string) (bool, string, error) {
-	content, err := os.ReadFile(filepath.Join(repoPath, ".gitmodules"))
-	if err == nil {
-		return true, string(content), nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, "", nil
-	}
-	return false, "", fmt.Errorf("read .gitmodules: %w", err)
-}
-
-func sameRefinePath(a, b string) bool {
-	return canonicalRefinePath(a) == canonicalRefinePath(b)
-}
-
-func canonicalRefinePath(path string) string {
-	absPath, err := filepath.Abs(path)
-	if err == nil {
-		path = absPath
-	}
-	resolved, err := pathresolve.EvalSymlinks(path)
-	if err == nil {
-		path = resolved
-	}
-	return filepath.Clean(path)
-}
-
 func rollbackRefineCommit(
 	ctx context.Context,
 	repoPath, expectedHead, createdSHA string,
 	cause error,
 ) error {
-	cmd := refineGitCmd(ctx, "-C", repoPath, "reset", "--mixed", expectedHead)
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "reset", "--mixed", expectedHead)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf(
@@ -2103,118 +1945,6 @@ func rollbackRefineCommit(
 		)
 	}
 	return cause
-}
-
-func restoreRefineParentSubmoduleState(
-	ctx context.Context,
-	repoPath string,
-	before refineSubmoduleSnapshot,
-	paths []string,
-) error {
-	var restoreErrs []string
-	for _, path := range paths {
-		if path == refineGitmodulesPath {
-			continue
-		}
-		beforeState, ok := before.submodules[path]
-		if ok && beforeState.gitlink != "" {
-			cmd := refineGitCmd(ctx, "-C", repoPath,
-				"update-index", "--add", "--cacheinfo", "160000",
-				beforeState.gitlink, path)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				restoreErrs = append(restoreErrs, fmt.Sprintf(
-					"restore gitlink for submodule %s: %v: %s",
-					path, err, strings.TrimSpace(string(out)),
-				))
-			}
-			if beforeState.initialized {
-				if err := restoreRefineSubmoduleWorktree(ctx, repoPath, path, beforeState); err != nil {
-					restoreErrs = append(restoreErrs, err.Error())
-				}
-			}
-			continue
-		}
-		cmd := refineGitCmd(ctx, "-C", repoPath, "update-index", "--force-remove", "--", path)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			restoreErrs = append(restoreErrs, fmt.Sprintf(
-				"remove gitlink for submodule %s: %v: %s",
-				path, err, strings.TrimSpace(string(out)),
-			))
-		}
-	}
-	if err := restoreRefineGitmodules(ctx, repoPath, before); err != nil {
-		restoreErrs = append(restoreErrs, err.Error())
-	}
-	if len(restoreErrs) > 0 {
-		return fmt.Errorf("%s", strings.Join(restoreErrs, "; "))
-	}
-	return nil
-}
-
-func restoreRefineSubmoduleWorktree(
-	ctx context.Context,
-	repoPath, path string,
-	state refineSubmoduleState,
-) error {
-	submodulePath := filepath.Join(repoPath, filepath.FromSlash(path))
-	reset := refineGitCmd(ctx, "-C", submodulePath, "reset", "--hard", state.head)
-	out, err := reset.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf(
-			"reset submodule %s to %s: %w: %s",
-			path,
-			gitrepo.ShortSHA(state.head),
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	clean := refineGitCmd(ctx, "-C", submodulePath, "clean", "-fd")
-	out, err = clean.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf(
-			"clean submodule %s: %w: %s",
-			path,
-			err,
-			strings.TrimSpace(string(out)),
-		)
-	}
-	return nil
-}
-
-func restoreRefineGitmodules(
-	ctx context.Context,
-	repoPath string,
-	before refineSubmoduleSnapshot,
-) error {
-	if before.gitmodulesExists {
-		gitmodulesPath := filepath.Join(repoPath, ".gitmodules")
-		if err := os.WriteFile(gitmodulesPath, []byte(before.gitmodulesContent), 0o644); err != nil {
-			return fmt.Errorf("restore .gitmodules: %w", err)
-		}
-		cmd := refineGitCmd(ctx, "-C", repoPath, "add", "--", ".gitmodules")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("stage restored .gitmodules: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	return removeRefineGitmodules(ctx, repoPath)
-}
-
-func removeRefineGitmodules(ctx context.Context, repoPath string) error {
-	gitmodulesPath := filepath.Join(repoPath, ".gitmodules")
-	if err := os.Remove(gitmodulesPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove restored .gitmodules: %w", err)
-	}
-	cmd := refineGitCmd(ctx, "-C", repoPath,
-		"rm", "--cached", "--ignore-unmatch", "--", ".gitmodules")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("unstage .gitmodules: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func refineSubmoduleChangesError(paths []string) error {

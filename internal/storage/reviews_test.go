@@ -682,6 +682,30 @@ func TestRefLookupIgnoresAutomaticDesignReviews(t *testing.T) {
 	assert.Len(t, history, 2)
 }
 
+func TestRefLookupRangeFallbackIgnoresAutomaticDesignReviews(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, t.TempDir())
+	ids := []int64{repo.ID}
+	const tip = "def456"
+	rangeOpts := EnqueueOpts{RepoID: repo.ID, GitRef: "abc123.." + tip, Agent: "test", JobType: JobTypeRange}
+	code := createCompletedJobWithOptions(t, db, rangeOpts, "Findings: missing validation")
+	rangeOpts.Source, rangeOpts.ReviewType = JobSourceAutoDesign, "design"
+	createCompletedJobWithOptions(t, db, rangeOpts, "No issues found.")
+	createCompletedJobWithOptions(t, db, EnqueueOpts{
+		RepoID: repo.ID, GitRef: tip, Agent: "test", JobType: JobTypeReview,
+		Source: JobSourceAutoDesign, ReviewType: "design",
+	}, "No issues found.")
+
+	review, err := db.LookupReviewByRef(t.Context(), tip, ids, true)
+	require.NoError(t, err)
+	assert.Equal(t, code.ID, review.JobID)
+	jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(ids), WithHistoryCheckout(repo.ID), WithGitRef(tip), WithRangeFallback())
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, code.ID, jobs[0].ID)
+}
+
 func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

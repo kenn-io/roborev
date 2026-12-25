@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
@@ -856,8 +859,8 @@ func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *TestGitRepo) {
 
 // requireCommitRefused stages a new file in repo and commits it through
 // commitWithHookRetry. The commit must fail with every wantErr, and without
-// asking the agent to repair the hook failure.
-func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
+// asking the agent to repair the hook failure. It returns the commit error.
+func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) error {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
 	agentCalled := false
@@ -873,6 +876,7 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 		assert.Contains(t, err.Error(), want)
 	}
 	assert.False(t, agentCalled)
+	return err
 }
 
 func TestChangedRefineSubmodulesDetects(t *testing.T) {
@@ -895,12 +899,12 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, submoduleSource := newRepoWithSubmodule(t)
-			before, err := snapshotRefineSubmodules(t.Context(), parent.Dir)
+			before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
 			require.NoError(t, err)
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := changedRefineSubmodules(t.Context(), parent.Dir, before)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before, false)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
@@ -931,6 +935,161 @@ exit 1
 
 	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
 	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
+}
+
+func TestCommitWithHookRetryPreservesHiddenFileBeforeSubmoduleBranchSwitch(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "config", "status.showUntrackedFiles", "no")
+	keep := filepath.Join(parent.Dir, "vendor/sub/keep.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "cannot run with dirty git submodules", "vendor/sub")
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+	assert.Empty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+}
+
+func TestCommitWithHookRetryPreservesNestedSubmoduleEdit(t *testing.T) {
+	parent, source := newRepoWithSubmodule(t)
+	parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "inner")
+	parent.Run("-C", "vendor/sub", "commit", "-m", "add inner")
+	parent.Run("commit", "-am", "update outer")
+	parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "all")
+	parent.Run("-C", "vendor/sub", "config", "submodule.recurse", "true")
+	keep := filepath.Join(parent.Dir, "vendor/sub/inner/sub.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+	hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout --no-recurse-submodules -b feature
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+	requireCommitRefused(t, parent, "vendor/sub")
+	assert.NotEmpty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
+	got, err := os.ReadFile(keep)
+	require.NoError(t, err)
+	assert.Equal(t, "keep\n", string(got))
+}
+
+func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit string
+	}{
+		{"success", "0"},
+		{"failure", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			parent.Run("-C", "vendor/sub", "checkout", "-b", "original\u00a0")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -b feature
+exit ` + tc.exit + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+			if tc.exit == "1" {
+				requireCommitRefused(t, parent, "vendor/sub")
+				assert.Equal(t, "original\u00a0:", parent.Run("-C", "vendor/sub", "branch", "--list", "--format=%(if)%(HEAD)%(then)%(refname:short):%(end)"))
+				return
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
+			sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
+		})
+	}
+}
+
+func TestRestoreRefineSubmoduleWorktreeSkipsCheckoutHook(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
+	before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
+	require.NoError(t, err)
+	parent.Run("-C", "vendor/sub", "checkout", "--detach")
+	hooks := t.TempDir()
+	parent.Run("-C", "vendor/sub", "config", "core.hooksPath", hooks)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, autofix.RestoreParentSubmoduleState(t.Context(), parent.Dir, before, []string{"vendor/sub"}))
+}
+
+func TestCommitWithHookRetryRestoresSubmoduleBranch(t *testing.T) {
+	for _, start := range []string{"attached", "detached"} {
+		t.Run(start, func(t *testing.T) {
+			parent, source := newRepoWithSubmodule(t)
+			sub := func(args ...string) string {
+				return parent.Run(append([]string{"-C", "vendor/sub"}, args...)...)
+			}
+			if start == "detached" {
+				sub("checkout", "--detach")
+			}
+			head := sub("rev-parse", "HEAD")
+			branch := sub("branch", "--show-current")
+			source.CommitFile("sub.txt", "next\n", "feature commit")
+			sub("fetch", "origin", "HEAD")
+			sub("branch", "feature", "FETCH_HEAD")
+			feature := sub("rev-parse", "feature")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout feature
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
+			assert.Equal(t, feature, sub("rev-parse", "feature"))
+			assert.Equal(t, head, sub("rev-parse", "HEAD"))
+			assert.Equal(t, branch, sub("branch", "--show-current"))
+		})
+	}
+}
+
+func TestCommitWithHookRetryReportsHookErrorAfterSubmoduleBranchSwitch(t *testing.T) {
+	const repairInstructions = "fix those changes manually"
+	for _, tc := range []struct {
+		name         string
+		blockRestore string
+		restored     bool
+	}{
+		{"restored", "", true},
+		{"restore fails", `touch "$(git -C vendor/sub rev-parse --absolute-git-dir)/index.lock"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, _ := newRepoWithSubmodule(t)
+			branch := parent.Run("-C", "vendor/sub", "branch", "--show-current")
+			hook := `#!/bin/sh
+set -e
+unset $(git rev-parse --local-env-vars)
+git -C vendor/sub checkout -q -b feature
+` + tc.blockRestore + `
+echo "hook failure" >&2
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+
+			err := requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub", "hook failure")
+			var commitErr *git.CommitError
+			require.ErrorAs(t, err, &commitErr)
+			if tc.restored {
+				assert.Contains(t, err.Error(), "from the parent repo: vendor/sub; commit hook failed: ")
+				assert.NotContains(t, err.Error(), repairInstructions)
+				assert.Equal(t, branch, parent.Run("-C", "vendor/sub", "branch", "--show-current"))
+			} else {
+				assert.Contains(t, err.Error(), repairInstructions)
+				assert.Contains(t, err.Error(), "failed to restore parent submodule state")
+			}
+		})
+	}
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {
@@ -1394,4 +1553,155 @@ func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
+}
+
+func TestRefineInterruptedAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix interrupt delivery")
+	}
+	const child = "ROBOREV_TEST_REFINE_INTERRUPT"
+	phase := os.Getenv(child)
+	if phase == "" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		for _, phase := range []string{"fix", "hup", "closed-pipe", "plan", "plan-only"} {
+			t.Run(phase, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRefineInterruptedAgent$")
+				repo := newPlanTestRepo(t, map[string]string{"main.go": "package main\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
+				base := repo.HeadSHA()
+				head := repo.CommitFile("next.go", "package main\n", "Add source")
+
+				allBranches := phase == "plan-only"
+				if allBranches {
+					repo.Run("branch", "-M", "feature")
+					repo.Run("checkout", "-b", "main", base)
+				}
+				expected := repo.HeadSHA()
+				cmd.Dir = repo.Dir
+				cmd.Env = append(os.Environ(), "REFINE_BASE="+base, "REFINE_HEAD="+head, "XDG_RUNTIME_DIR="+t.TempDir(), child+"="+phase, "TMPDIR="+t.TempDir())
+				var output strings.Builder
+				cmd.Stderr = &output
+				if phase == "closed-pipe" {
+					// Give the child the only reader so it can close it during the fix.
+					reader, writer, err := os.Pipe()
+					require.NoError(t, err)
+					cmd.Stdout = writer
+					cmd.ExtraFiles = []*os.File{reader}
+					err = cmd.Start()
+					reader.Close()
+					writer.Close()
+					require.NoError(t, err)
+				} else {
+					cmd.Stdout = &output
+					require.NoError(t, cmd.Start())
+				}
+				err := cmd.Wait()
+				out := output.String()
+				if phase == "closed-pipe" {
+					require.NoError(t, err, out)
+				} else {
+					require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+				}
+				assert.Equal(t, 1, strings.Count(out, "agent started"))
+				assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
+				assert.Equal(t, expected, repo.HeadSHA())
+				assert.Empty(t, repo.Run("status", "--porcelain"))
+				assert.NotContains(t, out, "Planning error:")
+				assert.NotContains(t, out, "Will retry")
+				assert.NotContains(t, out, "switching to backup")
+			})
+		}
+		return
+	}
+
+	// Background CI shards inherit ignored SIGINT. Enable it in this child
+	// so refine sees the same signal disposition as a foreground command.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		t.Fatal("backup ran after interrupt")
+		return "", nil
+	}})
+	base, head := os.Getenv("REFINE_BASE"), os.Getenv("REFINE_HEAD")
+	if phase == "plan-only" {
+		verdict := "F"
+		job := storage.ReviewJob{ID: 7, GitRef: head, Branch: "feature", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict}
+		_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).
+			WithReview(job.ID, "High: missing cancellation check").
+			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			}).Build()
+	} else {
+		newRefineHistoryDaemon(t, head)
+	}
+	const name = "interrupt-refine-test"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+		fmt.Fprintln(os.Stderr, "agent started")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("unfinished"), 0o600))
+		self, err := os.FindProcess(os.Getpid())
+		require.NoError(t, err)
+		if phase == "closed-pipe" {
+			require.NoError(t, os.NewFile(3, "stdout reader").Close())
+			_, err := fmt.Fprintln(os.Stdout, "progress")
+			require.Error(t, err)
+			return "fixed", nil
+		}
+		sig := os.Interrupt
+		if phase == "hup" {
+			sig = syscall.SIGHUP
+		}
+		require.NoError(t, self.Signal(sig))
+		<-ctx.Done()
+		return "", ctx.Err()
+	}})
+	cmd := refineCmd()
+	args := []string{"--since", base, "--agent", name}
+	switch phase {
+	case "plan-only":
+		args = []string{"--all-branches", "--plan-only", "--agent", name}
+	case "plan":
+		args = append(args, "--plan")
+	}
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	if phase == "closed-pipe" {
+		require.ErrorIs(t, err, syscall.EPIPE)
+		os.Exit(0) // The test runner would write PASS to the closed pipe.
+	}
+	t.Fatalf("refine returned after interrupt: %v", err)
+}
+
+func TestRefineInterruptAtRelease(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix signals")
+	}
+	const child = "ROBOREV_TEST_REFINE_RELEASE"
+	if os.Getenv(child) == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefineInterruptAtRelease$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOMAXPROCS=1")
+		out, err := cmd.CombinedOutput()
+		require.Equal(t, 130, cmd.ProcessState.ExitCode(), "%v: %s", err, out)
+		return
+	}
+	// Enable SIGHUP even when the child inherits an ignored signal.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
+
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	_, release := holdSignals(t.Context())
+	if err := self.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	t.Fatal("continued after interrupt")
 }

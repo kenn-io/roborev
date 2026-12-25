@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -286,6 +287,36 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 
 	_, err := runWait(t, "--job", "42")
 	require.ErrorContains(t, err, "400")
+}
+
+func TestWaitSkippedRange(t *testing.T) {
+	setupFastPolling(t)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: "aaaaaaa..bbbbbbb", Status: storage.JobStatusSkipped, SkipReason: "empty diff"}},
+	}))
+	out, err := runWait(t, "--job", "1")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipped: empty diff\nRange: aaaaaaa..bbbbbbb\n")
+	out, err = runWait(t, "--job", "1", "--quiet")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+}
+
+func TestWaitNamesReviewedRange(t *testing.T) {
+	setupFastPolling(t)
+	ref := strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: ref, Agent: "test", Status: "done"}},
+		Review: &storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 1, Agent: "test", Output: "No issues found.",
+			Job: &storage.ReviewJob{ID: 1, GitRef: ref},
+		},
+	}))
+
+	out, err := runWait(t, "--job", "1")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "Review (by test)\nRange: aaaaaaa..bbbbbbb\n")
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {

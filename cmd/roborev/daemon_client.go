@@ -72,6 +72,9 @@ func waitForJobResult(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		// No agent ran, so there is no verdict to report or fail on.
 		if !quiet {
 			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+			if line := reviewedRangeLine(job); line != "" {
+				cmd.Println(line)
+			}
 		}
 		return job, nil
 	}
@@ -142,6 +145,9 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 
 	if !quiet {
 		fmt.Fprintf(cmd.OutOrStdout(), "Review (by %s)\n", review.Agent)
+		if line := reviewedRangeLine(review.Job); line != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), line)
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
 		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
@@ -187,6 +193,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
+		RangeFallback: new(true),
 		Limit:         new(int64(0)),
 	}})
 	if err != nil {

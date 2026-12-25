@@ -277,6 +277,9 @@ Examples:
 				}
 			}
 
+			if query.Has("sha") {
+				query.Set("range_fallback", "true")
+			}
 			if query.Has("sha") && !ep.IsRemote() {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
@@ -298,6 +301,7 @@ Examples:
 				// JSON error alone on stderr.
 				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
+				query.Del("range_fallback")
 				query.Del("repo")
 				query.Set("job_id", numericRefArg)
 				displayRef = "job " + numericRefArg
@@ -408,6 +412,9 @@ Examples:
 
 			if skipped {
 				fmt.Printf("Job %d was skipped: %s\n", review.JobID, review.Job.SkipReason)
+				if line := reviewedRangeLine(review.Job); line != "" {
+					fmt.Println(line)
+				}
 				return nil
 			}
 
@@ -416,6 +423,9 @@ Examples:
 				fmt.Printf("Review for %s (by %s)\n", displayRef, review.Agent)
 			} else {
 				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, review.Agent)
+			}
+			if line := reviewedRangeLine(review.Job); line != "" {
+				fmt.Println(line)
 			}
 			if review.Job != nil {
 				if id := storage.RubricID(review.Job.ReviewType, review.Job.RubricSHA256); id != "" {
@@ -470,6 +480,15 @@ Examples:
 	cmd.Flags().BoolVar(&showPrompt, "prompt", false, "show the prompt sent to the agent instead of the review output")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output as JSON")
 	return cmd
+}
+
+// reviewedRangeLine names the commits a range review covers, so a result found
+// by one of them is not read as that commit's alone. It is empty otherwise.
+func reviewedRangeLine(job *storage.ReviewJob) string {
+	if job == nil || !job.IsReadableReview() || !git.IsRange(job.GitRef) {
+		return ""
+	}
+	return "Range: " + shortRef(job.GitRef)
 }
 
 // fetchSkippedCommitReview populates out with the latest review job for sha in

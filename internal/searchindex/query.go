@@ -165,8 +165,10 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	exact := `instr(char(10) || lower(d.identifiers) || char(10), char(10) || lower(?) || char(10)) > 0`
 	exactArgs := []any{query}
 	if isSHAPrefix(query) {
-		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'`
-		exactArgs = append(exactArgs, query)
+		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'
+			OR (instr(d.git_ref, '..') > 0 AND
+				(d.git_ref LIKE ? || '%' OR d.git_ref LIKE '%..' || ? || '%'))`
+		exactArgs = append(exactArgs, query, query, query)
 	}
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
