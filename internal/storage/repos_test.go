@@ -1307,15 +1307,20 @@ func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 	}
 	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeDirty, GitRef: "dirty", DiffContent: "example diff"})
 	require.NoError(t, err)
+	compact, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeCompact, Prompt: "verify findings"})
+	require.NoError(t, err)
 	for _, id := range clones {
 		jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(clones), WithHistoryCheckout(id))
 		require.NoError(t, err)
+		want := []int64{compact.ID}
 		if id == dirty.RepoID {
-			require.Len(t, jobs, 1)
-			assert.Equal(t, dirty.ID, jobs[0].ID)
-		} else {
-			assert.Empty(t, jobs)
+			want = append(want, dirty.ID)
 		}
+		var got []int64
+		for _, job := range jobs {
+			got = append(got, job.ID)
+		}
+		assert.ElementsMatch(t, want, got)
 	}
 }
 

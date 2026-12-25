@@ -62,12 +62,13 @@ func TestSharedRepositoryHistory(t *testing.T) {
 	fresh.Run("remote", "add", "origin", "git@example.com:team/widgets.git")
 	sha := fresh.CommitFile("shared.txt", "text", "shared")
 	first := testutil.CreateCompletedReview(t, db, a.ID, sha, "test", "first attempt")
+	fallback := false
 	lookup := func(path string, want int64) {
 		t.Helper()
-		result, err := server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: path})
+		result, err := server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: path, RangeFallback: fallback})
 		require.NoError(t, err)
 		assert.Equal(t, want, result.Body.JobID)
-		list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{path}, SharedHistory: true, GitRef: sha})
+		list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{path}, SharedHistory: true, GitRef: sha, RangeFallback: fallback})
 		require.NoError(t, err)
 		require.NotEmpty(t, list.Body.Jobs)
 		assert.Equal(t, want, list.Body.Jobs[0].ID)
@@ -97,6 +98,29 @@ func TestSharedRepositoryHistory(t *testing.T) {
 	byID, err := server.humaGetReview(ctx, &GetReviewInput{JobID: first.ID, Repo: fork.RootPath})
 	require.NoError(t, err)
 	assert.Equal(t, first.ID, byID.Body.JobID)
+
+	rangeReview := func() int64 {
+		t.Helper()
+		ranged, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: a.ID, GitRef: "base.." + sha, JobType: storage.JobTypeRange, Agent: "test"})
+		require.NoError(t, err)
+		_, err = db.ClaimJob("worker")
+		require.NoError(t, err)
+		require.NoError(t, testutil.CompleteReviewFixture(db, ranged.ID, "worker", "prompt", "range review"))
+		return ranged.ID
+	}
+	rangeReview()
+	fallback = true
+	lookup(b.RootPath, second.ID)
+	lookup(fork.RootPath, third.ID)
+
+	sha = fresh.CommitFile("next.txt", "next", "next")
+	testutil.CreateCompletedReview(t, db, fork.ID, sha, "test", "fork only")
+	lookup(b.RootPath, rangeReview())
+	_, err = server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: b.RootPath})
+	require.Error(t, err)
+	list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{b.RootPath}, SharedHistory: true, GitRef: sha})
+	require.NoError(t, err)
+	assert.Empty(t, list.Body.Jobs)
 }
 
 func TestFreshCloneFindsExactLegacyHistory(t *testing.T) {

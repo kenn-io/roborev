@@ -199,6 +199,9 @@ type GetJobPatchQuery struct {
 }
 
 type ListJobsQuery struct {
+	// RangeFallback With shared_history=true, include ranges ending at the commit only when it has no exact review
+	RangeFallback *bool `json:"range_fallback,omitempty"`
+
 	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
 	SharedHistory *bool `json:"shared_history,omitempty"`
 
@@ -405,6 +408,9 @@ type ResolveRepoQuery struct {
 }
 
 type GetReviewQuery struct {
+	// RangeFallback Include ranges ending at the commit only when it has no exact review
+	RangeFallback *bool `json:"range_fallback,omitempty"`
+
 	// Repo Scope SHA lookup to the review history of this local repository path
 	Repo *string `json:"repo,omitempty"`
 

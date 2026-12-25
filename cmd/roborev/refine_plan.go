@@ -92,7 +92,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	}
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 	// Select by commit ancestry below; recorded branch names can outlive a rename.
-	jobs, err := queryRefineFailures(ctx, repoPath, "")
+	jobs, err := queryRefineFailures(ctx, refineRoots(ctx, repoPath), "")
 	if err != nil {
 		return err
 	}

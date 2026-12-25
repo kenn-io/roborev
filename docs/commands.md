@@ -410,6 +410,9 @@ reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
 
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
+
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
 [same repository](guides/repository-management.md#multiple-clones). Use `--job`
