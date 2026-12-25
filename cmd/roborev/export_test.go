@@ -647,6 +647,28 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 	assert.InDelta(t, 42, sub["extra_subagent_field"], 0)
 }
 
+func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "empty cursor reached the daemon")
+			writeExportTestPage(t, w, "", false, new("cursor-1"), nil)
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "reviews"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
+	}
+}
+
 func TestExportReviewsCmdPropagatesCursorErrors(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
@@ -858,16 +880,13 @@ func TestExportCmdsRejectEmptyValues(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{Routes: routes})
 
 	for _, tc := range []struct{ name, flag string }{
-		{"reviews", "cursor"},
 		{"reviews", "since"},
 		{"reviews", "until"},
 		{"reviews", "updated-since"},
 		{"reviews", "repo"},
 		{"reviews", "project"},
-		{"ci-metrics", "cursor"},
 		{"ci-metrics", "since"},
 		{"ci-metrics", "until"},
-		{"ci-costs", "cursor"},
 		{"ci-costs", "since"},
 		{"ci-costs", "until"},
 	} {
@@ -881,9 +900,9 @@ func TestExportCmdsRejectEmptyValues(t *testing.T) {
 			code := executeCLI(root, append([]string{"export", tc.name}, args...))
 
 			assert.Equal(t, 1, code, "%s %q", tc.name, args)
-			assert.Contains(t, diagnostics.String(), "invalid "+flag+": blank value")
+			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")
 			assert.Empty(t, out.String())
 		}
 	}
-	assert.Zero(t, calls.Load(), "blank value reached the daemon")
+	assert.Zero(t, calls.Load(), "empty value reached the daemon")
 }

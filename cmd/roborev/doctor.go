@@ -111,9 +111,6 @@ Examples:
   roborev doctor --repo ~/src/myproject`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := rejectBlank(cmd, "repo"); err != nil {
-				return err
-			}
 			repoPath, err := doctorRepoRoot(cmd)
 			if err != nil {
 				return err

@@ -78,6 +78,11 @@ func postCommitCmd() *cobra.Command {
 				))
 				return nil
 			}
+			if err := rejectBlank(cmd, "base"); err != nil {
+				hookLog(root, "fail", err.Error())
+				warnNotQueued(cmd.ErrOrStderr(), err.Error(), "")
+				return err
+			}
 			if flushPush {
 				flushPushedPostCommitBatches(ctx, root, os.Stdin)
 				return nil

@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/prompt"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -712,7 +713,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if review != nil && stall.pendingFixSHA == "" {
 						// Only a pending fix can be confirmed by a previous pass.
 						if review.Closed || skippedReviews[review.ID] || review.Verdict() != "F" ||
-							review.Job == nil || !isFixCandidateJob(*review.Job) {
+							review.Job == nil || !reviewpkg.IsFixCandidate(*review.Job) {
 							review = nil
 						}
 					} else if review != nil && review.Closed && review.Verdict() != "P" {
@@ -1240,7 +1241,7 @@ retryImplementation:
 		return refineFixResult{}, fmt.Errorf("apply worktree patch: %w", err)
 	}
 
-	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, summarizeAgentOutput(output))
+	commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", step.jobID, agent.SummarizeOutput(output))
 	newCommit, err := commitWithHookRetry(parent, step.repoPath, commitMsg, fixer, step.quiet, step.commit, step.failover)
 	if err != nil {
 		return refineFixResult{}, fmt.Errorf("failed to commit changes: %w", err)
@@ -1271,19 +1272,23 @@ func queryRefineFailures(ctx context.Context, roots currentRepoRoots, branch str
 		return nil, err
 	}
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
-		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !daemon.IsRefineReview(j)
+		// Default-branch reviews are CI reviews, which IsRefineReview leaves out.
+		refinable := daemon.IsRefineReview(j) ||
+			(j.Source == storage.JobSourceCIBranch && reviewpkg.IsFixCandidate(j))
+		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !refinable
 	}), nil
 }
 
 // A branch recorded by a review may be absent or point to unrelated work
 // here. Preview and branch discovery must agree before attempting checkout.
-func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+func queryRefineBranchFailures(ctx context.Context, root, branch string, stderr io.Writer) ([]storage.ReviewJob, error) {
 	roots := refineRoots(ctx, root)
 	jobs, err := queryRefineFailures(ctx, roots, branch)
 	if err != nil {
 		return nil, err
 	}
 	isLocal := localJobMatcher(ctx, roots.mainRepoRoot)
+	skipped := 0
 	eligible := jobs[:0]
 	for _, job := range jobs {
 		// A review without a branch belongs to the requested branch only
@@ -1314,11 +1319,15 @@ func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]stor
 				return nil, err
 			}
 			if target == "" {
+				if job.Source == storage.JobSourceCIBranch {
+					skipped++
+				}
 				continue
 			}
 		}
 		eligible = append(eligible, job)
 	}
+	reportSkippedDefaultBranchReviews(stderr, skipped, ", then run `roborev refine --since <commit>^` there")
 	return eligible, ctx.Err()
 }
 
@@ -1341,8 +1350,9 @@ func queryRefineHistoryFailures(ctx context.Context, root string) ([]storage.Rev
 	if err := matcher.ResolveRefs(ctx, refs); err != nil {
 		return nil, err
 	}
+	// Default-branch reviews need their branch checked out to plan or fix.
 	return slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
-		return job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
+		return job.Source == storage.JobSourceCIBranch || job.GitRef == "dirty" || !matcher.Matches(job.GitRef)
 	}), nil
 }
 
@@ -1378,7 +1388,7 @@ func runRefineList(
 			return err
 		}
 	} else {
-		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch)
+		failed, err = queryRefineBranchFailures(ctx, worktreeRoot, branch, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
@@ -1411,7 +1421,7 @@ func runRefineList(
 		}
 
 		cmd.Printf("Job #%d\n", job.ID)
-		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		cmd.Printf("  Git Ref:  %s\n", git.ShortRef(job.GitRef))
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
@@ -1438,7 +1448,7 @@ func runRefineList(
 		cmd.Println()
 	}
 
-	cmd.Println("To refine: roborev refine")
+	cmd.Println("To refine: roborev refine (for default-branch reviews, check out that branch first: roborev refine --since <commit>^)")
 	return nil
 }
 
@@ -1489,7 +1499,7 @@ func runRefineAllBranches(
 	}
 
 	// Query all open jobs (no branch filter)
-	jobs, err := queryRefineBranchFailures(ctx, repoPath, "")
+	jobs, err := queryRefineBranchFailures(ctx, repoPath, "", cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -1497,7 +1507,13 @@ func runRefineAllBranches(
 	// Track the newest failed-job timestamp per branch so we can
 	// sort by recency rather than alphabetically.
 	branchNewest := make(map[string]time.Time)
+	var defaultBranch string
 	for _, j := range jobs {
+		// Refine needs --since on the default branch, which this run lacks.
+		if j.Source == storage.JobSourceCIBranch {
+			defaultBranch = j.Branch
+			continue
+		}
 		if j.Branch == "" {
 			continue
 		}
@@ -1508,6 +1524,10 @@ func runRefineAllBranches(
 		if cur, ok := branchNewest[j.Branch]; !ok || ts.After(cur) {
 			branchNewest[j.Branch] = ts
 		}
+	}
+
+	if defaultBranch != "" {
+		fmt.Printf("Skipping default-branch reviews; check out %s, then run `roborev refine --since <commit>^`.\n", defaultBranch)
 	}
 
 	if len(branchNewest) == 0 {
@@ -1649,18 +1669,21 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
 func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
-	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true)})
+	jobs, err := queryOpenJobMetadata(ctx, refineMainRoot(ctx, repoPath), "", generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
 	}
 	byCommit := make(map[string][]int64)
+	defaultFailures := make(map[string][]int64)
 	for _, job := range slices.Backward(jobs) {
 		if daemon.IsRefineReview(job) {
 			byCommit[job.GitRef] = append(byCommit[job.GitRef], job.ID)
+		} else if endpoint := defaultReviewEndpoint(ctx, repoPath, job); endpoint != "" {
+			defaultFailures[endpoint] = append(defaultFailures[endpoint], job.ID)
 		}
 	}
 	for _, sha := range commits {
-		for _, id := range byCommit[sha] {
+		for _, id := range append(byCommit[sha], defaultFailures[sha]...) {
 			review, err := client.GetReviewByJobID(ctx, id)
 			if err != nil {
 				return nil, fmt.Errorf("fetching review for %s (job %d): %w", gitrepo.ShortSHA(sha), id, err)
@@ -1680,6 +1703,18 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 	}
 
 	return nil, nil
+}
+
+// defaultReviewEndpoint returns the commit a fixable default-branch review's
+// range ends at, or "" if the job is not one for the checked-out branch.
+// Callers check that the commit is in that branch's history.
+func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) string {
+	if job.Source != storage.JobSourceCIBranch || !reviewpkg.IsFixCandidate(job) || job.IncompletePanel() ||
+		job.Branch != gitrepo.CurrentBranch(ctx, repoPath) {
+		return ""
+	}
+	endpoint, _ := refinePlanReviewEndpoint(job.GitRef)
+	return endpoint
 }
 
 // findPendingJobForBranch finds a queued or running job for any of the given commits.
@@ -1738,26 +1773,6 @@ func reviewRangeCoversRefineRange(
 	}
 	covers, err := gitrepo.IsAncestor(ctx, repoPath, reviewBase, refineBase)
 	return err == nil && covers
-}
-
-// summarizeAgentOutput extracts a short summary from agent output
-func summarizeAgentOutput(output string) string {
-	lines := strings.Split(output, "\n")
-	// Take first non-empty lines as summary
-	var summary []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			summary = append(summary, line)
-			if len(summary) >= 10 {
-				break
-			}
-		}
-	}
-	if len(summary) == 0 {
-		return "Automated fix"
-	}
-	return strings.Join(summary, "\n")
 }
 
 // commitWithHookRetry attempts git.CreateCommit and, on failure,

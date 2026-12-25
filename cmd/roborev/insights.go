@@ -61,7 +61,7 @@ Examples:
   roborev insights --agent gemini --wait    # Use specific agent, wait for result
   roborev insights --json                   # Output job info as JSON`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "repo", "branch", "since"); err != nil {
+			if err := rejectBlank(cmd, "branch", "since"); err != nil {
 				return err
 			}
 			if jsonOutput && wait && cmd.Flags().Changed("wait") {

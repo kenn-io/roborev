@@ -74,13 +74,11 @@ Time bounds select assignment cohorts, not historical snapshots of results.
 Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 		Example: "  roborev report experiment review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "since", "until"); err != nil {
-				return err
-			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)
 			}
 			query := generated.GetExperimentReportQuery{MinSubjects: new(strconv.Itoa(minSubjects))}
+			// Explicit empty bounds reach the daemon, which rejects them.
 			if cmd.Flags().Changed("since") {
 				query.Since = new(since)
 			}

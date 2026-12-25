@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -44,19 +43,6 @@ func validationErr(cmd *cobra.Command, err error) error {
 // unset shell variable, from being taken as if it were left off.
 func rejectBlank(cmd *cobra.Command, names ...string) error {
 	return validationErr(cmd, cliflag.RejectBlank(cmd, names...))
-}
-
-// rejectBlankItems is rejectBlank for a comma-separated string option, whose
-// blank items would otherwise be dropped, as in "codex,$B" with B unset.
-func rejectBlankItems(cmd *cobra.Command, names ...string) error {
-	for _, name := range names {
-		flag := cmd.Flags().Lookup(name)
-		items := strings.Split(flag.Value.String(), ",")
-		if flag.Changed && slices.ContainsFunc(items, func(item string) bool { return strings.TrimSpace(item) == "" }) {
-			return validationErr(cmd, fmt.Errorf("invalid --%s: blank value", name))
-		}
-	}
-	return nil
 }
 
 func invalidValue(err error) error {

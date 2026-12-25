@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -102,8 +101,8 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
-A blank (empty or whitespace-only) --cursor, --since, --until, --updated-since,
---repo, or --project, or a --since later than --until, is an error.
+An empty --since, --until, --updated-since, --repo, or --project, or a --since
+later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
@@ -130,7 +129,10 @@ ignore unknown fields. Export schema_version 2 emits structured document objects
 in document version 3 without unlikely or nit (and version 0 for historical
 unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := cliflag.RejectBlank(cmd, "cursor", "since", "until", "updated-since", "repo", "project"); err != nil {
+			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
+				return errors.New("invalid export cursor: empty value")
+			}
+			if err := rejectEmptyExportValues(cmd, "since", "until", "updated-since", "repo", "project"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
@@ -166,6 +168,18 @@ unstructured Markdown reviews).`),
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd
+}
+
+// rejectEmptyExportValues stops an explicit empty time bound or filter, such as
+// one read from an unset shell variable, from widening the export.
+func rejectEmptyExportValues(cmd *cobra.Command, names ...string) error {
+	for _, name := range names {
+		flag := cmd.Flags().Lookup(name)
+		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+			return fmt.Errorf("invalid --%s: empty value", name)
+		}
+	}
+	return nil
 }
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {
