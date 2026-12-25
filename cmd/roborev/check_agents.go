@@ -76,11 +76,17 @@ Examples:
 			}
 
 			var passed, failed, skipped int
+			// The name column fits the widest selected name, and is at least 14
+			// terminal cells.
+			width := 14
+			for _, name := range names {
+				width = max(width, termtext.DisplayWidth(name))
+			}
 
 			for _, name := range names {
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 				if err != nil {
-					fmt.Printf("  - %s %s\n", padName(name), err)
+					fmt.Printf("  - %s %s\n", padName(name, width), err)
 					skipped++
 					continue
 				}
@@ -93,7 +99,7 @@ Examples:
 				}
 
 				path, _ := pathenv.LookPath(cmdName)
-				fmt.Printf("  ? %s %s (%s) ... ", padName(name), cmdName, path)
+				fmt.Printf("  ? %s %s (%s) ... ", padName(name, width), cmdName, path)
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
@@ -142,8 +148,8 @@ Examples:
 	return cmd
 }
 
-// padName pads an agent name to the list's name column, measured in terminal
-// cells so a wide name keeps the next column in line.
-func padName(name string) string {
-	return name + strings.Repeat(" ", max(14-termtext.DisplayWidth(name), 0))
+// padName pads an agent name to width terminal cells, so a wide name keeps the
+// next column in line.
+func padName(name string, width int) string {
+	return name + strings.Repeat(" ", width-termtext.DisplayWidth(name))
 }
