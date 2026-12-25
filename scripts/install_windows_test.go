@@ -15,17 +15,17 @@ func installDir(t *testing.T) string {
 	t.Setenv("ROBOREV_INSTALL_DIR", dir)
 	t.Setenv("ROBOREV_NO_MODIFY_PATH", "1")
 	t.Setenv("ROBOREV_SKIP_CHECKSUM", "1")
-	t.Setenv("ROBOREV_TEST_PROGRAM", newProgram(t))
+	t.Setenv("ROBOREV_TEST_PROGRAM", newProgram(t, "package main\n\nfunc main() {}\n"))
 	return dir
 }
 
 // newProgram builds the downloaded program: the installer runs it before installing it.
-func newProgram(t *testing.T) string {
+func newProgram(t *testing.T, code string) string {
 	t.Helper()
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")
 	program := filepath.Join(dir, "roborev.exe")
-	require.NoError(t, os.WriteFile(source, []byte("package main\n\nfunc main() {}\n"), 0o600))
+	require.NoError(t, os.WriteFile(source, []byte(code), 0o600))
 	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", program, source).CombinedOutput()
 	require.NoError(t, err, string(out))
 	return program
@@ -110,4 +110,30 @@ exit 0
 	got, err := os.ReadFile(exe)
 	require.NoError(t, err)
 	require.Equal(t, "old binary", string(got))
+}
+
+func TestInstallRefusesProgramThatCannotRun(t *testing.T) {
+	dir := installDir(t)
+	t.Setenv("ROBOREV_TEST_PROGRAM", newProgram(t, "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n"))
+	exe := filepath.Join(dir, "roborev.exe")
+	require.NoError(t, os.WriteFile(exe, []byte("old binary"), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
+$ErrorActionPreference = 'Stop'
+try {
+    Get-Content -Raw ./install.ps1 | Invoke-Expression
+    throw 'Expected the installer to refuse the program'
+} catch {
+    if ($_.Exception.Message -notlike "*cannot run on this computer*Exit code 1*") { throw }
+}
+exit 0
+`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	got, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	require.Equal(t, "old binary", string(got))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "staged download left behind")
 }
