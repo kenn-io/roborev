@@ -1110,6 +1110,10 @@ describe("first review", () => {
     ]);
     await type("  ");
     expect(commands()).toEqual(placeholders);
+    await type("//server/share/repo");
+    const unquoted = commands();
+    await type('"//server/share/repo"');
+    expect(commands()).toEqual(unquoted);
   });
 
   it("guides an empty repository until HEAD has a commit", async () => {

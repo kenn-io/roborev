@@ -57,6 +57,10 @@
 
   type InitCommand = { label?: string; command: string };
 
+  function isWindowsPath(path: string): boolean {
+    return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(path);
+  }
+
   // Windows folders get both shells, since Git Bash users run the POSIX form.
   // A folder of unknown system gets both too, even when it starts with `/`,
   // which PowerShell reads as the current drive's root.
@@ -65,7 +69,7 @@
     unknownSystem = false,
   ): InitCommand[] {
     const posix = `cd ${shellQuote(rootPath)} && roborev init`;
-    const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
+    const windows = isWindowsPath(rootPath);
     if (!unknownSystem && !windows && rootPath.startsWith("/")) {
       return [{ command: posix }];
     }
@@ -141,8 +145,8 @@
   // Windows "Copy as path" wraps a path in quotes, which are not part of it.
   const initFolder = $derived(
     (local ? path.trim() : genericFolder).replace(
-      /^\s*"((?:[A-Za-z]:|\\\\)[^"]*)"\s*$/,
-      "$1",
+      /^\s*"([^"]*)"\s*$/,
+      (quoted, inner: string) => (isWindowsPath(inner) ? inner : quoted),
     ),
   );
   const genericInitCommands = $derived(
