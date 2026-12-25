@@ -300,9 +300,9 @@ func (m model) costSegmentText() (string, bool) {
 		return "", false
 	}
 	if m.cost.Complete {
-		return fmt.Sprintf("~$%.2f", m.cost.TotalUSD), true
+		return tokens.FormatUSD("~", m.cost.TotalUSD), true
 	}
-	return fmt.Sprintf("~$%.2f (%d/%d)", m.cost.TotalUSD, m.cost.JobsWithCost, m.cost.JobsTotal), true
+	return fmt.Sprintf("%s (%d/%d)", tokens.FormatUSD("~", m.cost.TotalUSD), m.cost.JobsWithCost, m.cost.JobsTotal), true
 }
 
 func (m model) activeSnooze(now time.Time) *storage.AgentHookSnooze {

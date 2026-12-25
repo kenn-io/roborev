@@ -111,6 +111,24 @@ func TestFormatCost(t *testing.T) {
 	assert.Equal(t, "~$0.00",
 		Usage{CostUSD: 0, HasCost: true}.FormatCost(),
 		"a genuine zero cost still renders")
+	assert.Equal(t, "<$0.01",
+		Usage{CostUSD: 0.003, HasCost: true}.FormatCost(),
+		"a tiny spend is not shown as free")
+}
+
+func TestFormatUSD(t *testing.T) {
+	for _, tt := range []struct {
+		usd  float64
+		want string
+	}{
+		{0, "≥$0.00"},
+		{0.000001, "<$0.01"},
+		{0.009999, "<$0.01"},
+		{0.01, "≥$0.01"},
+		{12.5, "≥$12.50"},
+	} {
+		assert.Equal(t, tt.want, FormatUSD("≥", tt.usd))
+	}
 }
 
 func TestParseJSON(t *testing.T) {

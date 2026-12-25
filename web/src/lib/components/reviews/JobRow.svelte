@@ -12,6 +12,7 @@
     reviewTypeColumnLabel,
     reviewTypeLabel,
   } from "../../utils/roborev-review-type";
+  import { formatApproxCost } from "../../utils/roborev-usage";
   import { formatRelativeTime } from "@kenn-io/kit-ui";
   import StatusBadge from "@kenn-io/roborev-ui/status-badge";
   import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
@@ -73,7 +74,7 @@
   function formatCost(j: ReviewJob): string {
     const cost = panelCostUsd(j, members);
     if (cost === null) return "--";
-    return `~$${cost.toFixed(2)}`;
+    return formatApproxCost(cost);
   }
 
   // Grouped like the TUI's findings column: critical and high together,

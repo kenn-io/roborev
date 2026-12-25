@@ -193,6 +193,16 @@ func (u Usage) FormatSummary() string {
 	return s
 }
 
+// FormatUSD renders a dollar amount to the cent after prefix. A spend above
+// zero and under a cent reads "<$0.01" without the prefix, so it is not
+// mistaken for free.
+func FormatUSD(prefix string, usd float64) string {
+	if usd > 0 && usd < 0.01 {
+		return "<$0.01"
+	}
+	return fmt.Sprintf("%s$%.2f", prefix, usd)
+}
+
 // FormatCost returns the cost estimate like "~$0.42", or "" when no
 // estimate is available. The tilde marks it as a model-pricing
 // estimate, matching agentsview's own rendering.
@@ -200,7 +210,7 @@ func (u Usage) FormatCost() string {
 	if !u.HasCost {
 		return ""
 	}
-	return fmt.Sprintf("~$%.2f", u.CostUSD)
+	return FormatUSD("~", u.CostUSD)
 }
 
 // CostComplete reports whether the recorded dollars cover every expected

@@ -105,6 +105,15 @@ describe("tokenUsageDetail", () => {
     );
   });
 
+  it("does not show a sub-cent cost as free in the compact stats", () => {
+    const usage = parseTokenUsage(
+      JSON.stringify({ cost_usd: 0.003, has_cost: true }),
+    );
+    expect(tokenUsageStats(usage!)).toEqual([
+      { label: "cost", value: "<$0.01" },
+    ]);
+  });
+
   it("keeps sub-cent costs legible instead of rounding them to zero", () => {
     const usage = parseTokenUsage(
       JSON.stringify({ cost_usd: 0.000023, has_cost: true }),

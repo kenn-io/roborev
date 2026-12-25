@@ -11,6 +11,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -116,8 +117,8 @@ func formatCostLine(c storage.CostAggregate) string {
 		return "No eligible agent-spend jobs in scope yet."
 	}
 	if c.Complete {
-		return fmt.Sprintf("Approx cost: ~$%.2f", c.TotalUSD)
+		return "Approx cost: " + tokens.FormatUSD("~", c.TotalUSD)
 	}
-	return fmt.Sprintf("Approx cost: ~$%.2f  (%d/%d jobs fully priced)",
-		c.TotalUSD, c.JobsWithCost, c.JobsTotal)
+	return fmt.Sprintf("Approx cost: %s  (%d/%d jobs fully priced)",
+		tokens.FormatUSD("~", c.TotalUSD), c.JobsWithCost, c.JobsTotal)
 }

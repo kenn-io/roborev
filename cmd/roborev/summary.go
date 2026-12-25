@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -271,10 +272,10 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	if s.Cost.JobsTotal > 0 {
 		cmd.Println("Cost")
 		if s.Cost.Complete {
-			cmd.Printf("  Approx: ~$%.2f\n", s.Cost.TotalUSD)
+			cmd.Printf("  Approx: %s\n", tokens.FormatUSD("~", s.Cost.TotalUSD))
 		} else {
-			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs fully priced)\n",
-				s.Cost.TotalUSD, s.Cost.JobsWithCost, s.Cost.JobsTotal)
+			cmd.Printf("  Approx: %s  (%d/%d jobs fully priced)\n",
+				tokens.FormatUSD("~", s.Cost.TotalUSD), s.Cost.JobsWithCost, s.Cost.JobsTotal)
 		}
 		cmd.Println()
 	}
@@ -335,7 +336,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 func formatCICost(cost storage.CostAggregate) string {
 	amount := "unavailable"
 	if cost.HasUsableSpend() {
-		amount = fmt.Sprintf("$%.2f", cost.TotalUSD)
+		amount = tokens.FormatUSD("", cost.TotalUSD)
 	}
 	return fmt.Sprintf("%s (%d/%d eligible jobs priced)", amount, cost.JobsWithCost, cost.JobsTotal)
 }
@@ -612,9 +613,9 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 
 func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
 	if cost.Complete {
-		return fmt.Sprintf("~$%.2f", amount)
+		return tokens.FormatUSD("~", amount)
 	}
-	return fmt.Sprintf("≥$%.2f (%d/%d priced)", amount, cost.JobsWithCost, cost.JobsTotal)
+	return fmt.Sprintf("%s (%d/%d priced)", tokens.FormatUSD("≥", amount), cost.JobsWithCost, cost.JobsTotal)
 }
 
 func memberRepoLabels(rows []storage.MemberStatsRow) ([]string, bool) {
