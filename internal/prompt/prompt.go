@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -1113,7 +1114,7 @@ func reviewMDFromRef(ctx context.Context, repoPath, ref string) string {
 		}
 		return ""
 	}
-	return string(data)
+	return reviewMDText(data)
 }
 
 // reviewMDFromDisk reads REVIEW.md from the working tree, for the same
@@ -1123,7 +1124,16 @@ func reviewMDFromDisk(repoPath string) string {
 	if err != nil {
 		return ""
 	}
-	return string(data)
+	return reviewMDText(data)
+}
+
+func reviewMDText(data []byte) string {
+	text, err := readText(bytes.NewReader(data))
+	if err != nil {
+		log.Printf("prompt: failed to decode %s: %v", reviewMDFile, err)
+		return ""
+	}
+	return text
 }
 
 // LoadGuidelines loads repo review guidelines from the repo's default
