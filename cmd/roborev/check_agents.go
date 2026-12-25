@@ -44,9 +44,6 @@ Examples:
   roborev check-agents --timeout 30     # 30 second timeout per agent
   roborev check-agents --large-prompt   # Test with 33KB+ prompt (Windows limit check)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "agent"); err != nil {
-				return err
-			}
 			cfg, err := loadClientConfig()
 			if err != nil {
 				return fmt.Errorf("load global config: %w", err)

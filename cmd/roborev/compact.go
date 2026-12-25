@@ -97,9 +97,6 @@ Examples:
   roborev compact --reasoning thorough         # Use thorough reasoning level
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "branch"); err != nil {
-				return err
-			}
 			// Validate flags
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))

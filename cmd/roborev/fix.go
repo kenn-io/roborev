@@ -110,7 +110,7 @@ Examples:
 `,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "branch", "min-severity"); err != nil {
+			if err := rejectBlank(cmd, "min-severity"); err != nil {
 				return err
 			}
 			// Migrate stale relative core.hooksPath to absolute

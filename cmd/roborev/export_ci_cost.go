@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -57,7 +56,10 @@ Use --legacy to export eligible jobs from the frozen pre-panel CI era. The
 same structural grouping used by ci-metrics identifies historical CI units.
 Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := cliflag.RejectBlank(cmd, "cursor", "since", "until"); err != nil {
+			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
+			}
+			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")

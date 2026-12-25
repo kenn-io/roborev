@@ -178,8 +178,8 @@ output.
 | 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
-A blank value that would widen what a command reads or changes is refused, such
-as `--branch="$BRANCH"` with `BRANCH` unset, with
+A blank value that would widen what a command changes or uploads is refused,
+such as `--branch="$BRANCH"` with `BRANCH` unset, with
 `invalid --branch: blank value`. Leave the option off to get its default.
 
 ### Environment

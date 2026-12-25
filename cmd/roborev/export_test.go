@@ -664,7 +664,7 @@ func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
 		code := executeCLI(root, append([]string{"export", "reviews"}, args...))
 
 		assert.Equal(t, 1, code)
-		assert.Contains(t, diagnostics.String(), "invalid --cursor: blank value")
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
 		assert.Empty(t, out.String())
 	}
 }
@@ -900,7 +900,7 @@ func TestExportCmdsRejectEmptyValues(t *testing.T) {
 			code := executeCLI(root, append([]string{"export", tc.name}, args...))
 
 			assert.Equal(t, 1, code, "%s %q", tc.name, args)
-			assert.Contains(t, diagnostics.String(), "invalid "+flag+": blank value")
+			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")
 			assert.Empty(t, out.String())
 		}
 	}

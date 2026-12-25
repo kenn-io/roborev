@@ -161,9 +161,6 @@ To fix an existing analysis job, use: roborev fix <job_id>
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "base"); err != nil {
-				return err
-			}
 			if listTypes {
 				return listAnalysisTypes(cmd)
 			}

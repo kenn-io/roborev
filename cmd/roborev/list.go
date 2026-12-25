@@ -54,9 +54,6 @@ Examples:
   roborev list --limit 5              # Show at most 5 jobs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "repo", "branch", "analysis-type"); err != nil {
-				return err
-			}
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}

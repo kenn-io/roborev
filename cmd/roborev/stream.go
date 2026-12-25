@@ -45,9 +45,6 @@ Examples:
   roborev stream --repo .     # Stream events for current repo only
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "repo"); err != nil {
-				return err
-			}
 			if repoFilter != "" && getDaemonEndpoint().IsRemote() {
 				return usageErr(cmd, fmt.Errorf("remote stream uses server repository grants; local path filters are unavailable"))
 			}
