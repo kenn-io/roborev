@@ -15,7 +15,29 @@ func installDir(t *testing.T) string {
 	t.Setenv("ROBOREV_INSTALL_DIR", dir)
 	t.Setenv("ROBOREV_NO_MODIFY_PATH", "1")
 	t.Setenv("ROBOREV_SKIP_CHECKSUM", "1")
+	t.Setenv("ROBOREV_TEST_PROGRAM", newProgram(t))
 	return dir
+}
+
+// newProgram builds the downloaded program: the installer runs it before installing it.
+func newProgram(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "main.go")
+	program := filepath.Join(dir, "roborev.exe")
+	require.NoError(t, os.WriteFile(source, []byte("package main\n\nfunc main() {}\n"), 0o600))
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", program, source).CombinedOutput()
+	require.NoError(t, err, string(out))
+	return program
+}
+
+func requireNewProgram(t *testing.T, installed string) {
+	t.Helper()
+	want, err := os.ReadFile(os.Getenv("ROBOREV_TEST_PROGRAM"))
+	require.NoError(t, err)
+	got, err := os.ReadFile(installed)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 const mockDownload = `
@@ -28,7 +50,7 @@ function Invoke-WebRequest {
     }
     if ($ProgressPreference -ne 'SilentlyContinue') { throw 'Download progress is enabled' }
     $source = Join-Path (Split-Path $OutFile) 'roborev.exe'
-    [IO.File]::WriteAllText($source, 'new binary')
+    [IO.File]::Copy($env:ROBOREV_TEST_PROGRAM, $source)
     Compress-Archive -LiteralPath $source -DestinationPath $OutFile
     Remove-Item -LiteralPath $source
 }
@@ -56,9 +78,7 @@ try {
 `)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
-	got, err := os.ReadFile(filepath.Join(dir, "roborev.exe"))
-	require.NoError(t, err)
-	require.Equal(t, "new binary", string(got))
+	requireNewProgram(t, filepath.Join(dir, "roborev.exe"))
 	require.FileExists(t, backup)
 }
 
@@ -69,11 +89,11 @@ func TestInstallRestoresPreviousBinary(t *testing.T) {
 
 	cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", mockDownload+`
 $ErrorActionPreference = 'Stop'
-# Simulate the staged file disappearing before the final rename.
+# Block the final rename: a handle that doesn't share delete still lets the file run.
 function Copy-Item {
     param($LiteralPath, $Destination)
     [IO.File]::Copy($LiteralPath, $Destination)
-    [IO.File]::Delete($Destination)
+    $script:stagedHandle = [IO.File]::Open($Destination, 'Open', 'Read', 'Read')
     $script:stagedPath = $Destination
 }
 try {
