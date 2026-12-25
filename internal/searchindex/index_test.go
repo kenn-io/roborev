@@ -68,10 +68,19 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
 	require.NoError(t, index.vectors.SaveVectors(ctx, "gen-1", docs[1].DocKey, docs[1].ContentHash,
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
-	_, err = index.db.ExecContext(ctx, `
+	downgrade := `
 		UPDATE review_fts SET rowid = rowid + 100;
 		DROP INDEX review_mirror_job_id;
-		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`)
+		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`
+	_, err = index.db.ExecContext(ctx, downgrade)
+	require.NoError(t, err)
+	// The upgrade itself writes folded text, leaving Open nothing to rewrite.
+	require.NoError(t, upgradeSidecar(ctx, index.db))
+	var upgraded string
+	require.NoError(t, index.db.QueryRowContext(ctx,
+		`SELECT content FROM review_fts WHERE doc_key = ?`, docs[1].DocKey).Scan(&upgraded))
+	assert.Contains(t, upgraded, "отчет strasse")
+	_, err = index.db.ExecContext(ctx, downgrade)
 	require.NoError(t, err)
 	require.NoError(t, index.Close())
 
