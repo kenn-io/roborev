@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonlog"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
@@ -404,7 +405,7 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 
-			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+			closeLogs, err := daemonlog.Setup(config.DataDir(), os.Stderr, daemonlog.MaxBytes)
 			if err != nil {
 				return err
 			}

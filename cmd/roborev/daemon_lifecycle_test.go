@@ -29,6 +29,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonlog"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -673,7 +674,7 @@ func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
 
 func TestStartDaemonWaitsForLogOwnerAfterChildExit(t *testing.T) {
 	testenv.SetDataDir(t)
-	closeLogs, err := setupDaemonLogging(config.DataDir(), io.Discard, maxDaemonLogBytes)
+	closeLogs, err := daemonlog.Setup(config.DataDir(), io.Discard, daemonlog.MaxBytes)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, closeLogs()) })
 

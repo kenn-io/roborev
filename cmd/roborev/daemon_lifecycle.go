@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonlog"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -834,7 +835,7 @@ func daemonStartupContenderExists() (bool, error) {
 	// Logging starts before database setup, so check it first. Probing the
 	// database lock while another daemon owns the log lock could temporarily
 	// take ownership away from that daemon before it reaches database setup.
-	owned, err := daemonLogOwnerExists(config.DataDir())
+	owned, err := daemonlog.OwnerExists(config.DataDir())
 	if err != nil || owned {
 		return owned, err
 	}
