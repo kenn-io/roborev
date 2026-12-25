@@ -134,7 +134,7 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 			path, err := runtimeStore().Write(rec)
 			require.NoError(t, err)
 
-			assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
+			assert.Zero(t, CleanupZombieDaemons())
 			runtimes, err := ListAllRuntimes()
 			require.NoError(t, err)
 			require.Len(t, runtimes, 1)
