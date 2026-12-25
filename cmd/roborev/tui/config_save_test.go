@@ -53,6 +53,17 @@ func TestViewChangesKeepTheRestOfTheConfigFile(t *testing.T) { //nolint:parallel
 			},
 		},
 		{
+			name:   "reorder the queue and task columns",
+			before: kept,
+			want:   kept + "column_order = ['branch', 'ref']\ntask_column_order = ['job', 'status']\n",
+			act: func(t *testing.T) {
+				m := disabled()
+				m.columnOrder = []int{colBranch, colRef}
+				m.taskColumnOrder = []int{tcolJobID, tcolStatus}
+				save(t, m.saveColumnOptions())
+			},
+		},
+		{
 			name:   "start with old column settings",
 			before: kept + "# columns\nhidden_columns = ['addressed']\ncolumn_order = ['addressed']\n",
 			want:   kept + "# columns\n",
@@ -101,4 +112,20 @@ func TestViewChangesKeepTheRestOfTheConfigFile(t *testing.T) { //nolint:parallel
 			assert.Equal(t, tt.want, string(got))
 		})
 	}
+}
+
+func TestResizeWithUnloadableConfigLeavesTheFile(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	const before = "# work laptop\ntui = \"typo\"\n"
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(before), 0o600))
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.splitListWidth = 50
+
+	msg, ok := m.saveSplitListWidth()().(configSaveErrMsg)
+
+	require.True(t, ok, "expected a config save error")
+	require.ErrorContains(t, msg.err, "load config")
+	got, err := os.ReadFile(config.GlobalConfigPath())
+	require.NoError(t, err)
+	assert.Equal(t, before, string(got))
 }

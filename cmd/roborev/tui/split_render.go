@@ -277,6 +277,10 @@ func (m model) finishSplitDrag() (tea.Model, tea.Cmd) {
 func (m model) saveSplitListWidth() tea.Cmd {
 	width := m.splitListWidth
 	return func() tea.Msg {
+		// Refuse a file that does not load, so editing cannot replace a bad value.
+		if _, err := config.LoadGlobal(); err != nil {
+			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
+		}
 		if err := config.EditGlobal(func(doc map[string]any) {
 			setSetting(configTable(doc, "tui"), "split_list_width", width)
 		}); err != nil {
