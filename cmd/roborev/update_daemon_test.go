@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,6 +325,55 @@ func TestRestartAndVerifyUpdatedDaemonReportsStartupError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not become ready: synthetic startup failure\nStartup log: "+daemonStderrLogPath())
+}
+
+func TestRestartAndVerifyUpdatedDaemonHoldsStartLockWhileWaiting(t *testing.T) {
+	testenv.SetDataDir(t)
+	stubRestartVars(t)
+	oldSpawn := startDaemonDetached
+	t.Cleanup(func() { startDaemonDetached = oldSpawn })
+	spawns := 0
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		spawns++
+		if spawns == 1 {
+			_, err := io.WriteString(opts.Stderr, "synthetic migration running\n")
+			return err
+		}
+		_, err := io.WriteString(opts.Stderr, "Error: database is already owned by a daemon\n")
+		opts.Exited(errors.New("exit status 1"))
+		return err
+	}
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
+		return spawnDaemon(t.Context(), detachedDaemonOptions{})
+	}
+	var otherCommand sync.Once
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		if spawns == 1 {
+			// Another command starts a daemon mid-wait if the start lock is free.
+			otherCommand.Do(func() {
+				release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+				require.NoError(t, err)
+				if free {
+					release()
+					require.Error(t, startDaemon())
+				}
+			})
+		}
+		return nil, os.ErrNotExist
+	}
+
+	err := restartAndVerifyUpdatedDaemon(
+		t.Context(), "/tmp/bin", "v0.65.0",
+		&daemon.RuntimeInfo{PID: 100}, nil,
+	)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Latest startup message: synthetic migration running")
+	assert.NotContains(t, err.Error(), "database is already owned")
+	release, free, err := daemon.RuntimeStore().TryAcquireStartLock(t.Context())
+	require.NoError(t, err)
+	require.True(t, free, "the start lock stays held after the restart")
+	release()
 }
 
 func TestRestartAndVerifyUpdatedDaemonRejectsWrongVersion(t *testing.T) {
