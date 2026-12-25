@@ -13,7 +13,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
 
@@ -110,10 +109,6 @@ func quietExit(cmd *cobra.Command, err error) error {
 		return err
 	}
 	return &exitError{code: 1, cause: err}
-}
-
-func shortRef(ref string) string {
-	return git.ShortRef(ref)
 }
 
 // resolveReasoningWithFast returns the effective reasoning value, applying

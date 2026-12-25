@@ -673,7 +673,8 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	require.NoError(t, err)
 	sub := filepath.Join(repo.Root, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
-	nested := filepath.Join(repo.Root, "nested")
+	// A stored checkout has Git's resolved path, even under a symlinked temp directory.
+	nested := filepath.Join(registeredRoot, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	missing := []string{filepath.Join(repo.Root, "missing")}
 	link := filepath.Join(registeredRoot, "link")

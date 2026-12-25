@@ -332,9 +332,11 @@ job gets the `skipped` status with a reason, and `--wait` prints
 neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
 
-In a shallow clone, `roborev review <start> <end>` fails when the parent of
-`<start>` was not fetched. Fetch more history, or pass a `<start>` whose parent
-is present.
+In a shallow clone, a review fails when the clone's history stops at the commit,
+or at `<start>` in `roborev review <start> <end>`, even if its parent was
+fetched separately. This includes `--local` and
+`roborev ci review --ref <commit>`. Fetch more history with
+`git fetch --deepen=<n>`, or review a later commit.
 
 For spec-only review, linked plan selection, automatic polling and the Kata
 candidate gate, see
@@ -1168,6 +1170,9 @@ contain a `SKILL.md` declaring the skill name; flat namespaced directories and
 symlinks work. Discovery does not search nested namespace directories or
 user-level plugin installations. Superpowers is optional, and discovering it
 does not enable planning by itself.
+
+For reviews of uncommitted changes, run `roborev fix <job-id>` in your checkout.
+Background fixes need a Git revision to create a separate worktree.
 
 For background fixes, set `plan_first: true` on `POST /api/job/fix`. In the TUI,
 press `F` to open the fix panel and `Ctrl+P` to toggle **Plan first** before

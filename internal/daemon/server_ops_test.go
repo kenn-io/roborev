@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -424,6 +425,49 @@ func TestFixWithoutLocalCheckoutDoesNotQueueJob(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, id, jobs[0].ID)
+}
+
+func TestHandleFixJobDirtyReview(t *testing.T) {
+	fixture := setupFixJobFixture(t, "repo-dirty", "dirty")
+	fixture.server.configWatcher.Config().FixAgent = "missing-agent"
+	req := fixJobRequest{ParentJobID: fixture.reviewJob.ID, GitRef: " "}
+	w := serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	fixture.server.configWatcher.Config().FixAgent = "test"
+	req.GitRef = " dirty "
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = -1
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = 0
+	req.GitRef = "HEAD"
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusCreated)
+}
+
+func TestHandleFixJobIncompleteDirtyPanel(t *testing.T) {
+	t.Parallel()
+	server, db, tmpDir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(tmpDir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "dirty", Agent: "test", JobType: storage.JobTypeSynthesis})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{Verdict: storage.VerdictFail, StructuredOutput: jsontext.Value(
+		`{"schema_version":4,"source_labels":["test"],"summary":"Incomplete","verdict":"fail","findings":[]}`,
+	)}))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: job.ID}))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), "rerun the panel")
 }
 
 func TestHandleFixJobStaleValidation(t *testing.T) {
