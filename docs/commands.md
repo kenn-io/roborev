@@ -178,9 +178,9 @@ output.
 | 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
-Commands exit with code 4 when a blank option could change or upload something
-you didn't intend, such as `roborev fix --min-severity="$LEVEL"` with `LEVEL`
-unset. To use the default, leave the option off.
+A blank option that could make a command change or upload the wrong thing exits
+with code 4, such as `--min-severity="$LEVEL"` with `LEVEL` unset. To use the
+default, omit the option.
 
 ### Environment
 
