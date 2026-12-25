@@ -83,6 +83,10 @@ jobs:
               - 'internal/procutil/loginpath_unix*.go'
               # Exercises filesystem error handling that differs on Windows.
               - 'cmd/roborev/analyze_integration_test.go'
+              # Hook executable selection and checkout paths differ across operating systems.
+              - 'cmd/roborev/agent_hook_test.go'
+              - 'internal/daemon/agent_hook.go'
+              - 'internal/daemon/server_agent_hook_snooze_test.go'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
