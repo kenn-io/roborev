@@ -7,7 +7,6 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
-	"github.com/rivo/uniseg"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -150,10 +149,7 @@ func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
 		// then silently drops the help line. " > " (3) + "_" (1) = 4
 		// overhead, so the input itself may use boxW-6.
 		maxInputLen := boxW - 6
-		// Cut from the left so the cursor end is visible.
-		for inputDisplay != "" && runewidth.StringWidth(inputDisplay) > maxInputLen {
-			_, inputDisplay, _, _ = uniseg.FirstGraphemeClusterInString(inputDisplay, -1)
-		}
+		inputDisplay = runewidth.TruncatePrefix(inputDisplay, maxInputLen, "")
 		content := fmt.Sprintf(" > %s_", inputDisplay)
 		boxStyle := lipgloss.NewStyle().
 			Border(lipgloss.NormalBorder()).

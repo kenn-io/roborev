@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 
+	"go.kenn.io/kit/textcut"
+
 	"go.kenn.io/roborev/internal/agent"
 )
 
@@ -111,10 +113,7 @@ func (t *fixSessionTracker) ResetAfterError(err error) error {
 
 // shortSessionID returns the first 12 characters of id for log lines.
 func shortSessionID(id string) string {
-	if len(id) <= 12 {
-		return id
-	}
-	return id[:12]
+	return textcut.PrefixRunes(id, 12)
 }
 
 // ensureBaseAgent lazily resolves the fix agent and stores it on the

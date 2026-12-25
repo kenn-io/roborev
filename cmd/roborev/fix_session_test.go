@@ -235,3 +235,7 @@ func TestFixSessionTracker_NonSessionAgentWarningRespectsQuiet(t *testing.T) {
 	tr.NextAgent(t.TempDir())
 	assert.Empty(t, logged.String(), "no warning when --quiet")
 }
+
+func TestShortSessionIDKeepsCharactersWhole(t *testing.T) {
+	assert.Equal(t, "abcdefghijk📄", shortSessionID("abcdefghijk📄rest"))
+}

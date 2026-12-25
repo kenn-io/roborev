@@ -9,7 +9,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
-	"github.com/rivo/uniseg"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 
@@ -445,9 +444,7 @@ func (m model) renderPatchView() string {
 		inputWidth := max(m.width-len(label)-2, 10)
 		display := m.savePatchInput
 		// Cut from the left so the cursor end is visible.
-		for display != "" && runewidth.StringWidth(display) > inputWidth {
-			_, display, _, _ = uniseg.FirstGraphemeClusterInString(display, -1)
-		}
+		display = runewidth.TruncatePrefix(display, inputWidth, "")
 		display = display + strings.Repeat(" ", max(inputWidth-runewidth.StringWidth(display), 0))
 		b.WriteString(helpStyle.Render(label))
 		b.WriteString(display)

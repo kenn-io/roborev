@@ -497,6 +497,15 @@ func TestShowTokenUsageSummary(t *testing.T) {
 	}
 }
 
+func TestShowKeepsCharactersWholeInUnresolvedRef(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	mockReviewDaemon(t, storage.Review{ID: 1, JobID: 42, Output: "LGTM", Agent: "test"})
+	chdir(t, repo.Dir)
+
+	assert.Contains(t, runShowCmd(t, "исправление"), "Review for исп (job 42")
+}
+
 func TestShowOutsideGitRepo(t *testing.T) {
 	t.Run("no args outside git repo returns guidance error", func(t *testing.T) {
 		nonGitDir := t.TempDir()
