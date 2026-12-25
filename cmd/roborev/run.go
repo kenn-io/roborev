@@ -194,7 +194,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		return usageErr(cmd, err)
 	}
 
-	promptText, err := prompt.ReadRunTask(args, os.Stdin)
+	promptText, err := prompt.ReadRunTask(cmd.Context(), args, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -351,9 +351,9 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 		if doneMsg != "" {
 			cmd.Print(doneMsg)
 		}
-		cmd.Printf("Result (by %s)\n", review.Agent)
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(streamfmt.SanitizeBlock(review.Output))
+		fmt.Fprintf(cmd.OutOrStdout(), "Result (by %s)\n", review.Agent)
+		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(review.Output))
 	}
 
 	// Prompt jobs always exit 0 on success (no verdict-based exit codes)

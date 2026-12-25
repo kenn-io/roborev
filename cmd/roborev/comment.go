@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +14,10 @@ import (
 	"uuid"
 
 	"github.com/spf13/cobra"
-	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/editor"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -83,7 +83,7 @@ Examples:
 				// A numeric ref can also be a Git object.
 				if roots, err := resolveCurrentRepoRoots(ctx); err == nil && roots.inRepo {
 					repoPath = roots.mainRepoRoot
-					if resolved, err := gitrepo.Resolve(ctx, roots.worktreeRoot, ref); err == nil {
+					if resolved, err := git.ResolveCommitCtx(ctx, roots.worktreeRoot, ref); err == nil {
 						sha = resolved
 					}
 				}
@@ -126,31 +126,10 @@ Examples:
 
 			// If no message provided, open editor
 			if message == "" {
-				editor := os.Getenv("EDITOR")
-				if editor == "" {
-					editor = "vim"
+				var err error
+				if message, err = editor.Edit(ctx, "roborev-comment-*.md"); err != nil {
+					return err
 				}
-
-				tmpfile, err := os.CreateTemp("", "roborev-comment-*.md")
-				if err != nil {
-					return fmt.Errorf("create temp file: %w", err)
-				}
-				tmpfile.Close()
-				defer os.Remove(tmpfile.Name())
-
-				editorCmd := exec.CommandContext(cmd.Context(), editor, tmpfile.Name())
-				editorCmd.Stdin = os.Stdin
-				editorCmd.Stdout = os.Stdout
-				editorCmd.Stderr = os.Stderr
-				if err := editorCmd.Run(); err != nil {
-					return fmt.Errorf("editor failed: %w", err)
-				}
-
-				content, err := os.ReadFile(tmpfile.Name())
-				if err != nil {
-					return fmt.Errorf("read comment: %w", err)
-				}
-				message = strings.TrimSpace(string(content))
 			}
 
 			if message == "" {

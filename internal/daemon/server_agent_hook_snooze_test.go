@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -41,15 +42,23 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, set.Code, set.Body.String())
 
-	resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(repo.Root) +
-		"&branch=" + url.QueryEscape("feature/api")
-	resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
-	require.Equal(t, http.StatusOK, resolved.Code)
-	var metadata ResolveRepoOutput
-	require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
-	require.NotNil(t, metadata.Body.Repo)
-	require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil)
-	assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	paths := []string{repo.Root, sub}
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "checkout")
+		require.NoError(t, os.Symlink(repo.Root, alias))
+		paths = append(paths, alias)
+	}
+	for _, path := range paths {
+		resolvePath := "/api/repos/resolve?path=" + url.QueryEscape(path) +
+			"&branch=" + url.QueryEscape("feature/api")
+		resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
+		require.Equal(t, http.StatusOK, resolved.Code)
+		var metadata ResolveRepoOutput
+		require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
+		require.NotNil(t, metadata.Body.Repo)
+		require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil, "path: %s", path)
+		assert.Equal(until, *metadata.Body.Repo.AgentHookSnoozedUntil)
+	}
 
 	other := serveHuma(
 		t, server, http.MethodGet,

@@ -346,6 +346,7 @@ func TestFindJobForCommit(t *testing.T) {
 
 						writeTestJSON(t, w, map[string]any{
 							"jobs": []storage.ReviewJob{
+								{ID: 4, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, ReviewType: "design", GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 								{ID: 2, JobType: storage.JobTypeTask, RepoPath: mainRepo},
 								{ID: 1, JobType: storage.JobTypeReview, GitRef: sha, RepoPath: mainRepo, Status: storage.JobStatusDone},
 							},

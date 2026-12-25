@@ -61,7 +61,7 @@ type SyncWorker struct {
 	doneCh          chan struct{}
 	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
-	connectMu       sync.Mutex          // serializes connect operations
+	connectMu       *semaphore.Weighted // serializes connect operations
 	running         bool
 	skipInitialSync bool  // when true, skip the immediate doSync on connect
 	working         bool  // protected by syncMu; requires a completed push and pull
@@ -252,11 +252,12 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:     db,
-		cfg:    cfg,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		syncMu: semaphore.NewWeighted(1),
+		db:        db,
+		cfg:       cfg,
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
+		syncMu:    semaphore.NewWeighted(1),
+		connectMu: semaphore.NewWeighted(1),
 	}
 }
 
@@ -322,10 +323,19 @@ func (w *SyncWorker) lockSync() {
 
 // Stop gracefully stops the sync worker
 func (w *SyncWorker) Stop() {
+	_ = w.stop(false)
+}
+
+// StopWithFinalPush interrupts background sync before flushing local changes.
+func (w *SyncWorker) StopWithFinalPush() error {
+	return w.stop(true)
+}
+
+func (w *SyncWorker) stop(push bool) error {
 	w.mu.Lock()
 	if !w.running {
 		w.mu.Unlock()
-		return
+		return nil
 	}
 	// Capture channels and set running=false while holding lock.
 	// This prevents races with concurrent Start() which could reinitialize
@@ -337,6 +347,10 @@ func (w *SyncWorker) Stop() {
 
 	close(stopCh)
 	<-doneCh
+	var err error
+	if push {
+		err = w.FinalPush()
+	}
 
 	// Acquire syncMu to wait for any in-flight SyncNow or FinalPush to complete
 	// before closing the pool
@@ -349,6 +363,7 @@ func (w *SyncWorker) Stop() {
 	if pool != nil {
 		pool.Close()
 	}
+	return err
 }
 
 // SyncStats contains statistics from a sync operation
@@ -427,12 +442,12 @@ type SyncProgress struct {
 // Returns an error if the worker is not running or not connected.
 // Loops until all pending items are pushed (not just one batch).
 func (w *SyncWorker) SyncNow() (*SyncStats, error) {
-	return w.SyncNowWithProgress(nil)
+	return w.SyncNowWithProgress(context.Background(), nil)
 }
 
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
-func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*SyncStats, error) {
+func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
 	w.mu.Lock()
 	if !w.running {
 		w.mu.Unlock()
@@ -444,7 +459,10 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// If not connected, attempt to connect now
 	if pool == nil {
 		connectTimeout := 30 * time.Second
-		if _, err := w.connect(connectTimeout); err != nil {
+		if _, err := w.connect(parent, connectTimeout); err != nil {
+			if parent.Err() != nil {
+				return nil, parent.Err()
+			}
 			// Log full error server-side, return generic error to caller
 			// (connection errors may contain credentials or host details)
 			log.Printf("Sync: connection failed: %v", err)
@@ -470,11 +488,13 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		log.Printf("Sync: connected to PostgreSQL (triggered by sync now)")
 	}
 
-	w.lockSync()
+	if err := w.syncMu.Acquire(parent, 1); err != nil {
+		return nil, err
+	}
 	w.pullWrote = false
 	defer w.finishSync()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 
 	w.passError = nil
@@ -491,6 +511,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
 				break
@@ -567,6 +590,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 	// Pull remote changes
 	pulled, err := w.pullChangesWithStats(ctx, pool)
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
 	if err != nil {
 		w.observeFailure(err)
 		return nil, fmt.Errorf("pull: %w", err)
@@ -636,7 +662,7 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 				return false, backoff.Permanent(context.Canceled)
 			default:
 			}
-			return w.connect(connectTimeout)
+			return w.connect(ctx, connectTimeout)
 		}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 			backoff.WithNotify(func(err error, delay time.Duration) {
 				log.Printf("Sync: connection failed: %v (retry in %v)", err, delay)
@@ -653,7 +679,14 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 		// and skipInitialSync is not set
 		w.syncLoop(ctx, stopCh, interval, newConn && !skipInitialSync)
 
-		// If we get here, we disconnected - try to reconnect
+		select {
+		case <-stopCh:
+			// Stop owns the pool until the final push completes.
+			return
+		default:
+		}
+
+		// Reconnect after losing the connection.
 		w.mu.Lock()
 		pool := w.closePool()
 		w.mu.Unlock()
@@ -666,11 +699,13 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 // connect establishes the PostgreSQL connection.
 // Serialized by connectMu to prevent concurrent connection attempts.
 // Returns (true, nil) if a new connection was made, (false, nil) if already connected.
-func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
-	w.connectMu.Lock()
-	defer w.connectMu.Unlock()
+func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ bool, connectErr error) {
+	if err := w.connectMu.Acquire(parent, 1); err != nil {
+		return false, err
+	}
+	defer w.connectMu.Release(1)
 	defer func() {
-		if connectErr != nil {
+		if connectErr != nil && parent.Err() == nil {
 			w.mu.Lock()
 			w.connectMessage = syncConnectMessage(connectErr)
 			w.mu.Unlock()
@@ -693,7 +728,7 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 		return false, fmt.Errorf("postgres_url not configured")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	cfg := DefaultPgPoolConfig()
@@ -844,7 +879,7 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	if doInitialSync {
 		cur := pushCursor{}
 		if !initialSync(ctx, &cur, func() error {
-			return w.syncPass(syncPassTimeout, &cur)
+			return w.syncPass(ctx, syncPassTimeout, &cur)
 		}, func() error {
 			return w.probeCurrentPool(ctx)
 		}) {
@@ -857,17 +892,13 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if err := w.doSync(); err != nil {
+			if err := w.doSync(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("Sync: error: %v", err)
-				// Check if connection is still alive - grab pool under lock
-				w.mu.Lock()
-				pool := w.pgPool
-				w.mu.Unlock()
-				if pool != nil {
-					// The sync loop owns this probe outside any request lifetime.
-					if err := w.pingPool(context.Background(), pool); err != nil {
-						return // Connection lost, exit to reconnect
-					}
+				if w.probeCurrentPool(ctx) != nil {
+					return
 				}
 			}
 		}
@@ -896,6 +927,9 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		}
 		prevJob, prevReview, prevComment, prevRefused, prevAcknowledged := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments), cur.acknowledged
 		err := syncPass()
+		if ctx.Err() != nil {
+			return false, nil
+		}
 		if err == nil {
 			return true, nil
 		}
@@ -903,7 +937,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if !errors.Is(err, errSyncPassDeadline) {
 			return true, nil
 		}
-		if ctx.Err() != nil || probe() != nil {
+		if probe() != nil {
 			return false, nil
 		}
 		if cur.job != prevJob || cur.reviewJob != prevReview || cur.comment != prevComment || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged {
@@ -921,11 +955,11 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
-func (w *SyncWorker) doSync() error {
-	return w.syncPass(syncPassTimeout, &pushCursor{})
+func (w *SyncWorker) doSync(ctx context.Context) error {
+	return w.syncPass(ctx, syncPassTimeout, &pushCursor{})
 }
 
-func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
+func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur *pushCursor) error {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -935,7 +969,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	}
 
 	w.lockSync()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
@@ -948,6 +982,10 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		cur.acknowledged += stats.Jobs + stats.Reviews + stats.Responses
 		if err == nil {
 			err = ctx.Err()
+		}
+		if parent.Err() != nil {
+			w.syncMu.Release(1)
+			return parent.Err()
 		}
 		w.observeFailure(err)
 		batchFailed := reportableSyncError(w.passError)
@@ -974,6 +1012,9 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	w.passError = nil
 	defer w.finishSync()
 	if err := w.pullChanges(ctx, pool); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		w.observeFailure(err)
 		return fmt.Errorf("pull: %w", err)
 	}
@@ -1449,7 +1490,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
 	for _, definition := range definitions {
-		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+		if err := w.db.UpsertPulledExperimentDefinition(ctx, definition); err != nil {
 			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
 		}
 	}
@@ -1501,7 +1542,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 
 	// Pull reviews only for jobs we have locally, including those just pulled.
-	knownJobUUIDs, err := w.db.GetKnownJobUUIDs()
+	knownJobUUIDs, err := w.db.GetKnownJobUUIDs(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("get known job UUIDs: %w", err)
 	}

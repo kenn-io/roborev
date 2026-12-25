@@ -524,13 +524,8 @@ func TestRefineStopOnStallListNoOp(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	chdir(t, repo.Dir)
 	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{}).Build()
-	cmd := refineCmd()
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"--list", "--stop-on-stall"})
-	var output strings.Builder
-	cmd.SetOut(&output)
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, output.String(), "No failed reviews")
+	out := runForStdout(t, refineCmd(), "--list", "--stop-on-stall")
+	assert.Equal(t, "No failed reviews to refine.\n", out)
 	assert.Empty(t, repo.Run("status", "--porcelain"))
 }
 

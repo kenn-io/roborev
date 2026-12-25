@@ -94,7 +94,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		return err
 	}
 	if !quiet {
-		cmd.Println(streamfmt.SanitizeBlock(goalreview.Render(findings)))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(goalreview.Render(findings)))
 	}
 	if len(findings) > 0 {
 		return silenceIfExit(cmd, &exitError{code: 1})

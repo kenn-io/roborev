@@ -56,10 +56,44 @@ fetch() {
     done
 }
 
+unverified() {
+    printf '%s\n' "$1" >&2
+    return 1
+}
 
-# Install another way when the release can't be installed. GOBIN is set when the
-# user chose an install directory. Set install_dir to the folder used, since
-# PATH gets that folder.
+verify_checksum() {
+    if [ "${ROBOREV_SKIP_CHECKSUM:-}" = 1 ]; then
+        printf 'Warning: skipping checksum verification\n' >&2
+        return 0
+    fi
+    if ! fetch "$base/SHA256SUMS" "$tmpdir/sums" sums; then
+        unverified "Could not download SHA256SUMS"
+        return $?
+    fi
+    expected=$(awk -v file="$filename" '{
+        sub(/\r$/, ""); sub(/^\*/, "", $2); sub(/^\.\//, "", $2)
+        if ($2==file) {count++; hash=$1}
+    } END {if (count>1) exit 1; print tolower(hash)}' "$tmpdir/sums") || fail "SHA256SUMS has more than one entry for $filename"
+    if [ -z "$expected" ]; then
+        unverified "SHA256SUMS has no entry for $filename"
+        return $?
+    fi
+    rejected= # From here a mismatch exits, and a broken or missing tool refuses nothing.
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum < "$archive") || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 < "$archive") || return 1
+    else
+        unverified "Neither sha256sum nor shasum is installed"
+        return $?
+    fi
+    [ "$expected" = "${actual%% *}" ] || fail "Checksum mismatch for $filename"
+}
+
+
+# Install another way when the release can't be installed, unless the download
+# failed a check or won't run. GOBIN is set when the user chose an install
+# directory. Set install_dir to the folder used, since PATH gets that folder.
 fallback() {
     if [ -n "${ROBOREV_INSTALL_DIR:-}" ]; then export GOBIN="$install_dir"; fi
     command -v go >/dev/null 2>&1 || return 1
@@ -80,6 +114,11 @@ fallback() {
 }
 
 install_release() {
+    trim_slashes "$install_dir"
+    if [ -e "$trimmed" ] && [ ! -d "$trimmed" ]; then
+        printf 'Cannot install: %s is not a directory. Move or delete it, then try again.\n' "$install_dir" >&2
+        return 1
+    fi
     tmpdir=$(mktemp -d) || return 1
     version=
     if [ -z "$version" ]; then
@@ -92,7 +131,9 @@ install_release() {
     archive="$tmpdir/release.$ext"
     printf 'Downloading %s...\n' "$filename"
     fetch "$base/$filename" "$archive" archive || return 1
-    program="$tmpdir/$binary"
+    rejected=1 # A failed or missing required checksum refuses the download.
+    verify_checksum || return 1
+    rejected= program="$tmpdir/$binary"
     if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
             entries=$(unzip -Z1 "$archive") || return 1
@@ -103,27 +144,29 @@ install_release() {
                 $zip = [IO.Compression.ZipFile]::OpenRead($env:ARCHIVE)
                 try { $zip.Entries.FullName } finally { $zip.Dispose() }
             ') || return 1
-            entries=$(printf '%s' "$entries" | tr -d '\r')
+            entries=$(printf '%s' "$entries" | tr -d '\r') || return 1
         fi
     else
         entries=$(tar -tzf "$archive") || return 1
     fi
-    layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
-    if [ "$layout" != "$binary" ]; then
+    expected=$binary
+    rejected=1 # Until it passes the checks below, a failure refuses the download.
+    if [ "$entries" != "$expected" ]; then
         printf '%s must contain only %s\n' "$filename" "$binary" >&2
         return 1
     fi
     if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
-            unzip -q "$archive" "$binary" -d "$tmpdir" || return 1
+            unzip -q "$archive" "$binary" -d "$tmpdir" || { rejected=; return 1; }
         else
-            ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || return 1
+            ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || { rejected=; return 1; }
         fi
     else
-        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+        tar -xzf "$archive" -C "$tmpdir" "$binary" || { rejected=; return 1; }
     fi
     [ -f "$program" ] || return 1
-    chmod +x "$program" || return 1
+    chmod +x "$program" || { rejected=; return 1; }
+    rejected=
     if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
@@ -134,6 +177,12 @@ install_release() {
     $sudo chmod 755 "$staged" || return 1
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
         $sudo codesign -s - "$staged" >/dev/null 2>&1 || true
+    fi
+    # Run as the caller from the install directory: temporary storage may be noexec.
+    if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
+        echo "The downloaded roborev cannot run on this computer, so it was not installed." >&2
+        rejected=1
+        return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
@@ -174,6 +223,10 @@ configure_path() {
         *) printf 'Add roborev to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
     esac
     manual=
+    if [ -z "$HOME" ]; then
+        manual=1
+        set --
+    fi
     for profile do
         if [ "$(tail -n 1 "$profile" 2>/dev/null)" = "$line" ]; then continue; fi
         if enabled "${ROBOREV_NO_MODIFY_PATH:-}"; then
@@ -225,10 +278,10 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged= tmpdir=
+    pid= staged= tmpdir= rejected=
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
-    if ! install_release && ! fallback; then
+    if ! install_release && { [ -n "$rejected" ] || ! fallback; }; then
         cat >&2 <<'INSTALL_FAILURE'
 Installation failed. See https://github.com/kenn-io/roborev/releases for available builds.
 Install Go from https://go.dev/dl/ and try again.

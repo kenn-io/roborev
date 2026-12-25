@@ -118,7 +118,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if jsonOutput {
 				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), report)
 			}
-			cmd.Print(formatExperimentReport(report))
+			fmt.Fprint(cmd.OutOrStdout(), formatExperimentReport(report))
 			return nil
 		},
 	}

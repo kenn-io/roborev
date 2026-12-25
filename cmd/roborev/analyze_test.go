@@ -814,12 +814,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 }
 
 func TestListAnalysisTypes(t *testing.T) {
-	cmd, output := newTestCmd(t)
-
-	err := listAnalysisTypes(cmd)
-	require.NoError(t, err, "listAnalysisTypes failed: %v")
-
-	outputStr := output.String()
+	outputStr := runForStdout(t, analyzeCmd(), "--list")
 
 	assertContains(t, outputStr, "Available analysis types", "output should contain header")
 
@@ -841,12 +836,7 @@ func TestListAnalysisTypes(t *testing.T) {
 }
 
 func TestShowAnalysisPrompt(t *testing.T) {
-	cmd, output := newTestCmd(t)
-
-	err := showAnalysisPrompt(cmd, "test-fixtures")
-	require.NoError(t, err, "showAnalysisPrompt failed")
-
-	outputStr := output.String()
+	outputStr := runForStdout(t, analyzeCmd(), "--show-prompt", "test-fixtures")
 
 	assert.Contains(t, outputStr, "# test-fixtures", "output should contain type name header")
 	assert.Contains(t, outputStr, "Description:", "output should contain description")
@@ -930,6 +920,19 @@ func TestPerFileAnalysisWait(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnalysisResultStdout(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile("a.go", "package a", "initial")
+	ts, _ := newMockServer(t, MockServerOpts{ReviewOutput: "analysis answer"})
+	cmd, _ := newTestCmd(t)
+	cmd.SetOut(nil)
+	out, progress := captureStdoutStderr(t, func() {
+		require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 1, analyze.GetType("refactor"), analyzeOptions{fixAgent: "test"}))
+	})
+	assert.Contains(t, out, "analysis answer")
+	assert.Contains(t, progress, "Waiting for analysis")
 }
 
 func TestPerFileAnalysisFix(t *testing.T) {
@@ -1138,7 +1141,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 
 		cmd, _ := newTestCmd(t)
 		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
-		files, revision, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
+		files, revision, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
 		require.NoError(t, err)
 		opts.analysisCommitSHA = revision
 		for _, perFile := range []bool{false, true} {
@@ -1264,6 +1267,30 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		return ts, &branch
 	}
 
+	t.Run("qualified branch command sends short name", func(t *testing.T) {
+		var got daemon.EnqueueRequest
+		md, _ := newCLIUseDaemon(t, MockRefineHooks{
+			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Errorf("decode enqueue request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return true
+				}
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, storage.ReviewJob{ID: 1, Agent: "test", Status: storage.JobStatusQueued})
+				return true
+			},
+		}, nil)
+		repo.CheckoutNewBranch("release")
+		repo.CommitFile("release.go", "package main", "release")
+		repo.CheckoutBranch("test-current")
+		chdir(t, repo.Dir)
+
+		result := runCLI(t, "analyze", "refactor", "--branch=heads/release", "--base=test-current", "--server", md.Server.URL)
+		require.NoError(t, result.err)
+		assert.Equal(t, "release", got.Branch)
+	})
+
 	t.Run("no branch flag uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
@@ -1320,7 +1347,7 @@ func TestGetBranchFilesNonUTF8Path(t *testing.T) {
 			repo.Run("commit", "-m", "add non-UTF-8 name")
 			cmd, _ := newTestCmd(t)
 
-			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+			files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
 			if ext == ".md" {
 				require.NoError(t, err)
 				assert.Len(t, files, 1)
@@ -1341,7 +1368,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		repo.SetHeadBranch("main")
 
-		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		_, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch: "feature", baseBranch: "main", fix: true,
 		})
 		require.EqualError(t, err, `not on branch "feature" (currently on "main") -- check out a local branch and pass its name to --branch`)
@@ -1350,7 +1377,7 @@ func TestGetBranchFiles(t *testing.T) {
 	for _, branch := range []string{"HEAD", "feature"} {
 		t.Run("fix accepts "+branch, func(t *testing.T) {
 			repo := setupBranchTestRepo(t)
-			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+			files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 				branch: branch, baseBranch: "main", fix: true,
 			})
 			require.NoError(t, err)
@@ -1358,9 +1385,33 @@ func TestGetBranchFiles(t *testing.T) {
 		})
 	}
 
+	t.Run("named branch and base prefer branches over tags", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("initial.go", "package main", "initial")
+		repo.Run("tag", "main")
+		repo.CommitFile("common.go", "package main", "common")
+		repo.CheckoutNewBranch("staging")
+		repo.CommitFile("staging.go", "package main", "staging")
+		repo.Run("tag", "staging", "refs/heads/main")
+		repo.Run("tag", "release")
+		repo.CheckoutNewBranch("release")
+		tip := repo.CommitFile("release.go", "package main", "release")
+		repo.SetBranchConfig("release", "base", "staging")
+		repo.SetHeadBranch("main")
+
+		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "staging"}, {branch: "heads/release"}} {
+			files, sha, branch, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
+			require.NoError(t, err)
+			assert.Equal(t, "release", branch)
+			assert.Equal(t, tip, sha)
+			assert.Equal(t, map[string]string{"release.go": "package main"}, files)
+		}
+	})
+
 	t.Run("filters to code files only", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
-		files, commitSHA, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, commitSHA, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -1382,7 +1433,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CommitFile("README.md", "# Modules", "add docs")
 		repo.Run("checkout", "main")
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "modules", baseBranch: "main"})
+		files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "modules", baseBranch: "main"})
 		require.NoError(t, err)
 		assert.Len(t, files, 2)
 		assert.Contains(t, files, "index.mjs")
@@ -1394,7 +1445,7 @@ func TestGetBranchFiles(t *testing.T) {
 		// Modify working tree — should NOT affect branch analysis
 		_ = os.WriteFile(filepath.Join(repo.Dir, "new.go"), []byte("DIRTY"), 0o644)
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -1412,7 +1463,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CheckoutNewBranch("feature")
 		repo.Run("rm", "old.go")
 		repo.Run("commit", "-m", "remove old file")
-		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		_, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
 		require.ErrorContains(t, err, "no code files changed")
 
 		repo.CommitFile(" rule.go", "package changed", "add spaced name")
@@ -1420,7 +1471,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.Run("checkout", "main")
 		repo.Run("config", "core.quotePath", "true")
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{" rule.go": "package changed", "東京.go": "package tokyo"}, files)
 	})
@@ -1430,7 +1481,7 @@ func TestGetBranchFiles(t *testing.T) {
 		// Switch back to main, analyze feature branch by name
 		repo.SetHeadBranch("main")
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "feature",
 			baseBranch: "main",
 		})
@@ -1443,7 +1494,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CheckoutNewBranch("docs-only", "main")
 		repo.CommitFile("readme.md", "# Hello", "add readme")
 
-		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		_, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -1455,7 +1506,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		repo.SetHeadBranch("main")
 
-		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+		_, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
 			branch:     "HEAD",
 			baseBranch: "main",
 		})
@@ -1487,7 +1538,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.SetBranchConfig("feature", "merge", "refs/heads/main")
 		repo.CommitFile("only-new.go", "package main\nfunc New() {}", "feature work")
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
+		files, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
 		require.NoError(t, err)
 		// b.go was already merged to upstream/main; must not be analyzed.
 		assert.NotContains(t, files, "b.go",
@@ -1505,7 +1556,7 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.SetBranchConfig("main", "remote", "upstream")
 		repo.SetBranchConfig("main", "merge", "refs/heads/main")
 
-		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
+		_, _, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD"})
 		require.Error(t, err, "expected error when on base branch")
 		assert.Contains(t, err.Error(), "already on main", "unexpected error")
 	})

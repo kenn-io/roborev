@@ -137,6 +137,8 @@ Examples:
 				return json.MarshalEncode(enc, summary)
 			}
 
+			// Cobra defaults Print methods to stderr. Use the same stream as the tables.
+			cmd.SetOut(cmd.OutOrStdout())
 			printSummary(cmd, summary)
 			return nil
 		},

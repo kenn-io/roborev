@@ -405,10 +405,10 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		if opts.limit > 0 {
 			count = min(count, opts.limit)
 		}
-		cmd.Printf("Would verify and consolidate up to %d open reviews\n", count)
-		cmd.Println("Reviews without usable findings would be skipped and stay open")
-		cmd.Println()
-		cmd.Println("Run without --dry-run to execute.")
+		fmt.Fprintf(cmd.OutOrStdout(), "Would verify and consolidate up to %d open reviews\n", count)
+		fmt.Fprintln(cmd.OutOrStdout(), "Reviews without usable findings would be skipped and stay open")
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), "Run without --dry-run to execute.")
 		return nil
 	}
 	if !opts.quiet {

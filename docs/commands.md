@@ -192,7 +192,7 @@ as `--branch="$BRANCH"` with `BRANCH` unset, with
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
-| `EDITOR` | Editor opened by `comment` when no message is supplied. |
+| `VISUAL`, `EDITOR` | Editor opened by `comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands. |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands. |
 
@@ -328,7 +328,8 @@ exceptions do not apply to `--type goal`.
 
 Daemon-backed `review --wait` folds low-severity and unlikely findings unless
 you pass `--all`. The verdict and exit code include the hidden findings.
-`review --local` streams the full review without folding.
+`review --local` streams the full review without folding. Both exit 1 when the
+verdict is fail or the review can't finish, and 0 when it passes or is skipped.
 
 A commit or range review is skipped when its diff is empty after
 [file exclusions](/docs/configuration/#exclude-patterns), for example an empty
@@ -337,6 +338,22 @@ job gets the `skipped` status with a reason, and `--wait` prints
 `Skipped: nothing to review ...` and exits 0. A skip has no verdict, so it is
 neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
+
+To review a range, pass its oldest commit, then a later commit on the same line
+of history. The review includes both. Passing the same commit twice reviews that
+commit. `roborev review` exits with a usage error, without starting a review,
+when you pass:
+
+- more than two commits
+- an empty commit argument
+- a first commit that isn't an ancestor of the second, such as one on another
+    branch
+- a positional commit together with `--sha`
+- a commit together with `--dirty`, `--branch`, or `--since`
+- an empty `--since=` or `--branch=`, for example from an unset shell variable.
+    For the current branch, use `--branch` alone.
+- an empty `--base=` with `--branch`. To detect the base automatically, omit
+    `--base`.
 
 In a shallow clone, a review fails when the clone's history stops at the commit,
 or at `<start>` in `roborev review <start> <end>`, even if its parent was
@@ -430,8 +447,10 @@ review of a range ending at that commit.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
-[same repository](guides/repository-management.md#multiple-clones). Use `--job`
-to select a specific run.
+[same repository](guides/repository-management.md#multiple-clones), ignoring
+[automatic design reviews](/docs/configuration/#auto-design-review) and the
+decisions about whether to run them. Use `--job` to select a specific run,
+including either of those.
 
 `roborev job list` includes committed reviews from those checkouts. Pass
 `--repo <path>` to list only jobs from one checkout. The list filters to the

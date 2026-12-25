@@ -982,6 +982,14 @@ func TestOpenEnqueueMetadataReaderGoGitUsesWorktreeRootAndBranch(t *testing.T) {
 	head, err := reader.Resolve("HEAD")
 	require.NoError(t, err)
 	assert.Equal(strings.TrimSpace(wt.Run("rev-parse", "HEAD")), head)
+
+	wt.Run("tag", "-a", "v1", "-m", "release")
+	tagCommit, err := reader.Resolve("v1")
+	require.NoError(t, err)
+	assert.Equal(head, tagCommit)
+	emptyTree, err := reader.Resolve(EmptyTreeSHA)
+	require.NoError(t, err)
+	assert.Equal(EmptyTreeSHA, emptyTree)
 }
 
 func TestOpenEnqueueMetadataReaderFallsBackWhenGoGitOpenFails(t *testing.T) {
@@ -1718,7 +1726,10 @@ func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
 	}
 	repo := NewTestRepoWithCommit(t)
 	repo.WriteFile("new.txt", "content\n")
-	objects := filepath.Join(repo.Dir, ".git", "objects")
+	// git add --intent-to-add writes the empty blob e69de29 into this folder,
+	// which another object in the repo may already have created.
+	objects := filepath.Join(repo.Dir, ".git", "objects", "e6")
+	require.NoError(t, os.MkdirAll(objects, 0o755))
 	require.NoError(t, os.Chmod(objects, 0o555))
 	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
 	if f, err := os.CreateTemp(objects, "probe"); err == nil {
@@ -3255,6 +3266,19 @@ func TestGetBranchBase(t *testing.T) {
 		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
 	})
 
+	t.Run("ignores a tag named after the remote base", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/tags/origin/main", repo.HeadSHA())
+		repo.CommitFile("local.txt", "local", "advance main")
+		repo.CheckoutNewBranch("feature", repo.HeadSHA())
+		repo.CommitFile("trunk.txt", "trunk", "advance remote trunk")
+		repo.AddRemote("origin", "/dev/null")
+		repo.SetRef("refs/remotes/origin/main", repo.HeadSHA())
+		repo.SetBranchBase("feature", "main")
+
+		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
+	})
+
 	t.Run("keeps local name when local has diverged from origin", func(t *testing.T) {
 		// Divergence (local main has commits not on origin/main) means the
 		// user's local branch is not just stale — respect their config
@@ -3267,6 +3291,7 @@ func TestGetBranchBase(t *testing.T) {
 		repo.SetRef("refs/heads/main", baseSHA)
 		repo.CheckoutBranch("main")
 		repo.CommitFile("local.txt", "local", "local-only commit")
+		repo.SetRef("refs/tags/main", baseSHA)
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", originMainSHA)
 		repo.CheckoutNewBranch("feature")
@@ -3515,6 +3540,45 @@ func TestGitErrorsIncludeGitStderr(t *testing.T) {
 	// would read "exit status 128".
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "'no-such-ref'")
+}
+
+func TestResolveBranchTarget(t *testing.T) {
+	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.Run("branch", "refs/heads/topic")
+
+		name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, "refs/heads/refs/heads/topic")
+		require.NoError(t, err)
+		assert.Equal(t, "refs/heads/refs/heads/topic", name)
+		assert.Equal(t, repo.HeadSHA(), sha)
+	})
+
+	t.Run("search revisions, branch parents, and remote refs with tracing", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.CheckoutNewBranch("feature")
+		repo.CommitFile("file.txt", "tip", "fix parser")
+		tip := repo.HeadSHA()
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.CommitFile("file.txt", "next", "next")
+		repo.Run("checkout", "main")
+		repo.Run("config", "trace2.normalTarget", "2")
+
+		for _, ref := range []string{":/fix parser", "origin/topic", "refs/heads/feature~1"} {
+			name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, ref)
+			require.NoError(t, err)
+			assert.Equal(t, ref, name)
+			assert.Equal(t, tip, sha)
+		}
+	})
+
+	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/remotes/origin/topic", repo.HeadSHA())
+		repo.SetRef("refs/tags/origin/topic", repo.HeadSHA())
+
+		_, _, err := ResolveBranchTarget(t.Context(), repo.Dir, "origin/topic")
+		require.ErrorContains(t, err, "specify a full ref")
+	})
 }
 
 func TestResolveSHAsCtx(t *testing.T) {

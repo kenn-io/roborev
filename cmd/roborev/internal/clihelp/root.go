@@ -1,4 +1,4 @@
-package main
+package clihelp
 
 import (
 	"strings"
@@ -7,8 +7,8 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// applyRootHelp configures documentation after the entire command tree exists.
-func applyRootHelp(root *cobra.Command) {
+// Apply configures documentation after the entire command tree exists.
+func Apply(root *cobra.Command, stableCommandPath func(*cobra.Command) string, canonicalCommandText func(string) string) {
 	cobra.AddTemplateFunc("roborevGlobalFlags", roborevGlobalFlags)
 	root.Long = roborevRootHelp
 	root.Example = "  roborev doctor\n  roborev review HEAD\n  roborev show --job 42"
@@ -166,7 +166,7 @@ Output and errors:
 Environment:
   ROBOREV_DATA_DIR changes the local config, runtime, database and log directory.
   ROBOREV_COLOR_MODE selects auto/dark/light/none; NO_COLOR disables color.
-  EDITOR chooses the editor for job comment when no message is provided.
+  VISUAL, then EDITOR, chooses the editor for job comment when no message is provided.
   GH_TOKEN/GITHUB_TOKEN and GITLAB_TOKEN/GL_TOKEN authenticate CI forge access.
 Run roborev quickstart for repository-specific setup and workflow guidance.`
 

@@ -100,6 +100,6 @@ func runCommentRebuttal(cmd *cobra.Command, jobID int64, commenter, message stri
 		}
 		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
 	}
-	cmd.Printf("%s: %s\n", assessment.Outcome, streamfmt.SanitizeBlock(assessment.Explanation))
+	fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", assessment.Outcome, streamfmt.SanitizeBlock(assessment.Explanation))
 	return nil
 }

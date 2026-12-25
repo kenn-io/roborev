@@ -358,9 +358,7 @@ func validateRefineContext(
 			)
 		}
 
-		mergeBase, err = git.GetMergeBase(
-			repoPath, base, "HEAD",
-		)
+		mergeBase, err = branchMergeBase(ctx, repoPath, base, "HEAD")
 		if err != nil {
 			return "", "", "", "",
 				fmt.Errorf(
@@ -1401,12 +1399,13 @@ func runRefineList(
 		}
 	}
 
+	out := cmd.OutOrStdout()
 	if len(failed) == 0 {
-		cmd.Println("No failed reviews to refine.")
+		fmt.Fprintln(out, "No failed reviews to refine.")
 		return nil
 	}
 
-	cmd.Printf("Found %d failed review(s) to refine:\n\n", len(failed))
+	fmt.Fprintf(out, "Found %d failed review(s) to refine:\n\n", len(failed))
 
 	refineListAddr := getDaemonEndpoint().BaseURL()
 	for _, job := range failed {
@@ -1420,35 +1419,35 @@ func runRefineList(
 			continue
 		}
 
-		cmd.Printf("Job #%d\n", job.ID)
-		cmd.Printf("  Git Ref:  %s\n", git.ShortRef(job.GitRef))
+		fmt.Fprintf(out, "Job #%d\n", job.ID)
+		fmt.Fprintf(out, "  Git Ref:  %s\n", git.ShortRef(job.GitRef))
 		if job.Branch != "" {
-			cmd.Printf("  Branch:   %s\n", job.Branch)
+			fmt.Fprintf(out, "  Branch:   %s\n", job.Branch)
 		}
 		if job.CommitSubject != "" {
-			cmd.Printf(
+			fmt.Fprintf(out,
 				"  Subject:  %s\n",
 				truncateString(sanitizeSearchSingleLine(job.CommitSubject), 60),
 			)
 		}
-		cmd.Printf("  Agent:    %s\n", job.Agent)
+		fmt.Fprintf(out, "  Agent:    %s\n", job.Agent)
 		if job.Model != "" {
-			cmd.Printf("  Model:    %s\n", job.Model)
+			fmt.Fprintf(out, "  Model:    %s\n", job.Model)
 		}
 		if job.FinishedAt != nil {
-			cmd.Printf(
+			fmt.Fprintf(out,
 				"  Finished: %s\n",
 				job.FinishedAt.Local().Format("2006-01-02 15:04:05"),
 			)
 		}
 		summary := firstLine(review.Output)
 		if summary != "" {
-			cmd.Printf("  Summary:  %s\n", sanitizeSearchSingleLine(summary))
+			fmt.Fprintf(out, "  Summary:  %s\n", sanitizeSearchSingleLine(summary))
 		}
-		cmd.Println()
+		fmt.Fprintln(out)
 	}
 
-	cmd.Println("To refine: roborev refine (for default-branch reviews, check out that branch first: roborev refine --since <commit>^)")
+	fmt.Fprintln(out, "To refine: roborev refine (for default-branch reviews, check out that branch first: roborev refine --since <commit>^)")
 	return nil
 }
 
