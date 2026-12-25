@@ -571,25 +571,6 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	return s
 }
 
-func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
-	stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 100, Address: "127.0.0.1:7373"}}, nil
-	}
-	// PID is dead; runtime entry is stale.
-	runtimeStale = func(*daemon.RuntimeInfo) bool {
-		return true
-	}
-
-	newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
-	require.NoError(t, err)
-	assert.Equal(t, 0, newPID)
-}
-
 func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubRestartVars(t)
@@ -620,6 +601,8 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 	}
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{
+			// The previous daemon's record is still listed.
+			{PID: 100, Address: "127.0.0.1:7373"},
 			{PID: 200, Address: "127.0.0.1:7373"},
 		}, nil
 	}
