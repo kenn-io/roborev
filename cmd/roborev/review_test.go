@@ -821,9 +821,8 @@ func TestReviewInclusiveEndpoints(t *testing.T) {
 		want string
 	}{
 		{[]string{"HEAD~2", "HEAD"}, first + "^.." + third},
-		{[]string{"HEAD~1", "HEAD"}, first + ".." + third},
-		{[]string{"HEAD", "HEAD"}, second + ".." + third},
-		{[]string{"HEAD~1..HEAD"}, second + ".." + third},
+		{[]string{"HEAD~1", "HEAD"}, second + "^.." + third},
+		{[]string{"HEAD", "HEAD"}, third + "^.." + third},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir, "--quiet"}, tc.args...)...)
 		require.NoError(t, err)
@@ -865,9 +864,6 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{"HEAD~1", ""}, "commit argument cannot be empty"},
 		{[]string{"--local", "", "HEAD"}, "commit argument cannot be empty"},
 		{[]string{""}, "commit argument cannot be empty"},
-		{[]string{"HEAD..HEAD"}, "no commits in range HEAD..HEAD"},
-		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
-		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
 		{[]string{"HEAD", "HEAD~1"}, "HEAD is not an ancestor of HEAD~1"},
 		{[]string{"sibling", "HEAD"}, "sibling is not an ancestor of HEAD"},
 		{[]string{"--branch", "--base="}, "--base requires a branch name"},

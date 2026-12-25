@@ -190,7 +190,7 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
 			}
 
-			gitRef, frozenRange := sha, false
+			gitRef := sha
 			switch len(args) {
 			case 1:
 				gitRef = args[0]
@@ -212,19 +212,6 @@ Examples:
 				}
 				// Include the first commit by starting at its parent.
 				gitRef = start + "^.." + end
-			}
-			if strings.Contains(gitRef, "..") {
-				// Leave unresolved ranges (such as a root commit's missing parent) to the review backend.
-				if frozen, err := freezeReviewRef(ctx, root, gitRef); err == nil {
-					commits, err := git.GetRangeCommitsCtx(ctx, root, frozen)
-					if err != nil {
-						return err
-					}
-					if len(commits) == 0 {
-						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", gitRef))
-					}
-					gitRef, frozenRange = frozen, true
-				}
 			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
@@ -428,7 +415,7 @@ Examples:
 				if panel != "" && panel != "none" && !quiet {
 					cmd.PrintErrf("Note: --panel %q is ignored with --local (panels require the daemon); running a single-agent review.\n", panel)
 				}
-				return runLocalReview(cmd, root, frozenRange, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
+				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
 			// Build request body
@@ -564,10 +551,10 @@ func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config
 }
 
 // runLocalReview runs a review directly without the daemon
-func runLocalReview(cmd *cobra.Command, repoPath string, frozenRange bool, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
+func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
-	if !dirty && !frozenRange {
+	if !dirty {
 		frozen, err := freezeReviewRef(ctx, repoPath, gitRef)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", gitRef, err)

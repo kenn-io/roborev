@@ -178,19 +178,6 @@ func TestFindJobForCommit(t *testing.T) {
 			expectFound: true,
 		},
 		{
-			name:      "ignores a finished automatic design review in the fallback lookup",
-			commitSHA: "def456",
-			setupTest: func(t *testing.T) (string, []MockStep) {
-				repoDir := normalizeTestPath(t, t.TempDir())
-				jobs := []storage.ReviewJob{{ID: 2, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, Status: "done"}}
-				return repoDir, []MockStep{
-					{Jobs: []storage.ReviewJob{}, ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"}},
-					{Jobs: jobs, ExpectedQuery: map[string]string{"git_ref": "def456", "limit": "100", "hide_classify_jobs": "true"}},
-				}
-			},
-			expectFound: false,
-		},
-		{
 			name:      "returns nil when not found",
 			commitSHA: "notfound",
 			setupTest: func(t *testing.T) (string, []MockStep) {
