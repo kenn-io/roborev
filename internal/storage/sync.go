@@ -1401,8 +1401,8 @@ func (s *pullSession) upsertPulledResponse(ctx context.Context, r PulledResponse
 
 // GetKnownJobUUIDs returns UUIDs of all jobs that have a UUID.
 // Used to filter reviews when pulling from PostgreSQL.
-func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
-	rows, err := db.Query(`SELECT uuid FROM review_jobs WHERE uuid IS NOT NULL`)
+func (db *DB) GetKnownJobUUIDs(ctx context.Context) (map[uuid.UUID]struct{}, error) {
+	rows, err := db.QueryContext(ctx, `SELECT uuid FROM review_jobs WHERE uuid IS NOT NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("query job UUIDs: %w", err)
 	}

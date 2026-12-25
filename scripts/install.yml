@@ -8,7 +8,7 @@ next_steps: |-
     roborev agent setup
 failure_hint: Install Go from https://go.dev/dl/ and try again.
 unix:
-  checksum: none
+  checksum: skippable
   git_bash: true
   arm: true
   fallback: |2-

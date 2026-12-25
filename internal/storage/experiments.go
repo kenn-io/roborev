@@ -449,8 +449,8 @@ func (db *DB) MarkExperimentAssignmentsSynced(ctx context.Context, assignments [
 	return result.RowsAffected()
 }
 
-func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {
-	_, err := db.Exec(`
+func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition SyncableExperimentDefinition) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO experiment_definitions (
 			experiment_id, definition_hash, definition_json, first_seen_at,
 			source_machine_id, synced_at
@@ -463,7 +463,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 		return err
 	}
 	var storedHash string
-	if err := db.QueryRow(`SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
+	if err := db.QueryRowContext(ctx, `SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
 		definition.ExperimentID).Scan(&storedHash); err != nil {
 		return err
 	}

@@ -57,6 +57,10 @@
 
   type InitCommand = { label?: string; command: string };
 
+  function isWindowsPath(path: string): boolean {
+    return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(path);
+  }
+
   // Windows folders get both shells, since Git Bash users run the POSIX form.
   // A folder of unknown system gets both too, even when it starts with `/`,
   // which PowerShell reads as the current drive's root.
@@ -65,7 +69,7 @@
     unknownSystem = false,
   ): InitCommand[] {
     const posix = `cd ${shellQuote(rootPath)} && roborev init`;
-    const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
+    const windows = isWindowsPath(rootPath);
     if (!unknownSystem && !windows && rootPath.startsWith("/")) {
       return [{ command: posix }];
     }
@@ -138,7 +142,13 @@
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
   // On the daemon's own computer, the Add repository box also names this folder.
-  const initFolder = $derived(local ? path.trim() : genericFolder);
+  // Windows "Copy as path" wraps a path in quotes, which are not part of it.
+  const initFolder = $derived(
+    (local ? path.trim() : genericFolder).replace(
+      /^\s*"([^"]*)"\s*$/,
+      (quoted, inner: string) => (isWindowsPath(inner) ? inner : quoted),
+    ),
+  );
   const genericInitCommands = $derived(
     initFolder === ""
       ? placeholderInitCommands

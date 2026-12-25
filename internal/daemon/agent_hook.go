@@ -81,8 +81,14 @@ func resolveTrackedRepo(
 		Identity: repo.Identity,
 		Name:     repo.Name,
 	}
+	// Snooze writes use Git's checkout root, including its resolved symlinks.
+	// Use the same key for requests from subdirectories or path aliases.
+	worktreePath := path
+	if root, err := gitrepo.Root(ctx, path); err == nil {
+		worktreePath = root
+	}
 	snooze, err := db.ActiveAgentHookSnooze(
-		repo.RootPath, path, branch, time.Now(),
+		repo.RootPath, worktreePath, branch, time.Now(),
 	)
 	if err != nil {
 		return agenthook.TrackedRepoResolution{}, fmt.Errorf("lookup agent hook snooze: %w", err)

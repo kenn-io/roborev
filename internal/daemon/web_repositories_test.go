@@ -712,6 +712,21 @@ func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	assert.Empty(t, repos)
 }
 
+func TestWebRepositoriesAddPathPastedInQuotes(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "init")
+	out, err := addWebRepository(ctx, server, `  "`+repo.Path()+`"  `)
+	if runtime.GOOS != "windows" {
+		// Quotes are legal in file names here, so the path stays as typed.
+		assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+		return
+	}
+	require.NoError(t, err)
+	_, ok := listedWebRepository(out, repo.Path())
+	assert.True(t, ok)
+}
+
 func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script stub")
