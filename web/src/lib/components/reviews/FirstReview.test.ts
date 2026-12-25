@@ -889,6 +889,10 @@ describe("first review", () => {
     expect(await copied("PowerShell")).toBe(
       "Set-Location -LiteralPath '/work/my repo'; if ($?) { roborev init }",
     );
+    await type('"D:\\my repo"');
+    expect(await copied("PowerShell")).toBe(
+      "Set-Location -LiteralPath 'D:\\my repo'; if ($?) { roborev init }",
+    );
   });
 
   it("refreshes repositories and status on window focus while setup is incomplete", async () => {
@@ -1094,6 +1098,16 @@ describe("first review", () => {
       posix("'C:\\work\\app'"),
     ]);
     expect(step("Repository").getByText("Git Bash")).toBeTruthy();
+    await type(' "C:\\work\\app" ');
+    expect(commands()).toEqual([
+      windows("C:\\work\\app"),
+      posix("'C:\\work\\app'"),
+    ]);
+    await type('"\\\\server\\share"');
+    expect(commands()).toEqual([
+      windows("\\\\server\\share"),
+      posix("'\\\\server\\share'"),
+    ]);
     await type("  ");
     expect(commands()).toEqual(placeholders);
   });

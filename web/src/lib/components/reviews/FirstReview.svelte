@@ -138,7 +138,13 @@
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
   // On the daemon's own computer, the Add repository box also names this folder.
-  const initFolder = $derived(local ? path.trim() : genericFolder);
+  // Windows "Copy as path" wraps a path in quotes, which are not part of it.
+  const initFolder = $derived(
+    (local ? path.trim() : genericFolder).replace(
+      /^"((?:[A-Za-z]:|\\\\)[^"]*)"$/,
+      "$1",
+    ),
+  );
   const genericInitCommands = $derived(
     initFolder === ""
       ? placeholderInitCommands
