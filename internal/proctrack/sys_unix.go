@@ -10,6 +10,15 @@ import (
 
 const supported = true
 
+// start starts the root in its own process group.
+func (r *root) start(cmd *exec.Cmd) error {
+	setProcessGroup(cmd)
+	return cmd.Start()
+}
+
+// kill stops the root's process group.
+func (r *root) kill() error { return killGroup(r.pid) }
+
 func setProcessGroup(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

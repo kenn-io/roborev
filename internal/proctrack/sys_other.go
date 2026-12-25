@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package proctrack
 
@@ -12,10 +12,9 @@ var errUnsupported = errors.New("process tracking is not supported on this platf
 
 const supported = false
 
-func setProcessGroup(*exec.Cmd)                          {}
+func (*root) start(*exec.Cmd) error                      { return errUnsupported }
+func (*root) kill() error                                { return errUnsupported }
 func waitExit(int) error                                 { return errUnsupported }
 func killIdentity(ident) error                           { return errUnsupported }
 func readTable() (map[int]Proc, map[int]struct{}, error) { return nil, nil, errUnsupported }
 func readProc(int) (Proc, error)                         { return Proc{}, errUnsupported }
-
-var killGroup = func(int) error { return errUnsupported }

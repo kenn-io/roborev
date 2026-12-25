@@ -1,11 +1,13 @@
 // Package proctrack gives a job attempt ownership of the processes it starts.
-// Each tracked root runs in its own process group. When a root exits, its
-// group is stopped; when the attempt ends, everything it still owns is stopped.
-// With a memory limit, a shared sampler sums the attempt's resident memory and
-// stops and cancels the attempt when the sum exceeds the limit.
+// Each tracked root runs in its own process group on Linux and macOS, and in
+// its own Job Object on Windows. When a root exits, what it left there is
+// stopped; when the attempt ends, everything it still owns is stopped. With a
+// memory limit, on Linux and macOS only, a shared sampler sums the attempt's
+// resident memory and stops and cancels the attempt when the sum exceeds the
+// limit.
 //
-// Without a scope in the context, and on platforms other than Linux and
-// macOS, Start and Process.Wait behave like exec.Cmd's Start and Wait.
+// Without a scope in the context, and on other platforms, Start and
+// Process.Wait behave like exec.Cmd's Start and Wait.
 package proctrack
 
 import (
@@ -15,9 +17,12 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/kit/processtree"
 )
 
 // ErrClosed is returned by Start after the scope's cleanup has begun. The
@@ -65,11 +70,12 @@ type root struct {
 	stop       func()
 	registered time.Time // when Start registered the root's group
 	handedOff  chan struct{}
+	tree       *processtree.Tree //nolint:unused // the root's Job Object; Windows only
 }
 
 // New starts tracking processes for one job attempt. limitBytes is the summed
-// RSS limit; 0 disables sampling but keeps process ownership. Call Close when
-// the attempt ends. On unsupported platforms New returns ctx and a nil scope.
+// RSS limit; 0 disables sampling but keeps process ownership. Windows has no
+// limit and ignores it. Call Close when the attempt ends. On unsupported platforms New returns ctx and a nil scope.
 func New(ctx context.Context, limitBytes uint64) (context.Context, *Scope) {
 	if !supported {
 		return ctx, nil
@@ -78,7 +84,7 @@ func New(ctx context.Context, limitBytes uint64) (context.Context, *Scope) {
 	t.cond = sync.NewCond(&t.mu)
 	ctx, s := newScope(ctx, t, nil)
 	t.attempt = s
-	if limitBytes > 0 {
+	if limitBytes > 0 && runtime.GOOS != "windows" {
 		startSampling(t)
 	}
 	return ctx, s
@@ -193,7 +199,7 @@ func (s *Scope) cleanup() error {
 			waits = append(waits, r)
 			if r.stop != nil {
 				stops = append(stops, r.stop)
-			} else if err := killGroup(pgid); err != nil {
+			} else if err := r.kill(); err != nil {
 				errs = append(errs, fmt.Errorf("process group %d: %w", pgid, err))
 			}
 		}
@@ -267,8 +273,8 @@ type Process struct {
 	r   *root
 }
 
-// Start starts cmd as a root of the context's scope, in its own process group.
-// Without a scope it is cmd.Start.
+// Start starts cmd as a root of the context's scope, in its own process group,
+// or Job Object on Windows. Without a scope it is cmd.Start.
 func Start(ctx context.Context, cmd *exec.Cmd, opts ...StartOption) (*Process, error) {
 	s := FromContext(ctx)
 	if s == nil {
@@ -281,7 +287,6 @@ func Start(ctx context.Context, cmd *exec.Cmd, opts ...StartOption) (*Process, e
 	for _, opt := range opts {
 		opt(r)
 	}
-	setProcessGroup(cmd)
 	t := s.t
 	t.mu.Lock()
 	if s.closedLocked() {
@@ -291,7 +296,7 @@ func Start(ctx context.Context, cmd *exec.Cmd, opts ...StartOption) (*Process, e
 	t.pending++
 	t.mu.Unlock()
 
-	err := cmd.Start()
+	err := r.start(cmd)
 
 	t.mu.Lock()
 	t.pending--
@@ -359,7 +364,7 @@ func (r *root) watch() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if waitErr == nil && r.stop == nil {
-		if err := killGroup(r.pid); err != nil {
+		if err := r.kill(); err != nil {
 			log.Printf("stop process group %d: %v", r.pid, err)
 		}
 	}
