@@ -3998,7 +3998,7 @@ func (s *Server) humaRemap(
 
 // DirtyFixHint directs users to fix uncommitted changes in place.
 func DirtyFixHint(jobID int64) string {
-	return fmt.Sprintf("For uncommitted changes, run roborev fix %d in your checkout", jobID)
+	return fmt.Sprintf("For uncommitted changes, run roborev fix %d in your checkout (add --server <address> if you chose a daemon address)", jobID)
 }
 
 func (s *Server) humaFixJob(
