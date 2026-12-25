@@ -37,8 +37,10 @@ The install script downloads the latest release binary for your platform:
     startup files, so new terminals find `roborev`.
 
     The script checks the download's SHA256 checksum and that the program runs. If
-    either check fails, it stops without trying `go install` and keeps any version
-    you already have.
+    the checksum is missing or doesn't match, or the program won't run, it stops
+    without trying `go install` and keeps any version you already have. If
+    `sha256sum` and `shasum` are both missing, or the one it finds fails, it falls
+    back to `go install`, which can replace that version.
 
 === "Windows"
 
