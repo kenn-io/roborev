@@ -10,7 +10,7 @@ import (
 
 func TestMain(m *testing.M) {
 	// SQLite reads the function registry without locking when opening connections.
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		panic(err)
 	}
 	fastdb.DisableSync()

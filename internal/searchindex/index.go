@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/vector/sqlitevec"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // Index owns the lexical and vector search sidecar.
@@ -70,6 +72,11 @@ func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*
 }
 
 func openOnce(ctx context.Context, path string) (_ *Index, err error) {
+	// The index stores and compares folded text, and this database can open
+	// without the main one.
+	if err := storage.RegisterSQLFunctions(); err != nil {
+		return nil, err
+	}
 	newFile, err := isNewSidecar(path)
 	if err != nil {
 		return nil, err

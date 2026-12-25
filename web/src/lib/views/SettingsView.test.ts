@@ -887,6 +887,30 @@ describe("SettingsView repositories", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
   });
 
+  it("filters repositories however their letters are typed", async () => {
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [
+        app,
+        { ...lib, name: "Müller" },
+        {
+          ...lib,
+          name: "Зайка",
+          root_path: "/work/bunny",
+          review_origin: "/work/bunny",
+        },
+      ],
+    });
+    await openRepositories(false);
+    const search = screen.getByRole("searchbox", {
+      name: "Filter repositories",
+    });
+    await fireEvent.input(search, { target: { value: "muller" } });
+    expect(screen.getByText("Müller")).toBeInTheDocument();
+    expect(screen.queryByText("Зайка")).toBeNull();
+    await fireEvent.input(search, { target: { value: "и" } });
+    expect(screen.getByText("No matching repositories.")).toBeInTheDocument();
+  });
+
   it("manages one origin across clones even when filtering by a checkout", async () => {
     const clone = { ...app, root_path: "/clone/app", paused: true };
     const fork = {

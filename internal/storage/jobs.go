@@ -20,6 +20,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/kit/search/textmatch"
+
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -2623,9 +2625,9 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "("+clause+")")
 	}
 	if o.search != "" {
-		escaped := escapeLike(o.search)
-		clause := `(j.git_ref LIKE ? ESCAPE '!' OR j.git_ref LIKE ? ESCAPE '!'
-			OR j.branch LIKE ? ESCAPE '!'`
+		escaped := escapeLike(textmatch.Fold(o.search))
+		clause := `(roborev_fold(j.git_ref) LIKE ? ESCAPE '!' OR roborev_fold(j.git_ref) LIKE ? ESCAPE '!'
+			OR roborev_fold(j.branch) LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
 		if pr := searchPRNumber(o.search); pr > 0 {
 			// Uncorrelated subqueries read the PR tables once per search. A

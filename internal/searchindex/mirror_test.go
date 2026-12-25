@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 
@@ -57,7 +58,7 @@ func TestMirrorRefreshReplacesMirrorAndFTSInOneTransaction(t *testing.T) {
 		`SELECT content FROM review_fts WHERE doc_key = ?`, original.DocKey).Scan(&ftsContent)
 	require.NoError(t, err)
 	assert.Equal(t, original.Content, mirrorContent)
-	assert.Equal(t, original.Content, ftsContent)
+	assert.Equal(t, textmatch.Fold(original.Content), ftsContent)
 }
 
 func TestMirrorRefreshUpdatesLocalMetadataWithoutInvalidatingVectors(t *testing.T) {
@@ -97,7 +98,23 @@ func TestMirrorRefreshUpdatesLocalMetadataWithoutInvalidatingVectors(t *testing.
 	err = index.db.QueryRowContext(ctx,
 		`SELECT identifiers FROM review_fts WHERE doc_key = ?`, doc.DocKey).Scan(&ftsIdentifiers)
 	require.NoError(t, err)
-	assert.Equal(t, updated.Identifiers, ftsIdentifiers)
+	assert.Equal(t, textmatch.Fold(updated.Identifiers), ftsIdentifiers)
+
+	// An index row left by an earlier version or rule is rewritten, and the
+	// unchanged review keeps its vectors.
+	_, err = index.db.ExecContext(ctx, `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+		SELECT rowid, doc_key, content, identifiers FROM review_mirror WHERE doc_key = ?`, doc.DocKey)
+	require.NoError(t, err)
+	changed, err = index.RefreshMirrorPage(ctx, []searchdoc.Document{updated}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, changed)
+	err = index.db.QueryRowContext(ctx,
+		`SELECT identifiers FROM review_fts WHERE doc_key = ?`, doc.DocKey).Scan(&ftsIdentifiers)
+	require.NoError(t, err)
+	assert.Equal(t, textmatch.Fold(updated.Identifiers), ftsIdentifiers)
+	pending, err = index.vectors.PendingForGeneration(ctx, "gen-1", nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
 }
 
 func TestMirrorRefreshDetectsIdentifierAndReviewIDChanges(t *testing.T) {

@@ -2,13 +2,16 @@ package searchindex
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch/textmatchtest"
 	"go.kenn.io/kit/vector"
+	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/storage"
@@ -541,19 +544,37 @@ func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
 	assert.Equal(t, docs[0].DocKey, hits[1].DocKey)
 }
 
-func TestSearchLexicalExcerptShowsAFoldedOnlyMatch(t *testing.T) {
+func TestSearchLexicalMatchesLettersHoweverTyped(t *testing.T) {
+	ctx := t.Context()
 	index := openGenerationTestIndex(t)
-	source := queryTestDocument(1, "long", strings.Repeat("filler ", 200)+"café超时 end", queryDocOptions{}).Source
-	source.Responses = []storage.Response{{Responder: "alice", Response: "请联系李小龙确认。"}}
-	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{searchdoc.Render(source)}, nil)
-	require.NoError(t, err)
-	for query, want := range map[string]string{"cafe超时": "café超时", "小龙": "李小龙"} {
-		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
-		require.NoError(t, err)
-		require.Len(t, hits, 1, query)
-		assert.Contains(t, hits[0].Excerpt, want)
-		if query == "小龙" {
-			assert.True(t, strings.HasPrefix(hits[0].Excerpt, "… "))
+	var docs []searchdoc.Document
+	keys := map[string]string{}
+	for _, example := range textmatchtest.Examples() {
+		if _, ok := keys[example.Text]; ok {
+			continue
 		}
+		id := int64(len(docs) + 1)
+		doc := queryTestDocument(id, fmt.Sprintf("example-%d", id), example.Text, queryDocOptions{})
+		docs = append(docs, doc)
+		keys[example.Text] = doc.DocKey
+	}
+	_, err := index.RefreshMirrorPage(ctx, docs, nil)
+	require.NoError(t, err)
+
+	// Review search matches whole words in languages that put spaces between
+	// words, so a letter inside one is not found.
+	partOfWord := map[string]string{
+		norm.NFC.String("s"): norm.NFC.String("Maß"),
+		norm.NFC.String("й"): norm.NFC.String("Зайка"),
+	}
+	for _, example := range textmatchtest.Examples() {
+		want := example.Match
+		if text, ok := partOfWord[norm.NFC.String(example.Query)]; ok && text == norm.NFC.String(example.Text) {
+			want = false
+		}
+		hits, err := flatten(index.SearchLexical(ctx, example.Query, SearchFilters{}, len(docs)))
+		require.NoError(t, err)
+		found := slices.ContainsFunc(hits, func(hit legMember) bool { return hit.DocKey == keys[example.Text] })
+		assert.Equal(t, want, found, "query %+q in %+q", example.Query, example.Text)
 	}
 }
