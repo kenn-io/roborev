@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -23,6 +24,7 @@ import (
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -969,7 +971,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
+	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -978,36 +980,6 @@ func GetDiffCtx(
 	}
 
 	return string(out), nil
-}
-
-// GetFilesChanged returns the list of files changed in a commit
-func GetFilesChanged(
-	repoPath, sha string,
-) ([]string, error) {
-	return GetFilesChangedCtx(context.Background(), repoPath, sha)
-}
-
-// GetFilesChangedCtx is GetFilesChanged with a cancellable context.
-func GetFilesChangedCtx(
-	ctx context.Context, repoPath, sha string,
-) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("git diff-tree: %w", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
 }
 
 // ResolveSHA resolves a ref (like HEAD) to a full SHA
@@ -1434,6 +1406,16 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 		commonDir = filepath.Join(repoPath, commonDir)
 	}
 	return filepath.Clean(commonDir), nil
+}
+
+// MainCheckoutRoot resolves the physical checkout first so Git's relative
+// common directory is interpreted from the same path Git used.
+func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if _, statErr := os.Stat(root); err != nil || statErr != nil {
+		return "", cmp.Or(err, statErr) // Git can report a folder that is gone.
+	}
+	return gitrepo.MainRoot(ctx, root)
 }
 
 // GetMainRepoRoot returns the main repository root, resolving through worktrees.
@@ -2124,7 +2106,7 @@ func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []strin
 	if IsRange(gitRef) {
 		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)

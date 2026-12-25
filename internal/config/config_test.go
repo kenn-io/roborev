@@ -4050,3 +4050,13 @@ type = "webhok"`), 0o600))
 	require.NotNil(t, cfg)
 	assert.Equal(t, "brnach", cfg.PostCommitReview)
 }
+
+func TestReportsNoChanges(t *testing.T) {
+	for _, report := range []string{
+		SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
+		"[07:53] NO_CHANGES_MADE", "- NO_CHANGES_MADE", "**NO_CHANGES_MADE**", "`NO_CHANGES_MADE`.",
+	} {
+		assert.True(t, ReportsNoChanges(report), report)
+	}
+	assert.False(t, ReportsNoChanges("NO_CHANGES_MADE\nActually committed."))
+}

@@ -144,7 +144,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		refSubject += job.CommitSubject
 	}
 
-	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, refSubject}
+	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, stripControlChars(refSubject)}
 }
 
 func taskHelpRows() [][]helplayout.HelpItem {
@@ -411,6 +411,7 @@ func (m model) renderPatchView() string {
 		metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245")) // gray
 
 		for _, line := range lines[start:end] {
+			line = sanitizeForDisplay(line)
 			display := line
 			switch {
 			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):

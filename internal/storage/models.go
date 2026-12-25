@@ -89,13 +89,14 @@ const (
 
 // Job source values identify daemon-created automation rows.
 const (
-	JobSourceScheduled    = "scheduled"
-	JobSourceRebuttal     = "rebuttal"
-	JobSourceAutoDesign   = "auto_design"
-	JobSourceCI           = "ci"
-	JobSourceCIBranch     = "ci_branch"
-	JobSourceReviewPrompt = "review_prompt"
-	JobSourcePostCommit   = "post_commit"
+	JobSourceScheduled           = "scheduled"
+	JobSourceRebuttal            = "rebuttal"
+	JobSourceAutoDesign          = "auto_design"
+	JobSourceAutoDesignDuplicate = "auto_design_duplicate"
+	JobSourceCI                  = "ci"
+	JobSourceCIBranch            = "ci_branch"
+	JobSourceReviewPrompt        = "review_prompt"
+	JobSourcePostCommit          = "post_commit"
 )
 
 type ReviewJob struct {

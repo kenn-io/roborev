@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
@@ -663,5 +664,145 @@ func TestMCPSearchReportsAmbiguousRepoPathsThroughBothBackends(t *testing.T) {
 			assert.Equal(want.Error(), failure.Error.Message)
 			assert.Empty(searcher.params)
 		})
+	}
+}
+
+func TestMCPJobRepoPaths(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	registeredRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
+	sub := filepath.Join(repo.Root, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	nested := filepath.Join(repo.Root, "nested")
+	require.NoError(t, os.Mkdir(nested, 0o755))
+	missing := []string{filepath.Join(repo.Root, "missing")}
+	link := filepath.Join(registeredRoot, "link")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, link); err == nil {
+		parent, err := os.Stat(link + "/..")
+		require.NoError(t, err)
+		target, err := os.Stat(filepath.Dir(outside))
+		require.NoError(t, err)
+		if os.SameFile(parent, target) {
+			missing = append(missing, link+"/..")
+		}
+	}
+	conflicts := []string{nested}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(nested, alias); err == nil {
+		conflicts = append(conflicts, alias)
+	}
+	const synced = "github.com/org/synced"
+	// The daemon runs inside a registered repository that relative paths must not reach.
+	t.Chdir(repo.Root)
+	for _, transport := range []string{"http", "stdio-backend"} {
+		t.Run(transport, func(t *testing.T) {
+			server, db := newMCPTestServer(t, true)
+			job := seedCompletedReview(t, db, registeredRoot)
+			_, err := db.GetOrCreateRepo(nested)
+			require.NoError(t, err)
+			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
+			require.NoError(t, err)
+			seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: syncedID, GitRef: "HEAD", Branch: "stored", Agent: "test"})
+			require.NoError(t, err)
+			want := map[string]int64{registeredRoot: job.ID, synced: seed.ID}
+			api := httptest.NewServer(server.httpServer.Handler)
+			t.Cleanup(api.Close)
+			endpoint := api.URL + mcpserver.HTTPPath
+			if transport == "stdio-backend" {
+				bridge := mcpserver.New(mcpserver.NewHTTPBackend(api.URL, api.Client()), "test", nil)
+				httpBridge := httptest.NewServer(bridge.HTTPHandler())
+				t.Cleanup(httpBridge.Close)
+				endpoint = httpBridge.URL + mcpserver.HTTPPath
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+			session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true}, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = session.Close() })
+
+			list := func(tool, path string) *mcp.CallToolResult {
+				t.Helper()
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"repo_path": path}})
+				require.NoError(t, err)
+				return result
+			}
+			for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+				for _, path := range conflicts {
+					conflict := list(tool, path)
+					require.True(t, conflict.IsError)
+					message := conflict.Content[0].(*mcp.TextContent).Text
+					assert.Contains(t, message, mcpserver.ErrorCodeInvalidArgument)
+					assert.Contains(t, message, "inside registered repository")
+				}
+				for _, path := range missing {
+					failure := list(tool, path)
+					assert.True(t, failure.IsError, "%s %q", tool, path)
+					assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
+				}
+			}
+			if transport == "http" {
+				for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+					for _, path := range []string{".", "sub"} {
+						failure := list(tool, path)
+						if !assert.True(t, failure.IsError, "%s %q", tool, path) {
+							continue
+						}
+						assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeInvalidArgument)
+					}
+				}
+				padded := list("roborev_list_branches", " "+repo.Root+"\n")
+				assert.False(t, padded.IsError, padded.Content)
+				all, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_list_jobs"})
+				require.NoError(t, err)
+				require.False(t, all.IsError, all.Content)
+				var every struct {
+					Jobs []storage.ReviewJob `json:"jobs"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(all.Content[0].(*mcp.TextContent).Text), &every))
+				assert.Len(t, every.Jobs, 2)
+			}
+			for path, id := range want {
+				if transport == "stdio-backend" && path != registeredRoot {
+					continue
+				}
+				branches := list("roborev_list_branches", path)
+				require.False(t, branches.IsError, "list branches for %q", path)
+				branch := "main"
+				if id != job.ID {
+					branch = "stored"
+				}
+				var got struct {
+					Branches []storage.BranchWithCount `json:"branches"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(branches.Content[0].(*mcp.TextContent).Text), &got))
+				assert.Equal(t, []storage.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
+				result := list("roborev_list_jobs", path)
+				require.False(t, result.IsError, result.Content)
+				var out struct {
+					Jobs []storage.ReviewJob `json:"jobs"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+				require.Len(t, out.Jobs, 1)
+				assert.Equal(t, id, out.Jobs[0].ID)
+			}
+		})
+	}
+}
+
+func TestMCPBackendsFindRepoWithoutReviewHistory(t *testing.T) {
+	server, db := newMCPTestServer(t, true)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	api := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(api.Close)
+	_, err = db.ExecContext(t.Context(), "ALTER TABLE reviews RENAME TO unavailable_reviews")
+	require.NoError(t, err)
+
+	for _, backend := range []mcpserver.Backend{
+		mcpBackend{server: server}, mcpserver.NewHTTPBackend(api.URL, api.Client()),
+	} {
+		found, err := backend.GetRepo(t.Context(), repo.RootPath)
+		require.NoError(t, err)
+		assert.Equal(t, repo.RootPath, found.RootPath)
 	}
 }

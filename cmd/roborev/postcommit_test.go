@@ -650,7 +650,7 @@ func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
 	resolvedWorktree, err := filepath.EvalSymlinks(worktreeDir)
 	require.NoError(t, err)
 	repo.Run("worktree", "add", resolvedWorktree, "-b", "feature")
-	worktree := &TestGitRepo{Dir: resolvedWorktree, t: t}
+	worktree := &TestGitRepo{Dir: resolvedWorktree, T: t}
 	head := worktree.CommitFile("feature.txt", "feature", "feature")
 	runPostCommit(t, "--repo", worktree.Dir)
 
@@ -1456,7 +1456,7 @@ func setupWorktreeRepo(t *testing.T) repoUnderTest {
 	require.NoError(t, err)
 	mainRepo.Run("worktree", "add", resolved, "-b", "worktree-branch")
 
-	return repoUnderTest{repo: &TestGitRepo{Dir: resolved, t: t}}
+	return repoUnderTest{repo: &TestGitRepo{Dir: resolved, T: t}}
 }
 
 // mockEnqueueCapture registers a handler on mux that captures full enqueue

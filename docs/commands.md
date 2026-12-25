@@ -115,11 +115,13 @@ job IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
-checkout, `list` also discovers repositories in immediate child directories.
-Without `--server`, commands discover the local daemon through its runtime file
-under `ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed.
-`doctor` diagnoses setup. MCP readiness checks may start the configured server
-and daemon, and Codex may create its own state and bundled skills.
+checkout, `list` also discovers repositories in immediate child directories. For
+`job list`, `report cost`, and `report summary`, `--repo` must point to a
+registered repository; `doctor --repo` also accepts a new Git checkout. Without
+`--server`, commands discover the local daemon through its runtime file under
+`ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed. `doctor`
+diagnoses setup. MCP readiness checks may start the configured server and
+daemon, and Codex may create its own state and bundled skills.
 
 `--server` selects an existing loopback address, `unix://` socket, or remote
 HTTPS base URL. The CLI does not start or replace explicit targets. Remote HTTPS
@@ -409,6 +411,9 @@ changed file is excluded, `roborev job show` prints the skip reason instead of
 reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
+
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
@@ -950,6 +955,9 @@ See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
 
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
+
 ```bash
 roborev refine                   # Fix failed reviews on branch
 roborev refine --max-iterations 5
@@ -1044,8 +1052,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1053,6 +1064,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
@@ -1158,6 +1173,11 @@ trailers. See [Fix Commit Metadata](/docs/configuration/#fix-commit-metadata).
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
 ## Consolidating Reviews
+
+`analyze --branch` checks the named branch against `excluded_branches`.
+`compact` skips excluded target branches, including in dry runs. By default it
+uses the current branch, with `--branch` it uses the named branch, and with
+`--all-branches` it uses each review’s branch.
 
 ```bash
 roborev job compact                              # Enqueue consolidation (background)
@@ -2328,7 +2348,7 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | Test only this agent |
+| `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary

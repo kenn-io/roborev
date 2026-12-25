@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
@@ -81,7 +83,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 	branch := "feature/a+b ?&="
 	since := "2026-09-15T10:11:12+02:00"
 	NewMockDaemon(t, MockRefineHooks{
-		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
+		Routes: map[string]http.HandlerFunc{"/api/repos/detail": testutil.RegisteredPath(repo, repo), "/api/search": func(w http.ResponseWriter, r *http.Request) {
 			values := r.URL.Query()
 			assert.Equal(t, query, values.Get("q"))
 			assert.Equal(t, repo, values.Get("repo"))
@@ -464,7 +466,7 @@ func TestSearchCmdHumanOutputSanitizesDaemonStrings(t *testing.T) {
 			"verdict": "\x1b[31mfail\x1b[0m\r\n\t", "closed": false,
 			"finished_at": "2026-09-15T10:11:12Z", "score": 0.5,
 			"matched_in": []string{"\x1b[1mlexical\x1b[0m\nleg", "\x1b]0;x\x07semantic\tleg"},
-			"excerpt":    "hello\x1b[31mred\x1b[0m\rline\n\tindent\x00tail\u0085\x1b]0;evil\x07",
+			"excerpt":    "hel\u202elo\u009b\x1b[31mred\x1b[0m\rline\n\tindent\x00tail\u0085\x1b]0;evil\x07",
 		}},
 	}
 	NewMockDaemon(t, MockRefineHooks{

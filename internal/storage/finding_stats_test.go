@@ -973,3 +973,27 @@ func TestFindingReviewsQueryUsesAnalyticsIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncedRepoSummary(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	const identity = "github.com/org/synced"
+	id, err := db.GetOrCreateRepoByIdentity(identity, "")
+	require.NoError(t, err)
+	findingStatsReview(t, db, id, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "bug", Fix: "repair"}})
+	other := createRepo(t, db, t.TempDir())
+	findingStatsReview(t, db, other.ID, JobTypeReview, []structuredreview.Finding{{Severity: "low", Problem: "other", Fix: "repair"}})
+	paths := []string{identity}
+	if !IsWindowsAbsPath(other.RootPath) {
+		paths = append(paths, other.RootPath+"/.")
+	}
+	for _, path := range paths {
+		opts := SummaryOptions{RepoPath: path}
+		summary, err := db.GetSummary(opts)
+		require.NoError(t, err)
+		assert.Equal(t, 1, summary.Overview.Total)
+		stats, err := db.GetFindingStats(t.Context(), opts, "severity")
+		require.NoError(t, err)
+		assert.Equal(t, 1, stats.Total.Findings)
+	}
+}

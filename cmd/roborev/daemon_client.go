@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -20,6 +21,11 @@ import (
 // waitForJob polls until a job completes and displays the review
 // Uses the provided serverAddr to ensure we poll the same daemon that received the job.
 func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+	_, err := waitForJobResult(cmd, ep, jobID, quiet, all)
+	return err
+}
+
+func waitForJobResult(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) (*storage.ReviewJob, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -42,32 +48,35 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		return job, nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if job.HasViewableOutput() {
 		if !quiet {
 			cmd.Printf(" done!\n\n")
 		}
-		return showReview(cmd, ep, jobID, quiet, all)
+		return job, showReview(cmd, ep, jobID, quiet, all)
 	}
 	switch job.Status {
 	case storage.JobStatusFailed:
 		if !quiet {
 			cmd.Printf(" failed!\n")
 		}
-		return fmt.Errorf("review failed: %s", job.Error)
+		return job, fmt.Errorf("review failed: %s", job.Error)
 	case storage.JobStatusCanceled:
 		if !quiet {
 			cmd.Printf(" canceled!\n")
 		}
-		return fmt.Errorf("review was canceled")
+		return job, fmt.Errorf("review was canceled")
 	default: // storage.JobStatusSkipped
 		// No agent ran, so there is no verdict to report or fail on.
 		if !quiet {
 			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+			if line := reviewedRangeLine(job); line != "" {
+				cmd.Println(line)
+			}
 		}
-		return nil
+		return job, nil
 	}
 }
 
@@ -136,8 +145,11 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 
 	if !quiet {
 		cmd.Printf("Review (by %s)\n", review.Agent)
+		if line := reviewedRangeLine(review.Job); line != "" {
+			cmd.Println(line)
+		}
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(reviewText(review, all, ep))
+		cmd.Println(streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
 		}
@@ -181,6 +193,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
+		RangeFallback: new(true),
 		Limit:         new(int64(0)),
 	}})
 	if err != nil {

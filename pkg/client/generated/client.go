@@ -2269,6 +2269,7 @@ func (c *Client) ListJobs(ctx context.Context, options *ListJobsRequestOptions, 
 		"omit_prompt":           {Style: "form", Explode: &[]bool{false}[0]},
 		"omit_stats":            {Style: "form", Explode: &[]bool{false}[0]},
 		"panel_run":             {Style: "form", Explode: &[]bool{false}[0]},
+		"range_fallback":        {Style: "form", Explode: &[]bool{false}[0]},
 		"repo_prefix":           {Style: "form", Explode: &[]bool{false}[0]},
 		"search":                {Style: "form", Explode: &[]bool{false}[0]},
 		"shared_history":        {Style: "form", Explode: &[]bool{false}[0]},
@@ -4021,9 +4022,10 @@ func (c *Client) GetReview(ctx context.Context, options *GetReviewRequestOptions
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"job_id": {Style: "form", Explode: &[]bool{false}[0]},
-		"repo":   {Style: "form", Explode: &[]bool{false}[0]},
-		"sha":    {Style: "form", Explode: &[]bool{false}[0]},
+		"job_id":         {Style: "form", Explode: &[]bool{false}[0]},
+		"range_fallback": {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":           {Style: "form", Explode: &[]bool{false}[0]},
+		"sha":            {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/review",
