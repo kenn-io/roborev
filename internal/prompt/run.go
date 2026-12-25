@@ -47,5 +47,5 @@ func readText(src io.Reader) (string, error) {
 		return "", err
 	}
 	data, err := io.ReadAll(r)
-	return strings.TrimPrefix(string(data), "\ufeff"), err
+	return string(data), err
 }
