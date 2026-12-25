@@ -758,7 +758,7 @@ func resolveBackupWorkflowValue(
 	workflow string,
 	isAgent, includeGlobalDefault bool,
 ) string {
-	if workflowAllowsAnalyzeFallback(workflow) {
+	if workflowAllowsAnalyzeFallback(workflow + "_backup") {
 		workflow = "review"
 	}
 	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, isAgent); ok {
