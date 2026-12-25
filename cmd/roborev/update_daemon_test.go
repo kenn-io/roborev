@@ -231,17 +231,6 @@ func TestWaitForLegacyDaemonExitRespectsCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-// A daemon from an old release saved no identity. After it exits, another
-// program can take its PID, here this test binary.
-func TestUpdateWaitWhenAnotherProgramHoldsPreviousPID(t *testing.T) {
-	stubRestartVars(t)
-	runtimeStale, runtimeOtherProgram = (*daemon.RuntimeInfo).Stale, (*daemon.RuntimeInfo).OtherProgram
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	require.NoError(t, waitForLegacyDaemonExit(ctx, &daemon.RuntimeInfo{PID: os.Getpid()}))
-}
-
 func TestRestartAndVerifyUpdatedDaemonStartsAndChecksVersion(t *testing.T) {
 	stubs := stubRestartVars(t)
 	started := false

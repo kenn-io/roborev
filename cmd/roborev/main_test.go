@@ -533,7 +533,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Helper()
 	origGet := getAnyRunningDaemon
 	origList := listAllRuntimes
-	origStale, origOtherProgram := runtimeStale, runtimeOtherProgram
+	origStale := runtimeStale
 	origStop := stopDaemonForUpdate
 	origStart := startUpdatedDaemon
 	origWait := updateRestartWaitTimeout
@@ -541,7 +541,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Cleanup(func() {
 		getAnyRunningDaemon = origGet
 		listAllRuntimes = origList
-		runtimeStale, runtimeOtherProgram = origStale, origOtherProgram
+		runtimeStale = origStale
 		stopDaemonForUpdate = origStop
 		startUpdatedDaemon = origStart
 		updateRestartWaitTimeout = origWait
@@ -557,10 +557,6 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	// Default: the previous daemon, PID 100, has exited.
 	runtimeStale = func(info *daemon.RuntimeInfo) bool {
 		return info.PID == 100
-	}
-	// The fake PIDs name no real process to read a command line from.
-	runtimeOtherProgram = func(*daemon.RuntimeInfo) bool {
-		return false
 	}
 
 	s := &restartStubs{}
@@ -639,13 +635,11 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 // A probe answers with the previous daemon's PID.
 func TestWaitForDaemonExitAcceptsOnlyLiveAnswerWithPreviousPID(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		answerStale  bool
-		otherProgram bool
-		want         int
+		name        string
+		answerStale bool
+		want        int
 	}{
 		{name: "the previous daemon's last answer", answerStale: true, want: 0},
-		{name: "the previous daemon under another binary name", otherProgram: true, want: 0},
 		{name: "a replacement reusing the PID", want: 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -662,9 +656,6 @@ func TestWaitForDaemonExitAcceptsOnlyLiveAnswerWithPreviousPID(t *testing.T) {
 			}
 			runtimeStale = func(info *daemon.RuntimeInfo) bool {
 				return info != answer || tc.answerStale
-			}
-			runtimeOtherProgram = func(info *daemon.RuntimeInfo) bool {
-				return info == answer && tc.otherProgram
 			}
 
 			newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
@@ -684,7 +675,7 @@ func TestReplacementRuntimePID(t *testing.T) {
 		{
 			name: "lowest live PID",
 			runtimes: []*daemon.RuntimeInfo{
-				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
+				{PID: 150}, {PID: 300}, {PID: 200},
 			},
 			want: 200,
 		},
@@ -699,13 +690,9 @@ func TestReplacementRuntimePID(t *testing.T) {
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 				return tc.runtimes, tc.listErr
 			}
-			// 150 is a stale runtime file whose process is gone, and another
-			// program holds the PID of the leftover record 100.
+			// 150 is a stale runtime file whose process is gone.
 			runtimeStale = func(info *daemon.RuntimeInfo) bool {
 				return info.PID == 150
-			}
-			runtimeOtherProgram = func(info *daemon.RuntimeInfo) bool {
-				return info.PID == 100
 			}
 
 			assert.Equal(t, tc.want, replacementRuntimePID())

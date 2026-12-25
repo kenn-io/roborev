@@ -96,45 +96,6 @@ func (r *RuntimeInfo) unjudged() bool {
 	return false
 }
 
-// unidentified reports whether the record saved no process identity, as older
-// releases did not.
-func (r *RuntimeInfo) unidentified() bool {
-	return r.processIdentity == "" && r.processIdentityV2 == ""
-}
-
-// OtherProgram reports that a record with no saved identity names a process
-// whose command line isn't a roborev daemon's. A renamed daemon reads the same
-// way, so ask only after nothing answers.
-func (r *RuntimeInfo) OtherProgram() bool {
-	return r.PID > 0 && r.unidentified() && identifyProcess(r.PID) == processNotRoborev
-}
-
-// ping probes one of the record's endpoints. Another program may be listening
-// for a record OtherProgram reports, so it gets no auth_key; a renamed daemon
-// answers its ping without one.
-func (r *RuntimeInfo) ping(ep DaemonEndpoint) (*PingInfo, error) {
-	if r.OtherProgram() {
-		ep = ep.withoutKey()
-	}
-	return ProbeDaemon(ep, 2*time.Second)
-}
-
-// RemoveRecord deletes the runtime file. A replacement that reuses the PID
-// writes the same path, so a file now carrying another identity stays, and
-// RemoveRecord returns false.
-func (r *RuntimeInfo) RemoveRecord() bool {
-	if r.SourcePath == "" {
-		RemoveRuntimeForPID(r.PID)
-		return true
-	}
-	if rec, err := runtimeStore().Read(r.SourcePath); err == nil &&
-		(rec.ProcessIdentity != r.processIdentity || rec.ProcessIdentityV2 != r.processIdentityV2) {
-		return false
-	}
-	os.Remove(r.SourcePath)
-	return true
-}
-
 // Endpoint returns a DaemonEndpoint for this runtime.
 func (r RuntimeInfo) Endpoint() DaemonEndpoint {
 	return daemonEndpointFromKit(kitdaemon.RuntimeRecord{
@@ -728,6 +689,16 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	ep := info.Endpoint()
 	ep.startupAuth = startupAuth
 
+	// Remove only this process's runtime record. The endpoint may already belong
+	// to a service-manager replacement.
+	removeRuntimeFile := func() {
+		if info.SourcePath != "" {
+			os.Remove(info.SourcePath)
+		} else if info.PID > 0 {
+			RemoveRuntimeForPID(info.PID)
+		}
+	}
+
 	// When a PID is known, confirm that exact process exited. A service manager
 	// may start a replacement daemon on the same endpoint immediately.
 	confirmedDead := func() bool {
@@ -739,13 +710,12 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	}
 	// Reject dead and reused PIDs before any endpoint receives credentials.
 	if info.hasStaleProcess() {
-		info.RemoveRecord()
+		removeRuntimeFile()
 		return nil
 	}
-	// A matching saved identity proves the PID is still this daemon, as does the
-	// command line of a record that saved none. Others rely on the ping PID check.
-	proven := kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()) == kitdaemon.ProcessIdentityMatch ||
-		info.PID > 0 && info.unidentified() && identifyProcess(info.PID) == processIsRoborev
+	// A matching saved identity proves the PID is still this daemon. Others rely
+	// on the ping PID check.
+	proven := kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()) == kitdaemon.ProcessIdentityMatch
 
 	// Prefer the private Unix socket so auth_key stays off TCP. A cleaner can
 	// delete the socket file while the daemon runs, so fall back to the next
@@ -755,27 +725,27 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	var probeErr error
 	for _, candidate := range info.PreferredEndpoints() {
 		candidate.startupAuth = startupAuth
-		ping, err := info.ping(candidate)
-		if errors.Is(err, ErrDaemonAccessDenied) && !info.OtherProgram() || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
+		ping, err := ProbeDaemon(candidate, 2*time.Second)
+		if errors.Is(err, ErrDaemonAccessDenied) || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
 			ep, selected = candidate, true
 			break
 		}
 		if err == nil {
 			answeredByOther[candidate] = true
-		} else if !IsDaemonAccessError(probeErr) {
+		} else {
 			probeErr = err
 		}
 	}
 	if !selected && info.PID > 0 {
 		if !proven {
-			if len(answeredByOther) == 0 && (IsDaemonAccessError(probeErr) || !info.OtherProgram()) {
+			if len(answeredByOther) == 0 {
 				// The process is alive, but nothing proves what it is. Keep
 				// the record so the daemon stays discoverable.
 				return probeErr
 			}
-			// A different daemon answers the published endpoints, or another
-			// program holds the PID, so this record names no reachable daemon.
-			info.RemoveRecord()
+			// A different daemon answers the published endpoints, so this
+			// record no longer describes a reachable roborev daemon.
+			removeRuntimeFile()
 			return nil
 		}
 		// The process is our daemon but did not answer yet; keep the published
@@ -797,7 +767,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		}
 	}
 	if info.PID <= 0 && confirmedDead() {
-		info.RemoveRecord()
+		removeRuntimeFile()
 		return nil
 	}
 
@@ -813,7 +783,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			return err
 		}
 		waitForGracefulDaemonExit(200*time.Millisecond, confirmedDead)
-		info.RemoveRecord()
+		removeRuntimeFile()
 		return nil
 	}
 	return fmt.Errorf("daemon shutdown was not accepted")
@@ -893,7 +863,11 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 				// Clean up non-matching sockets only when the PID is dead.
 				os.Remove(ep.Address)
 			}
-			info.RemoveRecord()
+			if info.SourcePath != "" {
+				os.Remove(info.SourcePath)
+			} else {
+				RemoveRuntimeForPID(info.PID)
+			}
 			cleaned++
 			continue
 		}
@@ -907,9 +881,8 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 		}
 		// Never stop an unresponsive live process during cleanup: it may be
 		// running a review. Records without a PID are safe to remove only when
-		// their endpoint is also confirmed dead, and a record another program's
-		// PID holds only now that nothing answered.
-		if info.PID <= 0 && KillDaemon(info) == nil || info.OtherProgram() && info.RemoveRecord() {
+		// their endpoint is also confirmed dead.
+		if info.PID <= 0 && KillDaemon(info) == nil {
 			cleaned++
 		}
 	}

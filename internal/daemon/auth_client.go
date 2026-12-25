@@ -33,20 +33,6 @@ func (e DaemonEndpoint) readinessHTTPClient(timeout time.Duration, startup confi
 	})
 }
 
-// withoutKey keeps the endpoint's TLS settings and sends no auth_key.
-func (e DaemonEndpoint) withoutKey() DaemonEndpoint {
-	settings := e.startupAuth
-	if settings == nil {
-		loaded, err := loadClientAuth()
-		if err != nil {
-			return e // The request fails on the same error before it is sent.
-		}
-		settings = &loaded
-	}
-	e.startupAuth = &config.ClientAuth{TLS: settings.TLS}
-	return e
-}
-
 // WithAccessError prevents an endpoint-selection failure from falling back to
 // an unrelated daemon. Clients constructed from this endpoint return err.
 func (e DaemonEndpoint) WithAccessError(err error) DaemonEndpoint {

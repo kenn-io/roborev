@@ -504,7 +504,6 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	}
 	testenv.SetDataDir(t)
 	setShortRuntimeDir(t)
-	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	rec := kitdaemon.RuntimeRecord{
 		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
 	}

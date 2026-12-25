@@ -37,10 +37,10 @@ var (
 )
 
 // previousPIDExited reports whether the previous daemon's process is gone,
-// including when its PID now belongs to another process or program. The record
-// in memory still answers this after the daemon deletes its runtime file.
+// including when its PID now belongs to another process. The record in memory
+// still answers this after the daemon deletes its runtime file.
 func previousPIDExited(previous *daemon.RuntimeInfo) bool {
-	return previous.PID <= 0 || runtimeStale(previous) || runtimeOtherProgram(previous)
+	return previous.PID <= 0 || runtimeStale(previous)
 }
 
 // replacementRuntimePID returns a live daemon PID from runtime files, or 0 if
@@ -52,7 +52,7 @@ func replacementRuntimePID() int {
 	}
 	best := 0
 	for _, info := range runtimes {
-		if info.PID <= 0 || runtimeOtherProgram(info) {
+		if info.PID <= 0 {
 			continue
 		}
 		if best == 0 || info.PID < best {
@@ -504,9 +504,11 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 		if runtimeInfo == nil || runtimeInfo.PID <= 0 {
 			continue
 		}
-		// A record RemoveRecord keeps was published after the listing.
-		if !runtimeStale(runtimeInfo) && (!runtimeInfo.OtherProgram() || daemon.IsDaemonAccessError(probeErr)) || !runtimeInfo.RemoveRecord() {
+		if !runtimeStale(runtimeInfo) {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
+		}
+		if runtimeInfo.SourcePath != "" {
+			_ = os.Remove(runtimeInfo.SourcePath)
 		}
 	}
 	return nil, nil

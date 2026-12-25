@@ -57,7 +57,6 @@ func TestKillDaemonWithAuthSendsStartupCredential(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer selected.Close()
-	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	info := &RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: selected.Listener.Addr().String()}
 	err := KillDaemonWithAuth(info, config.ClientAuth{Key: key})
 	require.ErrorContains(t, err, "403")
