@@ -35,6 +35,8 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"summary"}, "branch"},
 		{[]string{"insights"}, "branch"},
 		{[]string{"insights"}, "since"},
+		{[]string{"list"}, "repo"},
+		{[]string{"list", "--all-branches"}, "branch"},
 		{[]string{"list"}, "analysis-type"},
 		{[]string{"search", "query"}, "repo"},
 		{[]string{"search", "query"}, "branch"},
@@ -60,7 +62,6 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"ci", "review"}, "review-types"},
 		{[]string{"ci", "review"}, "min-severity"},
 		{[]string{"agent", "setup"}, "agent"},
-		{[]string{"init", "gh-action"}, "agent"},
 		{[]string{"post-commit"}, "base"},
 		{[]string{"enqueue"}, "base"},
 	} {

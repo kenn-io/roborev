@@ -218,7 +218,7 @@ func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
 		code := executeCLI(root, append([]string{"export", "ci-costs"}, args...))
 
 		assert.Equal(t, 1, code)
-		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Contains(t, diagnostics.String(), "invalid --cursor: blank value")
 		assert.Empty(t, out.String())
 	}
 	assert.False(t, daemonHit.Load(), "empty cursor reached the daemon")

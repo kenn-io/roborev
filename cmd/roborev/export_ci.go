@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -62,10 +62,7 @@ from before the database's first panel activity, grouped per
 an ongoing feed. Legacy cursors cannot be resumed against a non-legacy
 export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
-				return err
-			}
-			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
+			if err := cliflag.RejectBlank(cmd, "cursor", "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
@@ -92,15 +89,6 @@ export, or vice versa.`),
 	cmd.Flags().BoolVar(&opts.legacy, "legacy", false,
 		"export the frozen pre-panel CI era (grouped review jobs) instead of panel runs; for one-time backfill")
 	return cmd
-}
-
-// rejectEmptyExportCursor stops an explicit empty --cursor, such as one read
-// from an empty checkpoint file, from exporting the full history.
-func rejectEmptyExportCursor(cmd *cobra.Command, cursor string) error {
-	if cursor == "" && cmd.Flags().Changed("cursor") {
-		return errors.New("invalid export cursor: empty value")
-	}
-	return nil
 }
 
 func validateExportCIMetricsOpts(opts exportCIMetricsOpts, limitSet bool) error {
