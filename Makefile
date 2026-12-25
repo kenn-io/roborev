@@ -437,3 +437,10 @@ actions-lock-check: gh-actions-lock-install
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
 	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+
+# The installer generator needs newer templates than the kit release in go.mod provides.
+KIT_VERSION := v0.72.1-0.20261224145722-a53955807f61
+
+.PHONY: install-scripts install-scripts-check
+install-scripts install-scripts-check:
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) install-scripts $(if $(filter install-scripts-check,$@),-check)

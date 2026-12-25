@@ -193,7 +193,7 @@ trigger_paths = ["migrations/**"]
 
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", autoDesignPanel)
-	repo.CommitFile("base.txt", "base", "base")
+	base := repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
 	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
@@ -211,6 +211,11 @@ trigger_paths = ["migrations/**"]
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"default panel enqueue should preserve auto-design follow-up coverage")
 	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	ref := base + ".." + sha
+	enqueuePanelViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test"})
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE git_ref=? AND source='auto_design' AND job_type='range' AND status='queued'`, ref).Scan(&count))
+	assert.Equal(1, count)
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {

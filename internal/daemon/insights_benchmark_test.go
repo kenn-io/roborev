@@ -80,7 +80,7 @@ func BenchmarkFetchInsightsReviews(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
-					reviews, err := server.fetchInsightsReviews("/synthetic/repo", "main", since, asOf)
+					reviews, err := server.fetchInsightsReviews(&storage.CheckoutHistory{CheckoutID: 1, RepoIDs: []int64{1}}, "main", since, asOf)
 					require.NoError(b, err)
 					require.Len(b, reviews, want)
 				}

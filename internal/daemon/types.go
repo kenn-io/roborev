@@ -76,6 +76,8 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
+const ReviewsPausedReason = "reviews are paused for this repository"
+
 type EnqueueSkippedResponse struct {
 	Skipped bool   `json:"skipped"`
 	Reason  string `json:"reason"`
@@ -107,6 +109,7 @@ type RemapMapping struct {
 //     values like -1 are treated as unlimited, matching legacy)
 //   - Offset: default -1 (negative offsets clamp to 0)
 type ListJobsInput struct {
+	RangeFallback       bool      `query:"range_fallback" doc:"With shared_history=true, include ranges ending at the commit only when it has no exact review"`
 	SharedHistory       bool      `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
 	ID                  int64     `query:"id" default:"-1" doc:"Return a single job by ID"`
 	Status              string    `query:"status" doc:"Filter by job status"`
@@ -152,9 +155,10 @@ type ListJobsOutput struct {
 
 // GetReviewInput holds query parameters for fetching a review.
 type GetReviewInput struct {
-	Repo  string `query:"repo" doc:"Scope SHA lookup to the review history of this local repository path"`
-	JobID int64  `query:"job_id" default:"-1" doc:"Look up review by job ID"`
-	SHA   string `query:"sha" doc:"Look up review by commit SHA"`
+	RangeFallback bool   `query:"range_fallback" doc:"Include ranges ending at the commit only when it has no exact review"`
+	Repo          string `query:"repo" doc:"Scope SHA lookup to the review history of this local repository path"`
+	JobID         int64  `query:"job_id" default:"-1" doc:"Look up review by job ID"`
+	SHA           string `query:"sha" doc:"Look up review by commit SHA"`
 }
 
 // GetReviewOutput is the response for GET /api/review.
@@ -396,6 +400,7 @@ type RerunJobRequest struct {
 
 // AddCommentRequest is the JSON body for POST /api/comment.
 type AddCommentRequest struct {
+	RepoPath           string     `json:"repo_path,omitempty"`
 	SHA                string     `json:"sha,omitempty"`    // Legacy: link to commit by SHA
 	JobID              int64      `json:"job_id,omitempty"` // Preferred: link to job
 	Commenter          string     `json:"commenter"`

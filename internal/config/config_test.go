@@ -150,7 +150,7 @@ func TestSaveAndLoadGlobal(t *testing.T) {
 	cfg.MaxWorkers = 8
 	cfg.TUI.FilterBranch = new(true)
 	cfg.MouseEnabled = false
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 
 	loaded, err := LoadGlobal()
 	require.NoError(t, err)
@@ -2549,7 +2549,7 @@ func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 
 	cfg := &Config{HideClosedByDefault: true}
 	cfg.Advanced.TasksEnabled = true
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 	loaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.True(t, loaded.HideClosedByDefault)
@@ -2557,7 +2557,7 @@ func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 
 	loaded.HideClosedByDefault = false
 	loaded.Advanced.TasksEnabled = false
-	require.NoError(t, SaveGlobal(loaded))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), loaded))
 	reloaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.False(t, reloaded.HideClosedByDefault)
@@ -2572,7 +2572,7 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 	cfg.HideClosedByDefault = true
 	cfg.MouseEnabled = false
 	cfg.Advanced.TasksEnabled = true
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 
 	data, err := os.ReadFile(GlobalConfigPath())
 	require.NoError(t, err)
@@ -3209,7 +3209,7 @@ func TestResolveFixCommitMetadataInheritsGlobalAfterUnrelatedRepoSave(t *testing
 	globalCfg := DefaultConfig()
 	globalCfg.FixCommitAuthor = "Global User <global@example.com>"
 	globalCfg.FixCommitCoAuthoredBy = []string{"Global Bot <bot@example.com>"}
-	err := SaveGlobal(globalCfg)
+	err := SaveGlobalTo(GlobalConfigPath(), globalCfg)
 	require.NoError(t, err)
 
 	err = SaveRepoConfigTo(filepath.Join(repoPath, ".roborev.toml"), &RepoConfig{
@@ -4051,4 +4051,14 @@ type = "webhok"`), 0o600))
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	assert.Equal(t, "brnach", cfg.PostCommitReview)
+}
+
+func TestReportsNoChanges(t *testing.T) {
+	for _, report := range []string{
+		SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
+		"[07:53] NO_CHANGES_MADE", "- NO_CHANGES_MADE", "**NO_CHANGES_MADE**", "`NO_CHANGES_MADE`.",
+	} {
+		assert.True(t, ReportsNoChanges(report), report)
+	}
+	assert.False(t, ReportsNoChanges("NO_CHANGES_MADE\nActually committed."))
 }

@@ -59,6 +59,8 @@ components:
         job_id:
           format: int64
           type: integer
+        repo_path:
+          type: string
         sha:
           type: string
       required:
@@ -8085,6 +8087,13 @@ paths:
     get:
       operationId: list-jobs
       parameters:
+        - description: With shared_history=true, include ranges ending at the commit only when it has no exact review
+          explode: false
+          in: query
+          name: range_fallback
+          schema:
+            description: With shared_history=true, include ranges ending at the commit only when it has no exact review
+            type: boolean
         - description: Include committed reviews from checkouts sharing the given local repository’s identity
           explode: false
           in: query
@@ -9143,6 +9152,13 @@ paths:
     get:
       operationId: get-review
       parameters:
+        - description: Include ranges ending at the commit only when it has no exact review
+          explode: false
+          in: query
+          name: range_fallback
+          schema:
+            description: Include ranges ending at the commit only when it has no exact review
+            type: boolean
         - description: Scope SHA lookup to the review history of this local repository path
           explode: false
           in: query

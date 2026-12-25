@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -23,6 +24,7 @@ import (
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -974,7 +976,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
+	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -983,36 +985,6 @@ func GetDiffCtx(
 	}
 
 	return string(out), nil
-}
-
-// GetFilesChanged returns the list of files changed in a commit
-func GetFilesChanged(
-	repoPath, sha string,
-) ([]string, error) {
-	return GetFilesChangedCtx(context.Background(), repoPath, sha)
-}
-
-// GetFilesChangedCtx is GetFilesChanged with a cancellable context.
-func GetFilesChangedCtx(
-	ctx context.Context, repoPath, sha string,
-) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("git diff-tree: %w", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
 }
 
 // ResolveSHA resolves a ref (like HEAD) to a full SHA
@@ -1441,6 +1413,16 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 	return filepath.Clean(commonDir), nil
 }
 
+// MainCheckoutRoot resolves the physical checkout first so Git's relative
+// common directory is interpreted from the same path Git used.
+func MainCheckoutRoot(ctx context.Context, path string) (string, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if _, statErr := os.Stat(root); err != nil || statErr != nil {
+		return "", cmp.Or(err, statErr) // Git can report a folder that is gone.
+	}
+	return gitrepo.MainRoot(ctx, root)
+}
+
 // GetMainRepoRoot returns the main repository root, resolving through worktrees.
 // For a regular repository or submodule, this returns the same as GetRepoRoot.
 // For a worktree, this returns the main repository's root path.
@@ -1739,6 +1721,9 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// ExcludeLocalKataPathspec omits local kata overrides from untracked files.
+const ExcludeLocalKataPathspec = ":(exclude,glob)**/.kata.local.toml"
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
@@ -1747,7 +1732,25 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 
 // GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
 func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
+	return statusFiles(ctx, repoPath, "-uall")
+}
+
+// HasReviewableDirtyChanges reports whether any change survives the review
+// exclusions. Local kata overrides are excluded only while untracked.
+func HasReviewableDirtyChanges(repoPath string, excludes ...string) (bool, error) {
+	pathspec := ReviewPathspecArgs(excludes...)
+	tracked, err := statusFiles(context.Background(), repoPath, "-uno", pathspec...)
+	if err != nil || len(tracked) > 0 {
+		return len(tracked) > 0, err
+	}
+	all, err := statusFiles(context.Background(), repoPath, "-uall", append(pathspec, ExcludeLocalKataPathspec)...)
+	return len(all) > 0, err
+}
+
+// statusFiles lists the paths git status reports, including rename sources.
+func statusFiles(ctx context.Context, repoPath, untracked string, pathspec ...string) ([]string, error) {
+	args := []string{"status", "--porcelain=v1", "-z", untracked, "--"}
+	cmd := newGitCmdContext(ctx, append(args, pathspec...)...)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1954,7 +1957,7 @@ func GetDirtyDiff(
 	// reviews. A tracked .kata.local.toml is deliberately not excluded
 	// anywhere (it steers kata binding resolution, so committing or
 	// modifying it must stay visible to review).
-	lsArgs = append(lsArgs, ":(exclude,glob)**/.kata.local.toml")
+	lsArgs = append(lsArgs, ExcludeLocalKataPathspec)
 	lsArgs = append(lsArgs, extra...)
 	cmd := newGitCmd(lsArgs...)
 	cmd.Dir = repoPath
@@ -2153,7 +2156,7 @@ func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []strin
 	if IsRange(gitRef) {
 		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)

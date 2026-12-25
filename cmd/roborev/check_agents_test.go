@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,10 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func missingGooseConfig(t *testing.T) string {
+	return fmt.Sprintf("[acp.goose]\ncommand = %q\n", filepath.Join(t.TempDir(), "missing-goose-acp"))
+}
 
 func TestCheckAgentsHonorsConfiguredCodexCommand(t *testing.T) {
 	setupConfigEnv(t, "codex_cmd = 'codex-proxy'\n", "")
@@ -73,7 +78,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			cmd := checkAgentsCmd()
-			cmd.SetArgs([]string{"--agent", "claude-code", "--timeout", "10"})
+			cmd.SetArgs([]string{"--agent", "claude", "--timeout", "10"})
 			var execErr error
 			output := captureOutput(t, func() error {
 				execErr = cmd.Execute()
@@ -81,6 +86,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			})
 
 			assert.Contains(t, output, tt.wantOutput)
+			assert.Contains(t, output, "? claude-code")
 			if tt.rejectSchema {
 				assert.Contains(t, output, "unknown option --json-schema")
 			}
@@ -101,13 +107,13 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 }
 
 func TestCheckAgentsDiscoversConfiguredACPAgent(t *testing.T) {
-	setupConfigEnv(t, "[acp.goose]\ncommand = 'missing-goose-acp'\n", "")
+	setupConfigEnv(t, missingGooseConfig(t), "")
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "acp.goose", "--timeout", "1"})
 	output := captureOutput(t, cmd.Execute)
 
-	assert.Regexp(t, `(?m)^  - acp\.goose\s+agent "acp\.goose" command "missing-goose-acp" unavailable:`, output)
+	assert.Regexp(t, `(?m)^  - acp\.goose\s+agent "acp\.goose" command ".*missing-goose-acp" unavailable:`, output)
 	assert.Contains(t, output, "1 skipped")
 }
 

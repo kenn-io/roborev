@@ -170,14 +170,22 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt, SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
+	ctx := t.Context()
+	s, err := db.newPullSession(ctx)
+	require.NoError(t, err)
+	defer s.close()
+	require.NoError(t, s.begin(ctx, false))
+	require.NoError(t, s.upsertPulledExperimentAssignment(ctx, original))
+	require.NoError(t, s.upsertPulledExperimentAssignment(ctx, original))
+	require.NoError(t, s.commit(ctx))
 
 	conflicting := original
 	conflicting.ExperimentID = "model-v1"
 	conflicting.SubjectHash = "subject-b"
 	conflicting.EffectiveConfigHash = "config-b"
-	require.Error(t, db.UpsertPulledExperimentAssignment(conflicting))
+	require.NoError(t, s.begin(ctx, false))
+	require.Error(t, s.upsertPulledExperimentAssignment(ctx, conflicting))
+	s.rollback()
 
 	assignments, err := db.GetExperimentAssignments(ReviewUnitJob, original.ReviewUnitUUID)
 	require.NoError(t, err)

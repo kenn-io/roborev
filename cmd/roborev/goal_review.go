@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -93,7 +94,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		return err
 	}
 	if !quiet {
-		cmd.Println(goalreview.Render(findings))
+		cmd.Println(streamfmt.SanitizeBlock(goalreview.Render(findings)))
 	}
 	if len(findings) > 0 {
 		return silenceIfExit(cmd, &exitError{code: 1})

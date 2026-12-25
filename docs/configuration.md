@@ -287,7 +287,7 @@ agent = "gemini"                  # AI agent to use
 model = "gemini-3-flash-preview"  # Model override for this repo
 review_context_count = 5   # Earlier reviews to include as context (0 disables)
 display_name = "backend"   # Custom name shown in TUI (optional)
-excluded_branches = ["wip", "scratch"]  # Branches to skip reviews on
+excluded_branches = ["wip", "scratch"]  # Branches to skip automatic reviews on
 excluded_branch_patterns = ["worktree-agent-*", "release/*"]  # Branch globs to skip for automatic post-commit reviews
 
 # Legacy levels: fast, standard, thorough, maximum
@@ -329,7 +329,7 @@ max_chars = 50000
 | `isolate_reviews` | bool | Run committed reviews in daemon-owned detached checkouts. Overrides the global setting; see [Isolated Review Checkouts](#isolated-review-checkouts) |
 | `excluded_branches` | array | Branches to skip automatic reviews on |
 | `excluded_branch_patterns` | array | Whole-name branch globs to skip automatic post-commit reviews on |
-| `excluded_commit_patterns` | array | Commit message substrings to skip reviews on (case-insensitive) |
+| `excluded_commit_patterns` | array | Commit message substrings to skip automatic reviews on (case-insensitive) |
 | `exclude_patterns` | array | Filenames or glob patterns to exclude from review diffs for this repo |
 | `post_commit_review` | string | Post-commit hook behavior: `"commit"` (default) or `"branch"` |
 | `post_commit_batch_size` | int | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. Repo value overrides the global value |
@@ -1357,12 +1357,12 @@ Malformed patterns are treated as non-matches, and matching continues with the
 remaining patterns.
 
 Branch patterns apply only to automatic post-commit reviews. Reviews triggered
-manually with `roborev review` still work on matching branches. Exact exclusions
-keep their existing automatic review behavior.
+manually with `roborev review` still work on excluded branches. Exact exclusions
+apply to all automatic reviews.
 
 ### Excluded Commit Patterns
 
-Skip reviews for commits whose messages contain specific substrings
+Skip automatic reviews for commits whose messages contain specific substrings
 (case-insensitive matching):
 
 ```toml
@@ -1371,6 +1371,9 @@ excluded_commit_patterns = ["[skip review]", "wip:", "fixup!"]
 
 When reviewing a range, the range is skipped only if every commit in the range
 matches. Manually triggered reviews with `roborev review` are not affected.
+
+Like `roborev review`, `roborev refine` reviews excluded branches and commits
+because you asked for it.
 
 ### Exclude Patterns
 
@@ -1504,7 +1507,8 @@ reached. A quiet period starts or contacts the daemon to register a timer.
 Timers are per repository and branch, shared across linked worktrees. If timer
 registration fails, the hook attempts to enqueue the accumulated range
 immediately. Timers are canceled when the daemon stops; pending checkpoints
-remain on disk and the next commit or push retries them.
+remain on disk and the next commit or push retries them. In a bare repository,
+keep the worktree you committed in until its quiet-period review has finished.
 
 Batch checkpoints are stored per branch in shared Git metadata, so linked
 worktrees use the same pending range. The pre-push hook attempts to queue a
@@ -3177,7 +3181,10 @@ hook_enabled = true  # still allow post-commit hook routing for this repo
 
 The router checks rules in fixed order: trigger paths, large diff, large file
 count, trigger message, then skip rules (trivial diff, all-files-skip, skip
-message). The first match wins; ambiguous commits go to the classifier.
+message). The first match wins; ambiguous changes go to the classifier.
+
+The message rules apply to a single commit or a range containing exactly one
+commit. They don't apply to longer ranges or uncommitted changes.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

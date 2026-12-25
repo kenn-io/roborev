@@ -332,7 +332,7 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 				if mode == "batch" {
 					err = processFixBatch(t.Context(), cmd, currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}, []int64{23}, 0, fixOptions{agentName: "test", quiet: true}, tracker)
 				} else {
-					err = fixSingleJob(cmd, repo.Dir, 23, fixOptions{agentName: "test", quiet: true}, tracker)
+					err = fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 23, fixOptions{agentName: "test", quiet: true}, tracker)
 				}
 				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
 				assert.Empty(t, tester.Calls())

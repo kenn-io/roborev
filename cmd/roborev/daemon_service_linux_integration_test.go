@@ -291,9 +291,13 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				assert.Equal(t, replacement.PID, serviceMainPIDForTest(t, unit))
 				return
 			}
-			cli := exec.CommandContext(t.Context(), cliBinary, "status", "--json")
+			// Starting the daemon checks for an upgrade; status only observes it.
+			cli := exec.CommandContext(t.Context(), cliBinary, "daemon", "start")
 			if pausing {
 				cli = exec.CommandContext(t.Context(), cliBinary, "pause")
+			} else if scenario == "daemon start" {
+				// An unsupported unit must still be readable without recovery.
+				cli = exec.CommandContext(t.Context(), cliBinary, "status", "--json")
 			}
 			if scenario == "missing bus environment" {
 				for _, entry := range os.Environ() {
@@ -340,14 +344,13 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				require.NoError(t, cli.Wait(), "%s", stderr.String())
 			} else if scenario == "selection advances" {
 				// Observe graceful shutdown before advancing the shared selection again.
-				// With --json the command prints its messages only when it ends.
 				db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
 				require.NoError(t, err)
 				defer db.Close()
 				require.NoError(t, cli.Start())
 				waitForShutdownDrain(t, db)
 				installRoborev(t, oldBinary, link)
-				second := exec.CommandContext(t.Context(), link, "status", "--json")
+				second := exec.CommandContext(t.Context(), link, "daemon", "start")
 				require.NoError(t, second.Start())
 				defer second.Process.Kill()
 				require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
@@ -356,11 +359,6 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 			} else {
 				err = cli.Run()
 				require.NoError(t, err, "%s", stderr.String())
-			}
-			if !pausing {
-				var result statusJSONOutput
-				require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
-				assert.True(t, result.Running)
 			}
 			replacement, err := daemon.GetAnyRunningDaemon()
 			require.NoError(t, err)

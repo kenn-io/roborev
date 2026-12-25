@@ -115,11 +115,13 @@ job IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
-checkout, `list` also discovers repositories in immediate child directories.
-Without `--server`, commands discover the local daemon through its runtime file
-under `ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed.
-`doctor` diagnoses setup. MCP readiness checks may start the configured server
-and daemon, and Codex may create its own state and bundled skills.
+checkout, `list` also discovers repositories in immediate child directories. For
+`job list`, `report cost`, and `report summary`, `--repo` must point to a
+registered repository; `doctor --repo` also accepts a new Git checkout. Without
+`--server`, commands discover the local daemon through its runtime file under
+`ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed. `doctor`
+diagnoses setup. MCP readiness checks may start the configured server and
+daemon, and Codex may create its own state and bundled skills.
 
 `--server` selects an existing loopback address, `unix://` socket, or remote
 HTTPS base URL. The CLI does not start or replace explicit targets. Remote HTTPS
@@ -288,6 +290,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -406,6 +413,9 @@ changed file is excluded, `roborev job show` prints the skip reason instead of
 reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
+
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
@@ -922,6 +932,10 @@ the specified number of days (default: 7).
 
 ## Commenting on Reviews
 
+`roborev job comment HEAD "message"` comments on the review shown by
+`roborev job show HEAD`, even when another checkout ran the review. To choose a
+specific review, use `roborev job comment --job 42 "message"`.
+
 ```bash
 roborev job comment 42 "message"   # Add comment with message
 roborev job comment 42 "message" --close # Add comment and close review
@@ -946,6 +960,9 @@ roborev job close 42 --reopen      # Reopen a closed review
 See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
+
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
 
 ```bash
 roborev refine                   # Fix failed reviews on branch
@@ -1041,8 +1058,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1050,6 +1070,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
@@ -1102,6 +1126,13 @@ For `--resume-session`, use the session ID from the agent that created it. Pass
 agent must support session resume. Availability and checkout requirements depend
 on the agent. If the adapter reports that the supplied session cannot resume,
 the fix exits with an error.
+
+`fix` refuses a job recorded for another repository. When a job fails or its
+review can't be closed, `fix` prints a warning, continues with the remaining
+jobs, and exits 1 at the end. With listed job IDs and no `--batch` or
+`--batch-size`, it stops at the first failed job instead. A failed goal stops
+the run. An invalid `--min-severity` or `--reasoning` exits 4 before any job
+runs.
 
 Planned fixes require a clean working tree. Each planning call uses a fresh
 session in a disposable worktree using the agent's planning or read-only
@@ -1156,6 +1187,11 @@ See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
 ## Consolidating Reviews
 
+`analyze --branch` checks the named branch against `excluded_branches`.
+`compact` skips excluded target branches, including in dry runs. By default it
+uses the current branch, with `--branch` it uses the named branch, and with
+`--all-branches` it uses each review’s branch.
+
 ```bash
 roborev job compact                              # Enqueue consolidation (background)
 roborev job compact --wait                       # Wait for completion
@@ -1177,11 +1213,11 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
-asks an agent to check each of their findings against the current codebase. This
+asks an agent to check each of their findings against their branch's code. This
 adds a quality layer between `review` and `fix` to reduce false positives. Each
 original finding gets one outcome:
 
@@ -1213,16 +1249,23 @@ agent's commentary and reasons, including those for dismissed findings. The
 prompt asks the agent not to repeat dismissed finding text there; roborev does
 not filter what it writes.
 
+Compact checks each branch's findings against that branch's code. If you run
+compact in a checkout of that branch, it uses the code there, including
+uncommitted changes; otherwise it uses the branch's last commit. A branchless
+compact job uses the checkout `roborev compact` ran in, including uncommitted
+changes. If a branch no longer exists locally, its compact job fails naming the
+branch, and its reviews stay open. Later `--all-branches` runs fail for that
+branch again until you close those reviews.
+
 A fixed or false-positive decision must cite a file, a line range and an exact
-quote. After the agent answers, roborev reads the file from the checkout
-`roborev compact` ran in, including uncommitted changes. A matching quote shows
-the agent read that code but does not prove its conclusion is right. The check
-ignores CRLF and LF line-ending differences, and evidence on any other decision
-is checked the same way. A decision with no reason, a missing or mismatched
-quote, an unknown outcome, a malformed entry, or more than one decision for the
-same finding leaves that finding unresolved; other decisions in the same
-response still apply. A rejected decision's evidence is discarded, so the
-summary and `check` never cite a reference that did not resolve.
+quote. After the agent answers, roborev reads the file from the same code. A
+matching quote shows the agent read that code but does not prove its conclusion
+is right. The check ignores CRLF and LF line-ending differences, and evidence on
+any other decision is checked the same way. A decision with no reason, a missing
+or mismatched quote, an unknown outcome, a malformed entry, or more than one
+decision for the same finding leaves that finding unresolved; other decisions in
+the same response still apply. A rejected decision's evidence is discarded, so
+the summary and `check` never cite a reference that did not resolve.
 
 A duplicate must name a valid or unresolved original as its survivor; a
 duplicate of itself, of another duplicate, or of a dismissed finding stays
@@ -1964,6 +2007,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |
@@ -2316,7 +2368,7 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | Test only this agent |
+| `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary
