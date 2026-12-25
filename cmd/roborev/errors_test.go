@@ -93,6 +93,7 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"analyze", "--list", "extra"}, 2, "roborev analyze --help"},
 		{[]string{"analyze", "--show-prompt", "security", "extra"}, 2, "roborev analyze --help"},
 		{[]string{"agent", "hook", "reset", "example-session", "--all"}, 2, "roborev agent hook reset --help"},
+		{[]string{"agent", "hook", "reset", "--all", ""}, 2, "roborev agent hook reset --help"},
 		{[]string{"comment", "42", "-m", "looks", "good"}, 2, "roborev comment --help"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -112,13 +113,9 @@ func TestCLIUsageRecovery(t *testing.T) {
 
 // Commands reject extra words unless they declare that they take them.
 func TestCLIWordsReachCommandsThatTakeThem(t *testing.T) {
-	for _, args := range [][]string{
-		{"run", "explain", "this", "code"},
-		{"prompt", "explain", "this", "code"},
-		{"review", "HEAD~1", "HEAD"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			cmd, words, err := newRootCmd().Find(args)
+	for _, line := range []string{"run explain this code", "prompt explain this code", "review HEAD~1 HEAD"} {
+		t.Run(line, func(t *testing.T) {
+			cmd, words, err := newRootCmd().Find(strings.Fields(line))
 			require.NoError(t, err)
 			require.NoError(t, cmd.ValidateArgs(words))
 		})
