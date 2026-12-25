@@ -110,16 +110,12 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	assert.Equal(t, "updated", agent)
 }
 
-func TestIntegration_StopDuringInitialPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	testCancelDuringPull(t, "initial")
-}
-
-func TestIntegration_StopDuringPeriodicPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	testCancelDuringPull(t, "periodic")
-}
-
-func TestIntegration_CancelManualPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	testCancelDuringPull(t, "manual")
+func TestIntegration_CancelDuringPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	for _, mode := range []string{"initial", "periodic", "manual"} {
+		t.Run(mode, func(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+			testCancelDuringPull(t, mode)
+		})
+	}
 }
 
 func testCancelDuringPull(t *testing.T, mode string) {
