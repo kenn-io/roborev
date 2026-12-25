@@ -47,8 +47,8 @@ func compactCmd() *cobra.Command {
 		Long: `Verify and consolidate open review findings.
 
 Discovers all completed review jobs still open, including earlier compact
-reviews, and asks an agent to check each of their findings against the current
-codebase. Every original finding gets one outcome: valid, fixed, false
+reviews, and asks an agent to check each of their findings against their
+branch's code. Every original finding gets one outcome: valid, fixed, false
 positive, duplicate of another finding, or unresolved. Each compact review
 keeps every valid and unresolved finding, so 'roborev fix' can still act on
 them, and its summary lists each outcome with its reason. The review's
@@ -64,10 +64,15 @@ branchless compact belongs to the whole repository, so 'roborev fix' finds it
 from any branch or detached HEAD. --limit counts reviews with usable findings
 across all of these jobs.
 
-A fixed or false-positive outcome needs a quote from the code in this checkout,
-including uncommitted changes. A matching quote does not prove the conclusion.
-When the quote does not match, or the agent gives no clear decision, the
-finding stays unresolved and actionable.
+Each branch's findings are checked against that branch's code. If you run compact
+in a checkout of that branch, it uses the code there, including uncommitted
+changes; otherwise it uses the branch's last commit. A branchless compact checks
+the code in this checkout, including uncommitted changes. If a branch no longer
+exists locally, its job fails naming the branch, and its reviews stay open.
+
+A fixed or false-positive outcome needs a quote from that code. A matching quote
+does not prove the conclusion. When the quote does not match, or the agent gives
+no clear decision, the finding stays unresolved and actionable.
 
 By default, compact runs in the background. Use --wait to wait for each job in
 turn. Check progress with 'roborev status' or 'roborev tui'.
@@ -249,7 +254,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	}
 
 	if !opts.quiet {
-		cmd.Printf("\nRunning verification agent (%s) to check findings against current codebase...\n\n", agentName)
+		cmd.Printf("\nRunning verification agent (%s) to check findings against their branch's code...\n\n", agentName)
 	}
 
 	// Enqueue consolidated task job

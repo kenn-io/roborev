@@ -25,6 +25,7 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/configedit"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/secretref"
 
@@ -2787,9 +2788,23 @@ func cloneACPAgentConfig(cfg ACPAgentConfig) ACPAgentConfig {
 	return cfg
 }
 
-// SaveGlobal saves the global configuration
-func SaveGlobal(cfg *Config) error {
-	return SaveGlobalTo(GlobalConfigPath(), cfg)
+// EditGlobal applies change to the settings decoded from the global config
+// file and writes back only what it changed, so comments, unknown settings,
+// and untouched lines stay as written.
+func EditGlobal(change func(doc map[string]any)) error {
+	path := GlobalConfigPath()
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := configedit.Edit(data, configedit.Rules{}, func(doc map[string]any) error {
+		change(doc)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return writeGlobalFile(path, edited, false)
 }
 
 // SaveGlobalTo saves the global configuration to a specific path.
