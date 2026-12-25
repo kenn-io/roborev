@@ -263,6 +263,21 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 		wantClosedIDs []int64
 	}{
 		{
+			name: "only default-branch failures match by range endpoint",
+			setup: func(c *mockDaemonClient) {
+				c.WithReview("base..head", 100, "High: local range", false).
+					WithReview("base..head", 200, "High: pull request", false).
+					WithReview("base..head", 300, "High: default branch", false).
+					WithReview("base..head", 400, "No issues found.", false)
+				c.listedJobs[1].Source = storage.JobSourceCI
+				c.listedJobs[2].Source = storage.JobSourceCIBranch
+				c.listedJobs[2].Verdict = new("F")
+				c.listedJobs[2].Branch = "main"
+			},
+			commits:   []string{"head"},
+			wantJobID: 300,
+		},
+		{
 			name: "oldest first",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("oldest123", 100, "No issues found.", false).
@@ -399,7 +414,11 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			slices.Reverse(client.listedJobs)
 			newMockDaemonBuilder(t).WithJobs(client.listedJobs).Build()
 
-			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo.Run("branch", "-M", "main")
+			repo.Run("tag", "head")
+
+			found, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)

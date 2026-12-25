@@ -41,12 +41,12 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 			name = "panel"
 		}
 		return fmt.Sprintf("Enqueued job %d (panel: %s, %d reviewers) for %s",
-			job.ID, name, memberCount, shortRef(job.GitRef))
+			job.ID, name, memberCount, git.ShortRef(job.GitRef))
 	}
 	if dirty {
 		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, job.Agent)
 	}
-	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), job.Agent)
+	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, git.ShortRef(job.GitRef), job.Agent)
 }
 
 func reviewCmd() *cobra.Command {
@@ -362,16 +362,12 @@ Examples:
 				}
 			} else if dirty {
 				// Dirty review - capture uncommitted changes
-				hasChanges, err := gitrepo.HasUncommittedChanges(ctx, root)
-				if err != nil {
-					return fmt.Errorf("check uncommitted changes: %w", err)
-				}
-				if !hasChanges {
-					return fmt.Errorf("no uncommitted changes to review")
-				}
 				dirtyFiles, err = git.GetDirtyFilesChanged(root)
 				if err != nil {
 					return fmt.Errorf("get dirty files: %w", err)
+				}
+				if len(dirtyFiles) == 0 {
+					return fmt.Errorf("no uncommitted changes to review")
 				}
 
 				// Generate dirty diff (includes untracked files).
@@ -418,7 +414,12 @@ Examples:
 				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
-			// Build request body
+			// Dirty content and filenames can contain arbitrary bytes.
+			diffContent = strings.ToValidUTF8(diffContent, "\uFFFD")
+			for i, name := range dirtyFiles {
+				dirtyFiles[i] = strings.ToValidUTF8(name, "\uFFFD")
+			}
+
 			reqFields := daemon.EnqueueRequest{
 				RepoPath:    root,
 				GitRef:      gitRef,
@@ -434,7 +435,10 @@ Examples:
 				Panel:       panel,
 			}
 
-			reqBody, _ := json.Marshal(reqFields)
+			reqBody, err := json.Marshal(reqFields)
+			if err != nil {
+				return fmt.Errorf("encode review request: %w", err)
+			}
 
 			ep := getDaemonEndpoint()
 			resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
@@ -528,13 +532,20 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	}
 	start, end, isRange := strings.Cut(gitRef, "..")
 	if !isRange {
-		return resolve(gitRef)
+		sha, err := resolve(gitRef)
+		if err != nil {
+			return "", err
+		}
+		if err := git.CheckSingleCommitReview(ctx, repoPath, sha); err != nil {
+			return "", err
+		}
+		return sha, nil
 	}
 	separator := ".."
 	if rest, ok := strings.CutPrefix(end, "."); ok {
 		separator, end = "...", rest
 	}
-	start, err := resolve(start)
+	start, err := git.ResolveRangeStart(ctx, repoPath, start, resolve)
 	if err != nil {
 		return "", err
 	}

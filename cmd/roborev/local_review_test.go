@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gittest "go.kenn.io/kit/git/test"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -283,6 +284,28 @@ review_reasoning = "medium"
 			h.assertOutputContains("model: " + want + "-model, reasoning: " + want)
 		})
 	}
+}
+
+func TestFreezeReviewRefRejectsShallowBoundary(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "first")
+	sha := repo.CommitFile("b.txt", "b\n", "second")
+	clone := filepath.Join(t.TempDir(), "shallow")
+	repo.RunGit("clone", "--quiet", "--depth", "1", "--no-local", "file://"+repo.Path(), clone)
+
+	for _, ref := range []string{sha, sha + "^..HEAD"} {
+		_, err := freezeReviewRef(t.Context(), clone, ref)
+		require.ErrorContains(t, err, "fetch more history")
+	}
+}
+
+func TestLocalReviewRangeFromRootCommit(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.CommitFile("a.txt", "a\n", "first")
+	cmd := reviewCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", "test", "HEAD^..HEAD"})
+	require.NoError(t, cmd.Execute())
 }
 
 func TestFreezeReviewRefResolvesEachEndToACommit(t *testing.T) {
