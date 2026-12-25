@@ -1707,11 +1707,12 @@ func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPa
 // defaultReviewEndpoint returns the commit a fixable default-branch review's
 // range ends at, or "" if the job is not one or the local branch lacks it.
 func defaultReviewEndpoint(ctx context.Context, repoPath string, job storage.ReviewJob) (string, error) {
-	if job.Source != storage.JobSourceCIBranch || !reviewpkg.IsFixCandidate(job) || job.IncompletePanel() {
+	if job.Source != storage.JobSourceCIBranch || !reviewpkg.IsFixCandidate(job) || job.IncompletePanel() ||
+		job.Branch != gitrepo.CurrentBranch(ctx, repoPath) {
 		return "", nil
 	}
 	target, err := refineBranchTarget(ctx, repoPath, job)
-	if err != nil || target == "" || job.Branch != gitrepo.CurrentBranch(ctx, repoPath) {
+	if err != nil || target == "" {
 		return "", err
 	}
 	endpoint, _ := refinePlanReviewEndpoint(job.GitRef)
