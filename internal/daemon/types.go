@@ -400,6 +400,7 @@ type RerunJobRequest struct {
 
 // AddCommentRequest is the JSON body for POST /api/comment.
 type AddCommentRequest struct {
+	RepoPath           string     `json:"repo_path,omitempty"`
 	SHA                string     `json:"sha,omitempty"`    // Legacy: link to commit by SHA
 	JobID              int64      `json:"job_id,omitempty"` // Preferred: link to job
 	Commenter          string     `json:"commenter"`
