@@ -580,7 +580,8 @@ func IsDaemonAlive(ep DaemonEndpoint) bool {
 }
 
 // hasStaleProcess rejects dead or reused PIDs before sending credentials.
-// An unknown identity is not proof of a mismatch; older records may lack it.
+// Older record files may lack an identity; only then does a command line that is
+// not a roborev daemon prove the PID was reused.
 // Stale reports that the recorded process exited or its PID now belongs to
 // another process, so the record's endpoints must not receive credentials.
 func (r *RuntimeInfo) Stale() bool {
@@ -588,8 +589,22 @@ func (r *RuntimeInfo) Stale() bool {
 }
 
 func (r *RuntimeInfo) hasStaleProcess() bool {
+	if r.PID <= 0 {
+		return false
+	}
 	rec := r.processRecord()
-	return r.PID > 0 && (!kitdaemon.RuntimeProcessAlive(rec) || kitdaemon.CompareRuntimeProcessIdentity(rec) == kitdaemon.ProcessIdentityMismatch)
+	if !kitdaemon.RuntimeProcessAlive(rec) {
+		return true
+	}
+	switch kitdaemon.CompareRuntimeProcessIdentity(rec) {
+	case kitdaemon.ProcessIdentityMatch:
+		return false
+	case kitdaemon.ProcessIdentityMismatch:
+		return true
+	default:
+		// A PID from another namespace names an unrelated process here.
+		return r.SourcePath != "" && !r.unjudged() && identifyProcess(r.PID) == processNotRoborev
+	}
 }
 
 func probeRuntimeAlive(info *RuntimeInfo) (bool, error) {

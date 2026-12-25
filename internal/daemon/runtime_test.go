@@ -86,6 +86,15 @@ func startMockDaemon(t *testing.T) (string, *http.ServeMux) {
 	return strings.TrimPrefix(server.URL, "http://"), mux
 }
 
+// mockIdentifyProcess replaces the global identifyProcess function with mock
+// for the duration of the test. Not safe for use with t.Parallel().
+func mockIdentifyProcess(t *testing.T, mock func(int) processIdentity) {
+	t.Helper()
+	orig := identifyProcess
+	identifyProcess = mock
+	t.Cleanup(func() { identifyProcess = orig })
+}
+
 // otherProcessIdentity returns another live process's identity. A record for
 // this test process that carries it reads as a reused PID.
 func otherProcessIdentity(t *testing.T) kitdaemon.ProcessIdentity {
@@ -123,7 +132,9 @@ func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {
 	testenv.SetDataDir(t)
 	reused := otherProcessIdentity(t)
 	addr, mux := startMockDaemon(t)
-	info := &RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: addr}
+	info := runtimeInfoFromRecord(kitdaemon.NewRuntimeRecord(
+		daemonServiceName, "test", DaemonEndpoint{Network: "tcp", Address: addr}.kitEndpoint(),
+	))
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 	})
@@ -439,6 +450,7 @@ func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
 }
 
 func TestCleanupZombieDaemonsPreservesLiveLegacyDaemon(t *testing.T) {
+	mockIdentifyProcess(t, func(int) processIdentity { return processIsRoborev })
 	dataDir := testenv.SetDataDir(t)
 	addr, mux := startMockDaemon(t)
 	shutdownCalled := make(chan struct{}, 1)
@@ -916,7 +928,29 @@ func TestKillDaemonSendsNoRequestToReusedPID(t *testing.T) {
 	assert.NoFileExists(t, runtimePath)
 }
 
+func TestKillDaemonSendsNoRequestToNonRoborevPID(t *testing.T) {
+	testenv.SetDataDir(t)
+	writeAuthClientConfig(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"ok":true,"service":"roborev"}`)
+	}))
+	defer server.Close()
+	// The record has no process identity, and this test binary's command line
+	// shows the PID belongs to another program.
+	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
+	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+
+	require.NoError(t, KillDaemon(&RuntimeInfo{
+		PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
+	}))
+	assert.Zero(t, requests.Load(), "the endpoint must not receive the key")
+	assert.NoFileExists(t, runtimePath)
+}
+
 func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
+	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	testenv.SetDataDir(t)
 	var shutdowns atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -938,6 +972,7 @@ func TestKillDaemonDoesNotStopAnotherDaemonOnThePort(t *testing.T) {
 }
 
 func TestKillDaemonKeepsRecordWhenUnknownProcessDoesNotAnswer(t *testing.T) {
+	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	testenv.SetDataDir(t)
 	// Reserve a loopback port and close it so nothing answers there.
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
