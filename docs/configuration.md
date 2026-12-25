@@ -2337,10 +2337,11 @@ the daemon logged, or its latest message if it logged no error. The daemon may
 still be initializing, so check that log before retrying.
 
 If the daemon exits during startup, the command that started it shows the error
-the daemon logged and the log path. `roborev daemon restart` and `roborev update`
-do the same when the new daemon fails to start. While the daemon is stopped,
-`roborev daemon status` and `roborev doctor` show the startup log path. If a
-service manager runs the daemon, they omit the path; check the service's own log.
+the daemon logged and the log path. `roborev daemon restart` and
+`roborev update` do the same when the new daemon fails to start. While the
+daemon is stopped, `roborev daemon status` and `roborev doctor` show the startup
+log path. If a service manager runs the daemon, they omit the path; check the
+service's own log.
 
 !!! warning "Use `--no-daemon` with system services"
 
