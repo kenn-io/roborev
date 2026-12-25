@@ -208,6 +208,7 @@ func TestUpdaterCheckForUpdateUsesKitConventionalReleaseDiscovery(t *testing.T) 
 // Official direct downloads ("kenn") update themselves, like builds with
 // no Distribution.
 func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
+	newBinary := updateTestExecutable(t)
 	for _, distribution := range []string{"", "kenn"} {
 		t.Run("distribution="+distribution, func(t *testing.T) {
 			original := version.Distribution
@@ -220,7 +221,7 @@ func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
 			}
 
 			archiveData := testutil.CreateTarGzip(t, []testutil.ArchiveEntry{
-				{Name: binaryName, Content: "new-binary", Mode: 0o755},
+				{Name: binaryName, Content: string(newBinary), Mode: 0o755},
 			})
 			sum := sha256.Sum256(archiveData)
 			expectedChecksum := hex.EncodeToString(sum[:])
@@ -254,7 +255,7 @@ func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
 
 			installed, readErr := os.ReadFile(currentBinary)
 			require.NoError(t, readErr)
-			assert.Equal(t, "new-binary", string(installed))
+			assert.Equal(t, newBinary, installed)
 			requirePathMissing(t, currentBinary+".old")
 			assert.Contains(t, reporter.steps.String(), "Downloading")
 			assert.Contains(t, reporter.steps.String(), "Installing "+binaryName+"... OK")
@@ -266,9 +267,10 @@ func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
 func TestUpdaterPerformUpdateInstallsWindowsZipBinary(t *testing.T) {
 	const binaryName = "roborev.exe"
 	const assetName = "roborev_1.3.0_windows_amd64.zip"
+	newBinary := updateTestExecutable(t)
 
 	archiveData := createTestZipArchiveBytes(t, []testutil.ArchiveEntry{
-		{Name: binaryName, Content: "new-windows-binary", Mode: 0o755},
+		{Name: binaryName, Content: string(newBinary), Mode: 0o755},
 	})
 	sum := sha256.Sum256(archiveData)
 	expectedChecksum := hex.EncodeToString(sum[:])
@@ -302,11 +304,23 @@ func TestUpdaterPerformUpdateInstallsWindowsZipBinary(t *testing.T) {
 
 	installed, readErr := os.ReadFile(currentBinary)
 	require.NoError(t, readErr)
-	assert.Equal(t, "new-windows-binary", string(installed))
+	assert.Equal(t, newBinary, installed)
 	requirePathMissing(t, currentBinary+".old")
 	assert.Contains(t, reporter.steps.String(), "Downloading")
 	assert.Contains(t, reporter.steps.String(), "Installing "+binaryName+"... OK")
 	assert.NotEmpty(t, reporter.progress)
+}
+
+func updateTestExecutable(t *testing.T) []byte {
+	t.Helper()
+	// Kit probes candidates with --help before installation. The test executable
+	// handles that flag without running tests and is native to the host, even
+	// when testing extraction from a Windows ZIP archive on another platform.
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	binary, err := os.ReadFile(executable)
+	require.NoError(t, err)
+	return binary
 }
 
 func TestUpdaterPerformUpdateContextCancelsBeforeInstall(t *testing.T) {
