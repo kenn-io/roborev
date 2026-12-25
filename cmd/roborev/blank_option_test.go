@@ -29,6 +29,10 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 		{[]string{"refine"}, "min-severity"},
 		{[]string{"refine", "--plan-only"}, "min-severity"},
 		{[]string{"mcp", "install"}, "agent"},
+		{[]string{"mcp", "install", "--agent", "codex"}, "config"},
+		{[]string{"init", "gh-action"}, "agent"},
+		{[]string{"init", "gh-action", "--force"}, "output"},
+		{[]string{"analyze", "refactor", "--branch", "--fix"}, "base"},
 		{[]string{"legacy-reviews", "convert"}, "db"},
 		{[]string{"legacy-reviews", "convert"}, "postgres-url"},
 		{[]string{"ci", "review"}, "agent"},
@@ -47,4 +51,16 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 			assert.Empty(t, out, "%q", args)
 		}
 	}
+
+	for _, list := range []string{",", ", "} {
+		code, _, diagnostics := executeCLISearch("init", "gh-action", "--agent", list)
+
+		assert.Equal(t, 4, code, "%q", list)
+		assert.Contains(t, diagnostics, "invalid --agent: blank value", "%q", list)
+	}
+
+	// Without --fix, nothing is edited, so a blank base is still auto-detected.
+	_, _, diagnostics := executeCLISearch("analyze", "refactor", "--branch", "--base=")
+
+	assert.NotContains(t, diagnostics, "invalid --base")
 }

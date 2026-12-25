@@ -173,6 +173,10 @@ To fix an existing analysis job, use: roborev fix <job_id>
 			if jsonOutput && fix {
 				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --fix"))
 			}
+			// A blank base is auto-detected, which can change what --fix edits.
+			if err := rejectBlank(cmd, "base"); err != nil && fix {
+				return err
+			}
 			opts := analyzeOptions{
 				agentName:  agentName,
 				model:      model,
