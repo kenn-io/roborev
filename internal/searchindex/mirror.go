@@ -42,11 +42,11 @@ func (index *Index) RefreshMirrorPage(ctx context.Context, docs []searchdoc.Docu
 	for _, doc := range docs {
 		keys = append(keys, doc.DocKey)
 		wanted := rowForDocument(doc)
-		current, indexed, found, err := readMirrorRow(ctx, tx, doc.DocKey)
+		current, found, err := readMirrorRow(ctx, tx, doc.DocKey)
 		if err != nil {
 			return 0, err
 		}
-		if found && indexed && current == wanted {
+		if found && current == wanted {
 			continue
 		}
 		if err := upsertMirrorRow(ctx, tx, wanted); err != nil {
@@ -91,35 +91,41 @@ func rowForDocument(doc searchdoc.Document) mirrorRow {
 // review_fts holds folded text; review_mirror keeps the original spelling.
 const replaceFTSRowSQL = `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers) SELECT rowid, doc_key, roborev_fold(content), roborev_fold(identifiers) FROM review_mirror WHERE doc_key = ?`
 
+// refoldFTSRowsSQL rewrites review_fts rows that differ from the current
+// folding, which an earlier release or kit's character tables can leave.
+const refoldFTSRowsSQL = `
+	INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+	SELECT m.rowid, m.doc_key, roborev_fold(m.content), roborev_fold(m.identifiers)
+	  FROM review_mirror m JOIN review_fts f ON f.rowid = m.rowid
+	 WHERE f.content <> roborev_fold(m.content) OR f.identifiers <> roborev_fold(m.identifiers)`
+
 const deleteFTSRowSQL = `DELETE FROM review_fts WHERE rowid = (SELECT rowid FROM review_mirror WHERE doc_key = ?)`
 
-// readMirrorRowSQL reads one review_mirror row, and whether its review_fts row
-// holds the current folded text, which a kit update can change. review_fts is
-// read by rowid: its doc_key is UNINDEXED, so a lookup by it scans every row.
+// readMirrorRowSQL reads only review_mirror. review_fts.doc_key is UNINDEXED,
+// so any doc_key lookup there scans every FTS row.
 const readMirrorRowSQL = `
 	SELECT m.doc_key, m.review_id, COALESCE(m.review_uuid, ''),
 	       m.job_id, COALESCE(m.job_uuid, ''), m.group_key,
 	       m.repo_id, m.repo_name, COALESCE(m.branch, ''), m.git_ref,
 	       COALESCE(m.commit_sha, ''), COALESCE(m.finished_at, ''),
 	       COALESCE(m.verdict, ''), m.closed, COALESCE(m.panel_role, ''),
-	       m.content, m.content_hash, m.identifiers,
-	       EXISTS (SELECT 1 FROM review_fts f WHERE f.rowid = m.rowid
-	           AND f.content = roborev_fold(m.content) AND f.identifiers = roborev_fold(m.identifiers))
+	       m.content, m.content_hash, m.identifiers
 	  FROM review_mirror m WHERE m.doc_key = ?`
 
-func readMirrorRow(ctx context.Context, tx *sql.Tx, docKey string) (row mirrorRow, indexed, found bool, err error) {
-	err = tx.QueryRowContext(ctx, readMirrorRowSQL, docKey).Scan(
+func readMirrorRow(ctx context.Context, tx *sql.Tx, docKey string) (mirrorRow, bool, error) {
+	var row mirrorRow
+	err := tx.QueryRowContext(ctx, readMirrorRowSQL, docKey).Scan(
 		&row.DocKey, &row.ReviewID, &row.ReviewUUID, &row.JobID, &row.JobUUID,
 		&row.GroupKey, &row.RepoID, &row.RepoName, &row.Branch, &row.GitRef,
 		&row.CommitSHA, &row.FinishedAt, &row.Verdict, &row.Closed, &row.PanelRole,
-		&row.Content, &row.ContentHash, &row.Identifiers, &indexed)
+		&row.Content, &row.ContentHash, &row.Identifiers)
 	if err == sql.ErrNoRows {
-		return mirrorRow{}, false, false, nil
+		return mirrorRow{}, false, nil
 	}
 	if err != nil {
-		return mirrorRow{}, false, false, fmt.Errorf("read search mirror row: %w", err)
+		return mirrorRow{}, false, fmt.Errorf("read search mirror row: %w", err)
 	}
-	return row, indexed, true, nil
+	return row, true, nil
 }
 
 func upsertMirrorRow(ctx context.Context, tx *sql.Tx, row mirrorRow) error {

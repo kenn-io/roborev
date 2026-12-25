@@ -113,6 +113,8 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 		return nil, err
 	} else if err := upgradeSidecar(ctx, db); err != nil {
 		return nil, err
+	} else if _, err := db.ExecContext(ctx, refoldFTSRowsSQL); err != nil { // after a version 2 upgrade too
+		return nil, fmt.Errorf("refold search sidecar text: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS review_mirror_group_key ON review_mirror(group_key)`); err != nil {
 		return nil, fmt.Errorf("create search sidecar group index: %w", err)

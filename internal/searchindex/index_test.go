@@ -123,6 +123,36 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	assert.Empty(t, pending)
 }
 
+// A row converted by an earlier release or rule matches again before the first
+// search, with no refresh.
+func TestSidecarOpenRefoldsFTSRows(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "reviews.search.db")
+	index, err := Open(ctx, path)
+	require.NoError(t, err)
+	docs := []searchdoc.Document{
+		testDocument(1, "ОТЧЁТ"),
+		testDocument(2, "Straße"),
+		testDocument(3, "Call GetUser for 李小龙"),
+	}
+	_, err = index.RefreshMirrorPage(ctx, docs, nil)
+	require.NoError(t, err)
+	_, err = index.db.ExecContext(ctx, `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+		SELECT rowid, doc_key, content, identifiers FROM review_mirror`)
+	require.NoError(t, err)
+	require.NoError(t, index.Close())
+
+	index, err = Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	for query, want := range map[string]string{"ОТЧЁТ": docs[0].DocKey, "strasse": docs[1].DocKey, "GetUser 小龙": docs[2].DocKey} {
+		matches, err := flatten(index.SearchLexical(ctx, query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, matches, 1, query)
+		assert.Equal(t, want, matches[0].DocKey, query)
+	}
+}
+
 func TestSidecarV3OpenAddsGroupIndex(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
