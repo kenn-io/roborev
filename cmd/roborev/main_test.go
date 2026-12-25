@@ -533,7 +533,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Helper()
 	origGet := getAnyRunningDaemon
 	origList := listAllRuntimes
-	origStale := runtimeStale
+	origStale, origOtherProgram := runtimeStale, runtimeOtherProgram
 	origStop := stopDaemonForUpdate
 	origStart := startUpdatedDaemon
 	origWait := updateRestartWaitTimeout
@@ -541,7 +541,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Cleanup(func() {
 		getAnyRunningDaemon = origGet
 		listAllRuntimes = origList
-		runtimeStale = origStale
+		runtimeStale, runtimeOtherProgram = origStale, origOtherProgram
 		stopDaemonForUpdate = origStop
 		startUpdatedDaemon = origStart
 		updateRestartWaitTimeout = origWait
@@ -557,6 +557,10 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	// Default: the previous daemon, PID 100, has exited.
 	runtimeStale = func(info *daemon.RuntimeInfo) bool {
 		return info.PID == 100
+	}
+	// The fake PIDs name no real process to read a command line from.
+	runtimeOtherProgram = func(*daemon.RuntimeInfo) bool {
+		return false
 	}
 
 	s := &restartStubs{}

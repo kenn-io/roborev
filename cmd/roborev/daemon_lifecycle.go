@@ -65,6 +65,7 @@ var (
 	listAllRuntimes             = daemon.ListJudgedRuntimes
 	cleanupZombieDaemons        = daemon.CleanupZombieDaemons
 	runtimeStale                = (*daemon.RuntimeInfo).Stale
+	runtimeOtherProgram         = (*daemon.RuntimeInfo).OtherProgram
 	startDaemonForEnsure        = startDaemon
 	startDaemonDetached         = startDetachedDaemon
 	stopDaemonForUpdate         = stopDaemon
