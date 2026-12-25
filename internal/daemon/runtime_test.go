@@ -152,22 +152,58 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 
 func TestKillDaemonStopsWaitingWhenPIDIsReused(t *testing.T) {
 	testenv.SetDataDir(t)
-	reused := otherProcessIdentity(t)
 	addr, mux := startMockDaemon(t)
-	info := runtimeInfoFromRecord(kitdaemon.NewRuntimeRecord(
-		daemonServiceName, "test", DaemonEndpoint{Network: "tcp", Address: addr}.kitEndpoint(),
-	))
+	ep := DaemonEndpoint{Network: "tcp", Address: addr}
+	// A record without an identity, so the command-line probe decides liveness.
+	path, err := runtimeStore().Write(kitdaemon.RuntimeRecord{PID: os.Getpid(), Network: "tcp", Address: addr})
+	require.NoError(t, err)
+	runtimes, err := ListAllRuntimes()
+	require.NoError(t, err)
+	require.Len(t, runtimes, 1)
+
+	var shutdowns atomic.Int32
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"service":"roborev","pid":%d}`, os.Getpid())
 	})
-	// The daemon exits and another program takes its PID.
-	var shutdowns atomic.Int32
+	// The replacement reuses the PID and publishes its record at the same path.
 	mux.HandleFunc("/api/shutdown", func(http.ResponseWriter, *http.Request) {
 		shutdowns.Add(1)
-		info.processIdentityV2 = reused
+		_, err := runtimeStore().Write(kitdaemon.NewRuntimeRecord(daemonServiceName, "next", ep.kitEndpoint()))
+		assert.NoError(t, err)
+	})
+	// The old daemon outlives the accepted request for a few polls.
+	polls := 0
+	mockIdentifyProcess(t, func(int) processIdentity {
+		if shutdowns.Load() == 0 {
+			return processIsRoborev
+		}
+		if polls++; polls < 3 {
+			return processIsRoborev
+		}
+		return processNotRoborev
 	})
 
-	require.NoError(t, KillDaemon(info))
+	require.NoError(t, KillDaemon(runtimes[0]))
+	assert.Equal(t, 3, polls)
+	assert.EqualValues(t, 1, shutdowns.Load())
+	assert.FileExists(t, path)
+}
+
+// A daemon that saved no identity and misses its ping is still asked to stop
+// when its command line shows it is a daemon.
+func TestKillDaemonSendsShutdownToUnresponsiveLegacyDaemon(t *testing.T) {
+	testenv.SetDataDir(t)
+	mockIdentifyProcess(t, func(int) processIdentity { return processIsRoborev })
+	addr, mux := startMockDaemon(t)
+	var shutdowns atomic.Int32
+	mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		shutdowns.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	err := KillDaemon(&RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: addr})
+
+	require.ErrorIs(t, err, ErrDaemonAccessDenied)
 	assert.EqualValues(t, 1, shutdowns.Load())
 }
 

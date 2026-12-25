@@ -96,6 +96,30 @@ func (r *RuntimeInfo) unjudged() bool {
 	return false
 }
 
+// unidentified reports whether the record saved no process identity, as older
+// releases did not.
+func (r *RuntimeInfo) unidentified() bool {
+	return r.processIdentity == "" && r.processIdentityV2 == ""
+}
+
+// removeRecord deletes the runtime file. A replacement that reuses the PID
+// writes the same path, so a file now carrying another identity stays.
+func (r *RuntimeInfo) removeRecord() {
+	if r.SourcePath == "" {
+		if r.PID > 0 {
+			RemoveRuntimeForPID(r.PID)
+		}
+		return
+	}
+	if rec, err := runtimeStore().Read(r.SourcePath); err == nil {
+		saved := rec.ProcessIdentity != "" || rec.ProcessIdentityV2 != ""
+		if saved && (rec.ProcessIdentity != r.processIdentity || rec.ProcessIdentityV2 != r.processIdentityV2) {
+			return
+		}
+	}
+	os.Remove(r.SourcePath)
+}
+
 // Endpoint returns a DaemonEndpoint for this runtime.
 func (r RuntimeInfo) Endpoint() DaemonEndpoint {
 	return daemonEndpointFromKit(kitdaemon.RuntimeRecord{
@@ -603,8 +627,7 @@ func (r *RuntimeInfo) hasStaleProcess() bool {
 	case kitdaemon.ProcessIdentityMismatch:
 		return true
 	default:
-		return r.SourcePath != "" && r.processIdentity == "" && r.processIdentityV2 == "" &&
-			identifyProcess(r.PID) == processNotRoborev
+		return r.SourcePath != "" && r.unidentified() && identifyProcess(r.PID) == processNotRoborev
 	}
 }
 
@@ -705,16 +728,6 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	ep := info.Endpoint()
 	ep.startupAuth = startupAuth
 
-	// Remove only this process's runtime record. The endpoint may already belong
-	// to a service-manager replacement.
-	removeRuntimeFile := func() {
-		if info.SourcePath != "" {
-			os.Remove(info.SourcePath)
-		} else if info.PID > 0 {
-			RemoveRuntimeForPID(info.PID)
-		}
-	}
-
 	// When a PID is known, confirm that exact process exited. A service manager
 	// may start a replacement daemon on the same endpoint immediately.
 	confirmedDead := func() bool {
@@ -726,12 +739,13 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 	}
 	// Reject dead and reused PIDs before any endpoint receives credentials.
 	if info.hasStaleProcess() {
-		removeRuntimeFile()
+		info.removeRecord()
 		return nil
 	}
-	// Only a matching saved identity proves the PID is still this daemon.
-	// Records without one rely on the ping PID check below.
-	proven := kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()) == kitdaemon.ProcessIdentityMatch
+	// A matching saved identity proves the PID is still this daemon, as does the
+	// command line of a record that saved none. Others rely on the ping PID check.
+	proven := kitdaemon.CompareRuntimeProcessIdentity(info.processRecord()) == kitdaemon.ProcessIdentityMatch ||
+		info.PID > 0 && info.unidentified() && identifyProcess(info.PID) == processIsRoborev
 
 	// Prefer the private Unix socket so auth_key stays off TCP. A cleaner can
 	// delete the socket file while the daemon runs, so fall back to the next
@@ -761,7 +775,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			}
 			// A different daemon answers the published endpoints, so this
 			// record no longer describes a reachable roborev daemon.
-			removeRuntimeFile()
+			info.removeRecord()
 			return nil
 		}
 		// The process is our daemon but did not answer yet; keep the published
@@ -783,7 +797,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 		}
 	}
 	if info.PID <= 0 && confirmedDead() {
-		removeRuntimeFile()
+		info.removeRecord()
 		return nil
 	}
 
@@ -799,7 +813,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.Cl
 			return err
 		}
 		waitForGracefulDaemonExit(200*time.Millisecond, confirmedDead)
-		removeRuntimeFile()
+		info.removeRecord()
 		return nil
 	}
 	return fmt.Errorf("daemon shutdown was not accepted")
@@ -879,11 +893,7 @@ func CleanupZombieDaemons(target DaemonEndpoint) int {
 				// Clean up non-matching sockets only when the PID is dead.
 				os.Remove(ep.Address)
 			}
-			if info.SourcePath != "" {
-				os.Remove(info.SourcePath)
-			} else {
-				RemoveRuntimeForPID(info.PID)
-			}
+			info.removeRecord()
 			cleaned++
 			continue
 		}
