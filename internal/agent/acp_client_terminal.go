@@ -12,8 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
-	"github.com/clipperhouse/uax29/v2/graphemes"
 	acp "github.com/coder/acp-go-sdk"
 	"go.kenn.io/kit/pathresolve"
 
@@ -144,17 +144,6 @@ func (c *acpClient) generateTerminalID() string {
 	return id
 }
 
-// tailStart returns where the longest run of whole characters that fits in the
-// last limit bytes of b begins.
-func tailStart(b []byte, limit int) int {
-	for clusters := graphemes.FromBytes(b); clusters.Next(); {
-		if clusters.Start() >= len(b)-limit {
-			return clusters.Start()
-		}
-	}
-	return len(b)
-}
-
 // truncateOutput ensures output stays within byte limits, truncating from the beginning
 // while maintaining character boundaries as required by ACP spec
 func truncateOutput(output *bytes.Buffer, limit int, outputMutex *sync.Mutex) (string, bool) {
@@ -167,7 +156,12 @@ func truncateOutput(output *bytes.Buffer, limit int, outputMutex *sync.Mutex) (s
 		return string(currentOutput), false
 	}
 
-	truncatedOutput := append([]byte(nil), currentOutput[tailStart(currentOutput, limit):]...)
+	start := len(currentOutput) - limit
+	for start < len(currentOutput) && !utf8.RuneStart(currentOutput[start]) {
+		start++
+	}
+
+	truncatedOutput := append([]byte(nil), currentOutput[start:]...)
 
 	// Clear the buffer and write the truncated content
 	output.Reset()
@@ -260,7 +254,12 @@ func (bw *boundedWriter) trimToMaxSizeLocked() {
 	bw.truncated = true
 
 	bytesView := bw.buf.Bytes()
-	tail := append([]byte(nil), bytesView[tailStart(bytesView, bw.maxSize):]...)
+	start := len(bytesView) - bw.maxSize
+	for start < len(bytesView) && !utf8.RuneStart(bytesView[start]) {
+		start++
+	}
+
+	tail := append([]byte(nil), bytesView[start:]...)
 	bw.buf.Reset()
 	_, _ = bw.buf.Write(tail)
 }

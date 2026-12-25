@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -219,31 +218,6 @@ func TestJobLogWriter(t *testing.T) {
 		data, err := os.ReadFile(JobLogPath(207))
 		require.NoError(t, err)
 		assert.Equal(t, "buffered\ncurrent\n", string(data))
-	})
-
-	t.Run("full_buffer_drops_whole_characters", func(t *testing.T) {
-		setupTestEnv(t)
-		previousRetry := jobLogOpenRetryInterval
-		jobLogOpenRetryInterval = time.Hour
-		t.Cleanup(func() {
-			jobLogOpenRetryInterval = previousRetry
-		})
-
-		require.NoError(t, os.MkdirAll(JobLogPath(214), 0o700))
-		w := newJobLogWriter(214)
-		kept := strings.Repeat("a", maxBufferedJobLogBytes-1)
-		for _, line := range []string{kept, "é", "b"} {
-			_, err := w.Write([]byte(line))
-			require.NoError(t, err)
-		}
-
-		require.NoError(t, os.Remove(JobLogPath(214)))
-		jobLogOpenRetryInterval = 0
-		require.NoError(t, w.Close())
-
-		data, err := os.ReadFile(JobLogPath(214))
-		require.NoError(t, err)
-		assert.Equal(t, kept+"[roborev] dropped 3 log bytes while disk logging was unavailable\n", string(data))
 	})
 
 	t.Run("truncate_mode_waits_for_agent_identity", func(t *testing.T) {

@@ -443,8 +443,14 @@ func (m model) renderPatchView() string {
 		label := "Save to: "
 		inputWidth := max(m.width-len(label)-2, 10)
 		display := m.savePatchInput
-		// Cut from the left so the cursor end is visible.
-		display = runewidth.TruncatePrefix(display, inputWidth, "")
+		if w := runewidth.StringWidth(display); w > inputWidth {
+			// Truncate from the left so the cursor end is visible
+			rs := []rune(display)
+			for runewidth.StringWidth(string(rs)) > inputWidth {
+				rs = rs[1:]
+			}
+			display = string(rs)
+		}
 		display = display + strings.Repeat(" ", max(inputWidth-runewidth.StringWidth(display), 0))
 		b.WriteString(helpStyle.Render(label))
 		b.WriteString(display)

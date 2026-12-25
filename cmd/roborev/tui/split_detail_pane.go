@@ -149,7 +149,13 @@ func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
 		// then silently drops the help line. " > " (3) + "_" (1) = 4
 		// overhead, so the input itself may use boxW-6.
 		maxInputLen := boxW - 6
-		inputDisplay = runewidth.TruncatePrefix(inputDisplay, maxInputLen, "")
+		if runewidth.StringWidth(inputDisplay) > maxInputLen {
+			runes := []rune(inputDisplay)
+			for runewidth.StringWidth(string(runes)) > maxInputLen {
+				runes = runes[1:]
+			}
+			inputDisplay = string(runes)
+		}
 		content := fmt.Sprintf(" > %s_", inputDisplay)
 		boxStyle := lipgloss.NewStyle().
 			Border(lipgloss.NormalBorder()).

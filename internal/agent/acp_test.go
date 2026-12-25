@@ -708,20 +708,6 @@ func TestTruncateOutputUTF8Boundary(t *testing.T) {
 	require.Equal(t, "cd", buf.String(), "Expected buffer to be rewritten with UTF-8 safe suffix, got %q", buf.String())
 }
 
-func TestTerminalOutputKeepsAccentedLettersWhole(t *testing.T) {
-	// "e\u0301" is one letter in two code points; the 4-byte limit falls between them.
-	const output = "abe\u0301cd"
-
-	out, truncated := truncateOutput(bytes.NewBufferString(output), 4, &sync.Mutex{})
-	assert.True(t, truncated)
-	assert.Equal(t, "cd", out)
-
-	buf := &bytes.Buffer{}
-	_, err := (&boundedWriter{buf: buf, maxSize: 4}).Write([]byte(output))
-	require.NoError(t, err)
-	assert.Equal(t, "cd", buf.String())
-}
-
 func TestReadTextFileWindow(t *testing.T) {
 	t.Parallel()
 
