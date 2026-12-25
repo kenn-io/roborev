@@ -219,8 +219,9 @@ func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
 				binaryName = "roborev.exe"
 			}
 
+			newBinary := runnableBinary(t)
 			archiveData := testutil.CreateTarGzip(t, []testutil.ArchiveEntry{
-				{Name: binaryName, Content: "new-binary", Mode: 0o755},
+				{Name: binaryName, Content: string(newBinary), Mode: 0o755},
 			})
 			sum := sha256.Sum256(archiveData)
 			expectedChecksum := hex.EncodeToString(sum[:])
@@ -254,7 +255,7 @@ func TestUpdaterPerformUpdateInstallsBinary(t *testing.T) {
 
 			installed, readErr := os.ReadFile(currentBinary)
 			require.NoError(t, readErr)
-			assert.Equal(t, "new-binary", string(installed))
+			assert.True(t, bytes.Equal(newBinary, installed), "new binary was not installed")
 			requirePathMissing(t, currentBinary+".old")
 			assert.Contains(t, reporter.steps.String(), "Downloading")
 			assert.Contains(t, reporter.steps.String(), "Installing "+binaryName+"... OK")
@@ -267,8 +268,9 @@ func TestUpdaterPerformUpdateInstallsWindowsZipBinary(t *testing.T) {
 	const binaryName = "roborev.exe"
 	const assetName = "roborev_1.3.0_windows_amd64.zip"
 
+	newBinary := runnableBinary(t)
 	archiveData := createTestZipArchiveBytes(t, []testutil.ArchiveEntry{
-		{Name: binaryName, Content: "new-windows-binary", Mode: 0o755},
+		{Name: binaryName, Content: string(newBinary), Mode: 0o755},
 	})
 	sum := sha256.Sum256(archiveData)
 	expectedChecksum := hex.EncodeToString(sum[:])
@@ -302,11 +304,47 @@ func TestUpdaterPerformUpdateInstallsWindowsZipBinary(t *testing.T) {
 
 	installed, readErr := os.ReadFile(currentBinary)
 	require.NoError(t, readErr)
-	assert.Equal(t, "new-windows-binary", string(installed))
+	assert.True(t, bytes.Equal(newBinary, installed), "new binary was not installed")
 	requirePathMissing(t, currentBinary+".old")
 	assert.Contains(t, reporter.steps.String(), "Downloading")
 	assert.Contains(t, reporter.steps.String(), "Installing "+binaryName+"... OK")
 	assert.NotEmpty(t, reporter.progress)
+}
+
+func TestUpdaterPerformUpdateKeepsBinaryWhenNewOneCannotStart(t *testing.T) {
+	binaryName := executableName(runtime.GOOS)
+	archiveData := testutil.CreateTarGzip(t, []testutil.ArchiveEntry{
+		{Name: binaryName, Content: "not a program", Mode: 0o755},
+	})
+	sum := sha256.Sum256(archiveData)
+
+	currentBinary := filepath.Join(t.TempDir(), binaryName)
+	require.NoError(t, os.WriteFile(currentBinary, []byte("old-binary"), 0o755))
+
+	updater := NewUpdater(Deps{
+		Client: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return newBinaryResponse(http.StatusOK, archiveData), nil
+			}),
+		},
+		Version:    "v1.2.0",
+		Executable: func() (string, error) { return currentBinary, nil },
+		CacheDir:   t.TempDir,
+	})
+
+	err := updater.PerformUpdateContext(t.Context(), &UpdateInfo{
+		AssetName:   binaryName + ".tar.gz",
+		DownloadURL: "https://downloads.example/" + binaryName + ".tar.gz",
+		Size:        int64(len(archiveData)),
+		Checksum:    hex.EncodeToString(sum[:]),
+	}, &testReporter{})
+	require.ErrorContains(t, err, "new binary failed to run; kept the installed binary")
+	var startErr *os.PathError
+	require.ErrorAs(t, err, &startErr)
+
+	installed, readErr := os.ReadFile(currentBinary)
+	require.NoError(t, readErr)
+	assert.Equal(t, "old-binary", string(installed))
 }
 
 func TestUpdaterPerformUpdateContextCancelsBeforeInstall(t *testing.T) {
@@ -354,6 +392,17 @@ func TestUpdaterPerformUpdateContextCancelsBeforeInstall(t *testing.T) {
 	installed, err := os.ReadFile(currentBinary)
 	require.NoError(t, err)
 	assert.Equal(t, "old-binary", string(installed))
+}
+
+// runnableBinary returns this test binary, which exits 0 for --help. The
+// updater runs a new binary before installing it.
+func runnableBinary(t *testing.T) []byte {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(self)
+	require.NoError(t, err)
+	return data
 }
 
 func createTestZipArchiveBytes(t *testing.T, entries []testutil.ArchiveEntry) []byte {
