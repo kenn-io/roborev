@@ -146,6 +146,18 @@ func TestStartExitBeforeWatch(t *testing.T) {
 	require.NoError(t, s.Close())
 }
 
+func TestKillGroupAfterNormalExit(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS can return EPERM for an empty process group")
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
+	setProcessGroup(cmd)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { assert.NoError(t, cmd.Wait()) })
+	require.NoError(t, waitExit(cmd.Process.Pid))
+	assert.NoError(t, killGroup(cmd.Process.Pid))
+}
+
 func TestNoSignalAfterHandoff(t *testing.T) {
 	kills := recordGroupKills(t)
 	ctx, s := New(t.Context(), 0)

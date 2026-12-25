@@ -5,6 +5,7 @@ package proctrack
 import (
 	"errors"
 	"os/exec"
+	"runtime"
 	"syscall"
 )
 
@@ -36,6 +37,10 @@ func setProcessGroup(cmd *exec.Cmd) {
 var killGroup = func(pgid int) error {
 	err := syscall.Kill(-pgid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	// macOS reports EPERM when only the exited group leader is left.
+	if runtime.GOOS == "darwin" && errors.Is(err, syscall.EPERM) {
 		return nil
 	}
 	return err
