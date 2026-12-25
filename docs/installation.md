@@ -36,6 +36,10 @@ The install script downloads the latest release binary for your platform:
     If that folder isn't in your PATH, the script adds it to your bash, zsh, or fish
     startup files, so new terminals find `roborev`.
 
+    The script checks the download's SHA256 checksum and that the program runs. If
+    either check fails, it stops without trying `go install` and keeps any version
+    you already have.
+
 === "Windows"
 
     ```powershell
