@@ -1708,6 +1708,7 @@ func TestRefineInterruptAtRelease(t *testing.T) {
 	if err := self.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
+	<-interrupt // Signal returns before delivery.
 	release()
 	t.Fatal("continued after interrupt")
 }
