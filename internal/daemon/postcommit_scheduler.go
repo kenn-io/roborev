@@ -84,7 +84,11 @@ func (s *postCommitScheduler) schedule(repository, root, branch, head string, qu
 			if ctx.Err() != nil {
 				return
 			}
-			if err := s.flush(ctx, root, branch, head); err == nil || ctx.Err() != nil {
+			flushRoot := root
+			if main, err := gitrepo.MainRoot(ctx, root); err != nil || main != repository {
+				flushRoot = repository
+			}
+			if err := s.flush(ctx, flushRoot, branch, head); err == nil || ctx.Err() != nil {
 				return
 			}
 			wait *= 2

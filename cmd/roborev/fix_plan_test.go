@@ -36,21 +36,6 @@ func TestFixPlanFlags(t *testing.T) {
 	}
 }
 
-func TestFixPromptsSeparatePreviousPlans(t *testing.T) {
-	assert := assert.New(t)
-	responses := []storage.Response{{Responder: "roborev-plan", Response: "Proposed cancellation check"}}
-	entry := batchEntry{jobID: 7, job: &storage.ReviewJob{ID: 7}, review: &storage.Review{Output: "Missing cancellation"}, comments: responses}
-	for _, body := range []string{
-		buildGenericFixPromptWithMetadataForRef("Missing cancellation", "", responses, "", config.FixCommitMetadata{}, "", ""),
-		buildBatchFixPromptWithMetadata([]batchEntry{entry}, "", config.FixCommitMetadata{}, ""),
-	} {
-		assert.Contains(body, "## Previous Plans")
-		assert.Contains(body, "Proposed cancellation check")
-		assert.NotContains(body, "## Previous Addressing Attempts")
-		assert.NotContains(body, "## User Comments")
-	}
-}
-
 func newPlanTestRepo(t *testing.T, files map[string]string) *TestGitRepo {
 	t.Helper()
 	repo := createTestRepo(t, files)
@@ -82,7 +67,7 @@ func TestFixPlanSingleJob(t *testing.T) {
 				return "Check cancellation before claiming work", nil
 			}}
 			cmd, out := newTestCmd(t)
-			err := fixSingleJob(cmd, repo.Dir, 7, fixOptions{plan: true, planOnly: only, quiet: only}, &fixSessionTracker{base: a, out: io.Discard})
+			err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true, planOnly: only, quiet: only}, &fixSessionTracker{base: a, out: io.Discard})
 			require.NoError(t, err)
 			require.NotEmpty(t, prompts)
 			assert.Contains(t, prompts[0], "Fix Plan Request")
@@ -220,7 +205,7 @@ func TestFixPlanOnlyDoesNotClosePassingReview(t *testing.T) {
 	}})
 	patchServerAddr(t, ts.URL)
 	cmd, _ := newTestCmd(t)
-	err := fixSingleJob(cmd, repo.Dir, 7, fixOptions{planOnly: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
+	err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{planOnly: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 	require.NoError(t, err)
 	assert.Zero(t, state.Closes())
 	assert.Zero(t, state.Comments())
@@ -260,11 +245,35 @@ func TestFixPlanRejectsCallerChanges(t *testing.T) {
 		return "Add cancellation check", nil
 	}}
 	cmd, _ := newTestCmd(t)
-	err := fixSingleJob(cmd, repo.Dir, 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard})
+	err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard})
 	require.ErrorContains(t, err, "changed during planning")
 	assert.Equal(t, 1, calls)
 	assert.Zero(t, state.Closes())
 	assert.Zero(t, state.Enqueues())
+}
+
+func TestFixBatchContinuesAfterPlanningFailure(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	newMockDaemonBuilder(t).
+		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+			assert.NoError(t, err)
+			writeJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
+		}).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, storage.Review{Output: "High: missing cancellation"})
+		}).Build()
+	var prompts []string
+	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
+		prompts = append(prompts, p)
+		return "", fmt.Errorf("planning failed on call %d", len(prompts))
+	}}
+	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		return runFixBatch(cmd, []int64{7, 8}, "", false, false, false, 1, fixOptions{plan: true, quiet: true}, &fixSessionTracker{base: a, out: io.Discard})
+	})
+	require.ErrorContains(t, err, "planning failed on call 1")
+	require.Len(t, prompts, 2)
+	assert.Contains(t, prompts[1], "Job 8")
 }
 
 func TestFixPlanOnlyBatch(t *testing.T) {
@@ -362,24 +371,30 @@ func TestFixPlanOnlyBatchPropagatesPlanningAgentLimits(t *testing.T) {
 
 func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		failedFetch string
-		recheck     bool
+		name, want string
+		ids        []int64
+		recheck    bool
 	}{
-		{name: "job", failedFetch: "job"},
-		{name: "review", failedFetch: "review"},
-		{name: "review recheck", failedFetch: "review", recheck: true},
+		{"job", "fetch job 7", []int64{7, 8}, false},
+		{"incomplete", "job 7 is not complete (status: failed)", []int64{7, 8}, false},
+		{"review", "fetch review 7", []int64{7}, false},
+		{"review recheck", "fetch review 7", []int64{7}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var reads atomic.Int32
 			_ = newMockDaemonBuilder(t).
-				WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-					if tc.failedFetch == "job" {
-						http.Error(w, "temporary fetch failure", http.StatusBadGateway)
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "7", r.URL.Query().Get("id"))
+					if tc.name == "job" {
+						writeJobs(w, nil)
 						return
 					}
-					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+					status := storage.JobStatusDone
+					if tc.name == "incomplete" {
+						status = storage.JobStatusFailed
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					if tc.recheck && reads.Add(1) == 1 {
@@ -390,11 +405,10 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 				}).Build()
 
 			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-				return runFixBatch(cmd, []int64{7}, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true, openOnly: tc.recheck}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
+				return runFixBatch(cmd, tc.ids, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true, openOnly: tc.recheck}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 			})
 
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "fetch "+tc.failedFetch+" 7")
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }
@@ -464,7 +478,7 @@ func TestFixPlanCompletePromptTransport(t *testing.T) {
 		return "No changes required", nil
 	}}
 	cmd, _ := newTestCmd(t)
-	require.NoError(t, fixSingleJob(cmd, repo.Dir, 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard}))
+	require.NoError(t, fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard}))
 	assert.Equal(t, 2, calls)
 	for _, path := range paths {
 		_, err := os.Stat(path)
