@@ -117,11 +117,9 @@ func (r *RuntimeInfo) RemoveRecord() bool {
 		RemoveRuntimeForPID(r.PID)
 		return true
 	}
-	if rec, err := runtimeStore().Read(r.SourcePath); err == nil {
-		saved := rec.ProcessIdentity != "" || rec.ProcessIdentityV2 != ""
-		if saved && (rec.ProcessIdentity != r.processIdentity || rec.ProcessIdentityV2 != r.processIdentityV2) {
-			return false
-		}
+	if rec, err := runtimeStore().Read(r.SourcePath); err == nil &&
+		(rec.ProcessIdentity != r.processIdentity || rec.ProcessIdentityV2 != r.processIdentityV2) {
+		return false
 	}
 	os.Remove(r.SourcePath)
 	return true

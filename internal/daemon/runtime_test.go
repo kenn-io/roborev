@@ -1059,16 +1059,15 @@ func TestKillDaemonDoesNotShutDownNonRoborevPID(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 			}))
 			defer server.Close()
-			runtimePath := filepath.Join(t.TempDir(), "daemon.json")
-			require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
-			info := &RuntimeInfo{
-				PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String(), SourcePath: runtimePath,
-			}
+			rec := kitdaemon.RuntimeRecord{PID: os.Getpid(), Network: "tcp", Address: server.Listener.Addr().String()}
 			if tc.reused {
-				info.processIdentityV2 = otherProcessIdentity(t)
+				rec.ProcessIdentityV2 = otherProcessIdentity(t)
 			}
+			runtimePath, err := runtimeStore().Write(rec)
+			require.NoError(t, err)
+			rec.SourcePath = runtimePath
 
-			require.NoError(t, KillDaemon(info))
+			require.NoError(t, KillDaemon(runtimeInfoFromRecord(rec)))
 			assert.Equal(t, tc.pings, pings.Load())
 			assert.Zero(t, shutdowns.Load())
 			assert.NoFileExists(t, runtimePath)
