@@ -84,6 +84,10 @@ return more than one result within the requested limit.
 
 A short SHA also matches either end of a reviewed range.
 
+Lexical search ignores case and most accents: `muller` finds `Müller`, and
+`Müller` finds `Muller`. In languages that put spaces between words, it matches
+whole words, so `mull` does not find `Müller`.
+
 Lexical search finds words in scripts written without spaces, such as Chinese
 and Japanese, inside longer text. For example, `検索` finds a review containing
 `全文検索機能`. When a query contains any such word, its other words, including

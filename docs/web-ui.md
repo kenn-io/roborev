@@ -110,6 +110,9 @@ you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
 as you type. Press Enter to submit the current text immediately, without waiting
 for the preview delay.
 
+This search and the repository filters, here and in **Settings > Repositories**,
+ignore case and most accents, so `muller` finds `Müller`.
+
 The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
