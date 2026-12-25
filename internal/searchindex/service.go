@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"go.kenn.io/kit/search/rrf"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -629,7 +630,7 @@ func (service *Service) page(
 			source storage.SearchReviewSource
 		}
 		var chosen []choice
-		var chunkDocs []string
+		var excerptDocs []string
 		for _, group := range batch {
 			if len(group.Members) == 0 {
 				staleChanges = true
@@ -640,13 +641,11 @@ func (service *Service) page(
 					continue
 				}
 				chosen = append(chosen, choice{group: group, member: member, source: sources[member.DocKey]})
-				if _, lexical := group.LexicalExcerpts[member.DocKey]; member.Semantic && !lexical {
-					chunkDocs = append(chunkDocs, member.DocKey)
-				}
+				excerptDocs = append(excerptDocs, member.DocKey)
 				break
 			}
 		}
-		contents, err := service.index.mirrorContents(ctx, chunkDocs)
+		contents, err := service.index.mirrorContents(ctx, excerptDocs)
 		if err != nil {
 			return nil, err
 		}
@@ -708,7 +707,7 @@ func searchHit(
 	}
 	switch excerpt, lexical := group.LexicalExcerpts[member.DocKey]; {
 	case lexical && excerpt != "":
-		hit.Excerpt = sanitizePlainExcerpt(excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], excerpt))
 	case member.Semantic:
 		chunks := vector.Split(contents[member.DocKey], vector.SplitOptions{
 			MaxRunes: searchChunkRunes, Overlap: searchChunkOverlap,
@@ -717,9 +716,32 @@ func searchHit(
 			hit.Excerpt = sanitizePlainExcerpt(chunks[member.ChunkIndex].Text)
 		}
 	default:
-		hit.Excerpt = sanitizePlainExcerpt(member.Excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], member.Excerpt))
 	}
 	return hit
+}
+
+// originalExcerpt restores the review's spelling in a lexical excerpt, which the
+// index returns folded, keeping the marks that show where text was cut.
+func originalExcerpt(content, excerpt string) string {
+	if strings.Contains(content, excerpt) {
+		return excerpt
+	}
+	body, head, tail := excerpt, "", ""
+	for _, mark := range []string{" … ", "… "} {
+		if rest, ok := strings.CutPrefix(body, mark); ok {
+			body, head = rest, mark
+			break
+		}
+	}
+	if rest, ok := strings.CutSuffix(body, " … "); ok {
+		body, tail = rest, " … "
+	}
+	start, end, _ := textmatch.Find(content, body, true)
+	if start < 0 {
+		return excerpt
+	}
+	return head + content[start:end] + tail
 }
 
 func sourceMatchesFilters(source storage.SearchReviewSource, filters SearchFilters) bool {

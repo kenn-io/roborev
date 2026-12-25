@@ -261,7 +261,7 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("create db directory: %w", err)
 	}
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 
@@ -344,7 +344,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
 	dsn.RawQuery = query.Encode()
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn.String())

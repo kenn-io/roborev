@@ -3,11 +3,13 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
 
 func TestTUIFilterSearch(t *testing.T) {
@@ -45,6 +47,28 @@ func TestTUIFilterSearch(t *testing.T) {
 				assert.Equal(t, "repo-alpha", m.filterTree[entry.repoIdx].name)
 			}
 		})
+	}
+}
+
+func TestTUIFilterSearchMatchesLettersHoweverTyped(t *testing.T) {
+	t.Parallel()
+	listed := func(node treeFilterNode, query string, row func(flatFilterEntry) bool) bool {
+		m := initFilterModel([]treeFilterNode{node})
+		m.filterSearch = query
+		m.rebuildFilterFlatList()
+		return slices.ContainsFunc(m.filterFlatList, row)
+	}
+	repoRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 }
+
+	assert.True(t, listed(treeFilterNode{name: "Müller"}, "muller", repoRow), "repository name")
+	assert.True(t, listed(treeFilterNode{rootPaths: []string{"/repos/Müller"}}, "muller", repoRow), "folder name")
+
+	// The repo has no name, so only its branch can match.
+	for _, example := range textmatchtest.Examples() {
+		node := treeFilterNode{children: []branchFilterItem{{name: example.Text}}}
+		branchRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 && e.branchIdx == 0 }
+		assert.Equal(t, example.Match, listed(node, example.Query, branchRow),
+			"query %+q in %+q", example.Query, example.Text)
 	}
 }
 

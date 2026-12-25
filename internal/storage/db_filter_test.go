@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
 
 func TestJobCounts(t *testing.T) {
@@ -438,7 +440,7 @@ func TestListJobsWithSearch(t *testing.T) {
 
 	repo := createRepo(t, db, "/tmp/repo-search")
 	ids := map[string]int64{}
-	for _, ref := range []string{"abc1234", "abd5678", "4200aaa", "1111111..def9999", "a_c%"} {
+	for _, ref := range []string{"abc1234", "abd5678", "4200aaa", "1111111..def9999", "a_c%", "Révision"} {
 		commit := createCommit(t, db, repo.ID, ref)
 		ids[ref] = enqueueJob(t, db, repo.ID, commit.ID, ref).ID
 	}
@@ -477,9 +479,11 @@ func TestListJobsWithSearch(t *testing.T) {
 		{name: "panel PR with hash", query: "#42", want: []int64{synth.ID}},
 		{name: "panel PR spelled out", query: "PR 42", want: []int64{synth.ID}},
 		{name: "number matches PR and ref prefix", query: "42", want: []int64{synth.ID, ids["4200aaa"]}},
+		{name: "panel PR in full-width digits", query: "#４２", want: []int64{synth.ID}},
 		{name: "legacy CI review PR", query: "#7", want: []int64{ids["abd5678"]}},
 		{name: "branch substring ignores case", query: "parser", want: []int64{branchJob.ID}},
 		{name: "full branch name", query: "feature/Parser-fix", want: []int64{branchJob.ID}},
+		{name: "ref prefix ignores accents", query: "revi", want: []int64{ids["Révision"]}},
 		{name: "no match", query: "zzz", want: []int64{}},
 	}
 	for _, tc := range tests {
@@ -497,6 +501,31 @@ func TestListJobsWithSearch(t *testing.T) {
 	t.Run("panel PR includes panel members", func(t *testing.T) {
 		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID}, search(t, "#42"))
 	})
+}
+
+func TestListJobsSearchMatchesLettersHoweverTyped(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/repo-search-letters")
+
+	branches := map[string]int64{}
+	for _, example := range textmatchtest.Examples() {
+		if _, ok := branches[example.Text]; ok {
+			continue
+		}
+		job, err := db.EnqueueJob(EnqueueOpts{
+			RepoID: repo.ID, GitRef: "0000000", Branch: example.Text, Agent: "codex",
+		})
+		require.NoError(t, err)
+		branches[example.Text] = job.ID
+	}
+
+	for _, example := range textmatchtest.Examples() {
+		jobs, err := db.ListJobs("", "", 0, 0, WithSearch(example.Query))
+		require.NoError(t, err)
+		assert.Equal(t, example.Match, slices.Contains(jobIDs(jobs), branches[example.Text]),
+			"query %+q in %+q", example.Query, example.Text)
+	}
 }
 
 func TestListJobsWithBranchAndClosedFilters(t *testing.T) {

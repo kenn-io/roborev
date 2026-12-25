@@ -224,7 +224,7 @@ Examples:
 				if rootErr != nil {
 					return fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")
 				}
-				if resolved, err := gitrepo.Resolve(ctx, root, sha); err == nil {
+				if resolved, err := git.ResolveCommitCtx(ctx, root, sha); err == nil {
 					sha = resolved
 				}
 				query.Set("sha", sha)
@@ -239,7 +239,7 @@ Examples:
 				} else {
 					// Try to resolve as SHA first (handles numeric SHAs like "123456")
 					if root, err := gitrepo.Root(ctx, "."); err == nil {
-						if resolved, err := gitrepo.Resolve(ctx, root, arg); err == nil {
+						if resolved, err := git.ResolveCommitCtx(ctx, root, arg); err == nil {
 							resolvedSHA = resolved
 						}
 					}

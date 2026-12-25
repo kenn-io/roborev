@@ -838,9 +838,9 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 				require.Nil(t, cmd.Context())
 				require.NoError(t, showReview(cmd, ep, 1, false, false))
 			})
-			assert.Empty(t, stdout)
-			assert.Contains(t, stderr, "Consolidated findings")
-			if stdoutTerminal {
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "Consolidated findings")
+			if !stdoutTerminal {
 				drainCLIReports()
 				assert.Empty(t, rec.telemetryPosts())
 			} else {

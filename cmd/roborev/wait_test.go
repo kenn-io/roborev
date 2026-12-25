@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -122,6 +124,7 @@ func TestWaitArgValidation(t *testing.T) {
 			wantErr: "not a valid git ref or job ID",
 		},
 		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
+		{name: "empty sha conflicts with positional arg", args: []string{"--sha=", "HEAD"}, wantErr: "cannot use both"},
 		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
 		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
 	}
@@ -150,6 +153,7 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 }
 
 func TestWait_Scenarios(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
 	setupFastPolling(t)
 
 	cases := []struct {
@@ -161,12 +165,32 @@ func TestWait_Scenarios(t *testing.T) {
 		expectOut     string
 	}{
 		{
+			name:          "Missing local commit as positional argument",
+			args:          []string{sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
+		{
+			name:          "Missing local commit with --sha",
+			args:          []string{"--sha", sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
+		{
 			name:          "No job for SHA",
 			args:          []string{"--sha", "HEAD"},
 			mock:          mockConfig{}, // No jobs
 			expectErr:     true,
 			expectErrCode: 1,
 			expectOut:     "No job found",
+		},
+		{
+			name:          "Quiet mode rejects empty sha",
+			args:          []string{"--quiet", "--sha="},
+			expectErr:     true,
+			expectErrCode: 4,
 		},
 		{
 			name:          "Quiet mode suppresses output",
@@ -682,6 +706,54 @@ func TestWaitFoldedFindings(t *testing.T) {
 			assert.Contains(t, out, "rare problem")
 		})
 	}
+}
+
+func TestWaitAnnotatedTags(t *testing.T) {
+	for _, tags := range [][]string{{"v1"}, {"v1", "v2"}} {
+		t.Run(tags[len(tags)-1], func(t *testing.T) {
+			setupFastPolling(t)
+			var lookups []string
+			env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+				Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+				OnJobsQuery: func(r *http.Request) {
+					if ref := r.URL.Query().Get("git_ref"); ref != "" {
+						lookups = append(lookups, ref)
+					}
+				},
+			}))
+			env.repo.Run("tag", "-a", "v1", "-m", "first")
+			want := []string{env.sha}
+			if len(tags) == 2 {
+				want = append(want, env.repo.CommitFile("second.txt", "second", "second"))
+				env.repo.Run("tag", "-a", "v2", "-m", "second")
+			}
+
+			_, err := runWait(t, tags...)
+			require.NoError(t, err)
+			assert.Equal(t, want, lookups)
+		})
+	}
+}
+
+func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	stored, err := db.GetOrCreateRepo(repo.Dir)
+	require.NoError(t, err)
+	completeRefineReview(t, db, storage.EnqueueOpts{
+		RepoID: stored.ID, GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview,
+		ReviewType: "design", Source: storage.JobSourceAutoDesign,
+	}, "No issues found.")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+
+	out, err := runWait(t, "HEAD")
+
+	require.Error(t, err)
+	assert.Contains(t, out, "No job found for HEAD")
 }
 
 func TestWaitOutsideRepositoryWithServer(t *testing.T) {

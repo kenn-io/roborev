@@ -39,29 +39,30 @@ func syncStatusCmd() *cobra.Command {
 			if err != nil {
 				return daemonRequestError("fetch sync status", err)
 			}
+			out := cmd.OutOrStdout()
 			if !status.Enabled {
-				cmd.Println("Sync: disabled")
-				cmd.Println()
-				cmd.Println("Enable in ~/.roborev/config.toml:")
-				cmd.Println("  [sync]")
-				cmd.Println("  enabled = true")
-				cmd.Println("  postgres_url = \"postgres://...\"")
+				fmt.Fprintln(out, "Sync: disabled")
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, "Enable in ~/.roborev/config.toml:")
+				fmt.Fprintln(out, "  [sync]")
+				fmt.Fprintln(out, "  enabled = true")
+				fmt.Fprintln(out, "  postgres_url = \"postgres://...\"")
 				return nil
 			}
-			cmd.Println("Sync: enabled")
-			cmd.Printf("Interval: %s\n", status.Interval)
+			fmt.Fprintln(out, "Sync: enabled")
+			fmt.Fprintf(out, "Interval: %s\n", status.Interval)
 			if status.MachineName != "" {
-				cmd.Printf("Machine name: %s\n", status.MachineName)
+				fmt.Fprintf(out, "Machine name: %s\n", status.MachineName)
 			}
 			for _, warning := range status.Warnings {
-				cmd.Printf("Warning: %s\n", warning)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", warning)
 			}
 			if status.MachineID != nil {
-				cmd.Printf("Machine ID: %s\n", *status.MachineID)
+				fmt.Fprintf(out, "Machine ID: %s\n", *status.MachineID)
 			}
-			cmd.Println()
+			fmt.Fprintln(out)
 			if status.PendingIncomplete {
-				cmd.Println("Warning: some pending jobs, reviews, or comments may be missing from the counts")
+				fmt.Fprintln(cmd.ErrOrStderr(), "Warning: some pending jobs, reviews, or comments may be missing from the counts")
 			}
 			formatCount := func(count int64) string {
 				if count >= status.PendingLimit {
@@ -69,17 +70,17 @@ func syncStatusCmd() *cobra.Command {
 				}
 				return fmt.Sprintf("%d", count)
 			}
-			cmd.Printf("Pending push: %s jobs, %s reviews, %s comments\n",
+			fmt.Fprintf(out, "Pending push: %s jobs, %s reviews, %s comments\n",
 				formatCount(status.PendingPush.Jobs), formatCount(status.PendingPush.Reviews), formatCount(status.PendingPush.Comments))
-			cmd.Println()
+			fmt.Fprintln(out)
 
 			if status.Connected {
-				cmd.Println("PostgreSQL: connected")
+				fmt.Fprintln(out, "PostgreSQL: connected")
 			} else {
-				cmd.Println("PostgreSQL: disconnected")
+				fmt.Fprintln(out, "PostgreSQL: disconnected")
 			}
 			if status.Message != "" {
-				cmd.Println(status.Message)
+				fmt.Fprintln(out, status.Message)
 			}
 
 			return nil

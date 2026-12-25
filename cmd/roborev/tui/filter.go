@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 
+	"go.kenn.io/kit/search/textmatch"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -26,7 +28,7 @@ func moveToFront[T any](items []T, match func(T) bool) {
 // Clamps filterSelectedIdx after rebuild.
 func (m *model) rebuildFilterFlatList() {
 	var flat []flatFilterEntry
-	search := strings.ToLower(m.filterSearch)
+	search := textmatch.Fold(m.filterSearch)
 
 	// Reset search state when not searching
 	if search == "" {
@@ -43,11 +45,11 @@ func (m *model) rebuildFilterFlatList() {
 
 	for i, node := range m.filterTree {
 		repoNameMatch := search == "" ||
-			strings.Contains(strings.ToLower(node.name), search)
+			strings.Contains(textmatch.Fold(node.name), search)
 		// Also check repo path basenames
 		if !repoNameMatch {
 			for _, p := range node.rootPaths {
-				if strings.Contains(strings.ToLower(filepath.Base(p)), search) {
+				if strings.Contains(textmatch.Fold(filepath.Base(p)), search) {
 					repoNameMatch = true
 					break
 				}
@@ -58,7 +60,7 @@ func (m *model) rebuildFilterFlatList() {
 		childMatches := false
 		if search != "" && !repoNameMatch {
 			for _, child := range node.children {
-				if strings.Contains(strings.ToLower(child.name), search) {
+				if strings.Contains(textmatch.Fold(child.name), search) {
 					childMatches = true
 					break
 				}
@@ -80,7 +82,7 @@ func (m *model) rebuildFilterFlatList() {
 			for j, child := range node.children {
 				if search != "" && !repoNameMatch {
 					// Only show matching children when repo didn't match
-					if !strings.Contains(strings.ToLower(child.name), search) {
+					if !strings.Contains(textmatch.Fold(child.name), search) {
 						continue
 					}
 				}

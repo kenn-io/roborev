@@ -1,12 +1,22 @@
 package main
 
 import (
+	"encoding/json/v2"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"go.kenn.io/roborev/internal/storage"
 )
+
+func TestCostStdout(t *testing.T) {
+	newMockDaemonBuilder(t).WithHandler("/api/cost", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.MarshalWrite(w, storage.CostAggregate{JobsTotal: 1, JobsWithCost: 1, Complete: true, TotalUSD: 1.75}))
+	}).Build()
+
+	assert.Equal(t, "Approx cost: ~$1.75\n", runForStdout(t, costCmd(), "--all"))
+}
 
 func TestFormatCostLine(t *testing.T) {
 	assert := assert.New(t)

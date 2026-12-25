@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
@@ -103,6 +104,16 @@ func runShowCmd(t *testing.T, args ...string) string {
 		err := cmd.Execute()
 		require.NoError(t, err)
 	})
+}
+
+func runForStdout(t *testing.T, cmd *cobra.Command, args ...string) string {
+	t.Helper()
+	cmd.SetArgs(args)
+	var err error
+	out, stderr := captureStdoutStderr(t, func() { err = cmd.ExecuteContext(t.Context()) })
+	require.NoError(t, err)
+	assert.Empty(t, stderr)
+	return out
 }
 
 // newTestCmd creates a cobra.Command with output captured to the returned buffer.

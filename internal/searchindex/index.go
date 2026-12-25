@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/vector/sqlitevec"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // Index owns the lexical and vector search sidecar.
@@ -70,6 +72,11 @@ func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*
 }
 
 func openOnce(ctx context.Context, path string) (_ *Index, err error) {
+	// The index stores and compares folded text, and this database can open
+	// without the main one.
+	if err := storage.RegisterSQLFunctions(); err != nil {
+		return nil, err
+	}
 	newFile, err := isNewSidecar(path)
 	if err != nil {
 		return nil, err
@@ -106,6 +113,8 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 		return nil, err
 	} else if err := upgradeSidecar(ctx, db); err != nil {
 		return nil, err
+	} else if _, err := db.ExecContext(ctx, refoldFTSRowsSQL); err != nil { // after a version 2 upgrade too
+		return nil, fmt.Errorf("refold search sidecar text: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS review_mirror_group_key ON review_mirror(group_key)`); err != nil {
 		return nil, fmt.Errorf("create search sidecar group index: %w", err)

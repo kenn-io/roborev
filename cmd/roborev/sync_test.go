@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -101,12 +100,11 @@ func TestSyncStatusUsesDaemon(t *testing.T) {
 		response.Body.PendingIncomplete = true
 		assert.NoError(t, json.MarshalWrite(w, response.Body))
 	}))
-	var out bytes.Buffer
 	command := syncStatusCmd()
-	command.SetOut(&out)
 	command.SetArgs([]string{})
-	require.NoError(t, command.Execute())
-	assert.Equal(t, "Sync: enabled\nInterval: 7m\nMachine name: test-machine\nWarning: configuration warning\nMachine ID: "+machineID.String()+"\n\nWarning: some pending jobs, reviews, or comments may be missing from the counts\nPending push: >=1000 jobs, 2 reviews, 3 comments\n\nPostgreSQL: disconnected\nwaiting for connection\n", out.String())
+	out, warnings := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
+	assert.Equal(t, "Sync: enabled\nInterval: 7m\nMachine name: test-machine\nMachine ID: "+machineID.String()+"\n\nPending push: >=1000 jobs, 2 reviews, 3 comments\n\nPostgreSQL: disconnected\nwaiting for connection\n", out)
+	assert.Equal(t, "Warning: configuration warning\nWarning: some pending jobs, reviews, or comments may be missing from the counts\n", warnings)
 }
 
 func TestSyncStatusDisabled(t *testing.T) {
@@ -116,10 +114,6 @@ func TestSyncStatusDisabled(t *testing.T) {
 		response.Body.Message = "sync not enabled"
 		assert.NoError(t, json.MarshalWrite(w, response.Body))
 	}))
-	var out bytes.Buffer
-	command := syncStatusCmd()
-	command.SetOut(&out)
-	command.SetArgs([]string{})
-	require.NoError(t, command.Execute())
-	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out.String())
+	out := runForStdout(t, syncStatusCmd(), []string{}...)
+	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out)
 }

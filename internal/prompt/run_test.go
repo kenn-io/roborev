@@ -18,7 +18,7 @@ func TestRunTaskWithPipedDiff(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 
-	task, err := ReadRunTask([]string{"Summarize this change"}, r)
+	task, err := ReadRunTask(t.Context(), []string{"Summarize this change"}, r)
 	require.NoError(t, err)
 	assert.Equal(t, "Summarize this change\n\n"+diff, task)
 }
@@ -28,9 +28,9 @@ func TestRunTaskWithClosedStdin(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 
-	task, err := ReadRunTask([]string{"Summarize this change"}, f)
+	task, err := ReadRunTask(t.Context(), []string{"Summarize this change"}, f)
 	require.NoError(t, err)
 	assert.Equal(t, "Summarize this change", task)
-	_, err = ReadRunTask(nil, f)
+	_, err = ReadRunTask(t.Context(), nil, f)
 	assert.ErrorContains(t, err, "unable to read stdin")
 }

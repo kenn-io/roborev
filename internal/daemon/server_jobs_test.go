@@ -1553,6 +1553,14 @@ func checkRangeFromRootCommit(t *testing.T, repoDir string) {
 	tree := runGit(t, repoDir, "hash-object", "-t", "tree", "--stdin")
 	expectedRef := strings.TrimSpace(tree) + ".." + endSHA
 	assert.Equal(t, expectedRef, job.GitRef)
+
+	// A saved range that starts at the empty tree can be reviewed again
+	reqData.GitRef = job.GitRef
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
+
+	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
+	testutil.DecodeJSON(t, w, &job)
+	assert.Equal(t, expectedRef, job.GitRef)
 }
 
 // TestHandleEnqueueRangeNonCommitObjectRejects verifies that the root-commit

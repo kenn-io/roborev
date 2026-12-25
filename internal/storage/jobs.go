@@ -20,6 +20,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/kit/search/textmatch"
+
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -2464,6 +2466,13 @@ func WithExcludePanelRole(role string) ListJobsOption {
 	return func(o *listJobsOptions) { o.excludePanelRole = role }
 }
 
+// foldedColumn is column in the form LIKE compares with folded text. LIKE
+// already ignores ASCII case, so roborev_fold, which is slow over many rows,
+// runs only on text with more bytes than characters.
+func foldedColumn(column string) string {
+	return fmt.Sprintf("CASE WHEN octet_length(%[1]s) > length(%[1]s) THEN roborev_fold(%[1]s) ELSE %[1]s END", column)
+}
+
 // escapeLike escapes SQL LIKE wildcards (% and _) in a literal string.
 // Uses '!' as the ESCAPE character to avoid conflicts with backslashes
 // in Windows paths stored in root_path.
@@ -2509,7 +2518,7 @@ func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
 		if o.gitRef != "" && !o.rangeFallback {
-			conditions = append(conditions, refReviewSQL)
+			conditions = append(conditions, latestRefReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
 			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','synthesis')))`)
@@ -2623,11 +2632,13 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "("+clause+")")
 	}
 	if o.search != "" {
-		escaped := escapeLike(o.search)
-		clause := `(j.git_ref LIKE ? ESCAPE '!' OR j.git_ref LIKE ? ESCAPE '!'
-			OR j.branch LIKE ? ESCAPE '!'`
+		folded := textmatch.Fold(o.search)
+		escaped := escapeLike(folded)
+		ref, branch := foldedColumn("j.git_ref"), foldedColumn("j.branch")
+		clause := "(" + ref + " LIKE ? ESCAPE '!' OR " + ref + ` LIKE ? ESCAPE '!'
+			OR ` + branch + ` LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
-		if pr := searchPRNumber(o.search); pr > 0 {
+		if pr := searchPRNumber(folded); pr > 0 {
 			// Uncorrelated subqueries read the PR tables once per search. A
 			// correlated EXISTS here scans them again for every job.
 			clause += `

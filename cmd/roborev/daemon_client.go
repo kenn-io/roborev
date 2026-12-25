@@ -148,14 +148,14 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 
 	if !quiet {
-		cmd.Printf("Review (by %s)\n", review.Agent)
+		fmt.Fprintf(cmd.OutOrStdout(), "Review (by %s)\n", review.Agent)
 		if line := reviewedRangeLine(review.Job); line != "" {
-			cmd.Println(line)
+			fmt.Fprintln(cmd.OutOrStdout(), line)
 		}
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(streamfmt.SanitizeBlock(reviewText(review, all, ep)))
+		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
+			reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 		}
 	}
 
@@ -219,7 +219,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue), Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
@@ -252,9 +252,9 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 // reviewsCommit reports whether a job reviews the commit named by its git_ref.
 // Fix and task jobs, including rebuttals, copy the reviewed commit's ref but
-// produce no review of that commit.
+// produce no review of that commit. Automatic design reviews don't count either.
 func reviewsCommit(job storage.ReviewJob) bool {
-	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
+	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask && job.Source != storage.JobSourceAutoDesign
 }
 
 // getCommentsForJob fetches comments for a job

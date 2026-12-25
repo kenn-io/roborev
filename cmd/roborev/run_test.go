@@ -512,18 +512,20 @@ func TestWaitForPromptJob(t *testing.T) {
 	review := stubReview(123, "test-agent", "Result")
 
 	tests := []struct {
-		name        string
-		jobs        []storage.ReviewJob
-		review      *storage.Review
-		quiet       bool
-		expectError string
-		expectOut   []string
+		name         string
+		jobs         []storage.ReviewJob
+		review       *storage.Review
+		quiet        bool
+		expectError  string
+		expectResult string
+		expectOut    []string
 	}{
 		{
-			name:      "success",
-			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
-			review:    &review,
-			expectOut: []string{"done!", "Result"},
+			name:         "success",
+			jobs:         []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
+			review:       &review,
+			expectResult: "Result",
+			expectOut:    []string{"done!"},
 		},
 		{
 			name:        "failed job",
@@ -565,11 +567,15 @@ func TestWaitForPromptJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newRunTestServer(t, mockServerConfig{jobs: tt.jobs, review: tt.review})
-			cmd, out := newTestCmd(t)
+			cmd, _ := newTestCmd(t)
+			cmd.SetOut(nil)
 
 			// Use small poll interval for tests
 			patchServerAddr(t, server.URL)
-			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, 1*time.Millisecond)
+			var err error
+			result, output := captureStdoutStderr(t, func() {
+				err = waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, time.Millisecond)
+			})
 
 			if tt.expectError != "" {
 				require.Error(t, err)
@@ -578,7 +584,11 @@ func TestWaitForPromptJob(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			output := out.String()
+			if tt.expectResult == "" {
+				assert.Empty(t, result)
+			} else {
+				assert.Contains(t, result, tt.expectResult)
+			}
 			if tt.quiet {
 				assert.Empty(t, output)
 			} else {

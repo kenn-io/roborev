@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/rrf"
 	"go.kenn.io/kit/search/sqlquery"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 )
@@ -111,48 +112,26 @@ func appendSearchable(dst, words []string) []string {
 	return dst
 }
 
-// foldFTSQuery is the fallback for a word SQLite's lower() may miss. unicode61
-// only adds case and accent folding, so a word with no cased letter gets "".
-func foldFTSQuery(word string) string {
-	if strings.IndexFunc(word, func(r rune) bool { return unicode.SimpleFold(r) != r }) < 0 {
-		return ""
-	}
-	return literalFTSQuery(word)
-}
-
-// Bind long queries once and collect unicode61 matches before scanning reviews.
+// Bind long queries once.
 func lexicalTerms(words []string) (string, []any) {
 	if len(words) == 0 {
 		return "", nil
 	}
-	terms := make([][2]string, len(words))
-	for i, word := range words {
-		terms[i] = [2]string{word, foldFTSQuery(word)}
-	}
-	data, _ := json.Marshal(terms)
-	return `terms AS MATERIALIZED (
-		SELECT key, lower(value ->> 0) AS word, value ->> 1 AS fold FROM json_each(?)
-	),
-	folded AS MATERIALIZED (
-		SELECT terms.key, review_fts.rowid AS rid FROM terms CROSS JOIN review_fts
-		 WHERE terms.fold != '' AND review_fts MATCH terms.fold
-	), `, []any{string(data)}
+	data, _ := json.Marshal(words)
+	return `terms AS MATERIALIZED (SELECT value AS word FROM json_each(?)), `, []any{string(data)}
 }
 
-func lexicalPredicate(alias, match string) sqlquery.Predicate {
+// lexicalPredicate matches review_fts rows, which hold folded text, against
+// folded words.
+func lexicalPredicate(match string) sqlquery.Predicate {
 	if match != "" {
 		return sqlquery.Predicate{SQL: "review_fts MATCH ?", Args: []any{match}}
 	}
-	rid := "d.rowid"
-	if alias == "mates" {
-		rid = "mates.rid"
-	}
-	return sqlquery.Predicate{SQL: fmt.Sprintf(`NOT EXISTS (
+	return sqlquery.Predicate{SQL: `NOT EXISTS (
 		SELECT 1 FROM terms AS w
-		 WHERE instr(lower(%[1]s.content), w.word) = 0
-		   AND instr(lower(%[1]s.identifiers), w.word) = 0
-		   AND (w.fold = '' OR NOT EXISTS (SELECT 1 FROM folded WHERE folded.key = w.key AND folded.rid = %[2]s))
-	)`, alias, rid)}
+		 WHERE instr(review_fts.content, w.word) = 0
+		   AND instr(review_fts.identifiers, w.word) = 0
+	)`}
 }
 
 // LiteralWordCount counts the searchable words required for a lexical match.
@@ -222,19 +201,11 @@ func identifierFTSQuery(query string) string {
 }
 
 // unspacedExcerpt keeps 80 characters before word, or starts at the top for
-// identifier-only hits. A word only case or accent folding finds in the text
-// gets the full-text snippet.
+// identifier-only hits.
 func unspacedExcerpt(word string) sqlquery.Predicate {
-	around := fmt.Sprintf(`CASE WHEN instr(lower(mates.content), lower(?)) > 81 THEN '… ' ELSE '' END ||
-    substr(mates.content, max(1, instr(lower(mates.content), lower(?)) - 80), %d)`, excerptRuneLimit)
-	args := []any{word, word}
-	if fold := foldFTSQuery(word); fold != "" {
-		around = `COALESCE(CASE WHEN instr(lower(mates.content), lower(?)) = 0 THEN (
-    SELECT snippet(review_fts, 1, '', '', ' … ', 32) FROM review_fts
-     WHERE rowid = mates.rid AND review_fts MATCH ?) END, ` + around + `)`
-		args = append([]any{word, fold}, args...)
-	}
-	return sqlquery.Predicate{SQL: around, Args: args}
+	around := fmt.Sprintf(`CASE WHEN instr(review_fts.content, ?) > 81 THEN '… ' ELSE '' END ||
+    substr(review_fts.content, max(1, instr(review_fts.content, ?) - 80), %d)`, excerptRuneLimit)
+	return sqlquery.Predicate{SQL: around, Args: []any{word, word}}
 }
 
 // lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
@@ -245,7 +216,9 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		return sqlquery.Query{SQL: `SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`}
 	}
 	predicate := filterPredicate(filters)
-	exact := `instr(char(10) || lower(d.identifiers) || char(10), char(10) || lower(?) || char(10)) > 0`
+	// Folding ASCII only lowercases it, and lower is much faster.
+	exact := `instr(char(10) || CASE WHEN octet_length(d.identifiers) = length(d.identifiers)
+		THEN lower(d.identifiers) ELSE roborev_fold(d.identifiers) END || char(10), char(10) || ? || char(10)) > 0`
 	exactArgs := []any{query}
 	if isSHAPrefix(query) {
 		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'
@@ -256,18 +229,15 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
 	order := `identifier DESC, ` + lexOrder
-	win := lexicalPredicate("d", match)
-	hits := lexicalPredicate("mates", match)
+	win := lexicalPredicate(match)
+	hits := lexicalPredicate(match)
 	source := "review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid"
 	members := "review_fts JOIN mates ON mates.rid = review_fts.rowid"
 	score := "-bm25(review_fts)"
 	excerpt := "snippet(review_fts, 1, '', '', ' … ', 32)"
-	extraColumns := ""
-	if len(words) > 0 {
-		extraColumns = "d.identifiers,"
-	}
 	if match == "" {
-		source, members, score = "review_mirror AS d", "mates", "0"
+		// CROSS JOIN looks up each mate by rowid instead of scanning review_fts.
+		members, score = "mates CROSS JOIN review_fts ON review_fts.rowid = mates.rid", "0"
 		around := unspacedExcerpt(words[0])
 		excerpt, hits.Args = around.SQL, append(around.Args, hits.Args...)
 	}
@@ -302,7 +272,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		 WHERE member_rank = 1 ORDER BY group_rank LIMIT ?
 	),
 	mates AS MATERIALIZED (
-		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content, ` + extraColumns + `
+		SELECT d.rowid AS rid, d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key, d.content,
 		       top_groups.group_rank, (` + exact + `) AS identifier
 		  FROM top_groups JOIN review_mirror AS d ON d.group_key = top_groups.group_key
 		 WHERE (` + predicate.SQL + `)
@@ -343,7 +313,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 func (index *Index) SearchLexical(
 	ctx context.Context, query string, filters SearchFilters, groupLimit int,
 ) ([]legGroup, error) {
-	query = strings.TrimSpace(query)
+	query = strings.TrimSpace(textmatch.Fold(query))
 	if query == "" || groupLimit <= 0 {
 		return nil, nil
 	}
@@ -489,7 +459,7 @@ func (index *Index) SemanticProbe(
 	return window.ProbeScore, window.HasProbe, nil
 }
 
-// mirrorContents returns the mirrored text of docKeys, for semantic excerpts.
+// mirrorContents returns the mirrored text of docKeys, for excerpts.
 func (index *Index) mirrorContents(ctx context.Context, docKeys []string) (map[string]string, error) {
 	contents := make(map[string]string, len(docKeys))
 	if len(docKeys) == 0 {

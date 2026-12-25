@@ -992,6 +992,53 @@ func ResolveSHA(repoPath, ref string) (string, error) {
 	return ResolveSHACtx(context.Background(), repoPath, ref)
 }
 
+// ResolveBranchTarget prefers an exact local branch and returns its full
+// name for branch configuration and history, plus the commit to review.
+func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, string, error) {
+	ref := name
+	if !strings.HasPrefix(name, "refs/") {
+		ref = "refs/heads/" + name
+	}
+	if strings.HasPrefix(ref, "refs/heads/") {
+		_, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--quiet", ref)
+		if err == nil {
+			out, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--hash", ref)
+			return ref, strings.TrimSpace(string(out)), err
+		}
+		if !gitcmd.IsExitCode(err, 1) {
+			return "", "", err
+		}
+	}
+
+	// Preserve other revisions, but don't accept Git's choice when it
+	// warns about competing refs and still exits successfully.
+	runner := gitRunner
+	runner.Env = append(os.Environ(), "LC_ALL=C")
+	out, stderr, err := runner.Run(ctx, repoPath, nil, "-c", "core.warnAmbiguousRefs=true",
+		"rev-parse", "--verify", "--end-of-options", name)
+	if err != nil {
+		return "", "", err
+	}
+	for line := range bytes.Lines(stderr) {
+		if !bytes.HasPrefix(line, []byte("warning: refname ")) || !bytes.HasSuffix(bytes.TrimSpace(line), []byte(" is ambiguous.")) {
+			continue
+		}
+		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(line))
+	}
+	commit, err := PeelCommit(ctx, repoPath, string(out))
+	if err != nil {
+		return "", "", err
+	}
+	full, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved := strings.TrimSpace(string(full)); strings.HasPrefix(resolved, "refs/heads/") {
+		name = resolved
+	}
+	return name, commit, nil
+}
+
 // ResolveSHACtx is ResolveSHA with a cancellable context.
 func ResolveSHACtx(ctx context.Context, repoPath, ref string) (string, error) {
 	cmd := newGitCmdContext(ctx, "rev-parse", ref)
@@ -1072,11 +1119,17 @@ func resolveObjectIDsCtx(ctx context.Context, repoPath string, refs []string) ([
 // message-search ref such as ":/fix login" git reads a ^{commit} suffix as
 // part of the search text.
 func ResolveCommitCtx(ctx context.Context, repoPath, ref string) (string, error) {
-	sha, err := ResolveSHACtx(ctx, repoPath, ref)
+	sha, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", ref)
 	if err != nil {
 		return "", err
 	}
-	return ResolveSHACtx(ctx, repoPath, sha+"^{commit}")
+	return PeelCommit(ctx, repoPath, string(sha))
+}
+
+// PeelCommit resolves an object SHA to the commit it points to.
+func PeelCommit(ctx context.Context, repoPath, sha string) (string, error) {
+	out, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", strings.TrimSpace(sha)+"^{commit}")
+	return strings.TrimSpace(string(out)), err
 }
 
 // IsAncestor checks if ancestor is an ancestor of descendant.
@@ -2737,7 +2790,7 @@ func resolveConfiguredBase(repoPath, configValue string) string {
 	if !refExists(repoPath, "refs/heads/"+configValue) {
 		return remoteTracking
 	}
-	isAncestor, err := IsAncestor(repoPath, configValue, remoteTracking)
+	isAncestor, err := IsAncestor(repoPath, "refs/heads/"+configValue, "refs/remotes/"+remoteTracking)
 	if err != nil || !isAncestor {
 		return configValue
 	}

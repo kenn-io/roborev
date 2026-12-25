@@ -88,7 +88,16 @@ func rowForDocument(doc searchdoc.Document) mirrorRow {
 }
 
 // The mirror upsert preserves its rowid for each document key.
-const replaceFTSRowSQL = `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers) SELECT rowid, doc_key, content, identifiers FROM review_mirror WHERE doc_key = ?`
+// review_fts holds folded text; review_mirror keeps the original spelling.
+const replaceFTSRowSQL = `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers) SELECT rowid, doc_key, roborev_fold(content), roborev_fold(identifiers) FROM review_mirror WHERE doc_key = ?`
+
+// refoldFTSRowsSQL rewrites review_fts rows that differ from the current
+// folding, which an earlier release or kit's character tables can leave.
+const refoldFTSRowsSQL = `
+	INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+	SELECT m.rowid, m.doc_key, roborev_fold(m.content), roborev_fold(m.identifiers)
+	  FROM review_mirror m JOIN review_fts f ON f.rowid = m.rowid
+	 WHERE f.content <> roborev_fold(m.content) OR f.identifiers <> roborev_fold(m.identifiers)`
 
 const deleteFTSRowSQL = `DELETE FROM review_fts WHERE rowid = (SELECT rowid FROM review_mirror WHERE doc_key = ?)`
 

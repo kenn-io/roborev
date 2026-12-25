@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -63,15 +64,19 @@ Examples:
 			}
 
 			// Validate flag/arg combinations
-			if len(args) > 0 && shaFlag != "" {
+			shaSet := cmd.Flags().Changed("sha")
+			if len(args) > 0 && shaSet {
 				return usageErr(cmd, fmt.Errorf("cannot use both a positional argument and --sha"))
+			}
+			if shaSet && shaFlag == "" {
+				return invalidValue(fmt.Errorf("invalid git ref: --sha cannot be empty"))
 			}
 			if forceJobID && len(args) == 0 {
 				return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
 			}
 
 			if getDaemonEndpoint().IsRemote() {
-				if !forceJobID || len(args) == 0 || shaFlag != "" {
+				if !forceJobID {
 					return usageErr(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
 				}
 				for _, arg := range args {
@@ -90,10 +95,11 @@ Examples:
 			// Resolve the target to a job ID (local validation first,
 			// daemon contact deferred until actually needed)
 			var jobID int64
+			var sha string
 			var ref string // git ref to resolve via findJobForCommit
 			repoRoot, _ := gitrepo.Root(ctx, ".")
 
-			if shaFlag != "" {
+			if shaSet {
 				ref = shaFlag
 			} else if len(args) > 0 {
 				arg := args[0]
@@ -106,7 +112,8 @@ Examples:
 					jobID = id
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
-					if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+					if resolved, err := resolveWaitRef(ctx, repoRoot, arg); err == nil {
+						sha = resolved
 						ref = arg
 					}
 					if ref == "" {
@@ -125,9 +132,8 @@ Examples:
 			}
 
 			// Validate git ref before contacting daemon
-			var sha string
-			if ref != "" {
-				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
+			if ref != "" && sha == "" {
+				resolved, err := resolveWaitRef(ctx, repoRoot, ref)
 				if err != nil {
 					if outsideWaitRepository(ctx) {
 						return outsideRepositoryError("wait")
@@ -188,6 +194,18 @@ Examples:
 	return cmd
 }
 
+func resolveWaitRef(ctx context.Context, root, ref string) (string, error) {
+	sha, err := gitrepo.Resolve(ctx, root, ref)
+	if err != nil {
+		return "", err
+	}
+	// Peel annotated tags, but keep full SHAs known only to the daemon.
+	if commit, err := git.PeelCommit(ctx, root, sha); err == nil {
+		return commit, nil
+	}
+	return sha, nil
+}
+
 // resolvedArg holds locally-validated arg data before daemon contact.
 type resolvedArg struct {
 	jobID int64  // set if arg is a numeric job ID
@@ -216,7 +234,7 @@ func waitMultiple(
 			resolved = append(resolved, resolvedArg{jobID: id})
 		} else {
 			// Try git ref first
-			if sha, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+			if sha, err := resolveWaitRef(ctx, repoRoot, arg); err == nil {
 				resolved = append(resolved, resolvedArg{sha: sha, ref: arg})
 			} else {
 				id, err := strconv.ParseInt(arg, 10, 64)

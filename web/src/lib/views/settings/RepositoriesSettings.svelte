@@ -7,6 +7,7 @@
     SettingsSection,
     TextInput,
     Toggle,
+    foldText,
   } from "@kenn-io/kit-ui";
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -31,7 +32,7 @@
 
   let repositories = $state<WebRepository[] | null>(null);
   let filter = $state("");
-  let query = $derived(filter.trim().toLowerCase());
+  let query = $derived(foldText(filter.trim()));
   let tracked = $derived(
     (repositories ?? []).filter((repo) => repo.review_origin),
   );
@@ -39,11 +40,11 @@
   let visible = $derived(
     Array.from(origins).filter(
       ([origin, checkouts]) =>
-        origin.toLowerCase().includes(query) ||
+        foldText(origin).includes(query) ||
         checkouts.some(
           (repo) =>
-            repo.name.toLowerCase().includes(query) ||
-            repo.root_path.toLowerCase().includes(query),
+            foldText(repo.name).includes(query) ||
+            foldText(repo.root_path).includes(query),
         ),
     ),
   );
