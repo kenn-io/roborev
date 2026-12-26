@@ -203,7 +203,7 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	noFixesNeeded := comment.passed || len(comment.findings) == 0
+	noFixesNeeded := comment.passed || (len(comment.findings) == 0 && !comment.filteredByPolicy)
 	if noFixesNeeded && comment.requiredReviewerFailed {
 		out.WriteString(failedReviewerVerdict)
 	} else if noFixesNeeded {
