@@ -1360,8 +1360,8 @@ func TestPanelCommentUnreadSplit(t *testing.T) {
 				assert.NotContains(t, body, "Not fully reviewed")
 				return
 			}
-			before, _, found := strings.Cut(body, "**Verdict:** No issues found.")
-			require.True(t, found)
+			before, _, found := strings.Cut(body, "**Verdict:** Not passed; a required reviewer failed.")
+			require.True(t, found, "expected a failed reviewer verdict in %s", body)
 			assert.Contains(t, before, "**Not fully reviewed:**")
 			assert.Contains(t, body, tc.want)
 			assert.NotContains(t, body, "small.go")
