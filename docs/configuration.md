@@ -367,7 +367,7 @@ max_chars = 50000
 | `backup_agent` | string | Fallback agent if primary is unavailable or fails |
 | `review_backup_agent` | string | Fallback agent for reviews, including custom, lookahead, and test-value reviews |
 | `refine_backup_agent` | string | Fallback agent for refine |
-| `fix_backup_agent` | string | Fallback agent for fix |
+| `fix_backup_agent` | string | Fallback agent for fix and compact |
 | `security_backup_agent` | string | Fallback agent for security reviews |
 | `design_backup_agent` | string | Fallback agent for design reviews |
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
@@ -1251,7 +1251,7 @@ You can also set backup agents per workflow:
 # ~/.roborev/config.toml
 review_backup_agent = "claude-code"   # Fallback for reviews
 refine_backup_agent = "codex"         # Fallback for refine
-fix_backup_agent = "claude-code"      # Fallback for fix
+fix_backup_agent = "claude-code"      # Fallback for fix and compact
 ```
 
 Per-repo overrides work the same way in `.roborev.toml`:
