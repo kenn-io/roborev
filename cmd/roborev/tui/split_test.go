@@ -7592,6 +7592,62 @@ func TestRerunAgentPickerFiltersNonSchemaClassifierAgents(t *testing.T) { //noli
 	assert.NotContains(t, got.rerunAgentOptions, "picker-non-schema")
 }
 
+type rerunPickerStrictAgent struct {
+	*rerunPickerSchemaAgent
+}
+
+func (a *rerunPickerStrictAgent) ReviewWithSchema(
+	context.Context, string, string, string, jsontext.Value, io.Writer,
+) (jsontext.Value, error) {
+	return nil, nil
+}
+
+func (a *rerunPickerStrictAgent) WithStrictReview(config.ReviewToolPolicy, agent.ReviewMCP) agent.Agent {
+	return a
+}
+
+type rerunPickerStructuredAgent struct {
+	*rerunPickerSchemaAgent
+}
+
+func (a *rerunPickerStructuredAgent) ReviewWithSchema(
+	context.Context, string, string, string, jsontext.Value, io.Writer,
+) (jsontext.Value, error) {
+	return nil, nil
+}
+
+func TestRerunAgentPickerFiltersAgentsWithoutStrictTools(t *testing.T) { //nolint:paralleltest // global agent registry; the picker lists every registered agent
+	schemaAgent := func(name string) *rerunPickerSchemaAgent {
+		return &rerunPickerSchemaAgent{FakeAgent: &agent.FakeAgent{NameStr: name}}
+	}
+	agent.Register(&rerunPickerStrictAgent{schemaAgent("picker-strict")})
+	t.Cleanup(func() { agent.Unregister("picker-strict") })
+	agent.Register(&rerunPickerStructuredAgent{schemaAgent("picker-structured")})
+	t.Cleanup(func() { agent.Unregister("picker-structured") })
+	m := rerunPickerModel(t, rerunOKHandler)
+	m.jobs[0].JobType = storage.JobTypeReview
+	m.jobs[0].ReviewType = "custom"
+	configPath := filepath.Join(m.jobs[0].RepoPath, ".roborev.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[review.types.custom]\ntemplate = \"custom.md\"\n"), 0o600))
+
+	options, err := m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-structured", "without a tool policy both agents qualify")
+
+	m.jobs[0].ReviewType = "added-after-startup"
+	options, err = m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-structured", "the daemon decides about a type the TUI does not know")
+	m.jobs[0].ReviewType = "custom"
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[review.types.custom]\ntemplate = \"custom.md\"\n[review.types.custom.tools]\nmode = \"read-only\"\n"), 0o600))
+
+	options, err = m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-strict")
+	assert.NotContains(t, options, "picker-structured")
+}
+
 func TestRerunAgentPickerFiltersUnsupportedGoalReviewAgents(t *testing.T) { //nolint:paralleltest // global agent registry; the picker lists every registered agent
 	registerRerunPickerAgent(t, "picker-current")
 	m := rerunPickerModel(t, rerunOKHandler)

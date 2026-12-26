@@ -1184,6 +1184,7 @@ func validatedWorktreePath(worktreePath, repoPath string) string {
 }
 
 func resolveRerunOpts(
+	ctx context.Context,
 	job *storage.ReviewJob,
 	cfg *config.Config,
 	assignment *storage.ExperimentAssignmentInput,
@@ -1297,6 +1298,15 @@ func resolveRerunOpts(
 			)
 		}
 		if err := agent.ValidateStructuredReviewSelection(job.ReviewType, selected); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		// Reenqueueing deletes the stored review, so an agent that cannot
+		// enforce the tool policy must be refused before that.
+		tools, err := ReviewJobTools(ctx, job, resolutionPath, cfg)
+		if err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		if err := agent.ValidateReviewToolSelection(tools, selected, job.Agentic); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
 		if job.IsGoalReviewJob() {
@@ -3010,7 +3020,7 @@ func (s *Server) humaRerunJob(
 		)
 	}
 	rerunOpts, err := resolveRerunOpts(
-		job, s.configWatcher.Config(), assignment, selectedAgent,
+		ctx, job, s.configWatcher.Config(), assignment, selectedAgent,
 	)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
