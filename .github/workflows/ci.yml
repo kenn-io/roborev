@@ -81,6 +81,8 @@ jobs:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
+              # Credential helper cancellation exercises Unix subprocess cleanup.
+              - 'internal/daemon/ci_git_timeout_test.go'
               # Exercises filesystem error handling that differs on Windows.
               - 'cmd/roborev/analyze_integration_test.go'
               # Hook executable selection and checkout paths differ across operating systems.

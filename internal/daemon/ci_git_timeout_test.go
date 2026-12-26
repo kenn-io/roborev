@@ -27,9 +27,6 @@ func TestCIGitFetchStopsCredentialHelper(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("helper uses a shell script")
 	}
-	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = time.Second
-	t.Cleanup(func() { ciGitFetchTimeout = previous })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
 		w.WriteHeader(http.StatusUnauthorized)
@@ -39,12 +36,48 @@ func TestCIGitFetchStopsCredentialHelper(t *testing.T) {
 	repo.RunGit("remote", "add", "origin", server.URL)
 	pidfile := filepath.Join(t.TempDir(), "pid")
 	helper := filepath.Join(t.TempDir(), "helper")
-	require.NoError(t, os.WriteFile(helper, []byte("#!/bin/sh\necho $$ > "+pidfile+"\nexec sleep 30\n"), 0o755))
+	require.NoError(t, os.WriteFile(helper, []byte("#!/bin/sh\necho $$ > "+fmt.Sprintf("%q", pidfile)+"\nexec sleep 30\n"), 0o755))
 	repo.RunGit("config", "credential.helper", helper)
-	err := gitFetchCtx(t.Context(), repo.Root, nil)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	pid, err := os.ReadFile(pidfile)
-	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		errCh <- gitFetchCtx(ctx, repo.Root, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	// The helper writes its PID before blocking. Wait for that signal so
+	// cancellation tests process cleanup regardless of Git startup latency.
+	// File writes by the shell process require wall-clock observation.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	var pid []byte
+waitForHelper:
+	for {
+		select {
+		case err := <-errCh:
+			require.NoError(t, err, "git fetch exited before the credential helper started")
+			require.NotEmpty(t, pid, "git fetch succeeded without starting the credential helper")
+		case <-ticker.C:
+			var err error
+			pid, err = os.ReadFile(pidfile)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			require.NoError(t, err)
+			if strings.TrimSpace(string(pid)) != "" {
+				break waitForHelper
+			}
+		}
+	}
+	cancel()
+	err := <-errCh
+	require.Error(t, err)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 	// The helper is an external process, so its exit is observed in wall time.
 	assert.Eventually(t, func() bool {
 		return exec.CommandContext(t.Context(), "kill", "-0", strings.TrimSpace(string(pid))).Run() != nil
