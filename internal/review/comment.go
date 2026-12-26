@@ -211,14 +211,17 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	if comment.noFixesNeeded && comment.requiredReviewerFailed {
-		out.WriteString(failedReviewerVerdict)
-	} else if comment.noFixesNeeded {
-		out.WriteString("**Verdict:** No fixes needed before merge.")
-	} else {
-		out.WriteString("**Verdict:** Changes require fixes before merge.")
-	}
 	folded := len(comment.nits) + len(comment.unlikely)
+	switch {
+	case !comment.noFixesNeeded:
+		out.WriteString("**Verdict:** Changes require fixes before merge.")
+	case comment.requiredReviewerFailed:
+		out.WriteString(failedReviewerVerdict)
+	case comment.filteredByPolicy || folded > 0 || comment.omitted > 0:
+		out.WriteString("**Verdict:** No shown findings require fixes.")
+	default:
+		out.WriteString("**Verdict:** No fixes needed before merge.")
+	}
 	shownNoun, foldedNoun := "findings", "findings"
 	if len(comment.findings) == 1 {
 		shownNoun = "finding"

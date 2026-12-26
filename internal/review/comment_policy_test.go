@@ -183,7 +183,7 @@ func TestCommentFold(t *testing.T) {
 		}}
 		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc}))
 		assert.Contains(t, body, "0 findings shown; 1 folded finding")
-		assert.Contains(t, body, "No fixes needed before merge.")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
 	})
 	t.Run("confidence hides a critical defect", func(t *testing.T) {
 		doc := StructuredReview{Findings: []StructuredFinding{
@@ -193,7 +193,7 @@ func TestCommentFold(t *testing.T) {
 		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc}))
 		assert.Contains(t, body, "0 findings shown; 1 folded finding")
 		assert.NotContains(t, body, "Data loss")
-		assert.Contains(t, body, "No fixes needed before merge.")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
 	})
 	t.Run("only a below-threshold finding is shown", func(t *testing.T) {
 		doc := StructuredReview{Findings: []StructuredFinding{
@@ -202,7 +202,7 @@ func TestCommentFold(t *testing.T) {
 		}}
 		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc, MinSeverity: "high"}))
 		assert.Contains(t, body, "1 finding shown; 0 folded findings")
-		assert.Contains(t, body, "No fixes needed before merge.")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
 	})
 	t.Run("severity floor", func(t *testing.T) {
 		doc := StructuredReview{Findings: []StructuredFinding{
@@ -232,7 +232,7 @@ func TestCommentFold(t *testing.T) {
 	assert.Contains(t, mixed, "2 nits and 1 unlikely finding hidden")
 	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[2:4]}})
 	assert.True(t, folded.IsClean())
-	assert.Contains(t, formatComment(folded), "No fixes needed before merge.")
+	assert.Contains(t, formatComment(folded), "**Verdict:** No shown findings require fixes.")
 	assert.Contains(t, formatComment(folded), "0 findings shown; 2 folded findings")
 	unread := StructuredReview{Verdict: "unable_to_review", Findings: doc.Findings[2:4]}
 	assert.Contains(t, formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &unread})), failedReviewerVerdict)
