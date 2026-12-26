@@ -117,7 +117,8 @@ roborev review --branch --panel branch_final
 ```
 
 If your config sets `[review] default_panel`, manual daemon reviews use it
-automatically. Use `--panel none` to force a normal single-agent review:
+automatically unless you ask for a review type with `--type`. Use `--panel none`
+to force a normal single-agent review:
 
 ```bash
 roborev review --branch --panel none

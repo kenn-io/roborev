@@ -423,6 +423,25 @@ synthesis_agent = "test"
 		assert.Len(members, 2, "default_panel fg has two members")
 	})
 
+	t.Run("explicit review type skips default_panel", func(t *testing.T) {
+		assert := assert.New(t)
+		server, _, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", twoPanels)
+		repo.CommitFile("a.txt", "a", "add a")
+		req := EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test", ReviewType: "design"}
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		var job storage.ReviewJob
+		testutil.DecodeJSON(t, w, &job)
+		assert.Equal("design", job.ReviewType)
+		assert.Empty(job.PanelName)
+
+		req.Panel = "fg"
+		assert.Equal("fg", enqueuePanelViaHTTP(t, server, req).PanelName, "an explicit panel still wins")
+	})
+
 	t.Run("post_commit uses hook_review_panel", func(t *testing.T) {
 		assert := assert.New(t)
 		server, db, _ := newTestServer(t)
