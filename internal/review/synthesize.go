@@ -196,9 +196,9 @@ func runSynthesis(
 		return SynthesisResult{}, fmt.Errorf("synthesis review: %w", err)
 	}
 
-	comment := PrepareComment(commentConfig, ReviewResult{Structured: &doc})
 	failed, _ := RequiredMemberFailures(results)
-	comment.requiredReviewerFailed = failed > 0
+	commentConfig.RequiredReviewerFailed = failed > 0
+	comment := PrepareComment(commentConfig, ReviewResult{Structured: &doc})
 	body, foldAt := FormatCommentWithFold(comment)
 	if foldAt != nil {
 		wrapperLen := len(FormatSynthesizedComment("", results, opts.HeadSHA))

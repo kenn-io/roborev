@@ -176,6 +176,34 @@ func TestCommentMinConfidence(t *testing.T) {
 }
 
 func TestCommentFold(t *testing.T) {
+	t.Run("confidence hides an unlikely finding", func(t *testing.T) {
+		doc := StructuredReview{Findings: []StructuredFinding{
+			{Severity: "medium", Kind: "defect", Confidence: .5, Unlikely: true, Problem: "Rare failure"},
+			{Severity: "medium", Kind: "improvement", Confidence: .9, Nit: true, Problem: "Naming"},
+		}}
+		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc}))
+		assert.Contains(t, body, "0 findings shown; 1 folded finding")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
+	})
+	t.Run("confidence hides a critical defect", func(t *testing.T) {
+		doc := StructuredReview{Findings: []StructuredFinding{
+			{Severity: "critical", Kind: "defect", Confidence: .5, Problem: "Data loss"},
+			{Severity: "medium", Kind: "improvement", Confidence: .9, Nit: true, Problem: "Naming"},
+		}}
+		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc}))
+		assert.Contains(t, body, "0 findings shown; 1 folded finding")
+		assert.NotContains(t, body, "Data loss")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
+	})
+	t.Run("only a below-threshold finding is shown", func(t *testing.T) {
+		doc := StructuredReview{Findings: []StructuredFinding{
+			{Severity: "critical", Kind: "defect", Confidence: .5, Problem: "Data loss"},
+			{Severity: "low", Problem: "Naming"},
+		}}
+		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc, MinSeverity: "high"}))
+		assert.Contains(t, body, "1 finding shown; 0 folded findings")
+		assert.Contains(t, body, "**Verdict:** No shown findings require fixes.")
+	})
 	t.Run("severity floor", func(t *testing.T) {
 		doc := StructuredReview{Findings: []StructuredFinding{
 			{Severity: "low", Nit: true, Problem: "Low nit"},
@@ -197,14 +225,19 @@ func TestCommentFold(t *testing.T) {
 		{Severity: "medium", Problem: "another"},
 	}}
 	mixed := formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+	assert.Contains(t, mixed, "Changes require fixes before merge.")
 	assert.Contains(t, mixed, "2 findings shown; 3 folded findings")
 	assert.Less(t, strings.Index(mixed, "another"), strings.Index(mixed, "<details>"))
 	assert.Greater(t, strings.Index(mixed, "rename variable"), strings.Index(mixed, "<details>"))
 	assert.Contains(t, mixed, "2 nits and 1 unlikely finding hidden")
-	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[1:3]}})
+	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[2:4]}})
 	assert.True(t, folded.IsClean())
-	assert.Contains(t, formatComment(folded), "Changes require fixes before merge.")
+	assert.Contains(t, formatComment(folded), "**Verdict:** No shown findings require fixes.")
 	assert.Contains(t, formatComment(folded), "0 findings shown; 2 folded findings")
+	unread := StructuredReview{Verdict: "unable_to_review", Findings: doc.Findings[2:4]}
+	assert.Contains(t, formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &unread})), failedReviewerVerdict)
+	folded.requiredReviewerFailed = true
+	assert.Contains(t, formatComment(folded), failedReviewerVerdict)
 	visible := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: []StructuredFinding{
 		{Severity: "high", Problem: "high rare", Unlikely: true},
 		{Severity: "critical", Problem: "critical rare", Unlikely: true},

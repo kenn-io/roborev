@@ -2110,7 +2110,7 @@ func TestCIReviewPostsBeforeFailing(t *testing.T) {
 			assert.Contains(t, body, "ci-other "+tc.status)
 			if tc.status == "failed" {
 				require.ErrorContains(t, err, "a required reviewer failed")
-				assert.Contains(t, body, "**Verdict:** Not passed; a required reviewer failed.")
+				assert.Contains(t, body, "**Verdict:** Review incomplete; a required reviewer failed.")
 				assert.NotContains(t, body, "**Verdict:** No ")
 			} else {
 				require.NoError(t, err)
