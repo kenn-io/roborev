@@ -175,7 +175,7 @@ with `--list` or `--plan-only`.
 
 | | `roborev fix` | `roborev refine` |
 |---|---|---|
-| **Scope** | One-shot fix, no re-review | Iterative loop with re-review |
+| **Scope** | One-shot fix of each review; without job IDs, also fixes reviews of its own commits | Iterative loop with re-review |
 | **Commit review** | Enqueues but doesn't wait | Waits and re-addresses if failed |
 | **Branch review** | No | Runs after all commits pass |
 | **Isolation** | Runs synchronously in the foreground, directly on your working tree | Uses a temp worktree per iteration, commits to your branch when each iteration completes |
