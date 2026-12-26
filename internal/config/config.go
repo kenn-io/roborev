@@ -286,7 +286,7 @@ type Config struct {
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
 	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
-	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/."`
+	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/. Requires daemon restart."`
 	Remote                     RemoteConfig                    `toml:"remote"`
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
