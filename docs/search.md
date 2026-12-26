@@ -327,9 +327,11 @@ api_key = { file = "~/.config/roborev/embedding.key" }
 ```
 
 The daemon reads the file at startup, expands `~/`, and removes trailing newline
-characters. The file must be a regular file you own with mode `0600`; symlinks
-are refused. Missing, empty, unreadable, or insecure key files disable semantic
-search; restart after changing the file or environment.
+characters. The file must be a regular file you own with mode `0600`. On macOS
+and Linux the path may be a symlink if the file it points to meets the same
+rule; Windows refuses a symlinked key file. Missing, empty, unreadable, or
+insecure key files disable semantic search; restart after changing the file or
+environment.
 
 If a configured key source is missing or cannot be read, the daemon starts
 normally and keeps reviews and keyword search running. It makes no embedding

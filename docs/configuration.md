@@ -1777,10 +1777,11 @@ troubleshooting.
 `{ env = "NAME" }` reads an environment variable and `{ file = "PATH" }` reads a
 private file (a leading `~/` is your home directory). Leave it unset for an
 endpoint that needs no key. A key file must be a regular file you own with mode
-`0600`; symlinks are refused. If the configured source is missing, empty,
-unreadable, or insecure, the daemon starts normally with semantic search
-disabled and makes no embedding requests. Reviews and lexical search continue
-without startup warnings.
+`0600`. On macOS and Linux the path may be a symlink if the file it points to
+meets the same rule; Windows refuses a symlinked key file. If the configured
+source is missing, empty, unreadable, or insecure, the daemon starts normally
+with semantic search disabled and makes no embedding requests. Reviews and
+lexical search continue without startup warnings.
 
 The Search section of `roborev daemon status` and `GET /api/health` reports
 `credential` (`missing`, `rejected`, or `ok`), `credential_source` (never the
