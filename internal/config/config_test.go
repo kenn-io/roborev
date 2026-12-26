@@ -256,6 +256,7 @@ func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
 		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
 		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
+		"ci.sandbox_reviews":         "[ci]\nsandbox_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)

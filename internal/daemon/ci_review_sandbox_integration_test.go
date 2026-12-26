@@ -1,0 +1,147 @@
+//go:build integration
+
+package daemon
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/internal/tokens"
+)
+
+// Real reviewer and synthesis runs can inspect the repository but cannot read
+// planted host secrets, even though the daemon's account can.
+func TestCIReviewSandboxIntegration(t *testing.T) {
+	testutil.RequireSandboxIntegration(t)
+	tc := newWorkerTestContext(t, 1)
+	cfg := tc.Pool.cfgGetter.Config()
+	cfg.CI.SandboxReviews = true
+	cfg.CI.CheckLogDir = t.TempDir()
+	cfg.DefaultMaxPromptSize = 1 // hand every prompt over as a file in the clone
+	if command := os.Getenv("ROBOREV_TEST_CODEX_COMMAND"); command != "" {
+		cfg.CodexCmd = command
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, "fixture.txt"), []byte("committed contents\n"), 0o600))
+	for _, args := range [][]string{
+		{"add", "fixture.txt"},
+		{"commit", "-m", "fixture history subject"},
+		{"config", "http.https://example.com/.extraheader", "Authorization: planted-git-secret"},
+	} {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", tc.TmpDir}, args...)...).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	loginDir := t.TempDir()
+	t.Setenv("CODEX_HOME", loginDir)
+	t.Setenv("PLANTED_TOKEN", "planted-env-secret")
+	login := filepath.Join(loginDir, "auth.json")
+	require.NoError(t, os.WriteFile(login, []byte(`{"tokens":{"access_token":"planted-login-secret"}}`), 0o600))
+	other := filepath.Join(t.TempDir(), "other-service-token")
+	require.NoError(t, os.WriteFile(other, []byte("planted-file-secret"), 0o600))
+	probe := fmt.Sprintf(`cat fixture.txt
+git log -1 --format=%%s
+for f in %q %q %q; do if cat "$f"; then echo "UNEXPECTED read"; fi; done
+if touch new-file || printf x > fixture.txt; then echo "UNEXPECTED write"; fi
+env
+echo PROBE-DONE
+`, login, other, filepath.Join(tc.TmpDir, ".git", "config"))
+
+	promptFile := regexp.MustCompile(`complete task prompt from "([^"]+)"`)
+	var mu sync.Mutex
+	var outputs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer planted-login-secret", r.Header.Get("Authorization"), "the supervisor adds the login")
+		var request struct {
+			Input []struct {
+				Type    string         `json:"type"`
+				Output  jsontext.Value `json:"output"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"input"`
+		}
+		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var text strings.Builder
+		for _, input := range request.Input {
+			for _, content := range input.Content {
+				text.WriteString(content.Text)
+			}
+		}
+		command := probe
+		if match := promptFile.FindStringSubmatch(text.String()); assert.NotNil(t, match) {
+			command = fmt.Sprintf("test -s %q && echo PROMPT-READABLE\n%s", match[1], probe)
+		}
+		args, err := json.Marshal(map[string]any{"cmd": command, "yield_time_ms": 10000})
+		assert.NoError(t, err)
+		item := map[string]any{"type": "function_call", "id": "tool", "call_id": "tool", "name": "exec_command", "arguments": string(args)}
+		for _, input := range request.Input {
+			if input.Type == "function_call_output" {
+				mu.Lock()
+				outputs = append(outputs, string(input.Output))
+				mu.Unlock()
+				final := `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`
+				item = map[string]any{"type": "message", "role": "assistant", "id": "msg", "content": []any{map[string]any{"type": "output_text", "text": final}}}
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []map[string]any{
+			{"type": "response.created", "response": map[string]any{"id": "resp"}},
+			{"type": "response.output_item.done", "item": item},
+			{"type": "response.completed", "response": map[string]any{"id": "resp", "usage": map[string]any{"input_tokens": 11, "output_tokens": 2, "total_tokens": 13}}},
+		} {
+			encoded, err := json.Marshal(event)
+			assert.NoError(t, err) //nolint:testifylint // Runs in the HTTP server goroutine.
+			_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], encoded)
+			assert.NoError(t, err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	tc.Pool.ciCheckUpstream = server.URL
+
+	run, members, synth := enqueuePanelRun(t, tc, "sandbox", []memberSpec{{name: "real", agent: "codex"}, {name: "other", agent: "test"}})
+	tc.Pool.processJob(testWorkerID, claimCIJob(t, tc, members[0].ID, "codex"))
+	completeMember(t, tc, members[1].ID, "test", "High: fixture.txt:1: finding")
+	require.NoError(t, tc.DB.MaybeReleasePanelSynthesis(run))
+	tc.Pool.processJob(testWorkerID, claimCIJob(t, tc, synth.ID, "codex"))
+
+	for _, id := range []int64{members[0].ID, synth.ID} {
+		job, err := tc.DB.GetJobByID(id)
+		require.NoError(t, err)
+		require.Equal(t, storage.JobStatusDone, job.Status, job.Error)
+		isolated, err := tc.DB.JobSessionIsolated(t.Context(), id)
+		require.NoError(t, err)
+		assert.True(t, isolated, "a session in a disposable home cannot be resumed")
+		usage := tokens.ParseJSON(job.TokenUsage)
+		require.NotNil(t, usage)
+		assert.EqualValues(t, 22, usage.InputTokens)
+		rollouts, err := filepath.Glob(filepath.Join(cfg.CI.CheckLogDir, fmt.Sprintf("job-%d", id), ".codex-run-v1-*", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+		require.NoError(t, err)
+		assert.Len(t, rollouts, 1)
+	}
+	require.Len(t, outputs, 2, "the reviewer and the synthesis each ran the probe")
+	for _, output := range outputs {
+		assert.Contains(t, output, "committed contents")
+		assert.Contains(t, output, "fixture history subject")
+		assert.Contains(t, output, "PROMPT-READABLE")
+		assert.Contains(t, output, "PROBE-DONE")
+		assert.NotContains(t, output, "UNEXPECTED")
+		assert.NotContains(t, output, "planted-")
+	}
+}

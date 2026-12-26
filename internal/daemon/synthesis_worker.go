@@ -639,7 +639,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 				return reviewpkg.SynthesisCheckout{}, errSynthesisCanceled
 			}
 			configRepoPath := ""
-			if checkout.isolatedLocalReview {
+			if checkout.isolatedLocalReview || checkout.sandbox != nil {
 				if err := wp.db.IsolateJobSession(job.ID, workerID); err != nil {
 					checkout.cleanup()
 					return reviewpkg.SynthesisCheckout{}, fmt.Errorf("clear synthesis session: %w", err)
@@ -649,10 +649,22 @@ func (wp *WorkerPool) runSynthesisAgent(
 				checkout = wp.refreshIsolatedReviewConfigPath(workerID, checkout, job)
 				configRepoPath = checkout.resolvedConfigRepoPath()
 			}
+			if checkout.sandbox != nil {
+				sandboxed, err := wp.sandboxCIReviewAgent(ctx, job, a, checkout.sandbox)
+				if errors.Is(err, errCIReviewSandboxAgent) {
+					wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, err.Error())
+					err = errSynthesisCanceled
+				}
+				if err != nil {
+					return reviewpkg.SynthesisCheckout{Cleanup: checkout.cleanup}, fmt.Errorf("prepare synthesis sandbox: %w", err)
+				}
+				a = sandboxed
+			}
 			return reviewpkg.SynthesisCheckout{
 				RepoPath:       checkout.agentRepoPath,
 				ConfigRepoPath: configRepoPath,
 				GitRef:         job.GitRef,
+				Agent:          a,
 				Cleanup:        checkout.cleanup,
 			}, nil
 		},

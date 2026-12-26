@@ -389,7 +389,9 @@ The Codex backend can run agentic jobs inside nono. This is an internal API for
 callers that supply a job directory, read-only paths, an explicit environment, a
 memory cap in bytes, and a host Codex login file. The CI checker uses this API
 when
-[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting).
+[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting),
+and CI reviewers and synthesis use it when
+[`ci.sandbox_reviews` is enabled](/docs/integrations/github/#sandboxing-ci-reviews).
 
 The job can write its work directory and read the caller's read-only paths plus
 nono's default system paths. Keep the Git directory outside the work directory

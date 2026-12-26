@@ -692,7 +692,8 @@ exclude_branches = ["dependabot/*", "renovate/*"]
 
 Use the author filter on public repos so that PRs from outside contributors are
 not sent to an AI agent automatically. Their PR text and code could contain
-prompt injection.
+prompt injection. To limit what an agent can read when it does review such a PR,
+see [Sandboxing CI reviews](#sandboxing-ci-reviews).
 
 - When `allowed_authors` and `allowed_author_associations` are both empty and
     `allow_codeowners` is off, every author is reviewed.
@@ -1001,6 +1002,49 @@ of the global setting:
 [ci]
 upsert_comments = false   # Disable upsert for this repo even if globally enabled
 ```
+
+## Sandboxing CI reviews
+
+A pull request's text and code can contain prompt injection. By default, Codex
+reviewers run read-only: they cannot change files, but their commands can read
+any file the daemon's account can, including login files, and a review is posted
+publicly on a public repo. Set `sandbox_reviews` to run reviewers and synthesis
+in the same sandbox as the [finding checker](#checking-findings-before-posting):
+
+```toml
+[ci]
+sandbox_reviews = true
+```
+
+The setting is off by default and global only, so a repository cannot turn it
+off. It covers pull request and default-branch reviews that the CI poller
+starts. Local reviews and the daemon-free `roborev ci review` command ignore it.
+
+Inside the sandbox, an agent:
+
+- reads a fresh clone of the PR head and its history, the host's system files,
+    and installed mise tools. It cannot read the rest of the host's files,
+    including the Codex login and roborev's own data.
+- writes only to a scratch directory that is deleted after the job.
+- reaches only the model. Web search is off, and the login is added to model
+    requests outside the sandbox.
+
+A review that cannot be sandboxed fails; it never runs outside the sandbox.
+Before you turn the setting on:
+
+- Install the host requirements for
+    [sandboxed Codex runs](/docs/agents/#sandboxed-codex-runs). Codex must be a
+    native binary or the npm package installed by mise, as for the checker.
+- Use Codex for every CI reviewer, for synthesis, and for their backups. A job
+    on another agent fails.
+- Set `check_log_dir` to an absolute directory that AgentsView reads if you want
+    session logs and costs. Without it, each session is deleted with its job and
+    roborev records tokens but no cost.
+- Allow for memory. Each job can use up to 8 GiB in its own systemd scope,
+    outside any limit on the daemon's service. `agent_memory_max_mb` still
+    applies.
+
+The clone does not contain submodule contents or files stored in Git LFS.
 
 ## Checking findings before posting
 
@@ -1379,6 +1423,7 @@ set, it takes priority over the matrix fields for that repo.
 | `synthesis_agent` | string | | Agent for combining implicit matrix results |
 | `synthesis_backup_agent` | string | | Backup agent for implicit matrix synthesis when the primary fails |
 | `synthesis_model` | string | | Model override for implicit matrix synthesis |
+| `sandbox_reviews` | bool | `false` | Run Codex reviewers and synthesis in a sandbox that cannot read host files or logins. Global only. See [Sandboxing CI reviews](#sandboxing-ci-reviews). |
 | `check` | bool | `false` | Try synthesized findings before posting |
 | `label` | bool | `false` | Label checked findings to decide which ones fold; requires `check`. See [Labeling checked findings](#labeling-checked-findings). |
 | `rewrite` | bool | `false` | Rewrite checked findings in plain words; requires `check` |

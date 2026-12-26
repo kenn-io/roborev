@@ -817,6 +817,8 @@ type preparedJobCheckout struct {
 	eventWorktreePath   string
 	cleanup             func()
 	isolatedLocalReview bool
+	// sandbox is set when the agent must run confined to it.
+	sandbox *ciReviewSandbox
 }
 
 func (checkout preparedJobCheckout) resolvedConfigRepoPath() string {
@@ -859,7 +861,8 @@ func (wp *WorkerPool) prepareJobCheckout(
 		return preparedJobCheckout{}, err
 	}
 	checkout := preparedJobCheckout{promptRepoPath: job.RepoPath, configRepoPath: job.RepoPath}
-	if !requiresCIWorktree {
+	sandboxed := sandboxesCIReview(job, cfg, requiresCIWorktree)
+	if !requiresCIWorktree && !sandboxed {
 		repoPath := resolveEffectiveRepoPath(workerID, job)
 		checkout.promptRepoPath = repoPath
 		checkout.configRepoPath = repoPath
@@ -896,6 +899,16 @@ func (wp *WorkerPool) prepareJobCheckout(
 	agentRepoPath, cleanup, err := wp.createExactCheckout(ctx, workerID, job, setupRunner)
 	if err != nil {
 		return preparedJobCheckout{}, err
+	}
+	if sandboxed {
+		// Agents can leave read-only files in their work directory.
+		cleanup = ciCheckCleanup(agentRepoPath, cleanup)
+		checkout.sandbox, err = newCIReviewSandbox(ctx, job, agentRepoPath)
+		if err != nil {
+			cleanup()
+			return preparedJobCheckout{}, err
+		}
+		agentRepoPath = checkout.sandbox.repo
 	}
 	checkout.agentRepoPath = agentRepoPath
 	if checkout.isolatedLocalReview {
@@ -1414,9 +1427,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
-	// Session resume can retain the old checkout cwd. Clear both persisted and
-	// in-memory metadata before capturing a fresh session for this attempt.
-	if checkout.isolatedLocalReview {
+	// Session resume can retain the old checkout cwd, and a sandboxed agent has
+	// a fresh home. Clear both persisted and in-memory metadata before
+	// capturing a fresh session for this attempt.
+	if checkout.isolatedLocalReview || checkout.sandbox != nil {
 		if err := wp.db.IsolateJobSession(job.ID, workerID); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("clear review session: %v", err))
 			return
@@ -1733,6 +1747,19 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		job.SessionID = ""
 		job.ResumeSourceJobUUID = nil
+	}
+
+	if checkout.sandbox != nil {
+		sandboxed, err := wp.sandboxCIReviewAgent(ctx, job, a, checkout.sandbox)
+		if errors.Is(err, errCIReviewSandboxAgent) {
+			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, a.Name(), err.Error())
+			return
+		}
+		if err != nil {
+			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("prepare review sandbox: %v", err))
+			return
+		}
+		a = sandboxed
 	}
 
 	// Use the actual agent name (may differ from requested if fallback occurred)

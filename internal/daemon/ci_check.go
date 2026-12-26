@@ -312,12 +312,9 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 	}
 	run.Command = command
 	readPaths := []string{codexDir}
-	toolPath := os.Getenv("PATH")
 	miseRoots, miseBins, miseData := ciCheckMisePaths(ctx, out)
 	readPaths = append(readPaths, miseRoots...)
-	if len(miseBins) > 0 {
-		toolPath = strings.Join(miseBins, string(os.PathListSeparator)) + string(os.PathListSeparator) + toolPath
-	}
+	toolPath := ciSandboxToolPath(miseBins)
 	run.Job.WorkDir = filepath.Join(root, "work")
 	var objects string
 	if run.Repo, objects, err = cloneCICheckRepo(ctx, job.RepoPath, checkout, run.Job.WorkDir); err != nil {
@@ -348,9 +345,9 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 	if err = os.Symlink(filepath.Join(run.Job.WorkDir, "tmp"), filepath.Join(tmpAlias, "t")); err != nil {
 		return
 	}
-	env := []string{"PATH=" + toolPath, "HOME=" + filepath.Join(root, "home"), "TMPDIR=" + filepath.Join(tmpAlias, "t"), "GOCACHE=" + filepath.Join(run.Job.WorkDir, "gocache"), "GOPROXY=off", "LANG=C.UTF-8", "TERM=dumb"}
-	if miseData != "" {
-		env = append(env, "MISE_DATA_DIR="+miseData, "MISE_STATE_DIR="+filepath.Join(run.Job.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(run.Job.WorkDir, "mise-system"), "MISE_CEILING_PATHS="+root)
+	env, err := ciSandboxEnv(root, run.Job.WorkDir, filepath.Join(tmpAlias, "t"), miseBins, miseData)
+	if err != nil {
+		return
 	}
 	if len(goPaths) == 2 {
 		env[0] = "PATH=" + filepath.Join(goPaths[0], "bin") + string(os.PathListSeparator) + toolPath
@@ -359,17 +356,33 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 	if pythonBin != "" {
 		env[0] = "PATH=" + pythonBin + string(os.PathListSeparator) + strings.TrimPrefix(env[0], "PATH=")
 	}
-	// nono protects HOME/.nono, so HOME sits outside its writable grant.
-	for _, dir := range []string{filepath.Join(root, "home"), filepath.Join(run.Job.WorkDir, "tmp"), filepath.Join(run.Job.WorkDir, "gocache")} {
-		if err = os.Mkdir(dir, 0o700); err != nil {
-			return
-		}
-	}
 	run.Job.ReadPaths = readPaths
-	// Matches the checker evaluation's 8 GiB process budget.
-	run.Job.MemoryMax = 8 << 30
+	run.Job.MemoryMax = ciSandboxMemoryMax
 	run.Job.Env = env
 	return
+}
+
+// ciSandboxMemoryMax matches the checker evaluation's 8 GiB process budget.
+const ciSandboxMemoryMax = 8 << 30
+
+func ciSandboxToolPath(miseBins []string) string {
+	return strings.Join(append(slices.Clone(miseBins), os.Getenv("PATH")), string(os.PathListSeparator))
+}
+
+// ciSandboxEnv creates a sandboxed job's private directories and returns the
+// environment that points at them, with PATH first. tmp may be a link to workDir/tmp.
+func ciSandboxEnv(root, workDir, tmp string, miseBins []string, miseData string) ([]string, error) {
+	// nono protects HOME/.nono, so HOME sits outside its writable grant.
+	for _, dir := range []string{filepath.Join(root, "home"), filepath.Join(workDir, "tmp"), filepath.Join(workDir, "gocache")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	env := []string{"PATH=" + ciSandboxToolPath(miseBins), "HOME=" + filepath.Join(root, "home"), "TMPDIR=" + tmp, "GOCACHE=" + filepath.Join(workDir, "gocache"), "GOPROXY=off", "LANG=C.UTF-8", "TERM=dumb"}
+	if miseData != "" {
+		env = append(env, "MISE_DATA_DIR="+miseData, "MISE_STATE_DIR="+filepath.Join(workDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(workDir, "mise-system"), "MISE_CEILING_PATHS="+root)
+	}
+	return env, nil
 }
 
 // cloneCICheckRepo gives the checker its own Git config, since the shared clone's can hold credentials.
