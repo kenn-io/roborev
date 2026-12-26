@@ -438,8 +438,8 @@ synthesis_agent = "test"
 		assert.Equal("design", job.ReviewType)
 		assert.Empty(job.PanelName)
 
-		req.Panel = "fg"
-		assert.Equal("fg", enqueuePanelViaHTTP(t, server, req).PanelName, "an explicit panel still wins")
+		req.Panel = "hook"
+		assert.Equal("hook", enqueuePanelViaHTTP(t, server, req).PanelName, "an explicit panel still wins")
 	})
 
 	t.Run("post_commit uses hook_review_panel", func(t *testing.T) {
