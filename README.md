@@ -8,7 +8,7 @@
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5+"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://roborev.io"><img src="https://img.shields.io/badge/Docs-roborev.io-blue" alt="Docs"></a>
-  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="https://discord.gg/nEB7VaAnU9"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">
@@ -33,9 +33,9 @@ into your agentic loop while context is fresh.
   git hooks. No remote review workflow required.
 - **Auto-Fix** - `roborev fix` feeds review findings to an agent that
   applies fixes and commits. `roborev refine` iterates until reviews pass.
-- **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode bring
-  open findings back into the active agent session.
+- **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Factory
+  Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode bring open
+  findings back into the active agent session.
 - **Custom Reviews** - Write your own rubrics and run them as review panels,
   for code or for documents such as legal drafts. `/roborev-setup-review`
   interviews you and writes the setup. Reviewers can read PDFs that a commit
