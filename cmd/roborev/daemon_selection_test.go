@@ -52,12 +52,12 @@ func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 				probes++
 				return &daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version}, nil
 			}
-			cleanupZombieDaemons = func(ep daemon.DaemonEndpoint) int { events = append(events, "cleanup:"+ep.Address); return 1 }
+			cleanupZombieDaemons = func() int { events = append(events, "cleanup"); return 1 }
 			startDaemonForEnsure = func() error { starts++; events = append(events, "start"); return nil }
 			require.NoError(t, ensureDaemon())
 			assert.Zero(t, probes)
 			assert.Equal(t, 1, starts)
-			assert.Equal(t, []string{"cleanup:127.0.0.1:1", "start"}, events)
+			assert.Equal(t, []string{"cleanup", "start"}, events)
 		})
 	}
 }
@@ -72,7 +72,7 @@ func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 		return nil, os.ErrNotExist
 	}
 	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	cleanupZombieDaemons = func() int { cleanups++; return 0 }
 	findDaemonService = func(context.Context, int) (*daemonService, error) { services++; return nil, nil }
 	require.ErrorIs(t, ensureDaemon(), discoveryErr)
 	assert.Zero(t, starts)
@@ -115,7 +115,7 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 				return service, nil
 			}
 			var mutations []string
-			cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { mutations = append(mutations, "cleanup"); return 0 }
+			cleanupZombieDaemons = func() int { mutations = append(mutations, "cleanup"); return 0 }
 			startDaemonForEnsure = func() error { mutations = append(mutations, "detached start"); return nil }
 			drainManagedDaemon = func(*daemon.RuntimeInfo) error { mutations = append(mutations, "drain"); return nil }
 			startDaemonService = func(context.Context, string) error { mutations = append(mutations, "service start"); return nil }
@@ -189,7 +189,7 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 
 	var starts, cleanups int
 	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	cleanupZombieDaemons = func() int { cleanups++; return 0 }
 
 	_, resolveErr := resolveDaemonEndpoint()
 	require.ErrorIs(t, resolveErr, daemon.ErrClientConfig)

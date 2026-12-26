@@ -352,7 +352,7 @@ func TestCLIDaemonRecoveryHints(t *testing.T) {
 	starts := 0
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	startDaemonForEnsure = func() error { starts++; return localFailure }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	cleanupZombieDaemons = func() int { return 0 }
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
 			args := []string{"list", "--json"}

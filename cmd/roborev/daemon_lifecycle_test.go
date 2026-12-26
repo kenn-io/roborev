@@ -69,7 +69,7 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 func TestEnsureDaemonForHookLeavesSilentDaemon(t *testing.T) {
 	isolateDaemonSelection(t)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	cleanupZombieDaemons = func() int { return 0 }
 	require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
 	starts := 0
 	startDaemonForEnsure = func() error { starts++; return nil }
