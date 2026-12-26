@@ -216,7 +216,7 @@ func TestAuthDeniedRuntimeIsPreserved(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	CleanupZombieDaemons(ep)
+	CleanupZombieDaemons()
 	_, err = os.Stat(RuntimePathForPID(os.Getpid()))
 	assert.NoError(t, err)
 }
@@ -258,7 +258,7 @@ func TestAuthDiscoverySkipsStaleProcesses(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, os.ErrNotExist)
-			cleaned := CleanupZombieDaemons(ep)
+			cleaned := CleanupZombieDaemons()
 			assert.Zero(t, requests.Load(), "stale discovery and cleanup must not send credentials")
 			if state == "unjudged" {
 				assert.Zero(t, cleaned)

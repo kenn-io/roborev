@@ -134,7 +134,7 @@ func TestRenamedDaemonKeepsRecordAndReceivesShutdown(t *testing.T) {
 			path, err := runtimeStore().Write(rec)
 			require.NoError(t, err)
 
-			assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
+			assert.Zero(t, CleanupZombieDaemons())
 			runtimes, err := ListAllRuntimes()
 			require.NoError(t, err)
 			require.Len(t, runtimes, 1)
@@ -496,20 +496,18 @@ func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
 		}
 	}()
 
-	target := DaemonEndpoint{Network: "unix", Address: socketPath}
-
-	// Write a stale runtime file that points at the target socket. The PID is
-	// dead, so only the target check keeps the socket.
+	// Write a stale runtime file that points at the socket, which another
+	// daemon may have reused. The recorded PID is dead.
 	runtimePath, err := runtimeStore().Write(kitdaemon.RuntimeRecord{
 		PID: math.MaxInt32, Network: "unix", Address: socketPath,
 	})
 	require.NoError(t, err)
 
-	cleaned := CleanupZombieDaemons(target)
+	cleaned := CleanupZombieDaemons()
 
 	assert.Equal(1, cleaned, "should count stale daemon as cleaned")
 	assert.NoFileExists(runtimePath, "runtime file should be removed")
-	assert.FileExists(socketPath, "target socket must be preserved")
+	assert.FileExists(socketPath, "the socket may belong to another daemon")
 }
 
 func TestCleanupZombieDaemonsPreservesLiveLegacyDaemon(t *testing.T) {
@@ -524,7 +522,7 @@ func TestCleanupZombieDaemonsPreservesLiveLegacyDaemon(t *testing.T) {
 		t, dataDir, fmt.Sprintf("daemon.%d.json", os.Getpid()),
 		os.Getpid(), addr,
 	)
-	cleaned := CleanupZombieDaemons(DaemonEndpoint{})
+	cleaned := CleanupZombieDaemons()
 
 	assert.Zero(t, cleaned)
 	assert.FileExists(t, legacyPath)
@@ -679,7 +677,7 @@ func TestCleanupZombieDaemonsPreservesAccessDeniedRuntime(t *testing.T) {
 	}
 	t.Cleanup(func() { probeRuntimeEndpoint = origProbe })
 
-	cleaned := CleanupZombieDaemons(primary)
+	cleaned := CleanupZombieDaemons()
 
 	assert.Zero(t, cleaned)
 	assert.FileExists(t, runtimePath)

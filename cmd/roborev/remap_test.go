@@ -104,7 +104,7 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 	pair := oldSHA + " " + newSHA
 	isolateDaemonSelection(t)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	cleanupZombieDaemons = func() int { return 0 }
 	requests := make(chan daemon.RemapRequest, 1)
 	starts := 0
 	startDaemonForEnsure = func() error {

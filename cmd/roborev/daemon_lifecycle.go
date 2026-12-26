@@ -473,7 +473,7 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 	// not serve /api/ping, but they can still hold the default port and DB.
 	// Cleanup uses only this data directory's runtime records. Never adopt
 	// an unpublished daemon by probing the shared default loopback port.
-	cleanupZombieDaemons(fallbackDaemonEndpoint())
+	cleanupZombieDaemons()
 
 	runtimes, err := liveDaemonRuntimes()
 	if err != nil {

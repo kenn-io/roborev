@@ -100,7 +100,7 @@ func TestServerStartAfterShellLaunchedSandbox(t *testing.T) {
 func TestSandboxCleanupKeepsHostRuntime(t *testing.T) {
 	if dataDir := os.Getenv("ROBOREV_TEST_HOST_RUNTIME_DATA"); dataDir != "" {
 		t.Setenv("ROBOREV_DATA_DIR", dataDir)
-		assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
+		assert.Zero(t, CleanupZombieDaemons())
 		return
 	}
 

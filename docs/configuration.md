@@ -2122,7 +2122,9 @@ roborev daemon run --addr "unix:///custom/path.sock"
 ```
 
 Stale socket files from previous daemon runs are cleaned up automatically on
-startup. The socket is removed on graceful shutdown.
+startup. The daemon does not start if another process answers on the socket or
+if the path holds any other kind of file. The socket is removed on graceful
+shutdown.
 
 !!! note
 
