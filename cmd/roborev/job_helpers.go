@@ -38,8 +38,6 @@ func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, 
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
 func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
 	api := newDaemonReviewAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second))
-	pollInterval := pollStartInterval
-	maxInterval := pollMaxInterval
 	lastOutputLen := 0
 	lastStatus := ""
 	waitDots := 0
@@ -49,7 +47,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(pollStartInterval):
 		}
 
 		job, err := api.getJob(ctx, jobID)
@@ -130,11 +128,6 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		case storage.JobStatusCanceled:
 			return nil, fmt.Errorf("job was canceled")
-		}
-
-		// Exponential backoff
-		if pollInterval < maxInterval {
-			pollInterval = min(pollInterval*3/2, maxInterval)
 		}
 	}
 }

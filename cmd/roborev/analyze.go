@@ -795,8 +795,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 // The context controls the maximum wait time.
 func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int64, progress io.Writer) (*storage.Review, error) {
 	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(30*time.Second))
-	pollInterval := pollStartInterval
-	maxInterval := pollMaxInterval
 	var pause queuePauseNotice
 
 	for {
@@ -827,11 +825,7 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("waiting for job: %w", ctx.Err())
-		case <-time.After(pollInterval):
-		}
-
-		if pollInterval < maxInterval {
-			pollInterval = min(pollInterval*3/2, maxInterval)
+		case <-time.After(pollStartInterval):
 		}
 	}
 }
