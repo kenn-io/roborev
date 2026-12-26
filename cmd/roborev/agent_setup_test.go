@@ -470,6 +470,8 @@ func fakeCodexAppServer() int {
 				return 4
 			}
 			result = map[string]any{}
+		case "thread/start":
+			result = map[string]any{"thread": map[string]any{"id": "thread-1"}}
 		case "mcpServerStatus/list":
 			if path := os.Getenv("ROBOREV_TEST_MCP_MARKER"); path != "" {
 				if err := os.WriteFile(path, nil, 0o600); err != nil {
