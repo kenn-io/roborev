@@ -1627,12 +1627,69 @@ func (db *DB) completeJob(
 			return err
 		}
 	}
+	if err := copySourceComments(ctx, conn, jobID, machineID, sources); err != nil {
+		return err
+	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	if err != nil {
 		return err
 	}
 	committed = true
+	return nil
+}
+
+// copySourceComments copies the user's comments on closed compact sources to
+// the compact job, so later fixes still see them. Tool notes stay behind. A
+// comment on a commit that several sources share is copied once.
+func copySourceComments(ctx context.Context, conn *sql.Conn, jobID int64, machineID uuid.UUID, sources []CompactSourceIdentity) error {
+	copied := make(map[int64]bool)
+	for _, source := range sources {
+		var job ReviewJob
+		if err := conn.QueryRowContext(ctx,
+			`SELECT repo_id, commit_id, git_ref, COALESCE(job_type, 'review') FROM review_jobs WHERE id = ?`, source.JobID,
+		).Scan(&job.RepoID, &job.CommitID, &job.GitRef, &job.JobType); err != nil {
+			return fmt.Errorf("read compact source %d: %w", source.JobID, err)
+		}
+		commitID, sha := job.LegacyCommentLookupTarget()
+		rows, err := conn.QueryContext(ctx, `
+			SELECT id, responder, response, source, created_at FROM responses
+			WHERE (job_id = ? OR commit_id = ? OR commit_id = (SELECT id FROM commits WHERE repo_id = ? AND sha = ?))
+			AND responder NOT LIKE 'roborev-%'
+			ORDER BY created_at, id`, source.JobID, commitID, job.RepoID, sha)
+		if err != nil {
+			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
+		}
+		type comment struct {
+			id                                     int64
+			responder, response, origin, createdAt string
+		}
+		var comments []comment
+		for rows.Next() {
+			var c comment
+			if err := rows.Scan(&c.id, &c.responder, &c.response, &c.origin, &c.createdAt); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan comment of compact source %d: %w", source.JobID, err)
+			}
+			comments = append(comments, c)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
+		}
+		for _, c := range comments {
+			if copied[c.id] {
+				continue
+			}
+			copied[c.id] = true
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO responses (job_id, responder, response, source, uuid, source_machine_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				jobID, c.responder, fmt.Sprintf("[Comment on job %d] %s", source.JobID, c.response),
+				c.origin, uuid.New(), machineID, c.createdAt); err != nil {
+				return fmt.Errorf("copy comment of compact source %d: %w", source.JobID, err)
+			}
+		}
+	}
 	return nil
 }
 
