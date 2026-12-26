@@ -413,8 +413,8 @@ Host requirements:
 - A systemd user manager reachable through `XDG_RUNTIME_DIR` and, when needed,
     `DBUS_SESSION_BUS_ADDRESS`. Each run uses a scope with the caller's
     `MemoryMax` and `MemorySwapMax=0`.
-- A Codex login file with `tokens.access_token`, by default in the host's
-    `CODEX_HOME` or `~/.codex`.
+- A Codex login file with a ChatGPT login or an OpenAI API key, by default in
+    the host's `CODEX_HOME` or `~/.codex`.
 - `/bin/sh` for the scope launcher.
 - Bash, cat, touch, and rm under `/bin`, plus `/usr/bin/python3`, for the
     self-check.
@@ -427,11 +427,11 @@ unenforceable policy stops the run before Codex starts.
 Codex runs in agentic mode with a private `CODEX_HOME`. By default, it is inside
 the job directory. When log retention is enabled, it is inside the configured
 log directory. Its provider uses nono's credential route. The nono supervisor
-reads the host login on demand and injects the access token into model requests.
-The job sees only a placeholder key and a loopback URL. Only `POST /responses`
-to the Codex upstream goes out. The configuration file contains provider
-settings. Web search is disabled. The host login and user D-Bus stay outside the
-sandbox. Planning refuses this agentic mode.
+reads the host login on demand and injects its access token or API key into
+model requests. The job sees only a placeholder key and a loopback URL. Only
+`POST /responses` to the Codex upstream goes out. The configuration file
+contains provider settings. Web search is disabled. The host login and user
+D-Bus stay outside the sandbox. Planning refuses this agentic mode.
 
 Tests that start a loopback server, such as `httptest.NewServer`, fail inside
 this sandbox. Run `make test-sandbox-integration` with nono and Codex on PATH to

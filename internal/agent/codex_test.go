@@ -1198,10 +1198,51 @@ func TestCodexSandboxRefusesInvalidPreconditions(t *testing.T) {
 	}
 }
 
+// setCodexLogin points CODEX_HOME at a new directory that holds the login.
+func setCodexLogin(t *testing.T, login string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte(login), 0o600))
+}
+
+// Each kind of login goes only to the API that accepts it.
+func TestCodexSandboxLoginRoute(t *testing.T) {
+	skipIfWindows(t)
+	const chatGPT, api = "https://chatgpt.com/backend-api/codex", "https://api.openai.com/v1"
+	for _, tc := range []struct{ name, login, upstream, credential string }{
+		{"subscription", `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"token"}}`, chatGPT, "token"},
+		{"subscription without mode", `{"tokens":{"access_token":"token"}}`, chatGPT, "token"},
+		{"subscription with leftover key", `{"auth_mode":"chatgpt","OPENAI_API_KEY":"key","tokens":{"access_token":"token"}}`, chatGPT, "token"},
+		{"API key", `{"auth_mode":"apikey","OPENAI_API_KEY":"key"}`, api, "key"},
+		{"API key without mode", `{"OPENAI_API_KEY":"key"}`, api, "key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setCodexLogin(t, tc.login)
+			work := t.TempDir()
+			job, cleanup, err := (&CodexSandbox{Job: sandbox.Job{WorkDir: work}}).prepare(work)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			assert.Equal(t, tc.upstream, job.Route.Upstream)
+			python, err := exec.LookPath("python3")
+			if err != nil {
+				t.Skip("requires python3")
+			}
+			out, err := exec.CommandContext(t.Context(), python, job.Route.Capture[1:]...).Output()
+			require.NoError(t, err)
+			assert.Equal(t, tc.credential, strings.TrimSpace(string(out)))
+		})
+	}
+	setCodexLogin(t, "not json")
+	work := t.TempDir()
+	_, _, err := (&CodexSandbox{Job: sandbox.Job{WorkDir: work}}).prepare(work)
+	require.ErrorContains(t, err, "read Codex login")
+}
+
 func TestCodexSandboxRepoContainment(t *testing.T) {
 	skipIfWindows(t)
 	work := t.TempDir()
-	t.Setenv("CODEX_HOME", t.TempDir())
+	setCodexLogin(t, `{"tokens":{"access_token":"token"}}`)
 	repo := filepath.Join(work, "repo")
 	require.NoError(t, os.Mkdir(repo, 0o700))
 	s := CodexSandbox{Job: sandbox.Job{WorkDir: work}}
@@ -1278,7 +1319,7 @@ func TestCodexSandboxCleansHomeWhenJobCommandFails(t *testing.T) {
 
 func TestCodexSandboxLogDir(t *testing.T) {
 	work, logs := t.TempDir(), t.TempDir()
-	t.Setenv("CODEX_HOME", t.TempDir())
+	setCodexLogin(t, `{"tokens":{"access_token":"token"}}`)
 	for _, tc := range []struct{ name, dir, label string }{
 		{"empty label", logs, ""},
 		{"leading whitespace label", logs, " job"},

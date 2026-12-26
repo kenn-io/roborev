@@ -28,6 +28,15 @@ import (
 // planted host secrets, even though the daemon's account can.
 func TestCIReviewSandboxIntegration(t *testing.T) {
 	testutil.RequireSandboxIntegration(t)
+	for name, login := range map[string]string{
+		"subscription": `{"tokens":{"access_token":"planted-login-secret"}}`,
+		"API key":      `{"auth_mode":"apikey","OPENAI_API_KEY":"planted-login-secret"}`,
+	} {
+		t.Run(name, func(t *testing.T) { testCIReviewSandbox(t, login) })
+	}
+}
+
+func testCIReviewSandbox(t *testing.T, loginJSON string) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := tc.Pool.cfgGetter.Config()
 	cfg.CI.SandboxReviews = true
@@ -49,7 +58,7 @@ func TestCIReviewSandboxIntegration(t *testing.T) {
 	t.Setenv("CODEX_HOME", loginDir)
 	t.Setenv("PLANTED_TOKEN", "planted-env-secret")
 	login := filepath.Join(loginDir, "auth.json")
-	require.NoError(t, os.WriteFile(login, []byte(`{"tokens":{"access_token":"planted-login-secret"}}`), 0o600))
+	require.NoError(t, os.WriteFile(login, []byte(loginJSON), 0o600))
 	other := filepath.Join(t.TempDir(), "other-service-token")
 	require.NoError(t, os.WriteFile(other, []byte("planted-file-secret"), 0o600))
 	probe := fmt.Sprintf(`cat fixture.txt

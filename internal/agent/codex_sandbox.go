@@ -74,14 +74,18 @@ func (s *CodexSandbox) prepare(repoPath string) (sandbox.Job, func(), error) {
 	if err != nil {
 		return job, nil, fmt.Errorf("resolve Codex login path: %w", err)
 	}
-	job.DenyReadPaths = append(append([]string{}, job.DenyReadPaths...), filepath.Join(hostHome, "auth.json"))
-	upstream := s.Upstream
-	if upstream == "" {
-		upstream = "https://chatgpt.com/backend-api/codex"
+	login := filepath.Join(hostHome, "auth.json")
+	job.DenyReadPaths = append(append([]string{}, job.DenyReadPaths...), login)
+	upstream, credential, err := codexLoginRoute(login)
+	if err != nil {
+		return job, nil, err
+	}
+	if s.Upstream != "" {
+		upstream = s.Upstream
 	}
 	job.Route = sandbox.Route{
 		Name: "codex", Upstream: upstream, Path: "/responses", EnvVar: "CODEX_PHANTOM",
-		Capture: []string{"/usr/bin/python3", "-I", "-c", `import json,sys; print(json.load(open(sys.argv[1]))["tokens"]["access_token"])`, filepath.Join(hostHome, "auth.json")},
+		Capture: []string{"/usr/bin/python3", "-I", "-c", `import json,sys; print(json.load(open(sys.argv[1]))` + credential + `)`, login},
 	}
 	homeDir, prefix := job.WorkDir, ".codex-home-"
 	if s.LogDir != "" {
@@ -135,4 +139,27 @@ wire_api = "responses"
 	}
 	job.Env = append(append([]string{}, job.Env...), "CODEX_HOME="+home)
 	return job, cleanup, nil
+}
+
+// codexLoginRoute returns the API that accepts the host's Codex login and the
+// Python subscript that reads its credential from auth.json. Codex uses an API
+// key when auth_mode says so, or when auth_mode is absent and a key is stored.
+// The subscript is fixed before the run, so a login that changes kind during
+// it fails instead of sending one kind of credential to the other API.
+func codexLoginRoute(path string) (upstream, credential string, err error) {
+	var login struct {
+		Mode   string `json:"auth_mode"`
+		APIKey string `json:"OPENAI_API_KEY"`
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &login)
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read Codex login: %w", err)
+	}
+	if login.Mode == "apikey" || login.Mode == "" && login.APIKey != "" {
+		return "https://api.openai.com/v1", `["OPENAI_API_KEY"]`, nil
+	}
+	return "https://chatgpt.com/backend-api/codex", `["tokens"]["access_token"]`, nil
 }
