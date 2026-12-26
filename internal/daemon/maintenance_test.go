@@ -486,6 +486,61 @@ func TestMaintenanceCleanJobLogs(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestSyncStatusReportsIntervalInEffect(t *testing.T) {
+	for _, tc := range []struct {
+		configured, want string
+		withWorker       bool
+	}{
+		{"", "1h", true},
+		{"soon", "1h", true},
+		{"-5m", "1h", true},
+		{"90s", "90s", true},
+		{"", "1h", false},
+	} {
+		t.Run(tc.configured, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			cfg := config.DefaultConfig()
+			cfg.Sync.Enabled = true
+			cfg.Sync.Interval = tc.configured
+			if tc.withWorker {
+				// Not started, so it never connects to PostgreSQL.
+				server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+			}
+			server.configWatcher.cfgMu.Lock()
+			server.configWatcher.cfg = cfg
+			server.configWatcher.cfgMu.Unlock()
+
+			response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result SyncStatusOutput
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
+			assert.Equal(t, tc.withWorker, result.Body.Enabled)
+			assert.Equal(t, tc.want, result.Body.Interval)
+		})
+	}
+}
+
+func TestSyncStatusKeepsWorkerIntervalAfterConfigChange(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	cfg := config.DefaultConfig()
+	cfg.Sync.Enabled = true
+	cfg.Sync.Interval = "5m"
+	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+
+	reloaded := config.DefaultConfig()
+	reloaded.Sync.Enabled = true
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = reloaded
+	server.configWatcher.cfgMu.Unlock()
+
+	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result SyncStatusOutput
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
+	assert.True(t, result.Body.Enabled)
+	assert.Equal(t, "5m", result.Body.Interval)
+}
+
 func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server, db, dir := newTestServer(t)
 	cfg := config.DefaultConfig()
