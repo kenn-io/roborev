@@ -276,6 +276,7 @@ func newServerWithLogs(
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
 	})
+	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(
 		daemonAgentHookSource{db: db, errorLog: errorLog},
 	)
@@ -312,6 +313,23 @@ func newServerWithLogs(
 
 	s.postCommitScheduler = newPostCommitScheduler(s.flushPostCommitBatch)
 	return s
+}
+
+// warnAuthKeyNeedsRestart reports a reloaded auth key that differs from the
+// startup key, which this daemon keeps using.
+func (s *Server) warnAuthKeyNeedsRestart(cfg *config.Config) {
+	current := "still requires the key it started with"
+	if s.authKey == "" {
+		current = "still accepts requests without a key"
+	}
+	reloaded := *cfg
+	if err := reloaded.ResolveAuthKey(); err != nil {
+		log.Printf("Warning: cannot read the changed auth key, and this daemon %s: %v", current, err)
+		return
+	}
+	if reloaded.EffectiveAuthKey() != s.authKey {
+		log.Printf("Warning: auth key changed, but this daemon %s (requires daemon restart to take effect)", current)
+	}
 }
 
 // Start begins the server and worker pool

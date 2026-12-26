@@ -1808,9 +1808,13 @@ behavior, health fields, and sidecar recovery.
 The daemon automatically watches `~/.roborev/config.toml` for changes. Most
 settings take effect immediately without restarting the daemon.
 
-**Settings that require daemon restart:** `server_addr`, the `[web]` section,
-the `[mcp]` section, the `[sync]` section, the `[search]` section, and
-`poll_interval` in the `[ci]` section.
+**Settings that require daemon restart:** `server_addr`, `auth_key`,
+`auth_key_file`, the `[web]` section, the `[mcp]` section, the `[sync]` section,
+the `[search]` section, and `poll_interval` in the `[ci]` section.
+
+If you add, change or remove the auth key while the daemon runs, the daemon logs
+a warning and keeps the key it started with. A daemon that started without a key
+keeps accepting requests without one until you restart it.
 
 Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
@@ -2135,6 +2139,18 @@ Set a shared key to require authentication for native daemon APIs, including
 reads, shutdown, streaming, profiling, MCP and the OpenAPI document. With no key
 source configured, authentication stays disabled. Repo config cannot override
 the key.
+
+Without a key, any program that can reach the daemon's TCP address can use the
+API, but web pages cannot. The daemon answers HTTP 403 when:
+
+- The `Host` header is not `localhost` or a loopback IP address. Any port is
+    accepted, so SSH port forwarding works.
+- A browser sends a write, such as a `POST`, for a page from another origin.
+
+A reverse proxy or container that reaches the daemon by another host name must
+send a loopback `Host` header, or you can set a key. Requests over a Unix socket
+skip these checks. So do `GET /api/ping` and `GET /api/health`, which then
+return only the fields that callers without a key get.
 
 To keep the key out of your global config, create a private file in your
 existing roborev directory. On Unix, generate 32 random bytes as 64 lowercase
