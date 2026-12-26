@@ -562,6 +562,13 @@ Full documentation available at **[roborev.io](https://roborev.io)**:
 For local development in this repo, install hooks with `prek install` or run
 `make install-hooks` as a thin wrapper around `prek install`.
 
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
+
 ## License
 
 MIT
