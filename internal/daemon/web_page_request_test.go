@@ -8,13 +8,13 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testutil"
@@ -140,7 +140,8 @@ func TestReloadReportsAuthKeyNeedsRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			keyFile := filepath.Join(dir, "auth.key")
-			require.NoError(t, os.WriteFile(keyFile, []byte(first), 0o600))
+			// The secret reader requires a private Windows ACL as well as POSIX permissions.
+			require.NoError(t, secretref.WriteFile(keyFile, first))
 			configFile := filepath.Join(dir, "config.toml")
 			line := func(key string) string {
 				switch key {
