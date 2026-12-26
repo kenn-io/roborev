@@ -886,7 +886,7 @@ panel-era cursors are namespaced and cannot be resumed against each other.
 roborev export ci-costs
 roborev export ci-costs --since 2026-07-01 --until 2026-07-31
 roborev export ci-costs --limit 1000
-roborev export ci-costs --cursor "$NEXT_CURSOR" --until 2026-08-01
+roborev export ci-costs --cursor "$NEXT_CURSOR"
 roborev export ci-costs --legacy
 ```
 
@@ -895,7 +895,7 @@ roborev export ci-costs --legacy
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
 | `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
-| `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
+| `--cursor <opaque>` | Resume strictly after a previous `next_cursor`, within the time bounds of that export. Mutually exclusive with `--since` and `--until` |
 | `--limit <n>` | Maximum jobs to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel jobs |
 
