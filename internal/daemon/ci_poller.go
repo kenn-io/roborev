@@ -3185,6 +3185,8 @@ func (p *CIPoller) preparePanelComment(ctx context.Context, row *storage.CIPanel
 	commentConfig.MaxFindings = maxFindings
 	commentConfig.MinConfidence = minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
+	failed, _ := reviewpkg.RequiredMemberFailures(results)
+	commentConfig.RequiredReviewerFailed = failed > 0
 	prepared := preparePanelReviewComment(commentConfig, rev)
 	unread := reviewpkg.UnreadNotice(results)
 	hideFolded := !whenClean && prepared.IsClean()

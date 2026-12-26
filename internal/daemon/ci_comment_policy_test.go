@@ -41,7 +41,8 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "folded without threshold", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "folded at threshold", foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
-		{name: "folded with unread changes", unread: true, foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", outcome: "review_posted", state: "failure", posts: 1},
+		{name: "folded with failed reviewer", defaults: true, partial: true, foldedThreshold: "medium", foldedVerdict: "Review incomplete; a required reviewer failed.", outcome: "review_posted", state: "failure", posts: 1},
+		{name: "folded with unread changes", unread: true, foldedThreshold: "medium", foldedVerdict: "Review incomplete; a required reviewer failed.", outcome: "review_posted", state: "failure", posts: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
 		{name: "upsert refused", upsert: true, existing: true, patchStatus: 422, outcome: "abandoned", state: "error", patches: 1},
@@ -90,10 +91,14 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					}
 				case http.MethodPost:
 					posts++
-					if tc.unread {
+					if tc.foldedVerdict != "" {
 						var body struct{ Body string }
 						assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-						assert.Contains(t, body.Body, "**Not fully reviewed:**")
+						if tc.unread {
+							assert.Contains(t, body.Body, "**Not fully reviewed:**")
+						} else {
+							assert.Contains(t, body.Body, "0 findings shown; 1 folded finding")
+						}
 						assert.Contains(t, body.Body, "**Verdict:** "+tc.foldedVerdict)
 					}
 					w.WriteHeader(http.StatusCreated)
