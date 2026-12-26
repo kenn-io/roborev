@@ -176,6 +176,15 @@ func TestCommentMinConfidence(t *testing.T) {
 }
 
 func TestCommentFold(t *testing.T) {
+	t.Run("confidence hides an unlikely finding", func(t *testing.T) {
+		doc := StructuredReview{Findings: []StructuredFinding{
+			{Severity: "medium", Kind: "defect", Confidence: .5, Unlikely: true, Problem: "Rare failure"},
+			{Severity: "medium", Kind: "improvement", Confidence: .9, Nit: true, Problem: "Naming"},
+		}}
+		body := formatComment(PrepareComment(CommentConfig{MinConfidence: .8}, ReviewResult{Structured: &doc}))
+		assert.Contains(t, body, "0 findings shown; 1 folded finding")
+		assert.Contains(t, body, "No fixes needed before merge.")
+	})
 	t.Run("confidence hides a critical defect", func(t *testing.T) {
 		doc := StructuredReview{Findings: []StructuredFinding{
 			{Severity: "critical", Kind: "defect", Confidence: .5, Problem: "Data loss"},

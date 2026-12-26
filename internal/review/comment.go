@@ -19,6 +19,8 @@ import (
 type CommentConfig struct {
 	MinSeverity string
 	ShowAll     bool
+	// RequiredReviewerFailed prevents a clean verdict after an incomplete review.
+	RequiredReviewerFailed bool
 	// MinConfidence filters stated structured confidence; zero disables it.
 	MinConfidence float64
 	// MaxFindings limits structured findings; zero leaves them unlimited.
@@ -32,7 +34,7 @@ type CommentConfig struct {
 type PreparedComment struct {
 	requiredReviewerFailed bool
 	minSeverity            string
-	passed                 bool
+	noFixesNeeded          bool
 	filteredByPolicy       bool
 	legacy                 bool
 	structured             bool
@@ -56,6 +58,7 @@ type commentFinding struct {
 // supplied publication policy. It never changes the review or its findings.
 func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 	comment := PreparedComment{minSeverity: strings.ToLower(strings.TrimSpace(cfg.MinSeverity)), fullReviewReference: cfg.FullReviewReference}
+	comment.requiredReviewerFailed = cfg.RequiredReviewerFailed
 	threshold := config.SeverityRank(comment.minSeverity)
 	doc := r.Structured
 	if doc == nil && len(r.StructuredOutput) > 0 {
@@ -73,7 +76,6 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 		if effective == "" {
 			effective = r.MinSeverity
 		}
-		comment.passed = !doc.UnableToReview() && doc.Passed(effective)
 		if cfg.ShowAll {
 			comment.minSeverity, threshold, cfg.MinConfidence, cfg.MaxFindings = "", 0, 0, 0
 		}
@@ -93,9 +95,15 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			return config.SeverityRank(b.Severity) - config.SeverityRank(a.Severity)
 		})
 		selected := 0
+		allFolded := true
 		for _, finding := range findings {
 			if finding.Severity != "" && config.SeverityRank(finding.Severity) < threshold {
 				continue
+			}
+			// Confidence and count limits can hide a finding that would stay inline.
+			fold := shouldFold(finding)
+			if !fold {
+				allFolded = false
 			}
 			// Stored findings carry kind and confidence together.
 			if finding.Kind != "" && finding.Confidence < cfg.MinConfidence {
@@ -103,7 +111,6 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 				continue
 			}
 			nit, unlikely := finding.Folds()
-			fold := shouldFold(finding)
 			if selected++; cfg.MaxFindings > 0 && selected > cfg.MaxFindings {
 				comment.omitted++
 				continue
@@ -117,6 +124,7 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 				comment.findings = append(comment.findings, item)
 			}
 		}
+		comment.noFixesNeeded = !doc.UnableToReview() && (allFolded || doc.Passed(effective))
 	} else {
 		// Publication supplies the current header; a stored wrapper is content
 		// to ingest, not permission to bypass the display filter.
@@ -203,10 +211,9 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	noFixesNeeded := comment.passed || (len(comment.findings) == 0 && !comment.filteredByPolicy)
-	if noFixesNeeded && comment.requiredReviewerFailed {
+	if comment.noFixesNeeded && comment.requiredReviewerFailed {
 		out.WriteString(failedReviewerVerdict)
-	} else if noFixesNeeded {
+	} else if comment.noFixesNeeded {
 		out.WriteString("**Verdict:** No fixes needed before merge.")
 	} else {
 		out.WriteString("**Verdict:** Changes require fixes before merge.")
