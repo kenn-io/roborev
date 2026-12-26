@@ -4,6 +4,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1760,47 +1762,41 @@ func TestIntegration_TickerSync(t *testing.T) { //nolint:paralleltest // shares 
 	// Create a review on machine A AFTER both workers are
 	// connected and initial sync is skipped, so it can only
 	// propagate via ticker ticks.
-	createCompletedReview(
+	_, firstReview := createCompletedReview(
 		t, dbA, repoA.ID,
 		"tick1111", "Alice", "First ticker commit",
 		"prompt", "First ticker review",
 	)
 
-	// Wait for machine B to pull machine A's review via ticker
-	waitCondition(
-		t, 10*time.Second,
-		"Machine B pulls A's first review via ticker",
-		func() (bool, error) {
-			jobs, err := dbB.ListJobs("", "", 100, 0)
+	// Jobs and reviews sync separately, so seeing a job does not mean its
+	// review has arrived. Wait for the review and its content on machine B.
+	waitForReview := func(sha, output string) {
+		t.Helper()
+		waitCondition(t, 10*time.Second, "Machine B pulls A's review via ticker: "+sha, func() (bool, error) {
+			review, err := dbB.GetReviewByCommitSHA(sha)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
 			if err != nil {
 				return false, err
 			}
-			return len(jobs) >= 1, nil
-		},
-	)
+			return review.Output == output, nil
+		})
+	}
+	waitForReview("tick1111", firstReview.Output)
 
 	env.assertPgCount("review_jobs", 1)
 	env.assertPgCount("reviews", 1)
 
 	// Verify periodic behavior — create a second review and
 	// confirm it propagates in a later interval.
-	createCompletedReview(
+	_, secondReview := createCompletedReview(
 		t, dbA, repoA.ID,
 		"tick2222", "Alice", "Second ticker commit",
 		"prompt", "Second ticker review",
 	)
 
-	waitCondition(
-		t, 10*time.Second,
-		"Machine B pulls A's second review via ticker",
-		func() (bool, error) {
-			jobs, err := dbB.ListJobs("", "", 100, 0)
-			if err != nil {
-				return false, err
-			}
-			return len(jobs) >= 2, nil
-		},
-	)
+	waitForReview("tick2222", secondReview.Output)
 
 	env.assertPgCount("review_jobs", 2)
 	env.assertPgCount("reviews", 2)
