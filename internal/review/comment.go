@@ -203,9 +203,10 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	if comment.passed && comment.requiredReviewerFailed {
+	noFixesNeeded := comment.passed || len(comment.findings) == 0
+	if noFixesNeeded && comment.requiredReviewerFailed {
 		out.WriteString(failedReviewerVerdict)
-	} else if comment.passed {
+	} else if noFixesNeeded {
 		out.WriteString("**Verdict:** No fixes needed before merge.")
 	} else {
 		out.WriteString("**Verdict:** Changes require fixes before merge.")

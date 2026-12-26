@@ -197,14 +197,17 @@ func TestCommentFold(t *testing.T) {
 		{Severity: "medium", Problem: "another"},
 	}}
 	mixed := formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+	assert.Contains(t, mixed, "Changes require fixes before merge.")
 	assert.Contains(t, mixed, "2 findings shown; 3 folded findings")
 	assert.Less(t, strings.Index(mixed, "another"), strings.Index(mixed, "<details>"))
 	assert.Greater(t, strings.Index(mixed, "rename variable"), strings.Index(mixed, "<details>"))
 	assert.Contains(t, mixed, "2 nits and 1 unlikely finding hidden")
-	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[1:3]}})
+	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[2:4]}})
 	assert.True(t, folded.IsClean())
-	assert.Contains(t, formatComment(folded), "Changes require fixes before merge.")
+	assert.Contains(t, formatComment(folded), "No fixes needed before merge.")
 	assert.Contains(t, formatComment(folded), "0 findings shown; 2 folded findings")
+	folded.requiredReviewerFailed = true
+	assert.Contains(t, formatComment(folded), failedReviewerVerdict)
 	visible := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: []StructuredFinding{
 		{Severity: "high", Problem: "high rare", Unlikely: true},
 		{Severity: "critical", Problem: "critical rare", Unlikely: true},
