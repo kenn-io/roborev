@@ -80,6 +80,9 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			comment.minSeverity, threshold, cfg.MinConfidence, cfg.MaxFindings = "", 0, 0, 0
 		}
 		comment.structured = true
+		if doc.UnableToReview() {
+			comment.requiredReviewerFailed = true
+		}
 		findings := slices.Clone(doc.Findings)
 		shouldFold := func(finding StructuredFinding) bool {
 			nit, unlikely := finding.Folds()
@@ -95,36 +98,33 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			return config.SeverityRank(b.Severity) - config.SeverityRank(a.Severity)
 		})
 		selected := 0
-		allFolded := true
+		// Reuse the sorted copy to evaluate only findings shown inline.
+		visible := findings[:0]
 		for _, finding := range findings {
 			if finding.Severity != "" && config.SeverityRank(finding.Severity) < threshold {
 				continue
-			}
-			// Confidence and count limits can hide a finding that would stay inline.
-			fold := shouldFold(finding)
-			if !fold {
-				allFolded = false
 			}
 			// Stored findings carry kind and confidence together.
 			if finding.Kind != "" && finding.Confidence < cfg.MinConfidence {
 				comment.filteredByPolicy = true
 				continue
 			}
-			nit, unlikely := finding.Folds()
 			if selected++; cfg.MaxFindings > 0 && selected > cfg.MaxFindings {
 				comment.omitted++
 				continue
 			}
 			item := commentFinding{severity: finding.Severity, problem: finding.Problem, fix: finding.Fix, location: finding.Location}
-			if fold && nit {
+			nit, unlikely := finding.Folds()
+			if !cfg.ShowAll && nit {
 				comment.nits = append(comment.nits, item)
-			} else if fold && unlikely {
+			} else if !cfg.ShowAll && unlikely {
 				comment.unlikely = append(comment.unlikely, item)
 			} else {
+				visible = append(visible, finding)
 				comment.findings = append(comment.findings, item)
 			}
 		}
-		comment.noFixesNeeded = !doc.UnableToReview() && (allFolded || doc.Passed(effective))
+		comment.noFixesNeeded = StructuredReview{Findings: visible}.Passed(effective)
 	} else {
 		// Publication supplies the current header; a stored wrapper is content
 		// to ingest, not permission to bypass the display filter.
@@ -184,7 +184,7 @@ func (f *CommentFold) Shift(prefix int) *CommentFold {
 	return &CommentFold{Start: f.Start + prefix, FullReviewReference: f.FullReviewReference}
 }
 
-const failedReviewerVerdict = "**Verdict:** Not passed; a required reviewer failed."
+const failedReviewerVerdict = "**Verdict:** Review incomplete; a required reviewer failed."
 
 // FormatCommentWithFold also returns the start of the generated fold.
 func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {

@@ -745,8 +745,8 @@ func TestRequiredFailureKeepsFindings(t *testing.T) {
 		comment := FormatRawBatchComment(CommentConfig{MinSeverity: "high", ShowAll: showAll}, reviews, "abc1234")
 		header, members, found := strings.Cut(comment, "### Review 1")
 		require.True(t, found)
-		assert.Contains(t, header, "**Verdict:** Not passed; a required reviewer failed.")
-		assert.NotContains(t, members, "Not passed")
+		assert.Contains(t, header, "**Verdict:** Review incomplete; a required reviewer failed.")
+		assert.NotContains(t, members, "Review incomplete")
 		assert.Contains(t, members, "**Verdict:** No ")
 		if showAll {
 			assert.Contains(t, comment, "Unclear name")
