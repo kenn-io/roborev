@@ -41,7 +41,7 @@
     "test": "vitest run pack.test.ts"
   },
   "dependencies": {
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#75e4fb8a8daa958beea6775ef57a0e58b85eb2d0",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#e36f76619fa41a85358e17eb2c824703a97d848b",
     "dompurify": "3.5.0",
     "marked": "18.0.5",
     "mermaid": "12.3.0",
