@@ -7,6 +7,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    user: postgres
     environment:
       POSTGRES_USER: roborev_test
       POSTGRES_PASSWORD: roborev_test_password
@@ -19,4 +20,5 @@ services:
       timeout: 5s
       retries: 10
     tmpfs:
-      - /var/lib/postgresql/data  # Use tmpfs for faster tests, no persistence needed
+      # Use tmpfs for faster tests, no persistence needed. postgres is 70:70 on Alpine.
+      - /var/lib/postgresql/data:uid=70,gid=70,mode=0700

@@ -771,7 +771,7 @@ jobs:
             image=postgres:$PG_TAG
             kit-retry 3 5 docker pull "$image"
           fi
-          docker run -d --name roborev-postgres --pull never \
+          docker run -d --name roborev-postgres --user postgres --pull never \
             -e POSTGRES_USER=roborev_test \
             -e POSTGRES_PASSWORD=roborev_test_password \
             -e POSTGRES_DB=roborev_test \
