@@ -271,7 +271,7 @@ func statusCmd() *cobra.Command {
 
 				// Display recent errors if any
 				if health.ErrorCount > 0 {
-					fmt.Printf("Recent Errors (last 24h): %d\n", health.ErrorCount)
+					fmt.Printf("Warnings and Errors (last 24h): %d\n", health.ErrorCount)
 					for _, e := range health.RecentErrors {
 						ago := time.Since(e.Timestamp).Round(time.Minute)
 						if e.JobID > 0 {

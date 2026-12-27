@@ -777,17 +777,22 @@ func TestCIDefaultBranchReviewsAssignExperimentsPerCommit(t *testing.T) {
 		"landed commits share a branch name, so each commit is assigned on its own")
 }
 
+func githubError(status int, message string) error {
+	return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: status}, Message: message}
+}
+
+func githubIntegrationDenied() error {
+	return githubError(http.StatusForbidden, "Resource not accessible by integration")
+}
+
 func TestCIDefaultBranchStatusDelivery(t *testing.T) {
-	githubError := func(status int, message string) error {
-		return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: status}, Message: message}
-	}
 	tests := []struct {
 		name    string
 		err     error
 		retried bool
 	}{
 		{name: "a failed request is retried", err: errors.New("connection reset"), retried: true},
-		{name: "a token that cannot write statuses", err: githubError(http.StatusForbidden, "Resource not accessible by integration"), retried: true},
+		{name: "a token that cannot write statuses", err: githubIntegrationDenied(), retried: true},
 		{name: "a commit GitHub no longer has", err: githubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
 		{name: "no GitHub credentials", err: errBranchStatusNoToken, retried: true},
 	}

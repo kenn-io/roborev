@@ -96,10 +96,7 @@ func TestHealthCIPollerSkippedCheckPermission(t *testing.T) {
 	checks := 0
 	h.Poller.setSkippedCheckFn = func(string, string, string) error {
 		checks++
-		return fmt.Errorf("create skipped check run: %w", &googlegithub.ErrorResponse{
-			Response: &http.Response{StatusCode: http.StatusForbidden},
-			Message:  "Resource not accessible by integration",
-		})
+		return fmt.Errorf("create skipped check run: %w", githubIntegrationDenied())
 	}
 	statuses := h.CaptureCommitStatuses()
 	assert := assert.New(t)

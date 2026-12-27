@@ -695,18 +695,12 @@ func TestPanelPermanentPostErrorAbandons(t *testing.T) {
 	}{
 		{"comment post", func(p *CIPoller) {
 			p.postPRCommentFn = func(string, int, string) error {
-				return &googlegithub.ErrorResponse{
-					Response: &http.Response{StatusCode: http.StatusNotFound},
-					Message:  "Not Found",
-				}
+				return githubError(http.StatusNotFound, "Not Found")
 			}
 		}},
 		{"target preflight", func(p *CIPoller) {
 			p.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-				return panelPostTarget{}, &googlegithub.ErrorResponse{
-					Response: &http.Response{StatusCode: http.StatusForbidden},
-					Message:  "Resource not accessible by integration",
-				}
+				return panelPostTarget{}, githubIntegrationDenied()
 			}
 		}},
 	} {
