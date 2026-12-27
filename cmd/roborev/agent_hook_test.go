@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestAgentHookInstallSupportsExplicitQwenProfile(t *testing.T) {
@@ -118,7 +119,7 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !tc.missing {
-				dir = writeFakeAgentBinary(t, tc.binary)
+				writeRoborev(t, dir, tc.binary, "")
 			}
 			t.Setenv("PATH", dir)
 			var binaryPath string
@@ -148,9 +149,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			body, err := os.ReadFile(path)
 			require.NoError(t, err)
 			if tc.binary != "roborev" {
-				expectedPath, err := json.Marshal(binaryPath)
-				require.NoError(t, err)
-				assert.Contains(t, string(body), string(expectedPath[1:len(expectedPath)-1]))
+				testutil.AssertQwenHookCommands(t, body, binaryPath,
+					"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook")
 				return
 			}
 			var config struct {
@@ -160,7 +160,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(body, &config))
 			assert := assert.New(t)
-			assert.Contains(string(body), `"roborev agent-hook run --agent qwen`)
+			testutil.AssertQwenHookCommands(t, body, "roborev",
+				"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook", "--mcp")
 			assert.Equal("roborev", config.MCPServers["roborev"].Command)
 			assert.NotContains(string(body), dir)
 		})
