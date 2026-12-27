@@ -4478,56 +4478,17 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	assert.Equal("feature/retry", synth.Branch)
 }
 
-func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.SkipLabels = []string{"skip-review"}
-	statuses := h.CaptureCommitStatuses()
-	skippedChecks := h.CaptureSkippedChecks()
-
-	const headSHA = "labeleddeferred01"
-	const prNum = 133
-	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt(
-		"acme/api", prNum, headSHA, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.True(t, created)
-	require.NoError(t, h.DB.DeferReviewAttempt(
-		"acme/api", prNum, headSHA, "transient", "provider unavailable",
-		testUUIDPtr("old-run"), now.Add(-time.Minute), false))
-
-	h.Poller.prPostTargetFn = func(
-		context.Context, string, int,
-	) (panelPostTarget, error) {
-		return panelPostTarget{
-			Open: true, HeadSHA: headSHA, BaseRefName: "main",
-			Labels: []string{"Skip-Review"},
-		}, nil
-	}
-	require.NoError(t, h.Poller.retryDueReviewAttempts(
-		t.Context(), "acme/api", nil, h.Cfg))
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
-	require.NoError(t, err)
-	assert.Nil(t, attempt)
-	assert.False(t, h.hasPanel(t, "acme/api", prNum, headSHA))
-	assert.Equal(t, []capturedStatus{{
-		Repo: "acme/api", SHA: headSHA, State: "success",
-		Desc: "Review skipped: label Skip-Review",
-	}}, *statuses)
-	assert.Equal(t, []capturedSkippedCheck{{
-		Repo: "acme/api", SHA: headSHA,
-		Summary: "Review skipped: label Skip-Review",
-	}}, *skippedChecks)
-}
-
-// TestRetryDueReviewAttemptAppliesPRFilters checks that a deferred retry whose
-// PR is fetched directly still sees the author association and head branch.
 func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		target   panelPostTarget
 		wantSkip string // expected skip description; empty means retried
 	}{
+		{
+			name:     "configured label skipped",
+			target:   panelPostTarget{AuthorAssociation: "MEMBER", Labels: []string{"Skip-Review"}},
+			wantSkip: "Review skipped: label Skip-Review",
+		},
 		{
 			name:   "member retried",
 			target: panelPostTarget{AuthorLogin: "bob", AuthorAssociation: "MEMBER", HeadRefName: "feature/retry"},
@@ -4545,12 +4506,10 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
-			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 			h.Cfg.CI.AllowedAuthorAssociations = []string{"MEMBER"}
 			h.Cfg.CI.ExcludeBranches = []string{"renovate/*"}
-			h.Cfg.CI.ReviewTypes = []string{"security"}
-			h.Cfg.CI.Agents = []string{"codex"}
-			h.stubProcessPRGit()
+			h.Cfg.CI.SkipLabels = []string{"skip-review"}
 			statuses := h.CaptureCommitStatuses()
 			skippedChecks := h.CaptureSkippedChecks()
 
