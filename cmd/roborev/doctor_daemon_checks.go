@@ -93,7 +93,7 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 	if health.ErrorCount24H > 0 {
 		c := doctorCheck{
 			ID: "daemon.errors", Category: "daemon", Status: doctorInfo,
-			Summary: fmt.Sprintf("daemon logged %s in the last 24 hours", plural(int(health.ErrorCount24H), "error")),
+			Summary: fmt.Sprintf("daemon warnings and errors in the last 24 hours: %d", health.ErrorCount24H),
 			Fix:     "run 'roborev log' or read errors.log in the roborev data directory",
 		}
 		for i, e := range health.RecentErrors {
