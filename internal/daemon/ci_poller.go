@@ -4148,7 +4148,11 @@ func (p *CIPoller) callSetSkippedCheck(ghRepo, sha, summary string) (err error) 
 	if apiErr, ok := errors.AsType[*googlegithub.ErrorResponse](err); ok && apiErr.Response != nil &&
 		apiErr.Response.StatusCode == http.StatusForbidden && strings.EqualFold(apiErr.Message, "Resource not accessible by integration") {
 		// Remember the denial for this head and reason so each poll doesn't retry the optional check.
-		log.Printf("CI poller: cannot publish skipped check for %s; grant the GitHub App Checks: Read and write. Continuing with the commit status.", ghRepo)
+		message := fmt.Sprintf("cannot publish skipped check for %s; grant the GitHub App Checks: Read and write. Continuing with the commit status.", ghRepo)
+		log.Printf("CI poller: %s", message)
+		if p.errorLog != nil {
+			p.errorLog.LogWarn("ci", message, 0)
+		}
 		return nil
 	}
 	return err

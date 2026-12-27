@@ -1,12 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,24 +97,21 @@ func TestHealthCIPollerSkippedCheckPermission(t *testing.T) {
 		})
 	}
 	statuses := h.CaptureCommitStatuses()
-	var output bytes.Buffer
-	original := log.Writer()
-	log.SetOutput(&output)
-	t.Cleanup(func() { log.SetOutput(original) })
-
 	assert := assert.New(t)
 	for range 2 {
 		h.Poller.poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert.True(health.Healthy)
 		assert.True(health.Ready)
+		assert.Positive(health.ErrorCount)
+		require.Len(t, health.RecentErrors, 1)
+		assert.Equal("ci", health.RecentErrors[0].Component)
+		assert.Contains(health.RecentErrors[0].Message, "Checks: Read and write")
 	}
-	log.SetOutput(original)
 	assert.Equal(1, checks)
 	assert.Equal([]capturedStatus{{
 		Repo: "acme/api", SHA: "head-a", State: "success", Desc: "Review skipped: label skip-review",
 	}}, *statuses)
-	assert.Contains(output.String(), "Checks: Read and write")
 }
 
 func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
