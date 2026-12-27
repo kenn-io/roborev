@@ -4140,10 +4140,18 @@ func (p *CIPoller) callSetSkippedCheck(ghRepo, sha, summary string) (err error) 
 		return nil
 	}
 	defer func() { done(err) }()
-	if p.setSkippedCheckFn != nil {
-		return p.setSkippedCheckFn(ghRepo, sha, summary)
+	setCheck := p.setSkippedCheckFn
+	if setCheck == nil {
+		setCheck = p.setSkippedCheck
 	}
-	return p.setSkippedCheck(ghRepo, sha, summary)
+	err = setCheck(ghRepo, sha, summary)
+	if apiErr, ok := errors.AsType[*googlegithub.ErrorResponse](err); ok && apiErr.Response != nil &&
+		apiErr.Response.StatusCode == http.StatusForbidden && strings.EqualFold(apiErr.Message, "Resource not accessible by integration") {
+		// Remember the denial for this head and reason so each poll doesn't retry the optional check.
+		log.Printf("CI poller: cannot publish skipped check for %s; grant the GitHub App Checks: Read and write. Continuing with the commit status.", ghRepo)
+		return nil
+	}
+	return err
 }
 
 func (p *CIPoller) callPanelPostTarget(

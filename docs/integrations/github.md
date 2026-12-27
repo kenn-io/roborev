@@ -460,8 +460,9 @@ GitHub App authentication the poller also creates a roborev check run that
 completes with a `skipped` conclusion.
 
 Status checks require **Commit statuses: Read and write**. Skipped checks also
-require **Checks: Read and write**. The setup guide above includes both
-permissions. If your app predates either permission, add them:
+require **Checks: Read and write**. If GitHub denies the app access to Checks,
+roborev logs the missing permission and still posts the skip reason as a commit
+status. To add either permission:
 
 1. Open your GitHub App settings and go to **Permissions & events**
 1. Under **Repository permissions**, set **Commit statuses** and **Checks** to

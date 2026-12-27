@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,6 +81,42 @@ func TestHealthCIPollerRepositoryFailureAndRecovery(t *testing.T) {
 		Name: "ci", Healthy: true, Message: "running",
 	})
 	assert.NotEmpty(t, health.RecentErrors, "recovery preserves error history")
+}
+
+func TestHealthCIPollerSkippedCheckPermission(t *testing.T) {
+	h, server := newCIHealthHarness(t)
+	h.Cfg.CI.Repos = []string{"acme/api"}
+	h.Cfg.CI.SkipLabels = []string{"skip-review"}
+	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+		return []ghPR{{Number: 7, HeadRefOid: "head-a", Labels: []string{"skip-review"}}}, nil
+	}
+	checks := 0
+	h.Poller.setSkippedCheckFn = func(string, string, string) error {
+		checks++
+		return fmt.Errorf("create skipped check run: %w", &googlegithub.ErrorResponse{
+			Response: &http.Response{StatusCode: http.StatusForbidden},
+			Message:  "Resource not accessible by integration",
+		})
+	}
+	statuses := h.CaptureCommitStatuses()
+	var output bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(original) })
+
+	assert := assert.New(t)
+	for range 2 {
+		h.Poller.poll(t.Context())
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.True(health.Healthy)
+		assert.True(health.Ready)
+	}
+	log.SetOutput(original)
+	assert.Equal(1, checks)
+	assert.Equal([]capturedStatus{{
+		Repo: "acme/api", SHA: "head-a", State: "success", Desc: "Review skipped: label skip-review",
+	}}, *statuses)
+	assert.Contains(output.String(), "Checks: Read and write")
 }
 
 func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
