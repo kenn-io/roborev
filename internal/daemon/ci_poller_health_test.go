@@ -114,6 +114,37 @@ func TestHealthCIPollerSkippedCheckPermission(t *testing.T) {
 	}}, *statuses)
 }
 
+func TestHealthCIPollerWarnsOncePerRepoForMissingChecks(t *testing.T) {
+	h, server := newCIHealthHarness(t)
+	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
+	h.Cfg.CI.SkipDrafts = true
+	h.Poller.errorLog.LogError("worker", "earlier error", 0)
+	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+		var prs []ghPR
+		for n := 1; n <= 12; n++ {
+			prs = append(prs, ghPR{Number: n, HeadRefOid: fmt.Sprintf("head-%d", n), Draft: true})
+		}
+		return prs, nil
+	}
+	h.Poller.setSkippedCheckFn = func(string, string, string) error {
+		return &googlegithub.ErrorResponse{
+			Response: &http.Response{StatusCode: http.StatusForbidden},
+			Message:  "Resource not accessible by integration",
+		}
+	}
+	statuses := h.CaptureCommitStatuses()
+	h.Poller.poll(t.Context())
+	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+	assert := assert.New(t)
+	assert.True(health.Healthy)
+	assert.Len(*statuses, 24)
+	assert.Equal(3, health.ErrorCount)
+	require.Len(t, health.RecentErrors, 3)
+	assert.Contains(health.RecentErrors[0].Message, "acme/web")
+	assert.Contains(health.RecentErrors[1].Message, "acme/api")
+	assert.Equal("earlier error", health.RecentErrors[2].Message)
+}
+
 func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
 	h, server := newCIHealthHarness(t)
 	h.stubProcessPRGit()

@@ -173,6 +173,7 @@ type CIPoller struct {
 	eventsStopping     bool
 	prCommentIDs       map[ciPRKey]int64                // guarded by mu
 	refusedPanelPosts  map[int64]bool                   // guarded by mu
+	checksWarned       sync.Map                         // repositories warned about missing Checks permission
 	skipPublished      map[ciSkipKey]string             // guarded by mu
 	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
 	monitoredRepos     []string                         // last successful discovery; guarded by mu
@@ -4148,14 +4149,21 @@ func (p *CIPoller) callSetSkippedCheck(ghRepo, sha, summary string) (err error) 
 	if apiErr, ok := errors.AsType[*googlegithub.ErrorResponse](err); ok && apiErr.Response != nil &&
 		apiErr.Response.StatusCode == http.StatusForbidden && strings.EqualFold(apiErr.Message, "Resource not accessible by integration") {
 		// Remember the denial for this head and reason so each poll doesn't retry the optional check.
-		message := fmt.Sprintf("cannot publish skipped check for %s; grant the GitHub App Checks: Read and write. Continuing with the commit status.", ghRepo)
-		log.Printf("CI poller: %s", message)
-		if p.errorLog != nil {
-			p.errorLog.LogWarn("ci", message, 0)
-		}
+		p.warnMissingChecksPermission(ghRepo)
 		return nil
 	}
 	return err
+}
+
+func (p *CIPoller) warnMissingChecksPermission(ghRepo string) {
+	if _, warned := p.checksWarned.LoadOrStore(ghRepo, true); warned {
+		return
+	}
+	message := fmt.Sprintf("cannot publish skipped check for %s; grant the GitHub App Checks: Read and write. Continuing with the commit status.", ghRepo)
+	log.Printf("CI poller: %s", message)
+	if p.errorLog != nil {
+		p.errorLog.LogWarn("ci", message, 0)
+	}
 }
 
 func (p *CIPoller) callPanelPostTarget(
