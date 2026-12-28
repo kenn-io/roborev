@@ -430,7 +430,7 @@ synthesis_agent = "test"
 		repo := testutil.NewGitRepo(t)
 		repo.WriteFile(".roborev.toml", twoPanels)
 		repo.CommitFile("a.txt", "a", "add a")
-		req := EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test", ReviewType: "design"}
+		req := daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test", ReviewType: "design"}
 
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())

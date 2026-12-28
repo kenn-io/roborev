@@ -72,7 +72,7 @@ func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, current, "prompt", "the stored findings"))
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: unsupported}))
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: unsupported}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "does not support strict review tools")
@@ -80,7 +80,7 @@ func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, review.Output, "the stored findings")
 
-	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: supported}))
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: supported}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	rerun, err := db.GetJobByID(job.ID)
