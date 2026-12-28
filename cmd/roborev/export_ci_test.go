@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func writeCIMetricsTestPage(t *testing.T, w http.ResponseWriter, truncated bool, next *string, panels []map[string]any) {
@@ -79,7 +81,7 @@ func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 		root.SetOut(&out)
 		root.SetErr(&diagnostics)
 
-		code := executeCLI(root, append([]string{"export", "ci-metrics"}, args...))
+		code := cli.Execute(root, append([]string{"export", "ci-metrics"}, args...))
 
 		assert.Equal(t, 1, code)
 		assert.Contains(t, diagnostics.String(), "invalid export cursor")

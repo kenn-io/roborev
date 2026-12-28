@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -169,9 +170,9 @@ func TestEnsureDaemonBadGlobalConfigHint(t *testing.T) {
 	path := setupBadGlobalConfig(t, "[broken")
 	err := ensureDaemon()
 	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	var exit *exitError
+	var exit *cli.ExitError
 	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, "fix "+path+", or the auth key, TLS file, or environment variable named in the error, and try again", exit.hint)
+	assert.Equal(t, "fix "+path+", or the auth key, TLS file, or environment variable named in the error, and try again", exit.Hint)
 }
 
 func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {

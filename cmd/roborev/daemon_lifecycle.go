@@ -20,6 +20,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -29,9 +30,6 @@ import (
 	"go.kenn.io/roborev/internal/version"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
-
-// lifecycleOut keeps daemon diagnostics separate from command and protocol output.
-var lifecycleOut io.Writer = os.Stderr
 
 var (
 	// Job waits poll at least every pollStartInterval; only stream reconnects back off to pollMaxInterval.
@@ -386,7 +384,7 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 		if err == nil {
 			return
 		}
-		if exit, ok := errors.AsType[*exitError](err); ok && exit.code != 1 {
+		if exit, ok := errors.AsType[*cli.ExitError](err); ok && exit.Code != 1 {
 			return
 		}
 		hint := "start the local daemon with 'roborev daemon start', or run 'roborev doctor' to diagnose setup"
@@ -397,20 +395,20 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 		} else if serverAddr != "" {
 			hint = "check the --server address and that daemon's availability, or omit --server to use the local daemon"
 		}
-		if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
-			hint = exit.hint
+		if exit, ok := errors.AsType[*cli.ExitError](err); ok && exit.Hint != "" {
+			hint = exit.Hint
 		}
 		if _, ok := errors.AsType[*managedRecoveryError](err); ok {
 			hint = ""
 		}
-		err = &exitError{code: 1, cause: err, kind: "daemon_unreachable", hint: hint}
+		err = &cli.ExitError{Code: 1, Cause: err, Kind: "daemon_unreachable", Hint: hint}
 	}()
 	// An explicit endpoint is caller-managed. The command reports its request
 	// error without discovering, starting, or restarting a local daemon.
 	if serverAddr != "" {
 		ep, err := daemon.ParseEndpoint(serverAddr)
 		if err != nil {
-			return invalidValue(fmt.Errorf("invalid --server address %q: %w", serverAddr, err))
+			return cli.InvalidValue(fmt.Errorf("invalid --server address %q: %w", serverAddr, err))
 		}
 		_, err = daemon.ProbeDaemon(ep, 2*time.Second)
 		return err
@@ -434,14 +432,14 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 					return fmt.Errorf("probe daemon: %w", err)
 				}
 				if verbose {
-					fmt.Fprintf(lifecycleOut, "Daemon probe failed; checking service ownership...\n")
+					fmt.Fprintf(cli.LifecycleOut, "Daemon probe failed; checking service ownership...\n")
 				}
 				return recoverDaemon(info, err, outsideService)
 			}
 			daemonVersion := probe.Version
 			if daemonVersion == "" {
 				if verbose {
-					fmt.Fprintf(lifecycleOut, "Daemon version unknown; checking service ownership...\n")
+					fmt.Fprintf(cli.LifecycleOut, "Daemon version unknown; checking service ownership...\n")
 				}
 				return recoverDaemon(info, nil, outsideService)
 			}
@@ -454,13 +452,13 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 						return errUpgradeDeferred
 					}
 					if status.RunningJobs > 0 {
-						fmt.Fprintln(lifecycleOut, "Daemon upgrade deferred; reviews are running. Run roborev daemon restart to upgrade now.")
+						fmt.Fprintln(cli.LifecycleOut, "Daemon upgrade deferred; reviews are running. Run roborev daemon restart to upgrade now.")
 						return errUpgradeDeferred
 					}
 					// A review can start after this check; graceful shutdown waits for it.
 				}
 				if verbose {
-					fmt.Fprintf(lifecycleOut, "Daemon version mismatch (daemon: %s, cli: %s); checking service ownership...\n", daemonVersion, version.Version)
+					fmt.Fprintf(cli.LifecycleOut, "Daemon version mismatch (daemon: %s, cli: %s); checking service ownership...\n", daemonVersion, version.Version)
 				}
 				return recoverDaemon(info, nil, outsideService)
 			}
@@ -560,7 +558,7 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 		// The service starts its daemon unpaused, so its workers could claim
 		// queued jobs before the pause request lands.
 		hint += ", then retry roborev pause"
-		return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
+		return &cli.ExitError{Code: 1, Cause: errManagedDaemonDown, Kind: "daemon_unreachable", Hint: hint}
 	}
 	// ensureDaemon callers pass no context yet; the wait is bounded here.
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -577,7 +575,7 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
+	return &cli.ExitError{Code: 1, Cause: errManagedDaemonDown, Kind: "daemon_unreachable", Hint: hint}
 }
 
 func liveDaemonRuntimes() ([]*daemon.RuntimeInfo, error) {
@@ -597,7 +595,7 @@ func liveDaemonRuntimes() ([]*daemon.RuntimeInfo, error) {
 
 func startDaemon() error {
 	if verbose {
-		fmt.Fprintln(lifecycleOut, "Starting daemon...")
+		fmt.Fprintln(cli.LifecycleOut, "Starting daemon...")
 	}
 
 	var launch daemonLaunch
@@ -718,7 +716,7 @@ func startDaemon() error {
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-progress.C:
-					fmt.Fprintf(lifecycleOut, "Still waiting for daemon startup (%s elapsed; timeout %s).%s\n",
+					fmt.Fprintf(cli.LifecycleOut, "Still waiting for daemon startup (%s elapsed; timeout %s).%s\n",
 						time.Since(started).Round(time.Second), daemonStartTimeout,
 						launch.latestMessage())
 				case <-time.After(50 * time.Millisecond):
@@ -740,11 +738,11 @@ func startDaemon() error {
 			} else {
 				summary = launch.latestMessage()
 			}
-			return withHint(fmt.Errorf("failed to start daemon: %w\nDaemon did not become ready within %s; it may still be initializing.%s",
+			return cli.WithHint(fmt.Errorf("failed to start daemon: %w\nDaemon did not become ready within %s; it may still be initializing.%s",
 				err, daemonStartTimeout, summary),
 				"inspect the startup log, then run 'roborev doctor' or 'roborev daemon status' before retrying")
 		}
-		return withHint(fmt.Errorf("failed to start daemon: %w", err), "inspect the startup log and run 'roborev doctor' or 'roborev daemon status' before retrying")
+		return cli.WithHint(fmt.Errorf("failed to start daemon: %w", err), "inspect the startup log and run 'roborev doctor' or 'roborev daemon status' before retrying")
 	}
 	return nil
 }

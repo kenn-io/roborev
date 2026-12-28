@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	kitagenthook "go.kenn.io/kit/agenthook"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	roborevagent "go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/githook"
@@ -340,7 +341,7 @@ func agentHookResetCmd() *cobra.Command {
 				sessionID = args[0]
 			}
 			if opts.All && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify a session id with --all"))
+				return cli.UsageError(cmd, fmt.Errorf("cannot specify a session id with --all"))
 			}
 			return runAgentHookReset(opts, sessionID, cmd.OutOrStdout())
 		},

@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
+)
 
 var (
 	NewTestGitRepo        = newTestGitRepo
@@ -10,7 +14,7 @@ var (
 	WriteSearchResponse   = writeSearchResponse
 	EmptySearchResponse   = emptySearchResponse
 	NewRootCmd            = newRootCmd
-	ExecuteCLI            = executeCLI
+	ExecuteCLI            = cli.Execute
 	DoctorCmd             = doctorCmd
 	DoctorRepoRoot        = doctorRepoRoot
 	SetupConfigEnv        = setupConfigEnv

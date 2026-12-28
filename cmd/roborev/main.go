@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/clihelp"
 )
 
@@ -21,7 +22,7 @@ var (
 
 func main() {
 	snapshotCLIConsent()
-	code := executeCLI(newRootCmd(), os.Args[1:])
+	code := cli.Execute(newRootCmd(), os.Args[1:])
 	waitCLIUse()
 	if code != 0 {
 		os.Exit(code)
@@ -37,16 +38,16 @@ func newRootCmd() *cobra.Command {
 		Long:          "roborev automatically reviews git commits using AI agents (Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Pi)",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateServerFlag(); err != nil {
-				if isCLIHook(cmd) {
+				if cli.IsHook(cmd) {
 					return err
 				}
-				return validationErr(cmd, err)
+				return cli.ValidationError(cmd, err)
 			}
 			if err := validateRemoteCommandFor(cmd); err != nil {
-				if isCLIHook(cmd) {
+				if cli.IsHook(cmd) {
 					return err
 				}
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			// Runtime failures are rendered centrally without a usage block.
 			cmd.SilenceUsage = true
@@ -115,7 +116,7 @@ func newRootCmd() *cobra.Command {
 
 	applyCommandGrammar(rootCmd)
 	rootCmd.AddCommand(cliSearchCmd(rootCmd))
-	clihelp.Apply(rootCmd, stableCommandPath, canonicalCommandText)
-	configureCLIErrors(rootCmd)
+	clihelp.Apply(rootCmd, cli.StableCommandPath, canonicalCommandText)
+	cli.ConfigureErrors(rootCmd)
 	return rootCmd
 }

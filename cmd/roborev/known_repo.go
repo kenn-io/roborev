@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -17,5 +18,5 @@ func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string)
 	if err != nil || root != "" {
 		return root, err
 	}
-	return "", withHint(invalidValue(fmt.Errorf("%w: %s", errRepoNotFound, path)), "run roborev repo list to see registered repositories")
+	return "", cli.WithHint(cli.InvalidValue(fmt.Errorf("%w: %s", errRepoNotFound, path)), "run roborev repo list to see registered repositories")
 }

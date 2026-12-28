@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -661,7 +662,7 @@ func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
 		root.SetOut(&out)
 		root.SetErr(&diagnostics)
 
-		code := executeCLI(root, append([]string{"export", "reviews"}, args...))
+		code := cli.Execute(root, append([]string{"export", "reviews"}, args...))
 
 		assert.Equal(t, 1, code)
 		assert.Contains(t, diagnostics.String(), "invalid export cursor")
@@ -699,9 +700,9 @@ func TestExportReviewsCmdUsesDistinctExitCodeForCursorDatabaseReset(t *testing.T
 	err := cmd.Execute()
 
 	require.Error(t, err)
-	var exitErr *exitError
+	var exitErr *cli.ExitError
 	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, exportReviewsCursorResetExitCode, exitErr.code)
+	assert.Equal(t, exportReviewsCursorResetExitCode, exitErr.Code)
 	assert.Contains(t, err.Error(), "daemon returned 409 Conflict")
 	assert.Contains(t, err.Error(), "database reset")
 }
@@ -897,7 +898,7 @@ func TestExportCmdsRejectEmptyValues(t *testing.T) {
 			root.SetOut(&out)
 			root.SetErr(&diagnostics)
 
-			code := executeCLI(root, append([]string{"export", tc.name}, args...))
+			code := cli.Execute(root, append([]string{"export", tc.name}, args...))
 
 			assert.Equal(t, 1, code, "%s %q", tc.name, args)
 			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")

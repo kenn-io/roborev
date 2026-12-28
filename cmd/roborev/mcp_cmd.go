@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/version"
@@ -85,7 +86,7 @@ Example client configuration:
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// The stdio transport owns stdout; keep daemon lifecycle
 			// messages on stderr so they never corrupt the protocol stream.
-			lifecycleOut = cmd.ErrOrStderr()
+			cli.LifecycleOut = cmd.ErrOrStderr()
 			if err := ensureMCPDaemon(); err != nil {
 				return err
 			}

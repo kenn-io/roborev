@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -138,7 +139,7 @@ unstructured Markdown reviews).`),
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
 			if err := validateExportReviewsOpts(&opts, limitSet); err != nil {
-				return usageErr(cmd, err)
+				return cli.UsageError(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -184,27 +185,27 @@ func rejectEmptyExportValues(cmd *cobra.Command, names ...string) error {
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {
 	if opts.format != "json" {
-		return invalidValue(fmt.Errorf("unsupported export format %q", opts.format))
+		return cli.InvalidValue(fmt.Errorf("unsupported export format %q", opts.format))
 	}
 	if opts.profile != string(storage.ExportProfileContent) &&
 		opts.profile != string(storage.ExportProfileMetadata) {
-		return invalidValue(fmt.Errorf("unsupported export profile %q", opts.profile))
+		return cli.InvalidValue(fmt.Errorf("unsupported export profile %q", opts.profile))
 	}
 	if opts.schemaVersionSet {
 		raw := opts.schemaVersionRaw
 		if raw == "" || strings.TrimSpace(raw) != raw {
-			return invalidValue(fmt.Errorf("invalid export schema version %q", raw))
+			return cli.InvalidValue(fmt.Errorf("invalid export schema version %q", raw))
 		}
 		v, err := strconv.Atoi(raw)
 		if err != nil || v <= 0 {
-			return invalidValue(fmt.Errorf("invalid export schema version %q (must be a positive integer)", raw))
+			return cli.InvalidValue(fmt.Errorf("invalid export schema version %q (must be a positive integer)", raw))
 		}
 		// Let the connected daemon decide which positive schema versions it
 		// supports so an older CLI can pin a newer daemon's version.
 		opts.schemaVersion = v
 	}
 	if limitSet && opts.limit <= 0 {
-		return invalidValue(fmt.Errorf("--limit must be greater than 0"))
+		return cli.InvalidValue(fmt.Errorf("--limit must be greater than 0"))
 	}
 	if opts.cursor != "" && opts.since != "" {
 		return fmt.Errorf("--cursor cannot be used with --since; cursor already defines the resume position")
@@ -228,14 +229,14 @@ func exportCursorResponseError(code int, status, body string) error {
 func exportPageError(err error, hasPreviousPage bool) error {
 	if hasPreviousPage && errors.Is(err, errExportCursorStale) {
 		// The rejected cursor belongs to this run, not the caller's saved cursor.
-		return &exitError{code: 1, cause: fmt.Errorf("export page cursor rejected; retry the export: %w", err)}
+		return &cli.ExitError{Code: 1, Cause: fmt.Errorf("export page cursor rejected; retry the export: %w", err)}
 	}
 	return err
 }
 
 func exportCommandError(err error) error {
-	if _, ok := errors.AsType[*exitError](err); !ok && (errors.Is(err, errExportCursorDatabaseReset) || errors.Is(err, errExportCursorStale)) {
-		return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
+	if _, ok := errors.AsType[*cli.ExitError](err); !ok && (errors.Is(err, errExportCursorDatabaseReset) || errors.Is(err, errExportCursorStale)) {
+		return &cli.ExitError{Code: exportReviewsCursorResetExitCode, Cause: err}
 	}
 	return err
 }
@@ -254,7 +255,7 @@ func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts e
 			return nil, exportPageError(err, out != nil)
 		}
 		if opts.schemaVersionSet && page.schemaVersion != opts.schemaVersion {
-			return nil, invalidValue(fmt.Errorf(
+			return nil, cli.InvalidValue(fmt.Errorf(
 				"daemon returned export schema_version %d, requested %d",
 				page.schemaVersion, opts.schemaVersion,
 			))
@@ -265,7 +266,7 @@ func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts e
 			out = &copied
 		} else {
 			if page.schemaVersion != out.schemaVersion {
-				return nil, invalidValue(fmt.Errorf(
+				return nil, cli.InvalidValue(fmt.Errorf(
 					"daemon changed export schema_version mid-export from %d to %d",
 					out.schemaVersion, page.schemaVersion,
 				))
@@ -392,7 +393,7 @@ func fetchExportReviewsPage(ctx context.Context, ep daemon.DaemonEndpoint, opts 
 			return exportReviewsRawPage{}, err
 		}
 		if opts.schemaVersionSet && resp.StatusCode == http.StatusBadRequest && isDaemonSchemaVersionError(bodyText) {
-			return exportReviewsRawPage{}, invalidValue(fmt.Errorf("daemon returned %s: %s", resp.Status, bodyText))
+			return exportReviewsRawPage{}, cli.InvalidValue(fmt.Errorf("daemon returned %s: %s", resp.Status, bodyText))
 		}
 		return exportReviewsRawPage{}, fmt.Errorf("daemon returned %s: %s", resp.Status, bodyText)
 	}

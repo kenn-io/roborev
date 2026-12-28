@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 func TestStreamReconnectWaitUsesContextAndTimer(t *testing.T) {
@@ -55,7 +57,7 @@ func TestStreamTermination(t *testing.T) {
 		assert.Contains(t, err.Error(), "same command")
 		var stderr bytes.Buffer
 		cmd.SetErr(&stderr)
-		renderCLIError(cmd, nil, err)
+		cli.RenderError(cmd, nil, err)
 		assert.NotContains(t, stderr.String(), "--help")
 		assert.Equal(t, event, output.String())
 	})

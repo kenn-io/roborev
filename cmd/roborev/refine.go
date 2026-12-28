@@ -20,6 +20,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 	gitworktree "go.kenn.io/kit/git/worktree"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -138,7 +139,7 @@ Use --all-branches to discover and refine all branches with failed reviews.`,
 			if opts.list {
 				return runRefineList(cmd, opts)
 			}
-			if err := rejectBlank(cmd, "branch", "since", "min-severity"); err != nil {
+			if err := cli.RejectBlank(cmd, "branch", "since", "min-severity"); err != nil {
 				return err
 			}
 			if opts.planOnly {
@@ -397,7 +398,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		return err
 	}
 
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

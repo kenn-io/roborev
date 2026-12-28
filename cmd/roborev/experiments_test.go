@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -57,7 +58,7 @@ reuse_review_session = true
 			var stderr bytes.Buffer
 			cmd := configValidateCmd()
 			cmd.SetErr(&stderr)
-			renderCLIError(cmd, nil, err)
+			cli.RenderError(cmd, nil, err)
 			assert.NotContains(t, stderr.String(), "--help")
 			doctor := loadDoctorEnv(t.Context(), env.RepoDir, newDoctorDaemon(getDaemonEndpoint()))
 			checks := checkDoctorExperiments(doctor)

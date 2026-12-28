@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -39,7 +40,7 @@ func kataShowCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query, err := buildKataDiscussionQuery(args[0], issueSelector)
 			if err != nil {
-				return validationErr(cmd, err)
+				return cli.ValidationError(cmd, err)
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -70,7 +71,7 @@ func kataCreateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID, err := strconv.ParseInt(strings.TrimSpace(args[0]), 10, 64)
 			if err != nil || jobID <= 0 {
-				return validationErr(cmd, errors.New("job ID must be a positive integer"))
+				return cli.ValidationError(cmd, errors.New("job ID must be a positive integer"))
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -116,29 +117,29 @@ func kataCommentCmd() *cobra.Command {
 				if cmd.Flags().Changed(k) {
 					val := strings.TrimSpace(*targets[k])
 					if kind != "" || val == "" {
-						return validationErr(cmd, errors.New("specify exactly one non-empty target flag (--reply, --confirm, --refute, or --supersede)"))
+						return cli.ValidationError(cmd, errors.New("specify exactly one non-empty target flag (--reply, --confirm, --refute, or --supersede)"))
 					}
 					kind, target = k, val
 				}
 			}
 			if kind == "" {
-				return validationErr(cmd, errors.New("specify one of --reply, --confirm, --refute, or --supersede"))
+				return cli.ValidationError(cmd, errors.New("specify one of --reply, --confirm, --refute, or --supersede"))
 			}
 			if strings.TrimSpace(message) == "" {
-				return validationErr(cmd, errors.New("--message (-m) is required"))
+				return cli.ValidationError(cmd, errors.New("--message (-m) is required"))
 			}
 			var reasonPtr *string
 			if cmd.Flags().Changed("reason") {
 				reasonPtr = &reason
 			}
 			if _, err := kata.EncodeRefuteReason(kind, message, reasonPtr); err != nil {
-				return validationErr(cmd, err)
+				return cli.ValidationError(cmd, err)
 			}
 			var teammatePtr *string
 			if cmd.Flags().Changed("teammate") {
 				trimmed := strings.TrimSpace(teammate)
 				if err := config.ValidateKataTeammate(trimmed); err != nil {
-					return validationErr(cmd, err)
+					return cli.ValidationError(cmd, err)
 				}
 				teammatePtr = &trimmed
 			}

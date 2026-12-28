@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
@@ -19,7 +20,7 @@ func mcpInstallCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "install", Short: "Install roborev MCP configuration for coding agents", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := rejectBlank(cmd, "agent", "config"); err != nil && !opts.DryRun {
+			if err := cli.RejectBlank(cmd, "agent", "config"); err != nil && !opts.DryRun {
 				return err
 			}
 			selected := strings.ToLower(strings.TrimSpace(agent))

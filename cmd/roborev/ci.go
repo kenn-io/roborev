@@ -18,6 +18,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -71,7 +72,7 @@ Flags override config values. When run inside GitHub ` +
 			`GitLab CI, --ref, --gl-repo, and --pr (the merge ` +
 			`request IID) are auto-detected instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectBlank(cmd, "min-severity", "agent", "review-types"); err != nil {
+			if err := cli.RejectBlank(cmd, "min-severity", "agent", "review-types"); err != nil {
 				return err
 			}
 			// Tri-state: absent leaves the config chain alone, present pins
@@ -503,7 +504,7 @@ func loadCIGlobalConfig(root string) *config.Config {
 				"trusted (using defaults)", path)
 		return nil
 	}
-	cfg, err := loadClientConfig()
+	cfg, err := cli.LoadConfig()
 	if err != nil {
 		log.Printf(
 			"ci review: load global config: %v (using defaults)", err)

@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/update"
@@ -458,7 +459,7 @@ func runControlledUpdate(
 			if errors.Is(err, context.Canceled) || operationCtx.Err() != nil {
 				return installedUpdateInterruption(session, err)
 			}
-			return withHint(fmt.Errorf("restart updated daemon: %w", err), "run 'roborev daemon restart'")
+			return cli.WithHint(fmt.Errorf("restart updated daemon: %w", err), "run 'roborev daemon restart'")
 		}
 		printUpdatePhase(out, "Daemon", "restarted ("+info.LatestVersion+")")
 	}

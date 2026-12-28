@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -38,10 +39,10 @@ func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 	require.NoError(err)
 	stdoutR, stdoutW, err := os.Pipe()
 	require.NoError(err)
-	origStdin, origStdout, origLifecycle := os.Stdin, os.Stdout, lifecycleOut
+	origStdin, origStdout, origLifecycle := os.Stdin, os.Stdout, cli.LifecycleOut
 	os.Stdin, os.Stdout = stdinR, stdoutW
 	t.Cleanup(func() {
-		os.Stdin, os.Stdout, lifecycleOut = origStdin, origStdout, origLifecycle
+		os.Stdin, os.Stdout, cli.LifecycleOut = origStdin, origStdout, origLifecycle
 		_ = stdinR.Close()
 		_ = stdinW.Close()
 		_ = stdoutR.Close()
