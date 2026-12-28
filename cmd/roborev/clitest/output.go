@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,24 +113,4 @@ func CaptureStdoutStderr(t *testing.T, fn func()) (string, string) {
 	_ = outW.Close()
 	_ = errW.Close()
 	return <-outCh, <-errCh
-}
-
-// SyncBuffer is a goroutine-safe bytes.Buffer for capturing subprocess
-// output: the exec stdout-copy goroutine writes while assertion message
-// arguments read, and those arguments are evaluated even on success.
-type SyncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *SyncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *SyncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
