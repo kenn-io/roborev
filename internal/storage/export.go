@@ -118,15 +118,9 @@ type ExportSubagent struct {
 	ResumeSourceJobUUID *uuid.UUID       `json:"resume_source_job_uuid"`
 }
 
-// ExportDocument is a stored structured review document as the export emits
-// it. It always holds a document that passed structuredreview.Decode, and it
-// encodes it in the document version used by export schema 2.
+// ExportDocument exposes the canonical review document with its OpenAPI schema.
 type ExportDocument struct {
 	structuredreview.Document
-}
-
-func (d ExportDocument) MarshalJSON() ([]byte, error) {
-	return d.MarshalVersion3()
 }
 
 // UnmarshalJSON decodes and validates an exported document. The embedded
@@ -163,14 +157,16 @@ func (ExportDocument) Schema(r huma.Registry) *huma.Schema {
 		Description: "One finding in a structured review document.",
 		Properties: map[string]*huma.Schema{
 			"severity":   {Type: huma.TypeString, Description: "One of critical, high, medium, or low."},
-			"kind":       {Type: huma.TypeString, Nullable: true, Description: "defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 documents."},
-			"topic":      {Type: huma.TypeString, Nullable: true, Description: "One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents."},
-			"confidence": {Type: huma.TypeNumber, Format: "double", Nullable: true, Minimum: new(float64(0)), Maximum: new(float64(1)), Description: "The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 documents."},
+			"kind":       {Type: huma.TypeString, Nullable: true, Description: "defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 and later documents."},
+			"topic":      {Type: huma.TypeString, Nullable: true, Description: "One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 and later documents."},
+			"confidence": {Type: huma.TypeNumber, Format: "double", Nullable: true, Minimum: new(float64(0)), Maximum: new(float64(1)), Description: "The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 and later documents."},
+			"nit":        {Type: huma.TypeBoolean, Description: "True for a minor style or naming suggestion. Omitted when false."},
+			"unlikely":   {Type: huma.TypeBoolean, Description: "True when the reviewer considers the triggering conditions unlikely. Omitted when false."},
 			"problem":    {Type: huma.TypeString},
 			"fix":        {Type: huma.TypeString},
-			"file":       {Type: huma.TypeString, Nullable: true, Description: "Path relative to the repository root, or null. Present on version 3 documents."},
-			"start_line": {Type: huma.TypeInteger, Format: "int64", Nullable: true, Description: "First line of the problem in the reviewed file, or null. Present on version 3 documents."},
-			"end_line":   {Type: huma.TypeInteger, Format: "int64", Nullable: true, Description: "Last line of the problem in the reviewed file, or null. Present on version 3 documents."},
+			"file":       {Type: huma.TypeString, Nullable: true, Description: "Path relative to the repository root, or null. Present on version 3 and later documents."},
+			"start_line": {Type: huma.TypeInteger, Format: "int64", Nullable: true, Description: "First line of the problem in the reviewed file, or null. Present on version 3 and later documents."},
+			"end_line":   {Type: huma.TypeInteger, Format: "int64", Nullable: true, Description: "Last line of the problem in the reviewed file, or null. Present on version 3 and later documents."},
 			"location":   {Type: huma.TypeString, Nullable: true, Description: "Where the problem is, or null when the finding has no location. Derived from file, start_line, and end_line when file is set; otherwise free text."},
 			"sources": {
 				Type:        huma.TypeArray,
@@ -226,7 +222,7 @@ func (ExportDocument) Schema(r huma.Registry) *huma.Schema {
 		Type:        huma.TypeObject,
 		Description: "The canonical JSON review document. The Go package go.kenn.io/roborev/pkg/structuredreview decodes and renders it.",
 		Properties: map[string]*huma.Schema{
-			"schema_version": {Type: huma.TypeInteger, Format: "int64", Minimum: new(float64(1)), Maximum: new(float64(3)), Description: "Version of the document format, separate from the export schema_version. Export schema_version 2 writes structured documents in version 3."},
+			"schema_version": {Type: huma.TypeInteger, Format: "int64", Minimum: new(float64(1)), Maximum: new(float64(structuredreview.SchemaVersion)), Description: "Version of the canonical review document, independent of the export schema_version."},
 			"summary":        {Type: huma.TypeString},
 			"verdict": {
 				Type:        huma.TypeString,

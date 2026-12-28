@@ -2106,10 +2106,8 @@ const (
 	// previously supported versions selectable via schema_version.
 	//
 	// Version 2 added `document` on reviews and subagents plus `closed` and
-	// `updated_at` on top-level reviews, and emits structured `document`
-	// objects in document version 3 (or version 0 for historical unstructured
-	// Markdown reviews). Breaking changes to nested `document` require a new
-	// export schema_version while keeping v2 serving document version 3.
+	// `updated_at` on top-level reviews. The nested document uses the
+	// canonical structuredreview format, versioned independently.
 	// When bumping this constant, also update the OpenAPI doc string in
 	// internal/daemon/types.go, docs/commands.md, and regenerate clients.
 	// The CI metrics and CI cost documents version separately.

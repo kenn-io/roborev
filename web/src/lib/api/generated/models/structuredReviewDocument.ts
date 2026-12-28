@@ -12,9 +12,9 @@ export interface StructuredReviewDocument {
   check?: StructuredReviewCheck;
   findings: StructuredReviewFinding[];
   /**
-   * Version of the document format, separate from the export schema_version. Export schema_version 2 writes structured documents in version 3.
+   * Version of the canonical review document, independent of the export schema_version.
    * @minimum 1
-   * @maximum 3
+   * @maximum 4
    */
   schema_version: number;
   /** Names of the input reviews that findings cite in sources, indexed by review number minus one. */

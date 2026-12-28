@@ -276,7 +276,7 @@ func (r Document) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(r))
 }
 
-// MarshalVersion3 encodes a document in the format used by export schema 2.
+// MarshalVersion3 encodes a version 3 document, which omits Nit and Unlikely.
 func (r Document) MarshalVersion3() ([]byte, error) {
 	type plain Document
 	if r.Legacy == nil {

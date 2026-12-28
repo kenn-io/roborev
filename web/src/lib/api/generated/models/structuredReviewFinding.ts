@@ -7,25 +7,25 @@
  */
 export interface StructuredReviewFinding {
   /**
-   * The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 documents.
+   * The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 and later documents.
    * @minimum 0
    * @maximum 1
    * @nullable
    */
   confidence?: number | null;
   /**
-   * Last line of the problem in the reviewed file, or null. Present on version 3 documents.
+   * Last line of the problem in the reviewed file, or null. Present on version 3 and later documents.
    * @nullable
    */
   end_line?: number | null;
   /**
-   * Path relative to the repository root, or null. Present on version 3 documents.
+   * Path relative to the repository root, or null. Present on version 3 and later documents.
    * @nullable
    */
   file?: string | null;
   fix: string;
   /**
-   * defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 documents.
+   * defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 and later documents.
    * @nullable
    */
   kind?: string | null;
@@ -34,19 +34,23 @@ export interface StructuredReviewFinding {
    * @nullable
    */
   location: string | null;
+  /** True for a minor style or naming suggestion. Omitted when false. */
+  nit?: boolean;
   problem: string;
   /** One of critical, high, medium, or low. */
   severity: string;
   /** 1-based numbers of the input reviews that reported this finding. Present on synthesized documents. */
   sources?: number[];
   /**
-   * First line of the problem in the reviewed file, or null. Present on version 3 documents.
+   * First line of the problem in the reviewed file, or null. Present on version 3 and later documents.
    * @nullable
    */
   start_line?: number | null;
   /**
-   * One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents.
+   * One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 and later documents.
    * @nullable
    */
   topic?: string | null;
+  /** True when the reviewer considers the triggering conditions unlikely. Omitted when false. */
+  unlikely?: boolean;
 }
