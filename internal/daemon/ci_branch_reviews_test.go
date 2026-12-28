@@ -24,6 +24,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
@@ -923,13 +925,13 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 				}
 			}))
 			t.Cleanup(api.Close)
-			_, pemData := testKey(t)
-			provider, err := NewGitHubAppTokenProvider(testAppID, pemData)
+			_, pemData := daemontest.RSAKey(t)
+			provider, err := cicheck.NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 			require.NoError(t, err)
-			provider.baseURL = api.URL
+			provider.BaseURL = api.URL
 			h.poller.tokenProvider = provider
 			h.poller.githubAPIURL = api.URL
-			h.cfg.CI.GitHubAppInstallationID = testInstallationID
+			h.cfg.CI.GitHubAppInstallationID = daemontest.InstallationID
 			h.poller.setBranchStatusFn = nil
 
 			h.origin.CommitFile("app.txt", "changed\n", "change")
