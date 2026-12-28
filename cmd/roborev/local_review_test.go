@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -295,7 +296,7 @@ func TestFreezeReviewRefRejectsShallowBoundary(t *testing.T) {
 	repo.RunGit("clone", "--quiet", "--depth", "1", "--no-local", "file://"+repo.Path(), clone)
 
 	for _, ref := range []string{sha, sha + "^..HEAD"} {
-		_, err := freezeReviewRef(t.Context(), clone, ref)
+		_, err := git.FreezeRef(t.Context(), clone, ref)
 		require.ErrorContains(t, err, "fetch more history")
 	}
 }
@@ -307,37 +308,6 @@ func TestLocalReviewRangeFromRootCommit(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", "test", "HEAD^..HEAD"})
 	require.NoError(t, cmd.Execute())
-}
-
-func TestFreezeReviewRefResolvesEachEndToACommit(t *testing.T) {
-	repo := testutil.NewGitRepo(t)
-	first := repo.CommitFile("a.txt", "a\n", "first")
-	second := repo.CommitFile("b.txt", "b\n", "second")
-	repo.RunGit("tag", "-a", "v1", "-m", "release")
-
-	tests := []struct {
-		ref  string
-		want string
-	}{
-		{"HEAD", second},
-		{"v1", second},
-		{first + "..HEAD", first + ".." + second},
-		{"HEAD^..HEAD", first + ".." + second},
-		{"HEAD^..", first + ".." + second},
-		{"HEAD^...HEAD", first + "..." + second},
-		{":/first", first},
-		{":/first..:/second", first + ".." + second},
-	}
-	for _, tt := range tests {
-		t.Run(tt.ref, func(t *testing.T) {
-			got, err := freezeReviewRef(t.Context(), repo.Path(), tt.ref)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-
-	_, err := freezeReviewRef(t.Context(), repo.Path(), "no-such-ref")
-	assert.Error(t, err)
 }
 
 // A local review of a commit whose only changes are excluded is skipped with a

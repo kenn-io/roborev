@@ -39,32 +39,17 @@ import (
 // Refine Command Tests
 // ============================================================================
 
-// setupFastPolling reduces polling intervals, the post-commit wait, the daemon
-// probe retry delay, and the fix enqueue probe delay to 1ms for fast tests.
-// Restores the original values during cleanup.
+// setupFastPolling also shortens the waits that only fix and refine have.
 func setupFastPolling(t *testing.T) {
 	t.Helper()
+	clitest.SetupFastPolling(t)
 
-	origPollStart := lifecycle.PollStartInterval
-	origPollMax := lifecycle.PollMaxInterval
 	origPostCommitWait := postCommitWaitDelay
-	origDaemonPoll := daemon.DefaultPollInterval
-	origProbeRetry := lifecycle.EnsureProbeRetryDelay
 	origEnqueueProbe := enqueueIfNeededProbeDelay
-
-	lifecycle.PollStartInterval = 1 * time.Millisecond
-	lifecycle.PollMaxInterval = 1 * time.Millisecond
 	postCommitWaitDelay = 1 * time.Millisecond
-	daemon.DefaultPollInterval = 1 * time.Millisecond
-	lifecycle.EnsureProbeRetryDelay = 1 * time.Millisecond
 	enqueueIfNeededProbeDelay = 1 * time.Millisecond
-
 	t.Cleanup(func() {
-		lifecycle.PollStartInterval = origPollStart
-		lifecycle.PollMaxInterval = origPollMax
 		postCommitWaitDelay = origPostCommitWait
-		daemon.DefaultPollInterval = origDaemonPoll
-		lifecycle.EnsureProbeRetryDelay = origProbeRetry
 		enqueueIfNeededProbeDelay = origEnqueueProbe
 	})
 }

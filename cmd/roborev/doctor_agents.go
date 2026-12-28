@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/pathenv"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -162,7 +163,7 @@ func checkDoctorPathMismatch(env *doctorEnv, local []agent.Diagnosis) []doctorCh
 	details := append(missing, "daemon PATH: "+env.daemonAgents.PathEnv)
 	return []doctorCheck{{
 		ID: "agents.daemon_path", Category: "agents", Status: doctorWarn,
-		Summary: fmt.Sprintf("%s installed here cannot be run by the daemon", plural(len(missing), "agent")),
+		Summary: fmt.Sprintf("%s installed here cannot be run by the daemon", cli.Plural(len(missing), "agent")),
 		Details: details,
 		Fix:     "run 'roborev daemon restart' from this shell, or set the agent's *_cmd config key to an absolute path",
 	}}
@@ -417,7 +418,7 @@ func checkDoctorConfiguredAgents(env *doctorEnv, skip map[string]bool) []doctorC
 	}
 	return []doctorCheck{{
 		ID: "agents.configured", Category: "agents", Status: doctorWarn,
-		Summary: fmt.Sprintf("%s named in config %s not available", plural(len(problems), "agent"),
+		Summary: fmt.Sprintf("%s named in config %s not available", cli.Plural(len(problems), "agent"),
 			map[bool]string{true: "is", false: "are"}[len(problems) == 1]),
 		Details: problems,
 		Fix:     fix,

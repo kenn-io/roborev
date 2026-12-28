@@ -36,7 +36,7 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 		{
 			name: "waitForPromptJob",
 			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
-				return waitForPromptJob(&cobra.Command{}, ep, 7, true, promptPollInterval)
+				return session.WaitForPromptJob(&cobra.Command{}, ep, 7, true, session.PromptPollInterval)
 			},
 		},
 		{
@@ -91,7 +91,7 @@ func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
 // The daemon restarts mid-wait (an update, a crash, a service restart). Its
 // startup requeues the running job, so the review still finishes.
 func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	var polls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -308,7 +308,7 @@ func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig,
 	}
 	if global != nil {
 		path := config.GlobalConfigPath()
-		warn(path, ignoredGlobalKeys(path, global))
+		warn(path, cli.IgnoredGlobalKeys(path, global))
 		if err := checkGlobalValues(global); err != nil {
 			return err
 		}
