@@ -1,4 +1,4 @@
-package main
+package postcommit
 
 import (
 	"context"
@@ -15,7 +15,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/testutil"
 )
+
+// readState reads the batch state file, which must exist.
+func readState(t *testing.T, repoDir string) BatchState {
+	t.Helper()
+	statePath, err := StatePath(repoDir)
+	require.NoError(t, err)
+	state, exists, err := LoadState(statePath)
+	require.NoError(t, err)
+	require.True(t, exists)
+	return state
+}
 
 func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
 	type result struct {
@@ -23,8 +35,8 @@ func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
 		err    error
 	}
 
-	repo := newTestGitRepo(t)
-	firstUnlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	repo := testutil.NewGitRepo(t)
+	firstUnlock, err := AcquireLock(t.Context(), repo.Path())
 	require.NoError(t, err)
 	defer func() { _ = firstUnlock() }()
 
@@ -34,7 +46,7 @@ func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
 	acquired := make(chan result, 1)
 	go func() {
 		close(started)
-		unlock, lockErr := acquirePostCommitBatchLock(ctx, repo.Dir)
+		unlock, lockErr := AcquireLock(ctx, repo.Path())
 		acquired <- result{unlock: unlock, err: lockErr}
 	}()
 	<-started
@@ -61,18 +73,18 @@ func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
 }
 
 func TestAcquirePostCommitBatchLockTimesOutOnStuckHolder(t *testing.T) {
-	repo := newTestGitRepo(t)
-	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	repo := testutil.NewGitRepo(t)
+	unlock, err := AcquireLock(t.Context(), repo.Path())
 	require.NoError(t, err)
 	defer func() { _ = unlock() }()
-	old := postCommitBatchLockTimeout
-	postCommitBatchLockTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { postCommitBatchLockTimeout = old })
+	old := LockTimeout
+	LockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { LockTimeout = old })
 
 	// A stuck or suspended holder must not block later hooks (and with them
 	// the user's commits) indefinitely: the waiter bails, its checkpoint
 	// stays unchanged, and the next hook run retries the same range.
-	second, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
+	second, err := AcquireLock(t.Context(), repo.Path())
 	if second != nil {
 		defer func() { _ = second() }()
 	}
@@ -80,18 +92,18 @@ func TestAcquirePostCommitBatchLockTimesOutOnStuckHolder(t *testing.T) {
 }
 
 func TestPostCommitBatchStateRoundTrip(t *testing.T) {
-	repo := newTestGitRepo(t)
-	path, err := postCommitBatchStatePath(repo.Dir)
+	repo := testutil.NewGitRepo(t)
+	path, err := StatePath(repo.Path())
 	require.NoError(t, err)
-	want := postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	want := BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"feature/example": {Checkpoint: strings.Repeat("a", 40)},
 		},
 	}
 
-	require.NoError(t, savePostCommitBatchState(path, want))
-	got, exists, err := loadPostCommitBatchState(path)
+	require.NoError(t, SaveState(path, want))
+	got, exists, err := LoadState(path)
 
 	require.NoError(t, err)
 	assert.True(t, exists)
@@ -104,94 +116,94 @@ func TestPostCommitBatchStateRoundTrip(t *testing.T) {
 }
 
 func TestPostCommitBatchStateReadsLegacyBareCheckpoints(t *testing.T) {
-	repo := newTestGitRepo(t)
-	path, err := postCommitBatchStatePath(repo.Dir)
+	repo := testutil.NewGitRepo(t)
+	path, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	sha := strings.Repeat("a", 40)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil,
 		`{"version":1,"branches":{"feature":%q}}`, sha), 0o600))
 
-	state, exists, err := loadPostCommitBatchState(path)
+	state, exists, err := LoadState(path)
 
 	require.NoError(t, err)
 	require.True(t, exists)
-	assert.Equal(t, postCommitBatchEntry{Checkpoint: sha}, state.Branches["feature"])
+	assert.Equal(t, BatchEntry{Checkpoint: sha}, state.Branches["feature"])
 }
 
 func TestPostCommitBatchStateIsSharedAcrossWorktrees(t *testing.T) {
-	mainRepo := newTestGitRepo(t)
+	mainRepo := testutil.NewGitRepo(t)
 	mainRepo.CommitFile("base.txt", "base", "base")
 	worktreeDir := t.TempDir()
 	mainRepo.Run("worktree", "add", worktreeDir, "-b", "worktree-branch")
 
-	mainPath, err := postCommitBatchStatePath(mainRepo.Dir)
+	mainPath, err := StatePath(mainRepo.Path())
 	require.NoError(t, err)
-	worktreePath, err := postCommitBatchStatePath(worktreeDir)
+	worktreePath, err := StatePath(worktreeDir)
 	require.NoError(t, err)
 	assert.Equal(t, mainPath, worktreePath)
 
-	require.NoError(t, savePostCommitBatchState(mainPath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(mainPath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"main": {Checkpoint: mainRepo.HeadSHA()},
 		},
 	}))
-	state, exists, err := loadPostCommitBatchState(worktreePath)
+	state, exists, err := LoadState(worktreePath)
 	require.NoError(t, err)
 	assert.True(t, exists)
 	assert.Equal(t, mainRepo.HeadSHA(), state.Branches["main"].Checkpoint)
 }
 
 func TestPostCommitBatchStateKeepsBranchesSeparate(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature-one")
 	repo.CommitFile("one.txt", "one", "one")
-	one := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	one := PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.Equal(t, base, one.Checkpoint)
 
 	repo.Run("checkout", "-b", "feature-two", base)
 	repo.CommitFile("two.txt", "two", "two")
-	two := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	two := PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.Equal(t, base, two.Checkpoint)
 
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.Equal(t, base, state.Branches["feature-one"].Checkpoint)
 	assert.Equal(t, base, state.Branches["feature-two"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchMigratesCheckpointAfterBranchRename(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("old-name")
 	repo.CommitFile("one.txt", "one", "one")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, first.Checkpoint)
 
 	repo.CommitFile("two.txt", "two", "two")
-	second := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	second := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, 2, second.Pending)
 	repo.Run("branch", "-m", "new-name")
 	head := repo.CommitFile("three.txt", "three", "three")
 
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.False(t, renamed.Ready)
 	assert.Equal(t, 3, renamed.Pending)
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "old-name")
 	assert.Equal(t, base, state.Branches["new-name"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchMigratesRenamedBranchWithoutReflog(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("old-name")
 	repo.CommitFile("one.txt", "one", "one")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, first.Checkpoint)
 	repo.Run("branch", "-m", "new-name")
 	gitDir := repo.Run("rev-parse", "--absolute-git-dir")
@@ -201,44 +213,44 @@ func TestPlanPostCommitBatchMigratesRenamedBranchWithoutReflog(t *testing.T) {
 	require.NoError(t, os.RemoveAll(filepath.Join(gitDir, "logs")))
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, 2, renamed.Pending)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "old-name")
 	assert.Equal(t, base, state.Branches["new-name"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchMigratesAcrossConsecutiveRenames(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("old")
 	repo.CommitFile("one.txt", "one", "one")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, first.Checkpoint)
 	repo.Run("branch", "-m", "old", "middle")
 	repo.Run("branch", "-m", "middle", "new")
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, 2, renamed.Pending)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "old")
 	assert.NotContains(t, state.Branches, "middle")
 	assert.Equal(t, base, state.Branches["new"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchRecreatedSourceKeepsPendingRange(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("old")
 	repo.CommitFile("o1.txt", "o1", "o1")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, first.Checkpoint)
 	repo.Run("branch", "-m", "old", "new")
 
@@ -247,35 +259,35 @@ func TestPlanPostCommitBatchRecreatedSourceKeepsPendingRange(t *testing.T) {
 	// handed off there while the recreated branch tracks only its own commit.
 	repo.Run("checkout", "-b", "old", base)
 	repo.CommitFile("r1.txt", "r1", "r1")
-	recreated := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	recreated := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, recreated.Checkpoint)
 	require.Equal(t, 1, recreated.Pending)
 
 	repo.Run("checkout", "new")
 	head := repo.CommitFile("n1.txt", "n1", "n1")
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(base, renamed.Checkpoint,
 		"the renamed branch must inherit the handed-off pre-rename range")
 	assert.Equal(2, renamed.Pending)
 	assert.Equal(base+".."+head, renamed.AccumulatedRef())
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.Equal(base, state.Branches["old"].Checkpoint,
 		"the recreated branch keeps tracking its own commits")
 	assert.Equal(base, state.Branches["new"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchParentDoesNotStealRenamedBranchRange(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 	mainBranch := repo.Run("branch", "--show-current")
 	baseTwo := repo.CommitFile("b2.txt", "b2", "b2")
-	mainPlan := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	mainPlan := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.True(t, mainPlan.Track)
 	repo.CheckoutNewBranch("work")
 	repo.CommitFile("x1.txt", "x1", "x1")
-	workPlan := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	workPlan := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, baseTwo, workPlan.Checkpoint)
 	repo.Run("branch", "-m", "work", "renamed")
 
@@ -284,15 +296,15 @@ func TestPlanPostCommitBatchParentDoesNotStealRenamedBranchRange(t *testing.T) {
 	// branch, and the parent adopting (and deleting) the entry would strand it.
 	repo.Run("checkout", mainBranch)
 	repo.CommitFile("m1.txt", "m1", "m1")
-	parent := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	parent := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, mainPlan.Checkpoint, parent.Checkpoint)
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	require.Equal(t, baseTwo, state.Branches["work"].Checkpoint,
 		"the parent must leave the renamed branch's pending range alone")
 
 	repo.Run("checkout", "renamed")
 	head := repo.CommitFile("y1.txt", "y1", "y1")
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.Equal(t, baseTwo, renamed.Checkpoint)
 	assert.Equal(t, 2, renamed.Pending)
@@ -302,17 +314,17 @@ func TestPlanPostCommitBatchParentDoesNotStealRenamedBranchRange(t *testing.T) {
 func TestPlanPostCommitBatchForkAtEarlierTipDoesNotEatLaterCommits(
 	t *testing.T,
 ) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("work")
 	wOne := repo.CommitFile("w1.txt", "w1", "w1")
-	plan := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	plan := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, plan.Checkpoint)
 	repo.CommitFile("w2.txt", "w2", "w2")
-	plan = planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	plan = PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, 2, plan.Pending)
 	wThree := repo.CommitFile("w3.txt", "w3", "w3")
-	plan = planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	plan = PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, 3, plan.Pending)
 
 	// A branch forked at an earlier pending commit sees the orphan's
@@ -323,44 +335,44 @@ func TestPlanPostCommitBatchForkAtEarlierTipDoesNotEatLaterCommits(
 	repo.Run("branch", "-m", "work", "renamed")
 	repo.Run("checkout", "fork")
 	repo.CommitFile("f1.txt", "f1", "f1")
-	fork := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	fork := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(wOne, fork.Checkpoint)
 	assert.Equal(1, fork.Pending)
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.Equal(base, state.Branches["work"].Checkpoint)
 	assert.Equal(wThree, state.Branches["work"].Tip,
 		"the recorded tip must track every pending commit")
 
 	repo.Run("checkout", "renamed")
 	head := repo.CommitFile("r1.txt", "r1", "r1")
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.Equal(base, renamed.Checkpoint)
 	assert.Equal(4, renamed.Pending)
 	assert.Equal(base+".."+head, renamed.AccumulatedRef())
 }
 
 func TestPlanPostCommitBatchDoesNotAdoptRecreatedRenameSource(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("old")
 	firstHead := repo.CommitFile("one.txt", "one", "one")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, first.Checkpoint)
 	repo.Run("branch", "-m", "old", "new")
-	renamed := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	renamed := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, renamed.Checkpoint)
 
 	repo.Run("checkout", "-b", "old", firstHead)
 	repo.CommitFile("recreated.txt", "recreated", "recreated")
-	recreated := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	recreated := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, firstHead, recreated.Checkpoint)
 	repo.Run("checkout", "new")
 	repo.Run("branch", "-D", "old")
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(base, decision.Checkpoint)
@@ -372,11 +384,11 @@ func TestPlanPostCommitBatchKeepsBranchAndHeadConsistentDuringCheckout(t *testin
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a POSIX git wrapper")
 	}
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	featureHead := repo.CommitFile("feature.txt", "feature", "feature")
-	initial := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	initial := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, initial.Checkpoint)
 	repo.Run("checkout", "-b", "other", base)
 	repo.CommitFile("other.txt", "other", "other")
@@ -396,7 +408,7 @@ exec "$REAL_GIT" "$@"
 	t.Setenv("REAL_GIT", realGit)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal("feature", decision.Branch)
@@ -415,7 +427,7 @@ func TestPlanPostCommitBatchRecoversWhenBranchRecreationIsInconclusive(
 		{name: "divergent history", divergent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("base.txt", "base", "base")
 			mainBranch := repo.Run("branch", "--show-current")
 			repo.CheckoutNewBranch("feature")
@@ -425,7 +437,7 @@ func TestPlanPostCommitBatchRecoversWhenBranchRecreationIsInconclusive(
 				"refs/heads/feature", oldOne, oldTwo)
 			repo.Run("update-ref", "-m", "commit: old two",
 				"refs/heads/feature", oldTwo, oldOne)
-			initial := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+			initial := PlanBatch(t.Context(), repo.Path(), 5, false)
 			require.Equal(t, oldOne, initial.Checkpoint)
 
 			expectedCheckpoint := oldOne
@@ -442,7 +454,7 @@ func TestPlanPostCommitBatchRecoversWhenBranchRecreationIsInconclusive(
 			}
 			head := repo.CommitFile("new.txt", "new", "new")
 
-			decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+			decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 			assert := assert.New(t)
 			assert.Equal(expectedCheckpoint, decision.Checkpoint)
@@ -453,7 +465,7 @@ func TestPlanPostCommitBatchRecoversWhenBranchRecreationIsInconclusive(
 }
 
 func TestPlanPostCommitBatchPreservesCheckpointAfterReflogPruning(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	one := repo.CommitFile("one.txt", "one", "one")
@@ -461,7 +473,7 @@ func TestPlanPostCommitBatchPreservesCheckpointAfterReflogPruning(t *testing.T) 
 		"refs/heads/feature", base, one)
 	repo.Run("update-ref", "-m", "restore",
 		"refs/heads/feature", one, base)
-	initial := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	initial := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, initial.Checkpoint)
 
 	gitDir := repo.Run("rev-parse", "--absolute-git-dir")
@@ -473,7 +485,7 @@ func TestPlanPostCommitBatchPreservesCheckpointAfterReflogPruning(t *testing.T) 
 		"refs/heads/feature", one, head)
 	repo.Run("update-ref", "-m", "restore",
 		"refs/heads/feature", head, one)
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.Equal(t, base, decision.Checkpoint)
 	assert.Equal(t, 2, decision.Pending)
@@ -481,7 +493,7 @@ func TestPlanPostCommitBatchPreservesCheckpointAfterReflogPruning(t *testing.T) 
 }
 
 func TestPlanPostCommitBatchReconcilesRenameOntoStaleBranchName(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("work")
 	wOne := repo.CommitFile("w1.txt", "w1", "w1")
@@ -489,27 +501,27 @@ func TestPlanPostCommitBatchReconcilesRenameOntoStaleBranchName(t *testing.T) {
 	repo.Run("checkout", "-b", "side", wOne)
 	stale := repo.CommitFile("s1.txt", "s1", "s1")
 	repo.Run("checkout", "work")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	// "feature" once existed, accumulated state, and was deleted; its stale
 	// off-chain checkpoint would make merge-base recovery drain from w1,
 	// permanently skipping base..w1 pending under the renamed branch.
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"work": {Checkpoint: base}, "feature": {Checkpoint: stale},
 		},
 	}))
 	repo.Run("branch", "-m", "work", "feature")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(base, decision.Checkpoint,
 		"rename evidence must override the stale reused-name checkpoint")
 	assert.Equal(2, decision.Pending)
 	assert.Equal(base+".."+head, decision.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.NotContains(state.Branches, "work")
@@ -517,29 +529,29 @@ func TestPlanPostCommitBatchReconcilesRenameOntoStaleBranchName(t *testing.T) {
 }
 
 func TestPlanPostCommitBatchReconcilesOnChainCheckpointAfterRename(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("work")
 	repo.CommitFile("w1.txt", "w1", "w1")
 	stale := repo.CommitFile("w2.txt", "w2", "w2")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"work": {Checkpoint: base}, "feature": {Checkpoint: stale},
 		},
 	}))
 	repo.Run("branch", "-m", "work", "feature")
 	head := repo.CommitFile("w3.txt", "w3", "w3")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(base, decision.Checkpoint)
 	assert.Equal(3, decision.Pending)
 	assert.Equal(base+".."+head, decision.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.NotContains(state.Branches, "work")
@@ -547,32 +559,32 @@ func TestPlanPostCommitBatchReconcilesOnChainCheckpointAfterRename(t *testing.T)
 }
 
 func TestPlanPostCommitBatchAdoptsOrphanedOnChainCheckpoint(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("one.txt", "one", "one")
 	head := repo.CommitFile("two.txt", "two", "two")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	// A gone branch's entry lingers with a checkpoint on feature's
 	// first-parent chain: commits that were counted as pending but never
 	// reviewed. Adopting it costs at most a redundant review; discarding it
 	// could skip those commits.
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"deleted-branch": {Checkpoint: base},
 		},
 	}))
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.Equal(base, decision.Checkpoint,
 		"orphaned on-chain checkpoints must be adopted, not discarded")
 	assert.Equal(2, decision.Pending)
 	assert.Equal(base+".."+head, decision.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.NotContains(state.Branches, "deleted-branch")
@@ -580,103 +592,103 @@ func TestPlanPostCommitBatchAdoptsOrphanedOnChainCheckpoint(t *testing.T) {
 }
 
 func TestPlanPostCommitBatchPrunesSquashMergedBranch(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("topic")
 	repo.CommitFile("one.txt", "one", "one")
-	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+	require.Equal(t, 1, PlanBatch(t.Context(), repo.Path(), 3, false).Pending)
 
 	repo.Run("checkout", "-b", "target", base)
 	repo.Run("merge", "--squash", "topic")
 	repo.Run("commit", "-m", "squash topic")
 	repo.Run("branch", "-D", "topic")
-	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+	PlanBatch(t.Context(), repo.Path(), 3, false)
 
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "topic")
 	assert.Contains(t, state.Branches, "target")
 }
 
 func TestPlanPostCommitBatchKeepsTipInDetachedWorktree(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("topic")
 	tip := repo.CommitFile("one.txt", "one", "one")
-	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+	require.Equal(t, 1, PlanBatch(t.Context(), repo.Path(), 3, false).Pending)
 
 	repo.Run("worktree", "add", "--detach", t.TempDir(), tip)
 	repo.Run("checkout", "-b", "target", base)
 	repo.Run("branch", "-D", "topic")
 	repo.CommitFile("other.txt", "other", "other")
-	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+	PlanBatch(t.Context(), repo.Path(), 3, false)
 
-	state := loadBatchState(t, repo.Dir)
-	assert.Equal(t, postCommitBatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
+	state := readState(t, repo.Path())
+	assert.Equal(t, BatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
 }
 
 func TestPlanPostCommitBatchKeepsTipHeldThroughMerge(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("topic")
 	tip := repo.CommitFile("one.txt", "one", "one")
-	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+	require.Equal(t, 1, PlanBatch(t.Context(), repo.Path(), 3, false).Pending)
 
 	repo.Run("checkout", "-b", "target", base)
 	repo.Run("merge", "--no-ff", "-m", "merge topic", "topic")
 	repo.Run("branch", "-d", "topic")
-	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+	PlanBatch(t.Context(), repo.Path(), 3, false)
 
-	state := loadBatchState(t, repo.Dir)
-	assert.Equal(t, postCommitBatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
+	state := readState(t, repo.Path())
+	assert.Equal(t, BatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
 }
 
 func TestPlanPostCommitBatchPrunesGarbageCollectedTip(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("topic")
 	tip := repo.CommitFile("one.txt", "one", "one")
-	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+	require.Equal(t, 1, PlanBatch(t.Context(), repo.Path(), 3, false).Pending)
 
 	repo.Run("checkout", "-b", "target", base)
 	repo.Run("branch", "-D", "topic")
 	repo.Run("reflog", "expire", "--expire=now", "--all")
 	repo.Run("prune", "--expire=now")
-	_, err := git.ResolveSHACtx(t.Context(), repo.Dir, tip+"^{commit}")
+	_, err := git.ResolveSHACtx(t.Context(), repo.Path(), tip+"^{commit}")
 	require.Error(t, err)
 
 	repo.CommitFile("two.txt", "two", "two")
-	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+	PlanBatch(t.Context(), repo.Path(), 3, false)
 
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "topic")
 	assert.Contains(t, state.Branches, "target")
 }
 
 func TestPlanPostCommitBatchKeepsOffChainOrphanForItsOwnHistory(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("side")
 	sideTip := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "-b", "feature", base)
 	repo.CommitFile("one.txt", "one", "one")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	// "gone" tracked side history; its checkpoint is not on feature's
 	// first-parent chain, so feature must neither adopt nor delete it — a
 	// branch on that history may still cover it later.
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"gone": {Checkpoint: sideTip},
 		},
 	}))
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.Equal(t, base, decision.Checkpoint,
 		"feature must seed at HEAD^1 and leave the off-chain orphan alone")
 	assert.Equal(t, 1, decision.Pending)
-	state, exists, err := loadPostCommitBatchState(statePath)
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, sideTip, state.Branches["gone"].Checkpoint)
@@ -684,12 +696,12 @@ func TestPlanPostCommitBatchKeepsOffChainOrphanForItsOwnHistory(t *testing.T) {
 }
 
 func TestPlanPostCommitBatchTracksWindows(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("one.txt", "one", "one")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.False(t, decision.Ready)
 	assert.Equal(t, 1, decision.Pending)
 	assert.Equal(t, base, decision.Checkpoint)
@@ -699,161 +711,161 @@ func TestPlanPostCommitBatchTracksWindows(t *testing.T) {
 			filepath.Join("commits", string(rune('0'+i))+".txt"),
 			"change", "change",
 		)
-		decision = planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+		decision = PlanBatch(t.Context(), repo.Path(), 5, false)
 		assert.False(t, decision.Ready)
 		assert.Equal(t, i, decision.Pending)
 	}
 
 	headFive := repo.CommitFile("five.txt", "five", "five")
-	decision = planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision = PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.True(t, decision.Ready)
 	assert.Equal(t, 5, decision.Pending)
 	assert.Equal(t, base+".."+headFive, decision.AccumulatedRef())
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
 
 	repo.CommitFile("six.txt", "six", "six")
-	next := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	next := PlanBatch(t.Context(), repo.Path(), 5, false)
 	assert.False(t, next.Ready)
 	assert.Equal(t, 1, next.Pending)
 	assert.Equal(t, headFive, next.Checkpoint)
 }
 
 func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 1, false)
 
 	assert.False(t, decision.Enabled)
 	assert.False(t, decision.Track)
 	assert.True(t, decision.Ready)
 	assert.Equal(t, "HEAD", decision.AccumulatedRef())
-	path, err := postCommitBatchStatePath(repo.Dir)
+	path, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	_, err = os.Stat(path)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestPlanPostCommitBatchDisabledClearsExistingStateAfterDrain(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("one.txt", "one", "one")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.True(t, first.Track)
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	disabled := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	disabled := PlanBatch(t.Context(), repo.Path(), 1, false)
 	require.True(t, disabled.Ready)
 	assert.True(t, disabled.Enabled)
 	assert.True(t, disabled.Track)
 	assert.Equal(t, first.Checkpoint+".."+head, disabled.AccumulatedRef())
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, disabled))
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), disabled))
 
-	state := loadBatchState(t, repo.Dir)
+	state := readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "feature")
 }
 
 func TestPlanPostCommitBatchDisabledDrainsOffChainCheckpoint(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	first := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.True(t, first.Track)
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature")
-	state := loadBatchState(t, repo.Dir)
-	state.Branches["feature"] = postCommitBatchEntry{Checkpoint: side}
-	require.NoError(t, savePostCommitBatchState(first.statePath, state))
+	state := readState(t, repo.Path())
+	state.Branches["feature"] = BatchEntry{Checkpoint: side}
+	require.NoError(t, SaveState(first.statePath, state))
 
-	disabled := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	disabled := PlanBatch(t.Context(), repo.Path(), 1, false)
 
 	assert.True(t, disabled.Ready)
 	assert.True(t, disabled.Enabled)
 	assert.Equal(t, base+".."+head, disabled.AccumulatedRef())
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, disabled))
-	state = loadBatchState(t, repo.Dir)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), disabled))
+	state = readState(t, repo.Path())
 	assert.NotContains(t, state.Branches, "feature")
 }
 
 func TestPlanPostCommitBatchDisabledPreservesUnreadableCheckpoint(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("feature.txt", "feature", "feature")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	badCheckpoint := strings.Repeat("f", 40)
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"feature": {Checkpoint: badCheckpoint},
 		},
 	}))
 
-	disabled := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	disabled := PlanBatch(t.Context(), repo.Path(), 1, false)
 
 	assert.True(t, disabled.Ready)
 	assert.False(t, disabled.Enabled)
 	assert.True(t, disabled.PreserveCheckpoint)
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, disabled))
-	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), disabled))
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, badCheckpoint, state.Branches["feature"].Checkpoint)
 }
 
 func TestPlanPostCommitBatchRootCommitFailsOpen(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("root.txt", "root", "root")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.True(t, decision.Enabled)
 	assert.True(t, decision.Ready)
 	assert.NotEmpty(t, decision.Reason)
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state := loadBatchState(t, repo.Dir)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state := readState(t, repo.Path())
 	branch := repo.Run("branch", "--show-current")
 	assert.Equal(t, head, state.Branches[branch].Checkpoint)
 }
 
 func TestPlanPostCommitBatchCorruptStateFailsOpen(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
-	path, err := postCommitBatchStatePath(repo.Dir)
+	path, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte("not json\n"), 0o600))
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.True(t, decision.Ready)
 	assert.Contains(t, decision.Reason, "state")
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(path)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state, exists, err := LoadState(path)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(t, decision.Head, state.Branches[decision.Branch].Checkpoint)
 }
 
 func TestPlanPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature")
-	state := loadBatchState(t, repo.Dir)
-	state.Branches["feature"] = postCommitBatchEntry{Checkpoint: side}
-	require.NoError(t, savePostCommitBatchState(decision.statePath, state))
+	state := readState(t, repo.Path())
+	state.Branches["feature"] = BatchEntry{Checkpoint: side}
+	require.NoError(t, SaveState(decision.statePath, state))
 
-	rewritten := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	rewritten := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert.True(t, rewritten.Ready)
 	assert.False(t, rewritten.PreserveCheckpoint)
@@ -862,11 +874,11 @@ func TestPlanPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
 }
 
 func TestPlanPostCommitBatchRecoversUnrelatedHistoryFromEmptyTree(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("old.txt", "old", "old")
-	initial := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	initial := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.Equal(t, base, initial.Checkpoint)
 
 	repo.Run("checkout", "--orphan", "rewritten")
@@ -875,7 +887,7 @@ func TestPlanPostCommitBatchRecoversUnrelatedHistoryFromEmptyTree(t *testing.T) 
 	repo.Run("branch", "-D", "feature")
 	repo.Run("branch", "-m", "feature")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	decision := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	assert := assert.New(t)
 	assert.True(decision.Ready)
@@ -883,23 +895,23 @@ func TestPlanPostCommitBatchRecoversUnrelatedHistoryFromEmptyTree(t *testing.T) 
 	assert.Equal(2, decision.Pending)
 	assert.Equal(root+"^", decision.Checkpoint)
 	assert.Equal(root+"^.."+head, decision.AccumulatedRef())
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state := loadBatchState(t, repo.Dir)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state := readState(t, repo.Path())
 	assert.Equal(head, state.Branches["feature"].Checkpoint)
 }
 
 func TestPlanStoredPostCommitBatchCorruptStateFailsOpen(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o700))
 	require.NoError(t, os.WriteFile(statePath, []byte("not json\n"), 0o600))
 
-	decision := planStoredPostCommitBatch(
-		t.Context(), repo.Dir, 5, "feature", "",
+	decision := PlanStoredBatch(
+		t.Context(), repo.Path(), 5, "feature", "",
 	)
 
 	assert := assert.New(t)
@@ -908,31 +920,31 @@ func TestPlanStoredPostCommitBatchCorruptStateFailsOpen(t *testing.T) {
 	assert.Equal(head, decision.Head)
 	assert.Equal(head, decision.AccumulatedRef())
 	assert.Contains(decision.Reason, "state")
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(head, state.Branches["feature"].Checkpoint)
 }
 
 func TestPlanStoredPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"feature": {Checkpoint: side}, "side": {Checkpoint: base},
 		},
 	}))
 
-	decision := planStoredPostCommitBatch(
-		t.Context(), repo.Dir, 5, "feature", "",
+	decision := PlanStoredBatch(
+		t.Context(), repo.Path(), 5, "feature", "",
 	)
 
 	assert := assert.New(t)
@@ -940,8 +952,8 @@ func TestPlanStoredPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
 	assert.False(decision.PreserveCheckpoint)
 	assert.Equal(base+".."+head, decision.AccumulatedRef())
 	assert.Contains(decision.Reason, "first-parent")
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(head, state.Branches["feature"].Checkpoint)
@@ -949,21 +961,21 @@ func TestPlanStoredPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
 }
 
 func TestPlanStoredPostCommitBatchInvalidCheckpointFailsOpen(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
+	statePath, err := StatePath(repo.Path())
 	require.NoError(t, err)
-	require.NoError(t, savePostCommitBatchState(statePath, postCommitBatchState{
-		Version: postCommitBatchStateVersion,
-		Branches: map[string]postCommitBatchEntry{
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version: StateVersion,
+		Branches: map[string]BatchEntry{
 			"feature": {Checkpoint: strings.Repeat("f", 40)},
 		},
 	}))
 
-	decision := planStoredPostCommitBatch(
-		t.Context(), repo.Dir, 5, "feature", "",
+	decision := PlanStoredBatch(
+		t.Context(), repo.Path(), 5, "feature", "",
 	)
 
 	assert := assert.New(t)
@@ -971,36 +983,36 @@ func TestPlanStoredPostCommitBatchInvalidCheckpointFailsOpen(t *testing.T) {
 	assert.True(decision.PreserveCheckpoint)
 	assert.Equal(head, decision.AccumulatedRef())
 	assert.Contains(decision.Reason, "count")
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), decision))
+	state, exists, err := LoadState(statePath)
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.Equal(strings.Repeat("f", 40), state.Branches["feature"].Checkpoint)
 }
 
 func TestAdvancePostCommitBatchRepairPreservesOtherBranches(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := testutil.NewGitRepo(t)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature-one")
 	repo.CommitFile("one.txt", "one", "one")
-	one := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	one := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	repo.Run("checkout", "-b", "feature-two", base)
 	repo.CommitFile("two.txt", "two", "two")
-	two := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	two := PlanBatch(t.Context(), repo.Path(), 5, false)
 
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature-one")
-	state := loadBatchState(t, repo.Dir)
-	state.Branches["feature-one"] = postCommitBatchEntry{Checkpoint: side}
-	require.NoError(t, savePostCommitBatchState(one.statePath, state))
+	state := readState(t, repo.Path())
+	state.Branches["feature-one"] = BatchEntry{Checkpoint: side}
+	require.NoError(t, SaveState(one.statePath, state))
 
-	repair := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
+	repair := PlanBatch(t.Context(), repo.Path(), 5, false)
 	require.NotEmpty(t, repair.Reason)
-	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, repair))
+	require.NoError(t, AdvanceBatch(t.Context(), repo.Path(), repair))
 
-	state = loadBatchState(t, repo.Dir)
+	state = readState(t, repo.Path())
 	assert.Equal(t, repair.Head, state.Branches["feature-one"].Checkpoint)
 	assert.Equal(t, two.Checkpoint, state.Branches["feature-two"].Checkpoint)
 }
