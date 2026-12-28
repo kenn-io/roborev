@@ -713,6 +713,51 @@ func TestProcessFixBatchPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	assert.Contains(t, calls[0].Prompt, "Batch policy sentinel")
 }
 
+func TestFixBatchDropsSeverityFilterOnlyForTaskJobs(t *testing.T) {
+	patchFixDaemonRetryForTest(t, nil)
+	repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	jobs := map[string]storage.ReviewJob{
+		"10": {ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeTask},
+		"20": {ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview},
+	}
+	_ = clitest.NewMockDaemonBuilder(t).
+		WithReview(10, "Rename the helper").
+		WithReview(20, "Low: typo in a comment").
+		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			var found []storage.ReviewJob
+			if job, ok := jobs[r.URL.Query().Get("id")]; ok {
+				found = append(found, job)
+			}
+			clitest.WriteJobs(w, found)
+		}).
+		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
+		}).
+		WithHandler("/api/comment", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }).
+		WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }).
+		Build()
+	var prompts []string
+	fixAgent := &agent.FakeAgent{
+		NameStr: "test",
+		ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+			prompts = append(prompts, prompt)
+			return "No change needed.", nil
+		},
+	}
+	cmd, _ := clitest.NewTestCmd(t)
+
+	err := processFixBatch(t.Context(), cmd, cli.RepoRoots{WorktreeRoot: repo.Dir, MainRepoRoot: repo.Dir}, []int64{10, 20}, 1,
+		fixOptions{agentName: "test", minSeverity: "high"}, &fixSessionTracker{base: fixAgent, out: io.Discard})
+
+	require.NoError(t, err)
+	require.Len(t, prompts, 2)
+	assert.Contains(t, prompts[0], "Rename the helper")
+	assert.NotContains(t, prompts[0], "Severity filter:")
+	assert.Contains(t, prompts[1], "typo in a comment")
+	assert.Contains(t, prompts[1], "Severity filter:")
+}
+
 func TestFixReviewOutcome(t *testing.T) {
 	patchFixDaemonRetryForTest(t, nil)
 	for _, tc := range []struct {
