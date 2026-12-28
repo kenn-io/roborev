@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -522,7 +523,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.NoError(t, err)
 
 	gitRef := "base..headsha"
-	created, _, oldSynth, err := storage.CreateCIPanelRun(db, "acme/api", 77, "headsha",
+	created, _, oldSynth, err := cistore.CreateCIPanelRun(db, "acme/api", 77, "headsha",
 		[]storage.EnqueueOpts{{
 			RepoID:           repo.ID,
 			CommitID:         commit.ID,
@@ -541,7 +542,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 
-	oldPanel, err := storage.GetCIPanelBySynthesisJobID(db, oldSynth.ID)
+	oldPanel, err := cistore.GetCIPanelBySynthesisJobID(db, oldSynth.ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET source = NULL WHERE panel_run_uuid = ?", oldPanel.PanelRunUUID)
 	require.NoError(t, err)
@@ -661,7 +662,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 		Source: storage.JobSourceCI, PanelMemberConfigJSON: string(snapshot),
 		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
 	}
-	_, _, synthJob, err := storage.CreateCIPanelRun(db, "acme/api", 7, "head", members, synth)
+	_, _, synthJob, err := cistore.CreateCIPanelRun(db, "acme/api", 7, "head", members, synth)
 	require.NoError(t, err)
 	runUUID = *synthJob.PanelRunUUID
 

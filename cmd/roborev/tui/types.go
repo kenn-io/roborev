@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 )
@@ -202,7 +203,7 @@ type statusMsg struct {
 	gen    uint64 // fetch generation — discard if < model.fetchGen
 }
 type costMsg struct {
-	cost *storage.CostAggregate // nil = hide segment (error or unexpressible scope)
+	cost *jobcost.CostAggregate // nil = hide segment (error or unexpressible scope)
 	seq  int                    // fetch sequence — stale responses (seq < model.fetchSeq) discarded
 }
 type reviewMsg struct {

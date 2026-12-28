@@ -1,12 +1,14 @@
-package storage
+package cistore
 
 import (
 	"database/sql"
 	"time"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // RecordCIReview records that a PR was reviewed at a given HEAD SHA
-func RecordCIReview(db *DB, githubRepo string, prNumber int, headSHA string, jobID int64) error {
+func RecordCIReview(db *storage.DB, githubRepo string, prNumber int, headSHA string, jobID int64) error {
 	_, err := db.Exec(`INSERT INTO ci_pr_reviews (github_repo, pr_number, head_sha, job_id) VALUES (?, ?, ?, ?)`,
 		githubRepo, prNumber, headSHA, jobID)
 	return err
@@ -15,14 +17,14 @@ func RecordCIReview(db *DB, githubRepo string, prNumber int, headSHA string, job
 // CancelJobWithError cancels a queued or running job and sets an error
 // message explaining why it was canceled. Returns sql.ErrNoRows if the
 // job is already terminal.
-func CancelJobWithError(db *DB, jobID int64, errMsg string) error {
+func CancelJobWithError(db *storage.DB, jobID int64, errMsg string) error {
 	finished := time.Now()
 	now := finished.Format(time.RFC3339)
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET status = 'canceled', error = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status IN ('queued', 'running')
-	`, errMsg, PreciseTimestampAt(finished), now, jobID)
+	`, errMsg, storage.PreciseTimestampAt(finished), now, jobID)
 	if err != nil {
 		return err
 	}

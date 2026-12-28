@@ -1,8 +1,12 @@
-package storage
+// Package jobcost adds up what review jobs cost, and finds jobs whose token usage is still
+// missing.
+package jobcost
 
 import (
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // CostAggregate is the approximate agent spend for a scope. It is partial by
@@ -23,7 +27,7 @@ func (c CostAggregate) HasUsableSpend() bool {
 // CostOptions scopes a cost aggregate. The zero value selects all repos, all
 // branches, and all time.
 type CostOptions struct {
-	History     *CheckoutHistory
+	History     *storage.CheckoutHistory
 	RepoPaths   []string  // empty = all repos; multiple = OR over repos.root_path
 	Branch      string    // exact branch; ignored when BranchEmpty is true
 	BranchEmpty bool      // true = only jobs with empty/NULL branch or the "(none)" backfill sentinel
@@ -34,24 +38,24 @@ type CostOptions struct {
 // provider session, matching tokens.Usage.CostComplete. A priced row missing a
 // session still adds to total_usd but stays out of jobs_with_cost, so coverage
 // reads partial. Requires review_jobs aliased as "j".
-const CostComplete = HasCost + " AND " +
+const CostComplete = storage.HasCost + " AND " +
 	"COALESCE(json_extract(j.token_usage, '$.expected_provider_sessions'), 0) <= " +
 	"COALESCE(json_array_length(j.token_usage, '$.provider_session_ids'), 0)"
 
 // A dropped attempt counts even while its retry is queued or running.
-const AggregateEligible = "j.attempt_dropped = 1 OR " + CostEligible
+const AggregateEligible = "j.attempt_dropped = 1 OR " + storage.CostEligible
 
 // GetCostAggregate computes approximate agent spend for the given scope on a
 // fresh read.
-func GetCostAggregate(db *DB, opts CostOptions) (CostAggregate, error) {
+func GetCostAggregate(db *storage.DB, opts CostOptions) (CostAggregate, error) {
 	return AggregateCost(db, opts)
 }
 
 // AggregateCost computes approximate agent spend against any querier, so callers
 // can share a read snapshot (e.g. GetSummary's transaction). Panel member rows
 // are included — spend is per-row, not row-count.
-func AggregateCost(q Querier, opts CostOptions) (CostAggregate, error) {
-	from, sincePredicate := AggregateJobScope(!opts.Since.IsZero(), len(opts.RepoPaths) > 0, opts.Branch != "" || opts.BranchEmpty)
+func AggregateCost(q storage.Querier, opts CostOptions) (CostAggregate, error) {
+	from, sincePredicate := storage.AggregateJobScope(!opts.Since.IsZero(), len(opts.RepoPaths) > 0, opts.Branch != "" || opts.BranchEmpty)
 	var conditions []string
 	var args []any
 
@@ -68,7 +72,7 @@ func AggregateCost(q Querier, opts CostOptions) (CostAggregate, error) {
 		conditions = append(conditions, "r.root_path IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if opts.BranchEmpty {
-		conditions = append(conditions, EmptyBranchCondition)
+		conditions = append(conditions, storage.EmptyBranchCondition)
 	} else if opts.Branch != "" {
 		conditions = append(conditions, "j.branch = ?")
 		args = append(args, opts.Branch)
@@ -86,10 +90,10 @@ func AggregateCost(q Querier, opts CostOptions) (CostAggregate, error) {
 	query := `
 		SELECT
 			COALESCE(SUM(CASE WHEN ` + AggregateEligible + ` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + CostEligible + `
+			COALESCE(SUM(CASE WHEN ` + storage.CostEligible + `
 				AND j.attempt_dropped = 0 AND ` + CostComplete + ` THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + CostEligible + `
-				AND ` + HasCost + `
+			COALESCE(SUM(CASE WHEN ` + storage.CostEligible + `
+				AND ` + storage.HasCost + `
 				THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END), 0)
 		` + from + `
 		` + where

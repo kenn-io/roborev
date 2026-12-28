@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -71,7 +72,7 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 					rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 					require.NoError(t, err)
 					poller := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-					body, err := poller.PanelCommentBody(&storage.CIPanel{
+					body, err := poller.PanelCommentBody(&cistore.CIPanel{
 						PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project",
 					}, rows)
 					require.NoError(t, err)
@@ -90,7 +91,7 @@ func TestSingleSurvivorDisplayPolicyHandoff(t *testing.T) {
 						cfg := config.DefaultConfig()
 						cfg.CI.CommentShowAll = true
 						poller.CfgGetter = daemontest.NewStaticConfig(cfg)
-						showAllBody, err := poller.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+						showAllBody, err := poller.PanelCommentBody(&cistore.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 						require.NoError(t, err)
 						assert.Contains(showAllBody, "Minor naming issue.")
 						assert.Contains(showAllBody, "Missing cleanup.")
@@ -152,7 +153,7 @@ func TestSuccessfulPanelSynthesisInheritsThreshold(t *testing.T) {
 			rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 			require.NoError(t, err)
 			p := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-			body, err := p.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+			body, err := p.PanelCommentBody(&cistore.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 			require.NoError(t, err)
 			if policy.verdict == storage.VerdictFail {
 				assert.Contains(body, "Minor naming issue.")
@@ -227,7 +228,7 @@ func TestPanelDisplayPolicyAcrossOutcomes(t *testing.T) {
 				rows, err := tc.DB.GetPanelMemberReviews(runUUID)
 				require.NoError(t, err)
 				p := &cipoll.CIPoller{Db: tc.DB, CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-				body, err := p.PanelCommentBody(&storage.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
+				body, err := p.PanelCommentBody(&cistore.CIPanel{PanelRunUUID: runUUID, HeadSHA: "abcdef123456", GithubRepo: "example/project"}, rows)
 				require.NoError(t, err)
 				assert.Equal(outcome == "fallback", strings.Contains(body, "Synthesis unavailable."))
 				for _, f := range doc.Findings {

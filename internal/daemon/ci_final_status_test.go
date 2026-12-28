@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 func TestCIPanelFinalStatusRecoveryAfterRestart(t *testing.T) {
@@ -50,7 +51,7 @@ func TestCIPanelFinalStatusRecoveryAfterRestart(t *testing.T) {
 			h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 			require.Equal(t, 1, attempts)
 			require.Len(t, *comments, wantComments)
-			posted, err := storage.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
+			posted, err := cistore.GetCIPanelByRunUUID(h.DB, panel.PanelRunUUID)
 			require.NoError(t, err)
 			require.NotNil(t, posted.PostedAt, "comment finalization survives status failure")
 			if scenario == "stale claim" {

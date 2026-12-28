@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
@@ -87,7 +88,7 @@ func TestExplicitRepoFilters(t *testing.T) {
 				} else if tc.name == "dot" {
 					switch cmd[1] {
 					case "cost":
-						var cost storage.CostAggregate
+						var cost jobcost.CostAggregate
 						require.NoError(t, json.Unmarshal([]byte(out), &cost))
 						assert.Equal(t, 1, cost.JobsTotal)
 					case "summary":

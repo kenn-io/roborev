@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // failPromptTooLarge ends an attempt whose agent could not read its whole
@@ -28,10 +29,10 @@ func (wp *WorkerPool) failPromptTooLarge(
 		if splittable {
 			// The split records the attempt's outcome, which must land even
 			// when the attempt's context is done.
-			split, jobs, err := storage.SplitPanelMemberJob(
+			split, jobs, err := cistore.SplitPanelMemberJob(
 				context.WithoutCancel(ctx), wp.db, job, workerID, parts[:], reviewplan.SplitReviewReason,
 			)
-			if err != nil && !errors.Is(err, storage.ErrPanelRunCanceled) {
+			if err != nil && !errors.Is(err, cistore.ErrPanelRunCanceled) {
 				log.Printf("[%s] Job %d: split review: %v", workerID, job.ID, err)
 			}
 			if split {

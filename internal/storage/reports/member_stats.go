@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -21,7 +22,7 @@ import (
 // members) remains in FindingStats.Cost.
 type MemberStats struct {
 	SkippedPanelRuns int                   `json:"skipped_panel_runs"`
-	Cost             storage.CostAggregate `json:"cost"`
+	Cost             jobcost.CostAggregate `json:"cost"`
 	Rows             []MemberStatsRow      `json:"rows"`
 }
 
@@ -42,7 +43,7 @@ type MemberStatsRow struct {
 	Cited          int                   `json:"cited"`
 	Agreed         int                   `json:"agreed"`
 	Solo           int                   `json:"solo"`
-	Cost           storage.CostAggregate `json:"cost"`
+	Cost           jobcost.CostAggregate `json:"cost"`
 	CostPerCited   *float64              `json:"cost_per_cited"`
 }
 
@@ -218,7 +219,7 @@ func findingMemberStats(ctx context.Context, q storage.Querier, reviews []*findi
 			if !attributed {
 				stats.SkippedPanelRuns++
 			}
-			costs := make(map[int64]storage.CostAggregate, len(r.executions))
+			costs := make(map[int64]jobcost.CostAggregate, len(r.executions))
 			for _, execution := range r.executions {
 				costs[execution.id] = execution.cost
 			}

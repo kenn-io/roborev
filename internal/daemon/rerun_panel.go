@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 type experimentPanelMemberKey struct {
@@ -206,9 +207,9 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*da
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
-	_, synthJob, replayed, err := storage.EnqueuePanelRerun(s.db, memberOpts, synthOpts, requestID, job.ID)
+	_, synthJob, replayed, err := cistore.EnqueuePanelRerun(s.db, memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
-		if errors.Is(err, storage.ErrCIPanelActive) || errors.Is(err, storage.ErrCIPanelTargetMissing) {
+		if errors.Is(err, cistore.ErrCIPanelActive) || errors.Is(err, cistore.ErrCIPanelTargetMissing) {
 			return nil, huma.Error409Conflict(err.Error())
 		}
 		return nil, huma.Error500InternalServerError(
@@ -238,7 +239,7 @@ func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
 	if job.PanelRunUUID == nil {
 		return "", nil
 	}
-	if _, err := storage.GetCIPanelByRunUUID(s.db, *job.PanelRunUUID); err != nil {
+	if _, err := cistore.GetCIPanelByRunUUID(s.db, *job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}

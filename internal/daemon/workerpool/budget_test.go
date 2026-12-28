@@ -11,17 +11,17 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 type budgetSpendStub struct {
 	mu    sync.Mutex
-	spend storage.CostAggregate
+	spend jobcost.CostAggregate
 	err   error
 	calls int
 }
 
-func (s *budgetSpendStub) GetBudgetSpend(time.Time) (storage.CostAggregate, error) {
+func (s *budgetSpendStub) GetBudgetSpend(time.Time) (jobcost.CostAggregate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -54,7 +54,7 @@ func TestBudgetRoutingZones(t *testing.T) {
 				cfg.GeminiCmd = "missing-budget-agent-command"
 			}
 			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: tc.costs}
-			source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}
+			source := &budgetSpendStub{spend: jobcost.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}
 			router := NewBudgetRouter(source.GetBudgetSpend, nil)
 			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
@@ -68,7 +68,7 @@ func TestBudgetCacheReloadAndRollover(t *testing.T) {
 	cfg.CodexCmd = "go"
 	cfg.GeminiCmd = "go"
 	cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: config.BudgetAgentCosts{"codex": 15, "gemini": 5}}
-	source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
+	source := &budgetSpendStub{spend: jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
 	router := NewBudgetRouter(source.GetBudgetSpend, nil)
 	now := time.Date(2026, 1, 2, 23, 59, 55, 0, time.UTC)
 	router.Now = func() time.Time { return now }
@@ -81,13 +81,13 @@ func TestBudgetCacheReloadAndRollover(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "codex", got.Name())
 	assert.Equal(t, 1, source.calls)
-	source.spend = storage.CostAggregate{}
+	source.spend = jobcost.CostAggregate{}
 	now = now.Add(5 * time.Second)
 	got, err = router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", got.Name())
 	assert.Equal(t, 2, source.calls)
-	source.spend = storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}
+	source.spend = jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1}
 	now = now.Add(10 * time.Second)
 	got, err = router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
@@ -106,14 +106,14 @@ func TestBudgetFallbacksAndConcurrentCache(t *testing.T) {
 	cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: config.BudgetAgentCosts{"codex": 15, "gemini": 5}}
 	for _, tc := range []struct {
 		name               string
-		spend              storage.CostAggregate
+		spend              jobcost.CostAggregate
 		err                error
 		disabled, cooldown bool
 	}{
 		{name: "no cost data"},
 		{name: "storage failure", err: errors.New("unavailable storage")},
-		{name: "disabled", spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}, disabled: true},
-		{name: "cooldown", spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}, cooldown: true},
+		{name: "disabled", spend: jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1}, disabled: true},
+		{name: "cooldown", spend: jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1}, cooldown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local := *cfg
@@ -128,7 +128,7 @@ func TestBudgetFallbacksAndConcurrentCache(t *testing.T) {
 			}
 		})
 	}
-	source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
+	source := &budgetSpendStub{spend: jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}
 	router := NewBudgetRouter(source.GetBudgetSpend, nil)
 	type outcome struct {
 		selected agent.Agent
@@ -177,7 +177,7 @@ func TestBudgetFractionalBoundaries(t *testing.T) {
 				costs["codex"] = 15
 			}
 			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: tc.limit, ReserveFloorCents: tc.reserve, AgentCosts: costs}
-			router := NewBudgetRouter((&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}).GetBudgetSpend, nil)
+			router := NewBudgetRouter((&budgetSpendStub{spend: jobcost.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}).GetBudgetSpend, nil)
 			cfg.GeminiCmd = "go"
 			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
@@ -190,11 +190,11 @@ func TestBudgetRoutingCheapAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name, cheap           string
 		limitCents, cheapCost int
-		spend                 storage.CostAggregate
+		spend                 jobcost.CostAggregate
 		want                  string
 	}{
-		{"zero threshold on empty day routes to cheaper agent", "gemini", 100, 5, storage.CostAggregate{}, "gemini"},
-		{"does not select test agent", "test", 500, 1, storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1, JobsTotal: 1}, "codex"},
+		{"zero threshold on empty day routes to cheaper agent", "gemini", 100, 5, jobcost.CostAggregate{}, "gemini"},
+		{"does not select test agent", "test", 500, 1, jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 1, JobsTotal: 1}, "codex"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original, err := agent.Get(tc.cheap)

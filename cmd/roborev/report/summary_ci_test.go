@@ -8,12 +8,12 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 func TestFormatCICostPartialSpend(t *testing.T) {
-	cost := storage.CostAggregate{TotalUSD: 4, JobsTotal: 1}
+	cost := jobcost.CostAggregate{TotalUSD: 4, JobsTotal: 1}
 	assert.Equal(t, "$4.00 (0/1 eligible jobs priced)", formatCICost(cost))
 }
 
@@ -23,9 +23,9 @@ func TestPrintSummary_CI(t *testing.T) {
 		Outcomes: map[string]int{"review_posted": 1}, RetiredByReason: map[string]int{"closed_pr": 2, "unknown": 5},
 		DistinctPRs: 2, RunsPerPRP50: 4.5, RunsPerPRP90: 7.3, RunsPerPRMax: 8,
 		TurnaroundSamples: 1, TurnaroundP50Secs: 120, TurnaroundP90Secs: 120,
-		Cost:                storage.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3},
-		RetiredUnpostedCost: storage.CostAggregate{TotalUSD: 0, JobsWithCost: 1, JobsTotal: 1, Complete: true},
-		PRs:                 []reports.CIPRSummary{{GithubRepo: "acme/api", PRNumber: 7, Runs: 8, PeakHourRuns: 3, Cost: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3}}, {GithubRepo: "acme/web", PRNumber: 7, Runs: 1, PeakHourRuns: 1}},
+		Cost:                jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3},
+		RetiredUnpostedCost: jobcost.CostAggregate{TotalUSD: 0, JobsWithCost: 1, JobsTotal: 1, Complete: true},
+		PRs:                 []reports.CIPRSummary{{GithubRepo: "acme/api", PRNumber: 7, Runs: 8, PeakHourRuns: 3, Cost: jobcost.CostAggregate{TotalUSD: 5, JobsWithCost: 2, JobsTotal: 3}}, {GithubRepo: "acme/web", PRNumber: 7, Runs: 1, PeakHourRuns: 1}},
 	}
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
@@ -43,7 +43,7 @@ func TestPrintSummary_CIUnavailable(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
-	printSummary(cmd, reports.Summary{Since: time.Now(), CI: &reports.CISummary{TotalPanels: 1, ActivePanels: 1, Cost: storage.CostAggregate{JobsTotal: 2}}})
+	printSummary(cmd, reports.Summary{Since: time.Now(), CI: &reports.CISummary{TotalPanels: 1, ActivePanels: 1, Cost: jobcost.CostAggregate{JobsTotal: 2}}})
 	assert.Contains(t, out.String(), "Turnaround: unavailable (0 samples)")
 	assert.Contains(t, out.String(), "Total cost: unavailable (0/2 eligible jobs priced)")
 	out.Reset()

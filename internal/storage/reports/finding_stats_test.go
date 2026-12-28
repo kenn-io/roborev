@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
@@ -468,7 +469,7 @@ func TestFindingStatsRetainsPartiallyPricedSpend(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stats.Rows, 1)
 	row := stats.Rows[0]
-	want := storage.CostAggregate{JobsTotal: 1, TotalUSD: 2.5}
+	want := jobcost.CostAggregate{JobsTotal: 1, TotalUSD: 2.5}
 	assert.Equal(t, want, stats.Cost)
 	assert.Equal(t, want, row.Cost)
 	assert.Equal(t, 1, row.Confirmed)
@@ -606,14 +607,14 @@ func TestFindingStatsQualifiedArmGroups(t *testing.T) {
 func FuzzFindingCostConservation(f *testing.F) {
 	f.Add(uint16(2), uint16(3), true)
 	f.Fuzz(func(t *testing.T, first, second uint16, priced bool) {
-		costs := []findingExecutionCost{{id: 1, cost: storage.CostAggregate{JobsTotal: 1, JobsWithCost: 1, TotalUSD: float64(first)}}}
-		other := storage.CostAggregate{JobsTotal: 1}
+		costs := []findingExecutionCost{{id: 1, cost: jobcost.CostAggregate{JobsTotal: 1, JobsWithCost: 1, TotalUSD: float64(first)}}}
+		other := jobcost.CostAggregate{JobsTotal: 1}
 		if priced {
 			other.JobsWithCost = 1
 			other.TotalUSD = float64(second)
 		}
 		costs = append(costs, findingExecutionCost{id: 2, cost: other})
-		var total storage.CostAggregate
+		var total jobcost.CostAggregate
 		seen := map[int64]bool{}
 		addDistinctFindingCost(&total, costs, seen)
 		firstTotal := total

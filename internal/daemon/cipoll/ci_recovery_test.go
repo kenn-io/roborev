@@ -12,7 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	reviewpkg "go.kenn.io/roborev/internal/review"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
@@ -25,22 +25,22 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 		[]jobtest.JobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
 	h.markJobFailed(t, synth.ID, "no member output")
 	for range 2 {
-		require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
+		require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 			"genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
 	}
 	h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
-	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.Equal(t, "done", attempt.State)
 
 	// Restart grants a fresh bounded budget after an operator repairs the agent.
 	require.NoError(t, h.Poller.Start())
 	h.Poller.Stop()
-	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.Equal(t, "deferred", attempt.State)
 	jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "")
-	failures, err := storage.GetFailedReviewAttempts(h.DB, "acme/api")
+	failures, err := cistore.GetFailedReviewAttempts(h.DB, "acme/api")
 	require.NoError(t, err)
 	require.Len(t, failures, 1, "rearming must retain failure health until delivery")
 
@@ -49,7 +49,7 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 	h.Poller.GitFetchFn = func(context.Context, string, []string) error { return errors.New("fetch unavailable") }
 	require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api", []GhPR{pr}, h.Cfg))
 	require.NoError(t, h.Poller.reconcileStuckAttempts("acme/api"))
-	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.Equal(t, "deferred", attempt.State, "failed recovery enqueue must remain retryable")
 	h.stubProcessPRGit()
@@ -59,7 +59,7 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 		_, err = h.DB.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET next_attempt_at = datetime('now','-1 hour')`)
 		require.NoError(t, err)
 		require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api", []GhPR{pr}, h.Cfg))
-		current, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+		current, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 		require.NoError(t, err)
 		members, err := h.DB.GetPanelMembers(current.PanelRunUUID)
 		require.NoError(t, err)
@@ -69,12 +69,12 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 		h.markJobFailed(t, *current.SynthesisJobID, "no member output")
 		h.Poller.HandleReviewFailed(jobtest.CiEvent(*current.SynthesisJobID, "review.failed"))
 	}
-	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.Equal(t, "done", attempt.State)
 	require.NoError(t, h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg))
 	require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), "acme/api", []GhPR{pr}, h.Cfg))
-	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
+	attempt, err = cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
 	require.Equal(t, "done", attempt.State, "normal polling must not reset an exhausted budget")
 
@@ -86,7 +86,7 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 	require.Len(t, *comments, 1)
 	assert.Equal(t, "acme/api", (*comments)[0].Repo)
 	assert.Equal(t, pr.Number, (*comments)[0].PR)
-	failures, err = storage.GetFailedReviewAttempts(h.DB, "acme/api")
+	failures, err = cistore.GetFailedReviewAttempts(h.DB, "acme/api")
 	require.NoError(t, err)
 	assert.Empty(t, failures)
 }
@@ -124,13 +124,13 @@ func TestCIPollerRestartKeepsNonFailureOutcomesTerminal(t *testing.T) {
 		outcome         string
 		advisoryFailure bool
 	}{
-		{"empty", jobtest.JobSpec{Agent: "test", Status: "done", Output: " "}, storage.PanelOutcomeNoReviewPosted, false},
-		{"no verdict", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "empty output"}, storage.PanelOutcomeNoReviewPosted, false},
-		{"unreadable", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "unable to read the diff"}, storage.PanelOutcomeNoReviewPosted, false},
-		{"timeout", jobtest.JobSpec{Agent: "test", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "deadline"}, storage.PanelOutcomeNoReviewPosted, false},
-		{"posted", jobtest.JobSpec{Agent: "test", Status: "done", Output: "No issues found."}, storage.PanelOutcomeReviewPosted, false},
-		{"inaccessible", jobtest.JobSpec{Agent: "test", Status: "failed", Error: "model unavailable"}, storage.PanelOutcomeAbandoned, false},
-		{"no verdict with advisory failure", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "empty output"}, storage.PanelOutcomeNoReviewPosted, true},
+		{"empty", jobtest.JobSpec{Agent: "test", Status: "done", Output: " "}, cistore.PanelOutcomeNoReviewPosted, false},
+		{"no verdict", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "empty output"}, cistore.PanelOutcomeNoReviewPosted, false},
+		{"unreadable", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "unable to read the diff"}, cistore.PanelOutcomeNoReviewPosted, false},
+		{"timeout", jobtest.JobSpec{Agent: "test", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "deadline"}, cistore.PanelOutcomeNoReviewPosted, false},
+		{"posted", jobtest.JobSpec{Agent: "test", Status: "done", Output: "No issues found."}, cistore.PanelOutcomeReviewPosted, false},
+		{"inaccessible", jobtest.JobSpec{Agent: "test", Status: "failed", Error: "model unavailable"}, cistore.PanelOutcomeAbandoned, false},
+		{"no verdict with advisory failure", jobtest.JobSpec{Agent: "test", Status: "failed", Error: reviewpkg.NoVerdictErrorPrefix + "empty output"}, cistore.PanelOutcomeNoReviewPosted, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
@@ -141,12 +141,12 @@ func TestCIPollerRestartKeepsNonFailureOutcomesTerminal(t *testing.T) {
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "head-a", "base..head-a", members)
 			h.markJobFailed(t, synth.ID, "no member output")
 			// Prior attempts may have failed even when the final outcome is empty.
-			require.NoError(t, storage.DeferReviewAttempt(h.DB, "acme/api", 7, "head-a", "genuine", "old failure",
+			require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", 7, "head-a", "genuine", "old failure",
 				&panel.PanelRunUUID, time.Now(), true))
-			require.NoError(t, storage.MarkPanelPosted(h.DB, panel.ID, tc.outcome, "", ""))
+			require.NoError(t, cistore.MarkPanelPosted(h.DB, panel.ID, tc.outcome, "", ""))
 			require.NoError(t, h.Poller.Start())
 			h.Poller.Stop()
-			attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
+			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 7, "head-a")
 			require.NoError(t, err)
 			assert.Equal(t, "done", attempt.State)
 		})

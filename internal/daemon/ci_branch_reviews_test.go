@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -280,7 +281,7 @@ func TestCIDefaultBranchReviewsSkipRewrittenHistory(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after a rewrite cannot be told apart from reviewed ones")
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, rewritten, cursor.HeadSHA)
@@ -323,7 +324,7 @@ func TestCIDefaultBranchReviewsRecordInvalidConfiguration(t *testing.T) {
 				SHA: landed, State: "error",
 				Description: "Review could not be queued; run roborev config validate",
 			}}, h.takeStatuses())
-			cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+			cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			assert.Equal(t, landed, cursor.HeadSHA, "a commit that cannot be reviewed does not block later commits")
 
@@ -475,7 +476,7 @@ func TestCIDefaultBranchReviewsResetWhenLastReviewIsOnlyMerged(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "a merge's second parent is not a review base")
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, merged, cursor.HeadSHA)
 }
@@ -499,7 +500,7 @@ func TestCIDefaultBranchCursorSurvivesCanceledHistoryCheck(t *testing.T) {
 		return loadCIRepoConfig(repoPath)
 	}
 	require.Error(t, h.poller.PollRepo(ctx, branchReviewRepo, h.cfg))
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, reviewed, cursor.HeadSHA, "the landed commit is still waiting for review")
 	assert.Empty(t, h.synthesisJobs(t))
@@ -514,7 +515,7 @@ func TestCIDefaultBranchReviewsHonorUncommittedOptOut(t *testing.T) {
 	h.poll(t)
 
 	assert.Empty(t, h.synthesisJobs(t), "the poller checkout's configuration opts the repository out")
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, landed, cursor.HeadSHA, "the skipped commit is accounted for")
 }
@@ -622,13 +623,13 @@ func TestCIDefaultBranchReviewsRestartWhenLastReviewedCommitIsMissing(t *testing
 	h.poll(t)
 	// A clone that was replaced no longer has the commit the poller reviewed
 	// last. No repository contains this one.
-	require.NoError(t, storage.SetCIBranchCursor(t.Context(), h.db, branchReviewRepo, "main",
+	require.NoError(t, cistore.SetCIBranchCursor(t.Context(), h.db, branchReviewRepo, "main",
 		"0123456789012345678901234567890123456789"))
 	head := h.origin.CommitFile("app.txt", "changed\n", "change")
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after an unknown position cannot be told apart from reviewed ones")
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, head, cursor.HeadSHA)
@@ -647,10 +648,10 @@ func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
 	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
 
 	h.poll(t)
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
+	assert.Equal(t, cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
 
 	next := h.origin.CommitFile("app.txt", "next\n", "next")
 	h.poll(t)
@@ -670,10 +671,10 @@ func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testin
 
 	h.poll(t)
 	assert.Empty(h.synthesisJobs(t), "a new default branch starts from its head")
-	cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
-	assert.Equal(storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
+	assert.Equal(cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
 
 	h.origin.CheckoutBranch("main")
 	h.origin.CommitFile("old.txt", "old\n", "commit on the former default")
@@ -706,10 +707,10 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 			moved := h.origin.CommitFile("app.txt", "moved\n", "first commit on the new default")
 
 			h.poll(t)
-			cursor, err := storage.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
+			cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			require.NotNil(t, cursor)
-			assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
+			assert.Equal(t, cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
 
 			landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
 			h.poll(t)

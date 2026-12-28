@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -116,8 +117,8 @@ func TestMergedPanelRetry(t *testing.T) {
 			}
 			now := time.Now()
 			panel, _, _ := h.seedCIPanelRun(t, repo, 7, head, base+".."+head, []jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "unavailable"}})
-			require.NoError(t, storage.MarkPanelRetired(h.DB, panel.ID, storage.PanelRetireReasonDeferredRetry))
-			require.NoError(t, storage.DeferReviewAttempt(h.DB, repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
+			require.NoError(t, cistore.MarkPanelRetired(h.DB, panel.ID, cistore.PanelRetireReasonDeferredRetry))
+			require.NoError(t, cistore.DeferReviewAttempt(h.DB, repo, 7, head, "transient", "unavailable", &panel.PanelRunUUID, now.Add(-time.Minute), false))
 			var open []GhPR
 			if tc.listed {
 				open = []GhPR{{Number: 7, HeadRefOid: head, BaseRefOid: baseSHA, BaseRefName: "target"}}
@@ -128,11 +129,11 @@ func TestMergedPanelRetry(t *testing.T) {
 				require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
 			}
 			require.NoError(t, h.Poller.RetryDueReviewAttempts(t.Context(), repo, open, h.Cfg))
-			attempt, err := storage.GetReviewAttempt(h.DB, repo, 7, head)
+			attempt, err := cistore.GetReviewAttempt(h.DB, repo, 7, head)
 			require.NoError(t, err)
 			if !tc.wantRetry {
 				assert.Nil(t, attempt)
-				panels, err := storage.GetActivePanelsForPR(h.DB, repo, 7)
+				panels, err := cistore.GetActivePanelsForPR(h.DB, repo, 7)
 				require.NoError(t, err)
 				assert.Empty(t, panels)
 				return
@@ -155,10 +156,10 @@ func TestMergedPanelCleanup(t *testing.T) {
 	}
 	specs := []jobtest.JobSpec{{Agent: "test", ReviewType: "review"}}
 	failed, _, _ := h.seedBlockedPanelRun(t, repo, 1, "head", "base..head", specs)
-	require.NoError(t, storage.MarkPanelPosted(h.DB, failed.ID, storage.PanelOutcomeGiveupPosted, "failure", "gave up"))
+	require.NoError(t, cistore.MarkPanelPosted(h.DB, failed.ID, cistore.PanelOutcomeGiveupPosted, "failure", "gave up"))
 
 	require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
-	attempt, err := storage.GetReviewAttempt(h.DB, repo, 1, "head")
+	attempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "head")
 	require.NoError(t, err)
 	assert.Nil(t, attempt)
 }

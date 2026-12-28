@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -42,7 +43,7 @@ func TestRerunRefreshesBudgetSpend(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost,
 		"/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	spend, err := storage.GetBudgetSpend(tc.DB, now)
+	spend, err := jobcost.GetBudgetSpend(tc.DB, now)
 	require.NoError(t, err)
 	require.Zero(t, spend.TotalUSD)
 	rerun, err := tc.DB.ClaimJob(jobtest.TestWorkerID)

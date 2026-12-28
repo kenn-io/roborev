@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -200,7 +201,7 @@ func TestFetchJobsSharedCheckout(t *testing.T) {
 		queries = append(queries, r.URL.Query())
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/cost" {
-			json.NewEncoder(w).Encode(storage.CostAggregate{JobsTotal: 1})
+			json.NewEncoder(w).Encode(jobcost.CostAggregate{JobsTotal: 1})
 			return
 		}
 		json.NewEncoder(w).Encode(jobsPageResult{Jobs: []storage.ReviewJob{{ID: 1, RepoPath: "/synced/app", Status: storage.JobStatusDone}}})
