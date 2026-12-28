@@ -170,15 +170,15 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.12.1'
+          node-version: '26.15.1'
 
-      - uses: step-security/setup-bun@v2.1.3
+      - uses: step-security/setup-bun@v2.2.0
         with:
           bun-version: '1.4.4'
 
@@ -201,7 +201,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
 
@@ -220,15 +220,15 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.12.1'
+          node-version: '26.15.1'
 
-      - uses: step-security/setup-bun@v2.1.3
+      - uses: step-security/setup-bun@v2.2.0
         with:
           bun-version: '1.4.4'
 
@@ -391,7 +391,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
@@ -402,7 +402,7 @@ jobs:
           group: fast-Linux
 
       # prepare-demo-db.sh tests run the uv pinned in mise.lock.
-      - uses: jdx/mise-action@v5.2.5
+      - uses: jdx/mise-action@v5.6.2
 
       - name: Test
         env:
@@ -451,7 +451,7 @@ jobs:
             "$name=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
@@ -462,7 +462,7 @@ jobs:
           group: ${{ runner.os }}
 
       # prepare-demo-db.sh tests run the uv pinned in mise.lock.
-      - uses: jdx/mise-action@v5.2.5
+      - uses: jdx/mise-action@v5.6.2
 
       - name: Build
         if: runner.os != 'Windows' || matrix.shard == 'windows-remaining'
@@ -659,7 +659,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
@@ -707,7 +707,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
@@ -718,7 +718,7 @@ jobs:
           group: Linux
 
       # prepare-demo-db.sh tests run the uv pinned in mise.lock.
-      - uses: jdx/mise-action@v5.2.5
+      - uses: jdx/mise-action@v5.6.2
 
       - name: Test with coverage
         # Race coverage runs in the test and daemon-race jobs; repeating it here
@@ -790,7 +790,7 @@ jobs:
           docker logs roborev-postgres
           exit 1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
@@ -838,7 +838,7 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.0
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         id: setup_go
         if: needs.go-changes.outputs.changed == 'true'
         with:
@@ -883,9 +883,9 @@ jobs:
         if: needs.go-changes.outputs.changed == 'true'
         uses: $/.github/actions/go-cache-save
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: '0.13.6'
+          version: '0.14.0'
           enable-cache: true
           cache-dependency-glob: docs/uv.lock
 
