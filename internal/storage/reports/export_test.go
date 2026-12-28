@@ -215,7 +215,7 @@ const exportTestStoredDocument = `{
 // exportTestCanonicalDocument is the stored version 2 document as export
 // writes it: normalized and in the current version, with null for the version
 // 3 fields a version 2 finding does not have.
-const exportTestCanonicalDocument = `{"schema_version":4,"summary":"Two problems.","verdict":"fail","findings":[` +
+const exportTestCanonicalDocument = `{"schema_version":3,"summary":"Two problems.","verdict":"fail","findings":[` +
 	`{"severity":"high","kind":null,"topic":null,"confidence":null,"problem":"The token is logged.","fix":"Redact the token.","file":null,"start_line":null,"end_line":null,"location":"auth/login.go:42"},` +
 	`{"severity":"low","kind":null,"topic":null,"confidence":null,"problem":"Typo in a comment.","fix":"Fix the spelling.","file":null,"start_line":null,"end_line":null,"location":null}]}`
 
@@ -1364,7 +1364,7 @@ func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	require.NotNil(t, got.Check, "export keeps the checker record")
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)
-	assert.JSONEq(exportTestCheckedDocument, string(raw))
+	assert.JSONEq(strings.Replace(exportTestCheckedDocument, `"schema_version":4`, `"schema_version":3`, 1), string(raw))
 	assert.NotContains(derefString(page.Reviews[0].Content), "go build", "content stays the review Markdown")
 
 	var value any

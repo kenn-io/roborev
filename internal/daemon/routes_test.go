@@ -366,9 +366,10 @@ func TestHumaExportReviewsExportsDocumentInContentProfileOnly(t *testing.T) {
 	}
 
 	content := export("content")
-	// Export normalizes the stored version 2 document to the current version.
+	// The stored version 2 document is exported normalized and in the
+	// version 3, with null for the fields the stored document lacks.
 	assert.JSONEq(`{
-		"schema_version": 4,
+		"schema_version": 3,
 		"summary": "Two problems.",
 		"verdict": "fail",
 		"findings": [

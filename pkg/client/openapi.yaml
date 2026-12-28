@@ -5981,9 +5981,9 @@ components:
             $ref: "#/components/schemas/StructuredReviewFinding"
           type: array
         schema_version:
-          description: Version of the canonical review document, independent of the export schema_version.
+          description: Version of the document format, separate from the export schema_version. Export schema_version 2 writes structured documents in version 3.
           format: int64
-          maximum: 4
+          maximum: 3
           minimum: 1
           type: integer
         source_labels:
@@ -6005,7 +6005,7 @@ components:
       description: One finding in a structured review document.
       properties:
         confidence:
-          description: The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 and later documents.
+          description: The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 documents.
           format: double
           maximum: 1
           minimum: 0
@@ -6013,20 +6013,20 @@ components:
             - number
             - "null"
         end_line:
-          description: Last line of the problem in the reviewed file, or null. Present on version 3 and later documents.
+          description: Last line of the problem in the reviewed file, or null. Present on version 3 documents.
           format: int64
           type:
             - integer
             - "null"
         file:
-          description: Path relative to the repository root, or null. Present on version 3 and later documents.
+          description: Path relative to the repository root, or null. Present on version 3 documents.
           type:
             - string
             - "null"
         fix:
           type: string
         kind:
-          description: defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 and later documents.
+          description: defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 documents.
           type:
             - string
             - "null"
@@ -6050,13 +6050,13 @@ components:
             type: integer
           type: array
         start_line:
-          description: First line of the problem in the reviewed file, or null. Present on version 3 and later documents.
+          description: First line of the problem in the reviewed file, or null. Present on version 3 documents.
           format: int64
           type:
             - integer
             - "null"
         topic:
-          description: One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 and later documents.
+          description: One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents.
           type:
             - string
             - "null"

@@ -644,7 +644,7 @@ A `document` has these members:
 
 | Member | Type | Meaning |
 |--------|------|---------|
-| `schema_version` | integer | Version of the document format, independent of the export `schema_version`. Structured reviews use version `4`, including reviews stored in older structured versions. Historical unstructured Markdown reviews use version `0` |
+| `schema_version` | integer | Version of the document format. It is separate from the export `schema_version`. Export `schema_version: 2` writes structured reviews as document version `3` (including reviews stored in older structured versions) and historical unstructured Markdown reviews as version `0` |
 | `summary` | string | The reviewer's summary |
 | `verdict` | string | The agent's own assessment: `pass`, `fail`, or `unable_to_review`. Omitted when the review stated none, as in some converted historical reviews. The exported top-level `verdict` comes from the findings, not from this value |
 | `findings` | array | Zero or more findings |
@@ -748,10 +748,13 @@ Within a `schema_version`, export evolution is strictly additive: existing
 fields are never removed, renamed, or changed in type or nullability, and
 existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
-subagents, and nested objects (including `document` and its findings). Pinning
-the export version does not pin the nested document version. Readers that
-validate structured documents must support document version `4` to read current
-exports.
+subagents, and nested objects (including `document` and its findings). Export
+`schema_version: 2` emits structured `document` objects in document version `3`
+with optional `unlikely` and `nit` flags (and version `0` for historical
+unstructured Markdown reviews); any breaking wire change to the envelope,
+reviews, subagents, or nested `document` introduces a new export
+`schema_version` while prior supported versions remain selectable via
+`--schema-version` (CLI) or `schema_version` (HTTP `GET /api/export/reviews`).
 
 Omitting `--schema-version` or `schema_version` uses the connected daemon's
 current default version (`2`). Consumers that require wire stability across

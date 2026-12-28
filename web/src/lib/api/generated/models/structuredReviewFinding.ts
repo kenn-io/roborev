@@ -7,25 +7,25 @@
  */
 export interface StructuredReviewFinding {
   /**
-   * The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 and later documents.
+   * The reviewer's estimate, from 0 to 1, that the problem is real. Null exactly when kind is null. Present on version 3 documents.
    * @minimum 0
    * @maximum 1
    * @nullable
    */
   confidence?: number | null;
   /**
-   * Last line of the problem in the reviewed file, or null. Present on version 3 and later documents.
+   * Last line of the problem in the reviewed file, or null. Present on version 3 documents.
    * @nullable
    */
   end_line?: number | null;
   /**
-   * Path relative to the repository root, or null. Present on version 3 and later documents.
+   * Path relative to the repository root, or null. Present on version 3 documents.
    * @nullable
    */
   file?: string | null;
   fix: string;
   /**
-   * defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 and later documents.
+   * defect when the code behaves wrongly, or improvement when it works but should still change. Null when the producer did not classify the finding, as in goal reviews and converted historical reviews. Present on version 3 documents.
    * @nullable
    */
   kind?: string | null;
@@ -42,12 +42,12 @@ export interface StructuredReviewFinding {
   /** 1-based numbers of the input reviews that reported this finding. Present on synthesized documents. */
   sources?: number[];
   /**
-   * First line of the problem in the reviewed file, or null. Present on version 3 and later documents.
+   * First line of the problem in the reviewed file, or null. Present on version 3 documents.
    * @nullable
    */
   start_line?: number | null;
   /**
-   * One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 and later documents.
+   * One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents.
    * @nullable
    */
   topic?: string | null;

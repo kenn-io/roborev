@@ -537,7 +537,8 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2DocumentKeys {
 					requireJSONKey(t, docObj, key)
 				}
-				assert.Equal(int64(4), assertJSONInt64(t, docObj, "schema_version"))
+				// Export v2 freezes structured documents at literal version 3.
+				assert.Equal(int64(3), assertJSONInt64(t, docObj, "schema_version"))
 				assert.Equal("No issues found.", assertJSONString(t, docObj, "summary"))
 				assert.Empty(assertJSONArray(t, docObj, "findings"))
 			}
@@ -579,7 +580,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2DocumentKeys {
 					requireJSONKey(t, docObj, key)
 				}
-				assert.Equal(int64(4), assertJSONInt64(t, docObj, "schema_version"))
+				assert.Equal(int64(3), assertJSONInt64(t, docObj, "schema_version"))
 				assert.Equal("One advisory note.", assertJSONString(t, docObj, "summary"))
 				assert.Empty(assertJSONArray(t, docObj, "findings"))
 			}
@@ -605,7 +606,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 					for _, key := range exportReviewsV2DocumentKeys {
 						requireJSONKey(t, subDocObj, key)
 					}
-					assert.Equal(int64(4), assertJSONInt64(t, subDocObj, "schema_version"))
+					assert.Equal(int64(3), assertJSONInt64(t, subDocObj, "schema_version"))
 				}
 				byMember[assertJSONString(t, sub, "name")] = sub
 			}
@@ -624,7 +625,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 			assert.InDelta(0.12, assertJSONFloat64(t, memberACost, "usd"), 1e-9)
 
 			// reviewer-b: unpopulated optional fields must be explicit JSON null,
-			// non_voting=true, and its findings cover both populated and null fields.
+			// non_voting=true, and its v3 findings cover both populated and null fields.
 			memberB := byMember["reviewer-b"]
 			require.NotNil(t, memberB)
 			assert.True(assertJSONBool(t, memberB, "non_voting"))

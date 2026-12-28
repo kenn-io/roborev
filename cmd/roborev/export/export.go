@@ -128,8 +128,8 @@ Omitting --schema-version uses the connected daemon's current default; consumers
 that require stability across upgrades should pass --schema-version explicitly.
 Within a schema version, changes are strictly additive: existing fields are
 never removed, renamed, or changed in type or nullability, and consumers should
-ignore unknown fields. The nested document has its own version. Structured
-reviews use version 4 with optional nit and unlikely flags. Historical
+ignore unknown fields. Export schema_version 2 emits structured document objects
+in document version 3 with optional nit and unlikely flags. Historical
 unstructured Markdown reviews use version 0.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {

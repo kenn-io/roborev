@@ -128,7 +128,7 @@ func TestExportReviewsCmdSendsUpdatedSinceOnEveryPage(t *testing.T) {
 func TestExportReviewsCmdKeepsDocumentAsJSONObject(t *testing.T) {
 	// One finding is from a reviewing agent. The other has no kind or location,
 	// as in goal reviews and converted historical reviews.
-	const document = `{"schema_version":4,"summary":"Two problems.","verdict":"fail","findings":[` +
+	const document = `{"schema_version":3,"summary":"Two problems.","verdict":"fail","findings":[` +
 		`{"severity":"high","kind":"defect","topic":"security","confidence":0.8,"unlikely":true,"problem":"The token is logged.","fix":"Redact the token.",` +
 		`"file":"auth/login.go","start_line":42,"end_line":42,"location":"auth/login.go:42"},` +
 		`{"severity":"low","kind":null,"topic":null,"confidence":null,"nit":true,"problem":"Typo in a comment.","fix":"Fix the spelling.",` +
