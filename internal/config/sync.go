@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/secretref"
 
@@ -39,6 +40,15 @@ type SyncConfig struct {
 	// RepoNames provides custom display names for synced repos by identity.
 	// Example: {"git@github.com:org/repo.git": "my-project"}
 	RepoNames map[string]string `toml:"repo_names"`
+}
+
+// EffectiveInterval returns the interval the sync worker uses, as text and as a
+// duration. A missing, invalid or non-positive Interval means one hour.
+func (c *SyncConfig) EffectiveInterval() (string, time.Duration) {
+	if d, err := time.ParseDuration(c.Interval); err == nil && d > 0 {
+		return c.Interval, d
+	}
+	return "1h", time.Hour
 }
 
 // PostgresURLExpanded returns the PostgreSQL URL with ${file:/path} references

@@ -4415,7 +4415,12 @@ func (s *Server) humaSyncStatus(
 	}
 	resp := &daemonapi.SyncStatusOutput{}
 	cfg := s.configWatcher.Config()
-	resp.Body.Interval = cfg.Sync.Interval
+	// The running worker keeps its startup interval across config reloads.
+	if s.syncWorker != nil {
+		resp.Body.Interval = s.syncWorker.EffectiveInterval()
+	} else {
+		resp.Body.Interval, _ = cfg.Sync.EffectiveInterval()
+	}
 	resp.Body.MachineName = cfg.Sync.MachineName
 	resp.Body.Warnings = cfg.Sync.Validate()
 	if s.syncWorker == nil {

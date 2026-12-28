@@ -273,6 +273,13 @@ func (w *SyncWorker) SetSkipInitialSync(skip bool) error {
 	return nil
 }
 
+// EffectiveInterval returns the interval this worker was created with, as text.
+// A config reload does not change it.
+func (w *SyncWorker) EffectiveInterval() string {
+	interval, _ := w.cfg.EffectiveInterval()
+	return interval
+}
+
 // Start begins the sync worker in a background goroutine.
 // The worker can be stopped with Stop() and restarted with Start().
 func (w *SyncWorker) Start() error {
@@ -288,10 +295,7 @@ func (w *SyncWorker) Start() error {
 	}
 
 	// Parse sync interval
-	interval, err := time.ParseDuration(w.cfg.Interval)
-	if err != nil || interval <= 0 {
-		interval = time.Hour // Default
-	}
+	_, interval := w.cfg.EffectiveInterval()
 
 	// Parse connect timeout
 	connectTimeout, err := time.ParseDuration(w.cfg.ConnectTimeout)
