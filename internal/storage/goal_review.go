@@ -21,7 +21,7 @@ func (db *DB) LatestCompletedGoalReview(checkout string) (*ReviewJob, error) {
 		WHERE j.job_type = ? AND j.status = 'done'
 		  AND COALESCE(j.source, '') != 'goal_gate'
 		  AND COALESCE(NULLIF(j.worktree_path, ''), r.root_path) IN (?, ?)
-		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1`, JobTypeGoalReview, normalized, filepath.FromSlash(normalized)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

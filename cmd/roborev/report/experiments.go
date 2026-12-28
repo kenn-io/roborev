@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -67,7 +67,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 				}
 				return err
 			}
-			var report storage.ExperimentReport
+			var report reports.ExperimentReport
 			if err := json.UnmarshalRead(resp.Body, &report); err != nil {
 				return fmt.Errorf("failed to parse response: %w", err)
 			}
@@ -80,12 +80,12 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 	}
 	cmd.Flags().StringVar(&since, "since", "", "inclusive assignment-time lower bound (RFC3339); default all time")
 	cmd.Flags().StringVar(&until, "until", "", "exclusive assignment-time upper bound (RFC3339); default all time")
-	cmd.Flags().IntVar(&minSubjects, "min-subjects", storage.DefaultExperimentMinSubjects, "minimum contributing subjects per arm for each metric (positive integer)")
+	cmd.Flags().IntVar(&minSubjects, "min-subjects", reports.DefaultExperimentMinSubjects, "minimum contributing subjects per arm for each metric (positive integer)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "full structured report for scripting")
 	return cmd
 }
 
-func formatExperimentReport(report storage.ExperimentReport) string {
+func formatExperimentReport(report reports.ExperimentReport) string {
 	var out strings.Builder
 	seenReasons := map[string]bool{}
 	fmt.Fprintf(&out, "Experiment %s (as of %s)\n", report.ID, report.AsOf.UTC().Format(time.RFC3339Nano))
@@ -94,7 +94,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 	fmt.Fprintf(&out, "Outcome basis: %s\n", report.Method.OutcomeBasis)
 	for _, arm := range []struct {
 		name string
-		data storage.ExperimentArmReport
+		data reports.ExperimentArmReport
 	}{{"default", report.Default}, {"experiment", report.Experiment}} {
 		a := arm.data
 		fmt.Fprintf(&out, "%s: subjects=%d, review units=%d, terminal=%d, pending=%d, failed=%d, canceled=%d, skipped=%d\n",
@@ -107,7 +107,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 			cost, a.Cost.PricedComponents, a.Cost.EligibleComponents, a.Cost.CompleteUnits, a.ReviewUnits,
 			a.AttributionCompleteUnits, a.ReviewUnits, a.OutputUnits, a.ReviewUnits)
 	}
-	for _, cost := range []storage.ExperimentCostCoverage{report.Default.Cost, report.Experiment.Cost} {
+	for _, cost := range []reports.ExperimentCostCoverage{report.Default.Cost, report.Experiment.Cost} {
 		if cost.Reason != "" && !seenReasons[cost.Reason] {
 			fmt.Fprintf(&out, "Cost: %s\n", cost.Reason)
 			seenReasons[cost.Reason] = true
@@ -153,7 +153,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 		}
 		for _, guard := range bar.Guards {
 			fmt.Fprintf(&out, "  %s: %s", guard.Guard, guard.State)
-			if guard.Reason != "" && guard.Reason != storage.ExperimentSuccessGatedReason {
+			if guard.Reason != "" && guard.Reason != reports.ExperimentSuccessGatedReason {
 				fmt.Fprintf(&out, "; %s", guard.Reason)
 			}
 			out.WriteByte('\n')
@@ -197,7 +197,7 @@ func experimentReportNumber(value *float64) string {
 	return strconv.FormatFloat(*value, 'g', 6, 64)
 }
 
-func experimentReportMetricValue(value storage.ExperimentMetricValue) string {
+func experimentReportMetricValue(value reports.ExperimentMetricValue) string {
 	coverage := "unavailable"
 	if value.Coverage != nil {
 		coverage = fmt.Sprintf("%.1f%%", *value.Coverage*100)

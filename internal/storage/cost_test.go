@@ -12,14 +12,14 @@ import (
 )
 
 type costPlanQuerier struct {
-	querier
+	Querier
 	t *testing.T
 }
 
 func (q costPlanQuerier) QueryRow(query string, args ...any) *sql.Row {
 	q.t.Helper()
-	assert.Contains(q.t, queryPlan(q.t, q.querier, query, args...), "USING COVERING INDEX idx_review_jobs_cost", query)
-	return q.querier.QueryRow(query, args...)
+	assert.Contains(q.t, queryPlan(q.t, q.Querier, query, args...), "USING COVERING INDEX idx_review_jobs_cost", query)
+	return q.Querier.QueryRow(query, args...)
 }
 
 func TestCostAggregateReadsCostIndex(t *testing.T) {
@@ -36,7 +36,7 @@ func TestCostAggregateReadsCostIndex(t *testing.T) {
 		{"repo empty branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, BranchEmpty: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := costAggregate(costPlanQuerier{querier: db, t: t}, tc.opts)
+			_, err := AggregateCost(costPlanQuerier{Querier: db, t: t}, tc.opts)
 			require.NoError(t, err)
 		})
 	}
@@ -134,7 +134,7 @@ func TestGetCostAggregate(t *testing.T) {
 
 // TestGetCostAggregateEligibility pins which terminal rows count toward the
 // cost denominator. A row counts once it proves an agent ran: the
-// agent_invoked marker, or (the agentRanByUsage fallback for historical,
+// agent_invoked marker, or (the AgentRanByUsage fallback for historical,
 // backfilled, or synced rows written before the marker existed) recorded
 // usage. A row counts as priced only when it carries a cost_usd amount.
 func TestGetCostAggregateEligibility(t *testing.T) {

@@ -52,6 +52,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/tokens"
@@ -1994,10 +1995,10 @@ func (s *Server) humaExportReviews(
 
 	profile := input.Profile
 	if profile == "" {
-		profile = string(storage.ExportProfileContent)
+		profile = string(reports.ExportProfileContent)
 	}
-	if profile != string(storage.ExportProfileContent) &&
-		profile != string(storage.ExportProfileMetadata) {
+	if profile != string(reports.ExportProfileContent) &&
+		profile != string(reports.ExportProfileMetadata) {
 		return nil, huma.Error400BadRequest("unsupported export profile")
 	}
 	if input.Cursor != "" && input.Since != "" {
@@ -2022,8 +2023,8 @@ func (s *Server) humaExportReviews(
 		limit = exportReviewsMaxLimit
 	}
 
-	page, err := s.db.ExportReviews(storage.ExportReviewsOptions{
-		Profile:      storage.ExportProfile(profile),
+	page, err := reports.ExportReviews(s.db, reports.ExportReviewsOptions{
+		Profile:      reports.ExportProfile(profile),
 		Since:        since,
 		Until:        until,
 		Cursor:       input.Cursor,
@@ -2066,10 +2067,10 @@ func (s *Server) humaExportReviews(
 }
 
 func exportCursorError(err error) error {
-	if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
+	if errors.Is(err, reports.ErrExportCursorDatabaseMismatch) {
 		return huma.Error409Conflict(err.Error())
 	}
-	if errors.Is(err, storage.ErrExportCursorNotFound) {
+	if errors.Is(err, reports.ErrExportCursorNotFound) {
 		return huma.Error410Gone(err.Error())
 	}
 	return huma.Error400BadRequest(err.Error())
@@ -2089,7 +2090,7 @@ func (s *Server) humaExportCIMetrics(
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	page, err := s.db.ExportCIMetrics(storage.ExportCIMetricsOptions{
+	page, err := reports.ExportCIMetrics(s.db, reports.ExportCIMetricsOptions{
 		Since:  since,
 		Until:  until,
 		Cursor: input.Cursor,
@@ -2137,7 +2138,7 @@ func (s *Server) humaExportCICosts(
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	page, err := s.db.ExportCICosts(storage.ExportCICostOptions{
+	page, err := reports.ExportCICosts(s.db, reports.ExportCICostOptions{
 		Since: since, Until: until, Cursor: input.Cursor,
 		Limit: input.Limit, Legacy: input.Legacy,
 	})
@@ -2546,7 +2547,7 @@ func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*st
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *daemonapi.GetSummaryInput,
 ) (*daemonapi.GetSummaryOutput, error) {
-	if err := storage.ValidateFindingOptions(input.Findings == "true", input.By, input.MinSamples); err != nil {
+	if err := reports.ValidateFindingOptions(input.Findings == "true", input.By, input.MinSamples); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
@@ -2560,7 +2561,7 @@ func (s *Server) humaGetSummary(
 		since = time.Now().Add(-d)
 	}
 
-	opts := storage.SummaryOptions{
+	opts := reports.SummaryOptions{
 		RepoPath:   input.Repo,
 		Branch:     input.Branch,
 		Since:      since,
@@ -2578,7 +2579,7 @@ func (s *Server) humaGetSummary(
 		opts.History = history
 	}
 
-	summary, err := s.db.GetSummary(opts)
+	summary, err := reports.GetSummary(s.db, opts)
 	if err == nil {
 		err = s.enrichFindingStats(ctx, summary.Findings)
 	}

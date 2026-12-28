@@ -15,7 +15,7 @@ import (
 // it, when to retry. State is one of "pending", "deferred", or "done";
 // NextAttemptAt is nil while a run is in-flight or pending and set once
 // deferred. Timestamps are stored as SQLite TEXT and hydrated with
-// parseSQLiteTime, mirroring the ci_pr_panels scanners.
+// ParseSQLiteTime, mirroring the ci_pr_panels scanners.
 type ReviewAttempt struct {
 	ID                         int64      `json:"id"`
 	GithubRepo                 string     `json:"github_repo"`
@@ -42,7 +42,7 @@ const reviewAttemptColumns = `id, github_repo, pr_number, head_sha, attempt,
 
 // scanReviewAttempt hydrates a ReviewAttempt from a row selecting
 // reviewAttemptColumns. The nullable next_attempt_at is scanned through
-// sql.NullString and the timestamps parsed with parseSQLiteTime, mirroring
+// sql.NullString and the timestamps parsed with ParseSQLiteTime, mirroring
 // scanCIPanel.
 func scanReviewAttempt(row sqlScanner) (*ReviewAttempt, error) {
 	var a ReviewAttempt
@@ -59,14 +59,14 @@ func scanReviewAttempt(row sqlScanner) (*ReviewAttempt, error) {
 		return nil, err
 	}
 	if firstAttemptAt.Valid {
-		a.FirstAttemptAt = parseSQLiteTime(firstAttemptAt.String)
+		a.FirstAttemptAt = ParseSQLiteTime(firstAttemptAt.String)
 	}
 	if nextAttemptAt.Valid {
-		t := parseSQLiteTime(nextAttemptAt.String)
+		t := ParseSQLiteTime(nextAttemptAt.String)
 		a.NextAttemptAt = &t
 	}
 	if updatedAt.Valid {
-		a.UpdatedAt = parseSQLiteTime(updatedAt.String)
+		a.UpdatedAt = ParseSQLiteTime(updatedAt.String)
 	}
 	if lastPanelRunUUID.Valid {
 		a.LastPanelRunUUID = &lastPanelRunUUID.V
@@ -456,7 +456,7 @@ func (db *DB) GetFailedReviewAttempts(repo string) ([]ReviewAttempt, error) {
 	return getFailedReviewAttempts(db, repo)
 }
 
-func getFailedReviewAttempts(q querier, repo string) ([]ReviewAttempt, error) {
+func getFailedReviewAttempts(q Querier, repo string) ([]ReviewAttempt, error) {
 	rows, err := q.Query(`SELECT `+reviewAttemptColumns+`
 		FROM ci_pr_review_attempts
 		WHERE github_repo = ? AND (

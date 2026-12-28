@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -89,7 +90,7 @@ func TestExplicitRepoFilters(t *testing.T) {
 						require.NoError(t, json.Unmarshal([]byte(out), &cost))
 						assert.Equal(t, 1, cost.JobsTotal)
 					case "summary":
-						var summary storage.Summary
+						var summary reports.Summary
 						require.NoError(t, json.Unmarshal([]byte(out), &summary))
 						assert.Equal(t, 1, summary.Overview.Total)
 					case "list":

@@ -2,11 +2,13 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json/jsontext"
 	"regexp"
 	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // Verdict is the canonical pass/fail result of a completed review. The empty
@@ -507,4 +509,130 @@ func isLegendHeader(line string) bool {
 		}
 	}
 	return false
+}
+
+// BackfillVerdictBool fills missing verdicts from JSON documents and clears
+// obsolete verdicts on empty or free-form results. All-failed panel syntheses
+// retain their explicit blocking outcome even though no review was produced.
+// Returns the number of rows updated.
+func (db *DB) BackfillVerdictBool() (int, error) {
+	// Clear obsolete verdicts in the same bounded work units as the JSON
+	// backfill. Each update commits before the next batch begins.
+	clearedCount := int64(0)
+	for _, query := range []string{
+		`UPDATE reviews SET verdict_bool = NULL WHERE id IN (
+ SELECT id FROM reviews WHERE verdict_bool IS NOT NULL AND output = '' AND structured_output IS NULL ORDER BY id LIMIT ?)`,
+		`UPDATE reviews SET verdict_bool = NULL WHERE id IN (
+ SELECT r.id FROM reviews r JOIN review_jobs j ON j.id = r.job_id
+ WHERE r.verdict_bool IS NOT NULL AND j.job_type IN ('task', 'insights') ORDER BY r.id LIMIT ?)`,
+	} {
+		for {
+			result, err := db.Exec(query, legacyReviewBatchSize)
+			if err != nil {
+				return int(clearedCount), err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return int(clearedCount), err
+			}
+			clearedCount += count
+			if count == 0 {
+				break
+			}
+		}
+	}
+
+	var after int64
+	total := int(clearedCount)
+	for {
+		next, scanned, updated, err := db.backfillVerdictBatch(after)
+		if err != nil {
+			return total, err
+		}
+		total += updated
+		if scanned == 0 {
+			return total, nil
+		}
+		after = next
+	}
+}
+
+func (db *DB) backfillVerdictBatch(after int64) (int64, int, int, error) {
+	scanned := 0
+	rows, err := db.Query(`
+		SELECT rv.id, rv.structured_output, COALESCE(j.min_severity, '')
+		FROM reviews rv
+		JOIN review_jobs j ON j.id = rv.job_id
+		WHERE rv.structured_output IS NOT NULL AND ((rv.verdict_bool IS NULL AND json_extract(rv.structured_output, '$.verdict') IS NOT 'unable_to_review') OR (rv.verdict_bool IS NOT NULL AND j.job_type != 'synthesis' AND json_extract(rv.structured_output, '$.verdict') = 'unable_to_review'))
+		  AND j.job_type NOT IN (?, ?)
+ AND rv.id > ? ORDER BY rv.id LIMIT ?
+	`, JobTypeTask, JobTypeInsights, after, legacyReviewBatchSize)
+	if err != nil {
+		return after, scanned, 0, err
+	}
+	defer rows.Close()
+
+	type pending struct {
+		id      int64
+		verdict any
+	}
+	var updates []pending
+	for rows.Next() {
+		var id int64
+		var output, threshold string
+		if err := rows.Scan(&id, &output, &threshold); err != nil {
+			return after, scanned, 0, err
+		}
+		after = id
+		scanned++
+		doc, err := structuredreview.Decode(jsontext.Value(output))
+		if err != nil {
+			return after, scanned, 0, err
+		}
+		if doc.Legacy != nil {
+			continue
+		}
+		if doc.UnableToReview() {
+			updates = append(updates, pending{id: id})
+			continue
+		}
+		verdict := VerdictFromPassed(doc.Passed(threshold))
+		updates = append(updates, pending{
+			id:      id,
+			verdict: verdictToBool(verdict),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return after, scanned, 0, err
+	}
+
+	if err := rows.Close(); err != nil {
+		return after, scanned, 0, err
+	}
+	if len(updates) == 0 {
+		return after, scanned, 0, nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return after, scanned, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE reviews SET verdict_bool = ? WHERE id = ?`)
+	if err != nil {
+		return after, scanned, 0, err
+	}
+	defer stmt.Close()
+
+	for _, u := range updates {
+		if _, err := stmt.Exec(u.verdict, u.id); err != nil {
+			return after, scanned, 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return after, scanned, 0, err
+	}
+	return after, scanned, len(updates), nil
 }

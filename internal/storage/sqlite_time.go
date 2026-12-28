@@ -11,14 +11,14 @@ func formatSQLiteTimestamp(value time.Time) string {
 	return value.UTC().Format(sqliteTimestampLayout)
 }
 
-// sqliteNormalizedTimestampExpr returns a SQLite expression that treats
+// SqliteNormalizedTimestampExpr returns a SQLite expression that treats
 // RFC3339/RFC3339-with-offset strings and bare SQLite datetime strings as
 // comparable UTC instants.
-func sqliteNormalizedTimestampExpr(expr string) string {
+func SqliteNormalizedTimestampExpr(expr string) string {
 	return "datetime(" + sqliteZonedTimestampExpr(expr) + ")"
 }
 
-// sqlitePreciseJulianExpr is sqliteNormalizedTimestampExpr as a Julian day
+// sqlitePreciseJulianExpr is SqliteNormalizedTimestampExpr as a Julian day
 // number. It keeps the fractional seconds that datetime() drops, to the
 // millisecond SQLite resolves.
 func sqlitePreciseJulianExpr(expr string) string {

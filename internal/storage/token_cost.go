@@ -29,14 +29,14 @@ type TokenUsageLogCandidate struct {
 	StartedAtRaw string
 }
 
-const tokenCostCandidatePredicate = costEligible + `
-	AND NOT (` + hasCost + `)
+const tokenCostCandidatePredicate = CostEligible + `
+	AND NOT (` + HasCost + `)
 	AND ` + reconciliationAttemptReleased + `
 	AND COALESCE(j.session_resumed, 0) = 0
 	AND COALESCE(j.session_id, '') != ''`
 
 const tokenUsageLogCandidatePredicate = costTerminal + `
-	AND NOT (` + hasCost + `)
+	AND NOT (` + HasCost + `)
 	AND ` + reconciliationAttemptReleased + `
 	AND COALESCE(j.session_id, '') = ''`
 
@@ -115,7 +115,7 @@ func listTokenCandidatesQuery(projection, join, predicate string, predicateArgs 
 	startedPredicate := ""
 	args := []any{afterJobID, machineID}
 	if !startedAfter.IsZero() {
-		startedPredicate = " AND " + sqliteNormalizedTimestampExpr("j.started_at") + " >= ?"
+		startedPredicate = " AND " + SqliteNormalizedTimestampExpr("j.started_at") + " >= ?"
 		args = append(args, formatSQLiteTimestamp(startedAfter))
 	}
 	args = append(args, predicateArgs...)
@@ -215,7 +215,7 @@ func (db *DB) ListDueTokenCostCandidates(
 		); err != nil {
 			return nil, fmt.Errorf("scan due token cost candidate: %w", err)
 		}
-		candidate.StartedAt = parseSQLiteTime(candidate.StartedAtRaw)
+		candidate.StartedAt = ParseSQLiteTime(candidate.StartedAtRaw)
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -262,8 +262,8 @@ func (db *DB) PruneTokenCostLookups(ctx context.Context, startedAfter time.Time)
 			WHERE j.id = token_cost_lookups.job_id
 			  AND j.started_at = token_cost_lookups.started_at
 			  AND j.session_id = token_cost_lookups.session_id
-			  AND NOT (`+hasCost+`)
-			  AND `+sqliteNormalizedTimestampExpr("j.started_at")+` >= ?
+			  AND NOT (`+HasCost+`)
+			  AND `+SqliteNormalizedTimestampExpr("j.started_at")+` >= ?
 		)`, formatSQLiteTimestamp(startedAfter))
 	if err != nil {
 		return fmt.Errorf("prune token cost lookups: %w", err)
@@ -347,7 +347,7 @@ func (db *DB) ListTokenUsageLogCandidates(
 		); err != nil {
 			return nil, fmt.Errorf("scan token usage log candidate: %w", err)
 		}
-		candidate.StartedAt = parseSQLiteTime(startedAt)
+		candidate.StartedAt = ParseSQLiteTime(startedAt)
 		candidate.StartedAtRaw = startedAt
 		candidates = append(candidates, candidate)
 	}

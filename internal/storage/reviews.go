@@ -77,7 +77,7 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any) {
 	filter, args := "1=1", []any(nil)
 	if ids != nil {
-		filter, args = repoIDFilter(ids)
+		filter, args = RepoIDFilter(ids)
 	}
 	args = append(args, ref)
 	if !rangeFallback {
@@ -135,7 +135,7 @@ func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, ra
 		SELECT j.id
 		FROM review_jobs j
 		WHERE `+target+`
-		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
 	`, args...).Scan(&jobID)
 	if err != nil {
@@ -146,14 +146,14 @@ func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, ra
 
 // GetAllReviewsForGitRef returns all reviews for a git ref (commit SHA or range) for re-review context
 func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []int64) ([]Review, error) {
-	filter, args := repoIDFilter(ids)
+	filter, args := RepoIDFilter(ids)
 	rows, err := db.QueryContext(ctx, `
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
 		  AND `+refReviewSQL+`
-		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
+		ORDER BY `+SqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 	if err != nil {
 		return nil, err
 	}
-	filter, args := repoIDFilter(ids)
+	filter, args := RepoIDFilter(ids)
 	rows, err := db.QueryContext(ctx, `
 		SELECT j.id, j.git_ref
 		FROM reviews rv
@@ -199,7 +199,7 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty', 'synthesis', 'compact')
 		  AND j.git_ref LIKE '%..%'
 		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
 	`, args...)
 	if err != nil {
 		return nil, err
@@ -311,7 +311,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		args = append(args, q.Experiment.ExperimentID, q.Experiment.Arm,
 			q.Experiment.DefinitionHash)
 	}
-	query += ` ORDER BY ` + sqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
+	query += ` ORDER BY ` + SqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
 	if q.Limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, q.Limit)
@@ -362,7 +362,7 @@ func (db *DB) MarkReviewClosed(reviewID int64, closed bool) error {
 	if closed {
 		val = 1
 	}
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 
 	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE id = ?`, val, machineID, now, reviewID)
@@ -391,7 +391,7 @@ func (db *DB) MarkReviewClosedByJobIDIfReviewUUID(jobID int64, expectedUUID uuid
 }
 
 func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, closed bool) error {
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 	// This pre-context API has no caller context yet.
 	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
@@ -693,7 +693,7 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 		if responseUUID.Valid {
 			r.UUID = &responseUUID.V
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
 		responses = append(responses, r)
 	}
 
@@ -731,7 +731,7 @@ func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 		if responseUUID.Valid {
 			r.UUID = &responseUUID.V
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
 		responses = append(responses, r)
 	}
 

@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -120,7 +120,7 @@ func fetchAllExportCICosts(
 		}
 		if out == nil {
 			copy := page
-			copy.Jobs = append([]storage.ExportCICostJob{}, page.Jobs...)
+			copy.Jobs = append([]reports.ExportCICostJob{}, page.Jobs...)
 			out = &copy
 		} else {
 			out.Jobs = append(out.Jobs, page.Jobs...)

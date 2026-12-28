@@ -20,13 +20,13 @@ func TestNewAttemptRetiresLegacyReview(t *testing.T) {
 			require.NoError(t, err)
 			_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, uuid, agent, output) VALUES (?, ?, 'test', 'Historical review to preserve.')`, env.job.ID, testUUID("archived-attempt"))
 			require.NoError(t, err)
-			require.NoError(t, env.db.migrateLegacyReviews())
+			require.NoError(t, env.db.MigrateLegacyReviews())
 			records, err := env.db.UnresolvedLegacyReviews()
 			require.NoError(t, err)
 			require.Len(t, records, 1)
 			// Exercise both archive-only and restored legacy rows.
 			if action == "pull" {
-				require.NoError(t, env.db.restoreLegacyReviews())
+				require.NoError(t, env.db.RestoreLegacyReviews())
 			}
 			accepted := action == "rerun" || action == "pull"
 			if action == "rerun" || action == "rejected rerun" {
@@ -59,7 +59,7 @@ func TestNewAttemptRetiresLegacyReview(t *testing.T) {
 			err = env.db.ResolveLegacyReview(records[0].ID, reviewFixtureJSON("Converted historical review."))
 			if accepted {
 				require.ErrorIs(t, err, sql.ErrNoRows)
-				require.NoError(t, env.db.restoreLegacyReviews())
+				require.NoError(t, env.db.RestoreLegacyReviews())
 				_, err = env.db.GetReviewByJobID(env.job.ID)
 				assert.ErrorIs(err, sql.ErrNoRows)
 			} else {
