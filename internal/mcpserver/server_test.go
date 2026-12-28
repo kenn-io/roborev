@@ -482,6 +482,17 @@ func TestListJobsAppliesLimitsAndTrimsRows(t *testing.T) {
 	assert.Equal(defaultJobLimit, got.Limit)
 }
 
+func TestListJobsRejectsInvalidPanelRun(t *testing.T) {
+	session := connectSession(t, &fakeBackend{})
+	for _, run := range []string{"invalid", "00000000-0000-0000-0000-000000000000"} {
+		result := callTool(t, session, "roborev_list_jobs", map[string]any{"panel_run": run})
+		require.True(t, result.IsError)
+		var failure toolErrorOutput
+		decodeText(t, result, &failure)
+		assert.Equal(t, ErrorCodeInvalidArgument, failure.Error.Code)
+	}
+}
+
 func TestListJobsReportsSkipReason(t *testing.T) {
 	const reason = "all changed files are excluded by exclude_patterns"
 	backend := &fakeBackend{listJobsFn: func(_ context.Context, _ JobsQuery) (JobsPage, error) {

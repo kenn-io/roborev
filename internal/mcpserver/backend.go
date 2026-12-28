@@ -62,9 +62,10 @@ type JobsQuery struct {
 	Closed   *bool
 	// PanelRun returns one panel run, members and synthesis, instead of
 	// the parent-only listing.
-	PanelRun uuid.UUID
-	Limit    int
-	Cursor   string
+	PanelRun            uuid.UUID
+	IncludePanelMembers bool
+	Limit               int
+	Cursor              string
 }
 
 // JobsPage is one page of review jobs.

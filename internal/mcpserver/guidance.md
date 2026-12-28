@@ -71,6 +71,10 @@ must report those workflow limits instead of inventing replacement tools.
 - Job `status` is one of `queued`, `running`, `done`, `failed`, `canceled`,
   `applied`, `rebased`, or `skipped`.
 - Listings are capped; use `next_cursor` from `roborev_list_jobs` to page.
+- To compare panel reviewers, pass the synthesis job's `panel_run_uuid` as
+  `panel_run` to `roborev_list_jobs`, or set `include_panel_members` to true
+  across runs. Fetch each member by ID. Members with `non_voting: true` are
+  advisory and do not contribute to synthesis.
 
 ## Updating existing reviews
 

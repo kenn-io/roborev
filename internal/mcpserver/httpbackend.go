@@ -120,6 +120,9 @@ func (b *HTTPBackend) ListJobs(ctx context.Context, q JobsQuery) (JobsPage, erro
 	if q.PanelRun != uuid.Nil() {
 		params.Set("panel_run", q.PanelRun.String()) //nolint:forbidigo // HTTP query text boundary.
 	}
+	if q.IncludePanelMembers {
+		params.Set("include_panel_members", "true")
+	}
 	if q.Limit > 0 {
 		params.Set("limit", strconv.Itoa(q.Limit))
 	}

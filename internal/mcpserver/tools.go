@@ -69,6 +69,9 @@ type listBranchesOutput struct {
 }
 
 type listJobsInput struct {
+	PanelRun            string `json:"panel_run,omitempty" jsonschema:"panel_run_uuid of one run to list its synthesis and all members"`
+	IncludePanelMembers bool   `json:"include_panel_members,omitempty" jsonschema:"include voting and non-voting members alongside synthesis jobs across runs"`
+
 	RepoPath string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
 	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
 	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
@@ -79,6 +82,10 @@ type listJobsInput struct {
 }
 
 type jobRow struct {
+	PanelRunUUID    string `json:"panel_run_uuid,omitempty"`
+	PanelMemberName string `json:"panel_member_name,omitempty"`
+	NonVoting       *bool  `json:"non_voting,omitempty" jsonschema:"true for advisory panel members excluded from synthesis"`
+
 	PanelRole     string                 `json:"panel_role,omitempty"`
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
 	ID            int64                  `json:"id"`
@@ -205,7 +212,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_list_jobs",
 		Description: "List review jobs (metadata only, newest first) filtered by repository, " +
-			"branch, status, job type, or closed state. Use next_cursor to page.",
+			"branch, status, job type, or closed state. Panels show only synthesis jobs unless panel_run or include_panel_members is set. Use next_cursor to page.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -451,6 +458,8 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 		}
 	}
 	query := JobsQuery{
+		IncludePanelMembers: in.IncludePanelMembers,
+
 		RepoPath: path,
 		Branch:   strings.TrimSpace(in.Branch),
 		Status:   strings.TrimSpace(in.Status),
@@ -458,6 +467,13 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 		Closed:   in.Closed,
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(in.Cursor),
+	}
+	if in.PanelRun != "" {
+		run, err := uuid.Parse(strings.TrimSpace(in.PanelRun)) //nolint:forbidigo // MCP tool input is a UUID string.
+		if err != nil || run == uuid.Nil() {
+			return listJobsOutput{}, NewError(ErrorCodeInvalidArgument, "panel_run must be a non-zero UUID")
+		}
+		query.PanelRun = run
 	}
 	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
@@ -855,6 +871,13 @@ func newJobRow(job *storage.ReviewJob) jobRow {
 	}
 	if job.UUID != nil {
 		row.UUID = job.UUID.String()
+	}
+	if job.PanelRunUUID != nil {
+		row.PanelRunUUID = job.PanelRunUUID.String()
+	}
+	if job.PanelRole == storage.PanelRoleMember {
+		row.PanelMemberName = job.PanelMemberName
+		row.NonVoting = &job.NonVoting
 	}
 	return row
 }
