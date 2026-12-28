@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestKitInstallOptionsUseProfileSpecificRunArguments(t *testing.T) {
@@ -144,8 +146,8 @@ func TestRunInstallUsesKitForQwen(t *testing.T) {
 	require.NoError(t, err)
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(body), "agent-hook run --agent qwen")
-	assert.Contains(t, string(body), agentHookMarker)
+	testutil.AssertQwenHookCommands(t, body, "/opt/bin/custom-hook",
+		"agent-hook", "run", "--agent", "qwen", agentHookMarker)
 	assert.Contains(t, stdout.String(), "installed Qwen Code agent hooks")
 }
 
@@ -300,7 +302,8 @@ func TestRunDumpWritesCompleteNativeConfig(t *testing.T) {
 	}, &stdout)
 
 	require.NoError(t, err)
-	assert.Contains(t, stdout.String(), "agent-hook run --agent qwen")
+	testutil.AssertQwenHookCommands(t, stdout.Bytes(), "/opt/bin/roborev",
+		"agent-hook", "run", "--agent", "qwen", agentHookMarker)
 	_, statErr := os.Stat(path)
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
