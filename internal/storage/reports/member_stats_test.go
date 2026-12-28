@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -143,9 +145,9 @@ func testFinding(problem string, sources ...int) structuredreview.Finding {
 func TestFindingMemberStatsAttributionAndCost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/synthetic/repo-a")
+	repo := storagetest.CreateRepo(t, db, "/synthetic/repo-a")
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
 	// 1. Multi-member run with agreed, solo, duplicate-source, and non-voting advisory member.
@@ -255,9 +257,9 @@ func TestFindingMemberStatsAttributionAndCost(t *testing.T) {
 func TestFindingMemberStatsPassthroughCountsCitedOnly(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repo := createRepo(t, db, "/synthetic/passthrough")
+	repo := storagetest.CreateRepo(t, db, "/synthetic/passthrough")
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
 	// Single-succeeded passthrough: findings have Sources=[1] without a peer to agree or disagree.
@@ -300,10 +302,10 @@ func TestFindingMemberStatsPassthroughCountsCitedOnly(t *testing.T) {
 func TestFindingMemberStatsSkipsUnattributableRunsAndSortsRepos(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
-	repoB := createRepo(t, db, "/synthetic/repo-b")
-	repoA := createRepo(t, db, "/synthetic/repo-a")
+	repoB := storagetest.CreateRepo(t, db, "/synthetic/repo-b")
+	repoA := storagetest.CreateRepo(t, db, "/synthetic/repo-a")
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
 	// 1. Mismatched SourceLabels -> skipped, cost excluded from member spend.

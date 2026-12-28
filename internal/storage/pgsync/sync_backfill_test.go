@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestBackfillSourceMachineID(t *testing.T) {
@@ -55,7 +57,7 @@ func TestBackfillSourceMachineID(t *testing.T) {
 func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	for _, custom := range []bool{false, true} {
 		root := filepath.Join(t.TempDir(), "feature-checkout")
 		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", root).Run())
@@ -81,7 +83,7 @@ func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 func TestBackfillRepoIdentitiesLocalFallbacks(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	h := &syncTestHelper{t: t, db: db}
 
 	// A git repo without a remote gets a local: identity carrying its name.
@@ -136,11 +138,11 @@ func TestBackfillRepoIdentitiesLocalFallbacks(t *testing.T) {
 func TestUpsertPulledJobMergesMetadata(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	repo, err := db.GetOrCreateRepo("/test/repo")
 	require.NoError(t, err)
 
-	jobUUID := testUUID("pulled-metadata")
+	jobUUID := storagetest.TestUUID("pulled-metadata")
 	_, err = db.ExecContext(t.Context(), `
 		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, enqueued_at)
 		VALUES (?, ?, 'HEAD', 'test-agent', 'done', datetime('now', '-1 hour'))
@@ -175,7 +177,7 @@ func TestUpsertPulledJobMergesMetadata(t *testing.T) {
 		Status:            "done",
 		WorktreePath:      "/worktrees/my-branch",
 		Source:            storage.JobSourceCI,
-		SourceMachineID:   testUUID("test-machine"),
+		SourceMachineID:   storagetest.TestUUID("test-machine"),
 		EnqueuedAt:        base,
 		UpdatedAt:         base,
 	}
@@ -224,7 +226,7 @@ func TestGetJobsToSync_IncludesMetadataFields(t *testing.T) {
 	claimed, err := h.db.ClaimJob("w-sync-meta")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
+	require.NoError(t, testutil.CompleteReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
 
 	jobs, err := GetJobsToSync(h.db, h.machineID, 10)
 	require.NoError(t, err)
@@ -250,7 +252,7 @@ func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.db.ClaimJob("source-worker")
 	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
+	require.NoError(t, testutil.CompleteReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
 	jobs, err := GetJobsToSync(h.db, h.machineID, 10)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)

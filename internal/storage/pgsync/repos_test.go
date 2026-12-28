@@ -9,12 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestMoveRepo(t *testing.T) {
 	t.Parallel()
 	t.Run("updates root_path", func(t *testing.T) {
-		db, repo := setupDBAndRepo(t, "move-test")
+		db, repo := storagetest.SetupDBAndRepo(t, "move-test")
 		newPath := filepath.Join(t.TempDir(), "new-location")
 
 		err := db.MoveRepo(repo.ID, newPath, "")
@@ -26,7 +28,7 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("updates identity when provided", func(t *testing.T) {
-		db, repo := setupDBAndRepo(t, "move-identity-test")
+		db, repo := storagetest.SetupDBAndRepo(t, "move-identity-test")
 		newPath := filepath.Join(t.TempDir(), "new-location")
 		newIdentity := "local://" + filepath.ToSlash(newPath)
 
@@ -45,7 +47,7 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("preserves the source of an unchanged identity", func(t *testing.T) {
-		db := openTestDB(t)
+		db := testutil.OpenTestDB(t)
 		repo, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:org/project.git", "remote")
 		require.NoError(t, err)
 		require.NoError(t, db.MoveRepo(repo.ID, t.TempDir(), repo.Identity))
@@ -56,8 +58,8 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("preserves jobs after move", func(t *testing.T) {
-		db, repo := setupDBAndRepo(t, "move-jobs-test")
-		commit := createCommit(t, db, repo.ID, "abc123")
+		db, repo := storagetest.SetupDBAndRepo(t, "move-jobs-test")
+		commit := storagetest.CreateCommit(t, db, repo.ID, "abc123")
 		_ = commit
 
 		// Verify a job exists for this repo
@@ -78,10 +80,10 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("returns ErrRepoPathConflict when another repo has the target path", func(t *testing.T) {
-		db := openTestDB(t)
+		db := testutil.OpenTestDB(t)
 
-		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
-		repoB := createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
+		repoA := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+		repoB := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
 
 		err := db.MoveRepo(repoA.ID, repoB.RootPath, "")
 		require.ErrorIs(t, err, storage.ErrRepoPathConflict)
@@ -93,9 +95,9 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("returns ErrRepoPathConflict for normalized Windows target path", func(t *testing.T) {
-		db := openTestDB(t)
+		db := testutil.OpenTestDB(t)
 
-		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+		repoA := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		_, err := db.ExecContext(t.Context(),
 			`INSERT INTO repos (root_path, name) VALUES (?, ?)`,
 			`C:/Users/dev/workspace/repo-b`,
@@ -112,7 +114,7 @@ func TestMoveRepo(t *testing.T) {
 	})
 
 	t.Run("moving to same path is a no-op", func(t *testing.T) {
-		db, repo := setupDBAndRepo(t, "move-same-path-test")
+		db, repo := storagetest.SetupDBAndRepo(t, "move-same-path-test")
 
 		err := db.MoveRepo(repo.ID, repo.RootPath, "")
 		require.NoError(t, err)
@@ -125,7 +127,7 @@ func TestMoveRepo(t *testing.T) {
 
 func TestListRepos(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, err := db.ListRepos()
@@ -135,9 +137,9 @@ func TestListRepos(t *testing.T) {
 	})
 
 	// Create repos
-	a := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+	a := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 	require.NoError(t, SetRepoIdentity(db, a.ID, "example.org/team/repo-a"))
-	createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
+	storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
 
 	t.Run("lists repos in order", func(t *testing.T) {
 		repos, err := db.ListRepos()
@@ -152,7 +154,7 @@ func TestListRepos(t *testing.T) {
 
 func TestGetRepoByID(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "getbyid-test")
+	db, repo := storagetest.SetupDBAndRepo(t, "getbyid-test")
 	const identity = "https://github.com/acme/api.git"
 	require.NoError(t, SetRepoIdentity(db, repo.ID, identity))
 
@@ -174,7 +176,7 @@ func TestGetRepoByID(t *testing.T) {
 
 func TestRemoteHistoryIsSeparateFromIdenticalExplicitID(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 	ctx := t.Context()
 	const origin = "http://example.com/team/project.git"
 	legacy, err := GetOrCreateRepoByIdentity(db, origin, "")

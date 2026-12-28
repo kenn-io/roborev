@@ -20,6 +20,7 @@ import (
 
 	robogit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -246,7 +247,7 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 0, Open: 1}
+		m.jobStats = listing.JobStats{Done: 1, Closed: 0, Open: 1}
 		m.pendingClosed = make(map[int64]pendingState)
 	})
 
@@ -259,7 +260,7 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 			makeJob(42, withStatus(storage.JobStatusDone),
 				withClosed(new(false))),
 		},
-		stats: storage.JobStats{Done: 1, Closed: 0, Open: 1},
+		stats: listing.JobStats{Done: 1, Closed: 0, Open: 1},
 	}
 	m, _ = updateModel(t, m, pollMsg)
 
@@ -288,7 +289,7 @@ func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 0, Open: 1}
+		m.jobStats = listing.JobStats{Done: 1, Closed: 0, Open: 1}
 		m.pendingClosed = make(map[int64]pendingState)
 	})
 
@@ -301,7 +302,7 @@ func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
 			makeJob(42, withStatus(storage.JobStatusDone),
 				withClosed(new(true))),
 		},
-		stats: storage.JobStats{Done: 1, Closed: 1, Open: 0},
+		stats: listing.JobStats{Done: 1, Closed: 1, Open: 0},
 	}
 	m, _ = updateModel(t, m, pollMsg)
 
@@ -375,7 +376,7 @@ func TestTUIClosedRollbackRestoresSelection(t *testing.T) {
 			between: func(t *testing.T, m model) model {
 				m, _ = updateModel(t, m, jobsMsg{
 					jobs:  threeOpen(),
-					stats: storage.JobStats{Done: 3, Closed: 0, Open: 3},
+					stats: listing.JobStats{Done: 3, Closed: 0, Open: 3},
 				})
 				assertSelection(t, m, 2, 3)
 				return m
@@ -403,7 +404,7 @@ func TestTUIClosedRollbackRestoresSelection(t *testing.T) {
 				m.hideClosed = true
 				m.selectedIdx = 1
 				m.selectedJobID = 2
-				m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
+				m.jobStats = listing.JobStats{Done: 3, Closed: 0, Open: 3}
 				m.pendingClosed = make(map[int64]pendingState)
 			})
 
@@ -459,7 +460,7 @@ func TestCloseFromReviewViewRefreshPreservesAnchor(t *testing.T) {
 			Closed: false,
 			Job:    &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone},
 		}
-		m.jobStats = storage.JobStats{Done: 5, Closed: 0, Open: 5}
+		m.jobStats = listing.JobStats{Done: 5, Closed: 0, Open: 5}
 		m.pendingClosed = make(map[int64]pendingState)
 		m.pendingReviewClosed = make(map[int64]pendingState)
 	})
@@ -477,7 +478,7 @@ func TestCloseFromReviewViewRefreshPreservesAnchor(t *testing.T) {
 			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
 			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
 		},
-		stats: storage.JobStats{Done: 5, Closed: 1, Open: 4},
+		stats: listing.JobStats{Done: 5, Closed: 1, Open: 4},
 	})
 
 	// Anchor should be preserved (out of bounds) so navigation stays
@@ -964,7 +965,7 @@ func TestClosedKeyUpdatesStatsOptimistically(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 1
-		m.jobStats = storage.JobStats{
+		m.jobStats = listing.JobStats{
 			Done: 2, Closed: 0, Open: 2,
 		}
 		m.pendingClosed = make(map[int64]pendingState)
@@ -991,7 +992,7 @@ func TestClosedKeyUpdatesStatsFromReviewView(t *testing.T) {
 				Status: storage.JobStatusDone,
 			},
 		}
-		m.jobStats = storage.JobStats{
+		m.jobStats = listing.JobStats{
 			Done: 1, Closed: 0, Open: 1,
 		}
 		m.pendingClosed = make(map[int64]pendingState)

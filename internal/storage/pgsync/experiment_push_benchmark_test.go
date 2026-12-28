@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // BenchmarkIntegration_ExperimentAssignmentPush times one push step. "first"
@@ -21,7 +22,7 @@ func BenchmarkIntegration_ExperimentAssignmentPush(b *testing.B) {
 		for _, mode := range []string{"first", "resend", "idle"} {
 			b.Run(fmt.Sprintf("%s/assignments=%d", mode, size), func(b *testing.B) {
 				env := newIntegrationEnv(b)
-				db := openTestDB(b)
+				db := testutil.OpenTestDB(b)
 				seedLocalAssignments(b, db, size)
 				worker := NewSyncWorker(db, config.SyncConfig{})
 				push := func() {

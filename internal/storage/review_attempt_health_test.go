@@ -16,7 +16,7 @@ func TestFailedReviewAttemptStatesDuringDelivery(t *testing.T) {
 	for pr := 1; pr <= 8; pr++ {
 		head := fmt.Sprintf("head-%d", pr)
 		seedPanelRow(t, db, "acme/api", pr, head)
-		_, err := db.ReserveReviewAttempt("acme/api", pr, head, time.Now())
+		_, err := ReserveReviewAttempt(db, "acme/api", pr, head, time.Now())
 		require.NoError(t, err)
 	}
 	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_review_attempts SET last_error_class = 'transient'`)
@@ -31,7 +31,7 @@ func TestFailedReviewAttemptStatesDuringDelivery(t *testing.T) {
 	}()
 	defer func() { close(stop); require.NoError(t, <-writerErrors) }()
 	for range 100 {
-		states, err := db.GetFailedReviewAttemptStates([]string{"acme/api"})
+		states, err := GetFailedReviewAttemptStates(db, []string{"acme/api"})
 		require.NoError(t, err)
 		for _, state := range states {
 			require.NotNil(t, state.Panel)

@@ -36,7 +36,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		RepoID: h.Repo.ID, GitRef: gitRef, Agent: "test", PanelName: "ci",
 		JobType: storage.JobTypeSynthesis, ClaimBlocked: true,
 	}
-	created, memberJobs, synthJob, err := h.DB.CreateCIPanelRun(ghRepo, pr, headSHA, members, synthesis)
+	created, memberJobs, synthJob, err := storage.CreateCIPanelRun(h.DB, ghRepo, pr, headSHA, members, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "panel run should be created")
 
@@ -53,7 +53,7 @@ func (h *ciPollerHarness) seedBlockedPanelRun(
 		}
 	}
 
-	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
+	panel, err := storage.GetCIPanelByPRSHA(h.DB, ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
 }
@@ -108,7 +108,7 @@ func TestSupersedePriorPanels(t *testing.T) {
 	h.Poller.JobCancelFn = func(jobID int64) {
 		canceled = append(canceled, jobID)
 		if jobID == synthID {
-			_, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", 7, "oldsha")
+			_, err := storage.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 7, "oldsha")
 			synthMappingActiveAtCancel = err == nil
 			require.ErrorIs(t, err, sql.ErrNoRows, "mapping must be retired before synthesis cancel event can fire")
 			h.Poller.HandleReviewCanceled(jobtest.CiEvent(jobID, "review.canceled"))
@@ -119,7 +119,7 @@ func TestSupersedePriorPanels(t *testing.T) {
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}}) // members left queued (cancelable)
 	synthID = synth.ID
 	require.Len(t, members, 1)
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 7, "oldsha")
+	attempt, err := storage.GetReviewAttempt(h.DB, "acme/api", 7, "oldsha")
 	require.NoError(t, err)
 	require.NotNil(t, attempt, "panel run reserves an attempt row")
 
@@ -130,11 +130,11 @@ func TestSupersedePriorPanels(t *testing.T) {
 	assert.Contains(canceled, synth.ID, "synthesis worker killed")
 	assert.Contains(canceled, members[0].ID, "member worker killed")
 
-	rows, err := h.DB.GetActivePanelsForPR("acme/api", 7)
+	rows, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 7)
 	require.NoError(t, err)
 	assert.Empty(rows, "stale mapping deleted")
 	assert.False(synthMappingActiveAtCancel, "synthesis cancellation must not observe an active stale mapping")
-	attempt, err = h.DB.GetReviewAttempt("acme/api", 7, "oldsha")
+	attempt, err = storage.GetReviewAttempt(h.DB, "acme/api", 7, "oldsha")
 	require.NoError(t, err)
 	assert.Nil(attempt, "superseding an old HEAD deletes its retry attempt row")
 	require.Len(t, events, 2, "each canceled panel job should notify live clients")
@@ -308,7 +308,7 @@ func TestCleanupClosedPRPanels(t *testing.T) {
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, members[0].ID), "member canceled")
 	assert.Contains(canceled, synth.ID, "synthesis worker killed")
 
-	rows, err := h.DB.GetActivePanelsForPR("acme/api", 10)
+	rows, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 10)
 	require.NoError(t, err)
 	assert.Empty(rows, "closed-PR mapping retired")
 	jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "closed_pr")
@@ -337,7 +337,7 @@ func TestCleanupClosedPRPanelsKeepsOpenPR(t *testing.T) {
 
 	assert.NotEqual(t, storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "open-PR synthesis kept")
 	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, members[0].ID), "open-PR member kept")
-	rows, err := h.DB.GetActivePanelsForPR("acme/api", 11)
+	rows, err := storage.GetActivePanelsForPR(h.DB, "acme/api", 11)
 	require.NoError(t, err)
 	assert.Len(t, rows, 1, "open-PR mapping kept")
 }

@@ -326,7 +326,7 @@ func (db *DB) attachPanelExperimentAssignments(members []*ReviewJob, synthesis *
 	return nil
 }
 
-func (db *DB) attachExperimentAssignmentsToJobs(jobs []ReviewJob) error {
+func (db *DB) AttachExperimentAssignmentsToJobs(jobs []ReviewJob) error {
 	type cacheKey struct {
 		kind string
 		uuid uuid.UUID

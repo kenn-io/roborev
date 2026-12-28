@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func TestUserWritesQueueBehindPullTransaction(t *testing.T) {
@@ -63,10 +64,10 @@ func TestUserWritesQueueBehindPullTransaction(t *testing.T) {
 				pullDone := make(chan error, 1)
 				go func() {
 					pullDone <- UpsertPulledJob(h.db, PulledJob{
-						UUID: testUUID("queued-pull"), GitRef: "pull", Agent: "test",
+						UUID: storagetest.TestUUID("queued-pull"), GitRef: "pull", Agent: "test",
 						JobType: storage.JobTypeReview, Status: string(storage.JobStatusDone),
 						EnqueuedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
-						SourceMachineID: testUUID("peer"),
+						SourceMachineID: storagetest.TestUUID("peer"),
 					}, h.repo.ID, nil)
 				}()
 				synctest.Wait()

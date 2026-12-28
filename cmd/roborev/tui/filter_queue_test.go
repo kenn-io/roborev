@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 func TestTUIFilterNavigation(t *testing.T) {
@@ -121,7 +122,7 @@ func TestTUIMultiPathFilterStatusCounts(t *testing.T) {
 		{ID: 1, RepoPath: "/path/to/backend-dev", Status: storage.JobStatusDone, Closed: &addrTrue},
 		{ID: 2, RepoPath: "/path/to/backend-prod", Status: storage.JobStatusDone, Closed: &addrFalse},
 	}
-	m.jobStats = storage.JobStats{Done: 3, Closed: 1, Open: 2}
+	m.jobStats = listing.JobStats{Done: 3, Closed: 1, Open: 2}
 	m.activeRepoFilter = []string{"/path/to/backend-dev", "/path/to/backend-prod"}
 
 	output := m.renderQueueView()
@@ -603,9 +604,9 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("repo") == "" {
-			repos := []storage.RepoWithCount{{Name: "service", RootPath: paths[0], Count: 1}, {Name: "service", RootPath: paths[1], Count: 1}}
+			repos := []listing.RepoWithCount{{Name: "service", RootPath: paths[0], Count: 1}, {Name: "service", RootPath: paths[1], Count: 1}}
 			if !r.URL.Query().Has("branch") {
-				repos = append(repos, storage.RepoWithCount{Name: "service", RootPath: "/third/service", Count: 1})
+				repos = append(repos, listing.RepoWithCount{Name: "service", RootPath: "/third/service", Count: 1})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"repos": repos})
 			return

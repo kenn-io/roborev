@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -170,12 +171,12 @@ func TestGoalWatchDoesNotRepeatCompletedSnapshotAfterRestart(t *testing.T) {
 
 	watcher := newGoalWatcher(deps)
 	watcher.poll(t.Context())
-	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1, "restarting must not review unchanged completed evidence again")
 	snapshot.Artifacts[0].Content += "New requirement\n"
 	watcher.poll(t.Context())
-	jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err = listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, snapshot.ID(), jobs[0].GitRef, "changed evidence still needs review")
@@ -255,7 +256,7 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	watcher := server.newGoalWatcher()
 	watcher.poll(t.Context())
 	assert.Empty(t, server.errorLog.Recent(), "no auto-discovered spec means the watcher is idle")
-	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
 	manual, err := server.enqueueGoalReview(t.Context(), daemonapi.EnqueueRequest{RepoPath: repo.Path()})
@@ -263,7 +264,7 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	assert.Equal(t, 400, manual.Status, "manual review still needs a spec")
 	jobtest.GoalArtifacts(t, repo.Path())
 	watcher.poll(t.Context())
-	jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err = listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1)
 }
@@ -281,7 +282,7 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 			watcher := server.newGoalWatcher()
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
 			watcher.poll(t.Context())
-			jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 			require.NoError(t, err)
 			if state == storage.RepoReviewsPaused {
 				require.Len(t, jobs, 1)
@@ -294,7 +295,7 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 			require.Empty(t, checkouts)
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
 			watcher.poll(t.Context())
-			jobs, err = db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			jobs, err = listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 			require.NoError(t, err)
 			require.Len(t, jobs, 1)
 		})
@@ -316,7 +317,7 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 		return enqueue(ctx, checkout, snapshot)
 	}
 	watcher.poll(t.Context())
-	jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	snapshot, err := goalreview.ParseSnapshot(jobs[0].Prompt)
@@ -466,7 +467,7 @@ func TestGoalWatchUsesRegisteredCheckoutConfig(t *testing.T) {
 	assert.True(t, rootQueued)
 	assert.True(t, linkedQueued)
 
-	jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 2)
 	for _, job := range jobs {

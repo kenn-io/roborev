@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 // mcpBackend serves MCP tools from the daemon's own handlers so the HTTP
@@ -42,7 +43,7 @@ func (b mcpBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, er
 	return out.Body.Repo, nil
 }
 
-func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]storage.RepoWithCount, error) {
+func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]listing.RepoWithCount, error) {
 	out, err := b.server.humaListRepos(ctx, &daemonapi.ListReposInput{Prefix: q.Prefix, Branch: q.Branch})
 	if err != nil {
 		return nil, mcpError(err)
@@ -50,7 +51,7 @@ func (b mcpBackend) ListRepos(ctx context.Context, q mcpserver.ReposQuery) ([]st
 	return out.Body.Repos, nil
 }
 
-func (b mcpBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
+func (b mcpBackend) ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error) {
 	out, err := b.server.humaListBranches(ctx, &daemonapi.ListBranchesInput{Repo: []string{repoPath}})
 	if err != nil {
 		return nil, mcpError(err)

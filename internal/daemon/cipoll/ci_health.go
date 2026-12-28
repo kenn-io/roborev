@@ -35,7 +35,7 @@ func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 		}
 	}
 	recovering := len(failures) == 0
-	states, err := p.Db.GetFailedReviewAttemptStates(p.monitoredRepos)
+	states, err := storage.GetFailedReviewAttemptStates(p.Db, p.monitoredRepos)
 	if err != nil {
 		ci.Message = "review health unavailable"
 		return ci

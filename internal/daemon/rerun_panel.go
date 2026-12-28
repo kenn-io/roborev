@@ -206,7 +206,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*da
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
-	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)
+	_, synthJob, replayed, err := storage.EnqueuePanelRerun(s.db, memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
 		if errors.Is(err, storage.ErrCIPanelActive) || errors.Is(err, storage.ErrCIPanelTargetMissing) {
 			return nil, huma.Error409Conflict(err.Error())
@@ -238,7 +238,7 @@ func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
 	if job.PanelRunUUID == nil {
 		return "", nil
 	}
-	if _, err := s.db.GetCIPanelByRunUUID(*job.PanelRunUUID); err != nil {
+	if _, err := storage.GetCIPanelByRunUUID(s.db, *job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}

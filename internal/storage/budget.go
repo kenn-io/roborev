@@ -10,7 +10,7 @@ import (
 // GetBudgetSpend measures retained terminal-row costs completed on the UTC day.
 // It intentionally does not change enqueue-time cost reporting or retain costs
 // that have been replaced by an explicit rerun, retry, or failover.
-func (db *DB) GetBudgetSpend(day time.Time) (CostAggregate, error) {
+func GetBudgetSpend(db *DB, day time.Time) (CostAggregate, error) {
 	day = day.UTC()
 	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	rows, err := db.Query(`SELECT COALESCE(j.token_usage, '')
@@ -54,7 +54,7 @@ func completeCount(usage tokens.Usage) int {
 
 // SetJobBudgetAgent records a substitution only while the worker owns the job.
 // The lock survives automatic retries and failover; explicit reruns reset it.
-func (db *DB) SetJobBudgetAgent(jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
+func SetJobBudgetAgent(db *DB, jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
 	result, err := db.Exec(`UPDATE review_jobs
   SET agent=?,model=?,provider=NULL,session_id=NULL,budget_routing_locked=1,
       budget_original_agent=agent,

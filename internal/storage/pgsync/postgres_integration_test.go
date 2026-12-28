@@ -21,6 +21,9 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // getIntegrationPostgresURL returns the postgres URL for integration tests.
@@ -104,7 +107,7 @@ func newIntegrationEnv(t testing.TB) *integrationEnv {
 func (e *integrationEnv) waitForLocalJobs(t *testing.T, db *storage.DB, expected int, timeout time.Duration) {
 	t.Helper()
 	waitCondition(t, timeout, fmt.Sprintf("local job count %d", expected), func() (bool, error) {
-		jobs, err := db.ListJobs("", "", 1000, 0)
+		jobs, err := listing.ListJobs(db, "", "", 1000, 0)
 		if err != nil {
 			return false, err
 		}
@@ -187,7 +190,7 @@ func tryCreateCompletedReview(ctx context.Context, db *storage.DB, repoID int64,
 	if _, err := db.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, job.ID); err != nil {
 		return nil, nil, fmt.Errorf("failed to set job running: %w", err)
 	}
-	if err := completeReviewFixture(db, job.ID, "test", prompt, output); err != nil {
+	if err := testutil.CompleteReviewFixture(db, job.ID, "test", prompt, output); err != nil {
 		return nil, nil, fmt.Errorf("CompleteJob failed: %w", err)
 	}
 	review, err := db.GetReviewByJobID(job.ID)
@@ -195,7 +198,7 @@ func tryCreateCompletedReview(ctx context.Context, db *storage.DB, repoID int64,
 		return nil, nil, fmt.Errorf("GetReviewByJobID failed: %w", err)
 	}
 	// Re-fetch job to get UUID
-	jobs, err := db.ListJobs("", "", 1000, 0)
+	jobs, err := listing.ListJobs(db, "", "", 1000, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ListJobs failed: %w", err)
 	}
@@ -217,7 +220,7 @@ func tryCreateCompletedReviewWithoutCommit(ctx context.Context, db *storage.DB, 
 	if _, err := db.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, job.ID); err != nil {
 		return nil, fmt.Errorf("failed to set job running: %w", err)
 	}
-	if err := completeReviewFixture(db, job.ID, "test", "prompt", "output"); err != nil {
+	if err := testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"); err != nil {
 		return nil, fmt.Errorf("CompleteJob failed: %w", err)
 	}
 	return job, nil
@@ -341,7 +344,7 @@ func jobUUIDSet(jobs []storage.ReviewJob) map[uuid.UUID]bool {
 func requireLocalJobByUUID(t *testing.T, db *storage.DB, jobUUID *uuid.UUID) storage.ReviewJob {
 	t.Helper()
 	require.NotNil(t, jobUUID)
-	jobs, err := db.ListJobs("", "", 1000, 0)
+	jobs, err := listing.ListJobs(db, "", "", 1000, 0)
 	require.NoError(t, err)
 	var found *storage.ReviewJob
 	for _, job := range jobs {
@@ -474,7 +477,7 @@ func TestIntegration_SyncOutageIgnoresUnsyncableReview(t *testing.T) { //nolint:
 	_, err = db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{
-		StructuredOutput: reviewFixtureJSON("output"), Output: "output", Verdict: storage.VerdictFail,
+		StructuredOutput: testutil.ReviewFixtureJSON("output"), Output: "output", Verdict: storage.VerdictFail,
 	}))
 	// Truncated JSON decodes with io.ErrUnexpectedEOF, which would otherwise
 	// read as a dropped connection.
@@ -701,7 +704,7 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 	env := newIntegrationEnv(t)
 
 	// Insert data directly into postgres (simulating another machine's sync)
-	remoteMachineUUID := testUUID("pull-from-remote-machine")
+	remoteMachineUUID := storagetest.TestUUID("pull-from-remote-machine")
 	_, err := env.Pool.pool.Exec(env.T.Context(), `
 		INSERT INTO roborev.machines (machine_id, name, last_seen_at)
 		VALUES ($1, 'remote-test', NOW())
@@ -717,7 +720,7 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 	var pgRepoID int64
 	env.Pool.pool.QueryRow(env.T.Context(), "SELECT id FROM roborev.repos WHERE identity = $1", "git@github.com:test/pull-test.git").Scan(&pgRepoID)
 
-	remoteJobUUID := testUUID("pull-from-remote-job")
+	remoteJobUUID := storagetest.TestUUID("pull-from-remote-job")
 	_, err = env.Pool.pool.Exec(env.T.Context(), `
 		INSERT INTO roborev.review_jobs (uuid, repo_id, git_ref, status, agent, reasoning, job_type, review_type, source_machine_id, enqueued_at, created_at, updated_at)
 		VALUES ($1, $2, 'main', 'done', 'test', '', 'review', '', $3, NOW(), NOW(), NOW())
@@ -730,7 +733,7 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 	_, err = worker.SyncNow()
 	require.NoError(t, err, "SyncNow failed")
 
-	jobs, err := db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(db, "", "", 100, 0)
 	require.NoError(t, err, "ListJobs failed")
 	require.Len(t, jobs, 1)
 	require.NotNil(t, jobs[0].UUID)
@@ -777,7 +780,7 @@ func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolin
 	target := startSyncWorkerNoSync(t, targetDB, env.pgURL, "identity-target", "1h")
 	_, err = target.SyncNow()
 	require.NoError(t, err)
-	jobs, err := targetDB.ListJobs("", "", 10, 0)
+	jobs, err := listing.ListJobs(targetDB, "", "", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, targetRepo.ID, jobs[0].RepoID)
@@ -803,7 +806,7 @@ func TestIntegration_RecoveryOfSyncedRepositoryIdentity(t *testing.T) { //nolint
 	}
 	worker := NewSyncWorker(db, testSyncConfig())
 	require.NoError(t, worker.pullChanges(ctx, env.Pool))
-	jobs, err := db.ListJobs("", "", 10, 0)
+	jobs, err := listing.ListJobs(db, "", "", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	require.Equal(t, job.UUID, jobs[0].UUID)
@@ -867,7 +870,7 @@ func TestIntegration_SearchWakeFollowsCommittedPullsWithoutPostgresSidecars(t *t
 	assert.Equal(t, 1, stats.PulledResponses)
 	assert.Equal(t, int64(3), wakes.Load(), "job with its parents, review, and response each wake after commit")
 
-	document, err := feedDocument(targetDB, review.UUID.String())
+	document, err := storagetest.FeedDocument(targetDB, review.UUID.String())
 	require.NoError(t, err)
 	require.NotNil(t, document)
 	assert.Equal(t, "PostgreSQL pulled semantic history", document.StructuredOutput["summary"])
@@ -963,7 +966,7 @@ func TestIntegration_SyncPullsLateVisibleJobBeforeCursor(t *testing.T) { //nolin
 	require.NoError(t, err)
 	pgRepoID, err := env.Pool.GetOrCreateRepo(env.T.Context(), repoIdentity)
 	require.NoError(t, err)
-	lateUUID := testUUID("late-visible-job")
+	lateUUID := storagetest.TestUUID("late-visible-job")
 	_, err = env.Pool.pool.Exec(env.T.Context(), `
 		INSERT INTO roborev.review_jobs (
 			uuid, repo_id, git_ref, agent, job_type, review_type, status,
@@ -975,7 +978,7 @@ func TestIntegration_SyncPullsLateVisibleJobBeforeCursor(t *testing.T) { //nolin
 	_, err = nodeA.Worker.SyncNow()
 	require.NoError(t, err)
 
-	jobs, err := nodeA.DB.ListJobs("", "", 1000, 0)
+	jobs, err := listing.ListJobs(nodeA.DB, "", "", 1000, 0)
 	require.NoError(t, err)
 	assert.Contains(t, jobUUIDSet(jobs), lateUUID)
 }
@@ -1000,7 +1003,7 @@ func TestIntegration_SyncLookbackDoesNotRevertAppliedFixJob(t *testing.T) {
 	require.NoError(t, err)
 	_, err = nodeB.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, fixJob.ID)
 	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(nodeB.DB, fixJob.ID, "test", "prompt", "patch output"))
+	require.NoError(t, testutil.CompleteReviewFixture(nodeB.DB, fixJob.ID, "test", "prompt", "patch output"))
 
 	_, err = nodeB.Worker.SyncNow()
 	require.NoError(t, err)
@@ -1039,14 +1042,14 @@ func TestIntegration_SyncPullsLateVisibleResponseBeforeCursor(t *testing.T) { //
 	require.NoError(t, err)
 	defer tx.Rollback(env.T.Context())
 
-	lateUUID := testUUID("late-visible-response")
+	lateUUID := storagetest.TestUUID("late-visible-response")
 	_, err = tx.Exec(env.T.Context(), `
 		INSERT INTO roborev.responses (uuid, job_uuid, responder, response, source_machine_id, created_at)
 		VALUES ($1, $2, 'human', 'late response', $3, clock_timestamp())
 	`, lateUUID, jobB.UUID, machineB)
 	require.NoError(t, err)
 
-	highUUID := testUUID("high-visible-response")
+	highUUID := storagetest.TestUUID("high-visible-response")
 	_, err = env.Pool.pool.Exec(env.T.Context(), `
 		INSERT INTO roborev.responses (uuid, job_uuid, responder, response, source_machine_id, created_at)
 		VALUES ($1, $2, 'human', 'high response', $3, clock_timestamp())
@@ -1080,7 +1083,7 @@ func TestIntegration_SyncPullsLateVisibleResponseBeforeCursor(t *testing.T) { //
 func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 	assignedAt := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
-	machineID := testUUID("experiment-assignment-machine")
+	machineID := storagetest.TestUUID("experiment-assignment-machine")
 
 	for _, definition := range []storage.SyncableExperimentDefinition{
 		{
@@ -1098,7 +1101,7 @@ func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 	}
 
 	original := storage.SyncableExperimentAssignment{
-		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: testUUID("job-unit-1"),
+		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: storagetest.TestUUID("job-unit-1"),
 		ExperimentID: "session-v1", Arm: "experiment",
 		SubjectHash: "subject-a", EffectiveConfigHash: "config-a",
 		EffectiveConfigJSON: `{"agent":"codex"}`,
@@ -1136,8 +1139,8 @@ func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 
 func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
-	sourceMachineID := testUUID("experiment-source-machine")
-	excludeMachineID := testUUID("experiment-excluded-machine")
+	sourceMachineID := storagetest.TestUUID("experiment-source-machine")
+	excludeMachineID := storagetest.TestUUID("experiment-excluded-machine")
 	assignedAt := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
 	definition := storage.SyncableExperimentDefinition{
 		ExperimentID: "session-v1", DefinitionHash: "definition-a",
@@ -1150,7 +1153,7 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	for i := range 3 {
 		assignments = append(assignments, storage.SyncableExperimentAssignment{
 			ReviewUnitKind:      storage.ReviewUnitJob,
-			ReviewUnitUUID:      testUUID(fmt.Sprintf("job-unit-%d", i)),
+			ReviewUnitUUID:      storagetest.TestUUID(fmt.Sprintf("job-unit-%d", i)),
 			ExperimentID:        definition.ExperimentID,
 			Arm:                 "experiment",
 			SubjectHash:         fmt.Sprintf("subject-%d", i),
@@ -1174,10 +1177,10 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	)
 	require.NoError(t, err)
 	require.Len(t, second, 1)
-	assert.Equal(t, testUUID("job-unit-2"), second[0].ReviewUnitUUID)
+	assert.Equal(t, storagetest.TestUUID("job-unit-2"), second[0].ReviewUnitUUID)
 
 	late := storage.SyncableExperimentAssignment{
-		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: testUUID("job-unit-late"),
+		ReviewUnitKind: storage.ReviewUnitJob, ReviewUnitUUID: storagetest.TestUUID("job-unit-late"),
 		ExperimentID: definition.ExperimentID, Arm: "experiment",
 		SubjectHash: "subject-late", EffectiveConfigHash: "config-late",
 		EffectiveConfigJSON: `{"agent":"codex"}`,
@@ -1276,7 +1279,7 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 		machine string
 		db      *storage.DB
 	}{{"Machine A", dbA}, {"Machine B", dbB}} {
-		jobs, err := node.db.ListJobs("", "", 100, 0)
+		jobs, err := listing.ListJobs(node.db, "", "", 100, 0)
 		require.NoError(t, err, "%s: ListJobs failed", node.machine)
 		assert.Len(t, jobs, 4, "%s should see own and pulled jobs", node.machine)
 		for _, want := range []struct {
@@ -1443,15 +1446,15 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 				return false, fmt.Errorf("Machine C sync failed: %w", err)
 			}
 
-			jobsA, err := dbA.ListJobs("", "", 1000, 0)
+			jobsA, err := listing.ListJobs(dbA, "", "", 1000, 0)
 			if err != nil {
 				return false, fmt.Errorf("Machine A list jobs failed: %w", err)
 			}
-			jobsB, err := dbB.ListJobs("", "", 1000, 0)
+			jobsB, err := listing.ListJobs(dbB, "", "", 1000, 0)
 			if err != nil {
 				return false, fmt.Errorf("Machine B list jobs failed: %w", err)
 			}
-			jobsC, err := dbC.ListJobs("", "", 1000, 0)
+			jobsC, err := listing.ListJobs(dbC, "", "", 1000, 0)
 			if err != nil {
 				return false, fmt.Errorf("Machine C list jobs failed: %w", err)
 			}
@@ -1463,11 +1466,11 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 		env.assertPgCount("review_jobs", expectedTotal)
 
 		// Verify each machine can see all jobs
-		jobsA, err := dbA.ListJobs("", "", 1000, 0)
+		jobsA, err := listing.ListJobs(dbA, "", "", 1000, 0)
 		require.NoError(t, err, "Machine A: ListJobs failed")
-		jobsB, err := dbB.ListJobs("", "", 1000, 0)
+		jobsB, err := listing.ListJobs(dbB, "", "", 1000, 0)
 		require.NoError(t, err, "Machine B: ListJobs failed")
-		jobsC, err := dbC.ListJobs("", "", 1000, 0)
+		jobsC, err := listing.ListJobs(dbC, "", "", 1000, 0)
 		require.NoError(t, err, "Machine C: ListJobs failed")
 
 		assert.Len(t, jobsA, expectedTotal, "Machine A should see %d jobs, got %d", expectedTotal, len(jobsA))
@@ -1549,7 +1552,7 @@ func TestIntegration_MultiplayerOfflineReconnect(t *testing.T) { //nolint:parall
 
 	env.waitForLocalJobs(t, dbB, 3, 10*time.Second)
 
-	jobsB, err := dbB.ListJobs("", "", 100, 0)
+	jobsB, err := listing.ListJobs(dbB, "", "", 100, 0)
 	require.NoError(t, err, "Machine B: ListJobs failed")
 	assert.Len(t, jobsB, 3, "Machine B should see all 3 jobs from Machine A, got %d", len(jobsB))
 
@@ -2163,6 +2166,6 @@ func TestIntegration_NewIntegrationEnvDropsSchemaOnCleanup(t *testing.T) { //nol
 	_, err = pool.pool.Exec(ctx, `
 		INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id)
 		VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', 'prompt', '', $3, $4)`,
-		uuid.New(), jobUUID, string(reviewFixtureJSON("No issues found.")), machineID)
+		uuid.New(), jobUUID, string(testutil.ReviewFixtureJSON("No issues found.")), machineID)
 	require.NoError(t, err, "review insert must not hit triggers left by a prior newIntegrationEnv test")
 }

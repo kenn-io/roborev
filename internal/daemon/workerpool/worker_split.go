@@ -28,8 +28,8 @@ func (wp *WorkerPool) failPromptTooLarge(
 		if splittable {
 			// The split records the attempt's outcome, which must land even
 			// when the attempt's context is done.
-			split, jobs, err := wp.db.SplitPanelMemberJob(
-				context.WithoutCancel(ctx), job, workerID, parts[:], reviewplan.SplitReviewReason,
+			split, jobs, err := storage.SplitPanelMemberJob(
+				context.WithoutCancel(ctx), wp.db, job, workerID, parts[:], reviewplan.SplitReviewReason,
 			)
 			if err != nil && !errors.Is(err, storage.ErrPanelRunCanceled) {
 				log.Printf("[%s] Job %d: split review: %v", workerID, job.ID, err)

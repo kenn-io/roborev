@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // syncTestHelper creates a test DB with common setup for sync ordering tests.
@@ -20,7 +21,7 @@ type syncTestHelper struct {
 }
 
 func newSyncTestHelper(t *testing.T) *syncTestHelper {
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "Failed to get machine ID")
@@ -61,7 +62,7 @@ func (h *syncTestHelper) createCompletedJob(sha string) *storage.ReviewJob {
 	require.Equal(h.t, job.ID, claimed.ID, "Claimed wrong job")
 	err = h.db.CompleteJobResult(
 		job.ID, "test", storage.ReviewCompletion{
-			StructuredOutput: reviewFixtureJSON("output"),
+			StructuredOutput: testutil.ReviewFixtureJSON("output"),
 			Output:           "output", Verdict: storage.VerdictFail,
 		})
 

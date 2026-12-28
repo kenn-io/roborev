@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 //go:embed schemas/postgres_v1.sql
@@ -610,7 +611,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 				Status:                "done",
 				JobType:               storage.JobTypeReview,
 				ReviewType:            "security",
-				PanelRunUUID:          testUUIDPtr("run-model-provider"),
+				PanelRunUUID:          storagetest.TestUUIDPtr("run-model-provider"),
 				PanelRole:             storage.PanelRoleMember,
 				PanelMemberName:       "security",
 				PanelMemberIndex:      0,

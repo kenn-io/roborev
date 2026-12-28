@@ -79,10 +79,10 @@ func enqueueServerCIPanelRun(
 		Agent:   "test",
 		JobType: storage.JobTypeSynthesis,
 	}
-	created, members, synth, err := db.CreateCIPanelRun("acme/api", 17, "headsha", opts, synthesis)
+	created, members, synth, err := storage.CreateCIPanelRun(db, "acme/api", 17, "headsha", opts, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "CI panel should be created")
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 17, "headsha")
+	panel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	return panel, members, synth
 }
@@ -178,15 +178,15 @@ func TestCancelCISynthesisRetiresPanelMapping(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(storage.JobStatusCanceled, gotMember.Status, "member should be canceled")
 
-	_, err = db.GetActiveCIPanelByPRSHA("acme/api", 17, "headsha")
+	_, err = storage.GetActiveCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.ErrorIs(t, err, sql.ErrNoRows, "canceled synthesis must not leave an active CI panel")
-	gotPanel, err := db.GetCIPanelByPRSHA("acme/api", 17, "headsha")
+	gotPanel, err := storage.GetCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	assert.Equal(panel.ID, gotPanel.ID)
 	assert.Nil(gotPanel.PostedAt, "canceled panel is not marked posted")
 	assert.NotNil(gotPanel.RetiredAt, "canceled panel is retired for throttle memory")
 	jobtest.AssertPanelRetireReason(t, db, panel.ID, "canceled")
-	attempt, err := db.GetReviewAttempt("acme/api", 17, "headsha")
+	attempt, err := storage.GetReviewAttempt(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	assert.Nil(attempt, "canceled CI panel deletes the reserved retry attempt")
 }

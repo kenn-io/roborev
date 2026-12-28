@@ -10,343 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type costPlanQuerier struct {
-	Querier
-	t *testing.T
-}
-
-func (q costPlanQuerier) QueryRow(query string, args ...any) *sql.Row {
-	q.t.Helper()
-	assert.Contains(q.t, queryPlan(q.t, q.Querier, query, args...), "USING COVERING INDEX idx_review_jobs_cost", query)
-	return q.Querier.QueryRow(query, args...)
-}
-
-func TestCostAggregateReadsCostIndex(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	for _, tc := range []struct {
-		name string
-		opts CostOptions
-	}{
-		{"all", CostOptions{}},
-		{"shared history", CostOptions{History: &CheckoutHistory{CheckoutID: 1, RepoIDs: []int64{1, 2}}}},
-		{"repo", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}}},
-		{"repo branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, Branch: "main"}},
-		{"repo empty branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, BranchEmpty: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := AggregateCost(costPlanQuerier{Querier: db, t: t}, tc.opts)
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestGetCostAggregate(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/cost-repo")
-
-	mkJob := func(sha, branch string, status JobStatus, costJSON string) *ReviewJob {
-		commit := createCommit(t, db, repo.ID, sha)
-		job := enqueueJob(t, db, repo.ID, commit.ID, sha)
-		setJobStatus(t, db, job.ID, status)
-		// Done/failed/canceled rows represent an agent that actually ran, so
-		// they carry the agent_invoked marker and count toward cost eligibility.
-		// Priced rows also get it via seedCost below; this covers the unpriced
-		// ones.
-		switch status {
-		case JobStatusDone, JobStatusFailed, JobStatusCanceled:
-			setJobAgentInvoked(t, db, job.ID)
-		}
-		if branch != "" {
-			setJobBranch(t, db, job.ID, branch)
-		}
-		if costJSON != "" {
-			seedCost(t, db, job.ID, costJSON)
-		}
-		return job
-	}
-
-	// Eligible jobs on branch "feat":
-	mkJob("sha-done", "feat", JobStatusDone, `{"cost_usd":1.00,"has_cost":true}`)           // priced
-	mkJob("sha-failed", "feat", JobStatusFailed, "")                                        // eligible, unpriced
-	mkJob("sha-cancel-run", "feat", JobStatusCanceled, `{"cost_usd":0.50,"has_cost":true}`) // priced
-	// Eligible + priced on empty branch:
-	mkJob("sha-empty", "", JobStatusDone, `{"cost_usd":0.25,"has_cost":true}`)
-	mkJob("sha-partial", "partial", JobStatusDone, `{"cost_usd":0.30,"has_cost":true,"expected_provider_sessions":2,"provider_session_ids":["synthesis-session"]}`)
-
-	// Ineligible jobs:
-	mkJob("sha-running", "feat", JobStatusRunning, "") // no finished_at
-	mkJob("sha-queued", "feat", JobStatusQueued, "")   // never ran
-
-	skipped := mkJob("sha-skip", "feat", JobStatusDone, `{"cost_usd":9.99,"has_cost":true}`)
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status='skipped' WHERE id=?`, skipped.ID)
-	require.NoError(t, err)
-	nonTerminal := mkJob("sha-running-finished", "feat", JobStatusDone, `{"cost_usd":8.88,"has_cost":true}`)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='running' WHERE id=?`, nonTerminal.ID)
-	require.NoError(t, err)
-
-	cq := mkJob("sha-cancel-queue", "feat", JobStatusQueued, "")
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='canceled', started_at=NULL, finished_at=datetime('now') WHERE id=?`, cq.ID)
-	require.NoError(t, err)
-
-	// Whole repo: 6 eligible, 4 fully priced, $12.04 including partial cost.
-	all, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}})
-	require.NoError(t, err)
-	assert.Equal(6, all.JobsTotal)
-	assert.Equal(4, all.JobsWithCost)
-	assert.InDelta(12.04, all.TotalUSD, 0.0001)
-	assert.False(all.Complete)
-
-	// Branch "feat": 4 eligible, 3 priced, $11.49.
-	feat, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}, Branch: "feat"})
-	require.NoError(t, err)
-	assert.Equal(4, feat.JobsTotal)
-	assert.Equal(3, feat.JobsWithCost)
-	assert.InDelta(11.49, feat.TotalUSD, 0.0001)
-
-	// Empty branch only: 1 eligible, 1 priced, $0.25, complete.
-	empty, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}, BranchEmpty: true})
-	require.NoError(t, err)
-	assert.Equal(1, empty.JobsTotal)
-	assert.Equal(1, empty.JobsWithCost)
-	assert.InDelta(0.25, empty.TotalUSD, 0.0001)
-	assert.True(empty.Complete)
-
-	// The backfill sentinel belongs to the same empty-branch cost scope.
-	mkJob("sha-none", "(none)", JobStatusDone, `{"cost_usd":0.50,"has_cost":true}`)
-	empty, err = db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}, BranchEmpty: true})
-	require.NoError(t, err)
-	assert.Equal(2, empty.JobsTotal)
-	assert.Equal(2, empty.JobsWithCost)
-	assert.InDelta(0.75, empty.TotalUSD, 0.0001)
-	assert.True(empty.Complete)
-
-	// Empty scope: no eligible jobs.
-	none, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{"/tmp/does-not-exist"}})
-	require.NoError(t, err)
-	assert.Equal(0, none.JobsTotal)
-	assert.False(none.Complete)
-}
-
-// TestGetCostAggregateEligibility pins which terminal rows count toward the
-// cost denominator. A row counts once it proves an agent ran: the
-// agent_invoked marker, or (the AgentRanByUsage fallback for historical,
-// backfilled, or synced rows written before the marker existed) recorded
-// usage. A row counts as priced only when it carries a cost_usd amount.
-func TestGetCostAggregateEligibility(t *testing.T) {
-	t.Parallel()
-	type row struct {
-		status JobStatus
-		usage  string
-		// marked rows are priced the way the worker does (seedCost sets the
-		// agent_invoked marker); unmarked usage is written against the session.
-		marked bool
-	}
-	tests := []struct {
-		name          string
-		rows          []row
-		total, priced int
-		usd           float64
-		complete      bool
-	}{
-		{
-			// A panel synthesis passthrough, an all-failed/all-passed synthesis,
-			// or a job that failed before any agent was available can never
-			// report cost, so it must not drag coverage below 100%.
-			name: "no-agent row excluded",
-			rows: []row{
-				{status: JobStatusDone, usage: `{"cost_usd":0.50,"has_cost":true}`, marked: true},
-				{status: JobStatusDone},
-			},
-			total: 1, priced: 1, usd: 0.50, complete: true,
-		},
-		{
-			// A pre-agent gate failure (an oversized prompt, a worktree-creation
-			// error) never reached MarkJobAgentInvoked.
-			name: "pre-agent failure excluded",
-			rows: []row{
-				{status: JobStatusDone, usage: `{"cost_usd":0.40,"has_cost":true}`, marked: true},
-				{status: JobStatusFailed},
-			},
-			total: 1, priced: 1, usd: 0.40, complete: true,
-		},
-		{
-			name:  "priced row without marker counts",
-			rows:  []row{{status: JobStatusDone, usage: `{"cost_usd":0.75,"has_cost":true}`}},
-			total: 1, priced: 1, usd: 0.75, complete: true,
-		},
-		{
-			// Leaving a cache-write-only row out would overstate coverage.
-			name:  "cache-write-only row without marker counts unpriced",
-			rows:  []row{{status: JobStatusDone, usage: `{"cache_creation_tokens":8192}`}},
-			total: 1,
-		},
-		{
-			// The agentsview v0.39.0 drift: has_cost with no cost_usd has no
-			// dollars to contribute, so counting it as priced would report $0
-			// spend and full coverage while real money went unrecorded.
-			name:  "flag with no amount is unpriced",
-			rows:  []row{{status: JobStatusDone, usage: `{"peak_context_tokens":100,"has_cost":true}`, marked: true}},
-			total: 1,
-		},
-		{
-			name: "explicit $0 is a priced free run",
-			rows: []row{
-				{status: JobStatusDone, usage: `{"peak_context_tokens":100,"has_cost":true}`, marked: true},
-				{status: JobStatusDone, usage: `{"peak_context_tokens":100,"cost_usd":0,"has_cost":true}`, marked: true},
-			},
-			total: 2, priced: 1,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert := assert.New(t)
-			db := openTestDB(t)
-			repo := createRepo(t, db, "/tmp/cost-eligibility")
-			for i, r := range tc.rows {
-				sha := fmt.Sprintf("eligibility-sha-%d", i)
-				job := enqueueJob(t, db, repo.ID, createCommit(t, db, repo.ID, sha).ID, sha)
-				setJobStatus(t, db, job.ID, r.status)
-				switch {
-				case r.usage == "":
-				case r.marked:
-					seedCost(t, db, job.ID, r.usage)
-				default:
-					sessionID := fmt.Sprintf("sess-unmarked-%d", job.ID)
-					setJobSession(t, db, job.ID, sessionID)
-					require.NoError(t, db.SaveJobTokenUsage(job.ID, sessionID, r.usage))
-				}
-			}
-
-			got, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}})
-			require.NoError(t, err)
-			assert.Equal(tc.total, got.JobsTotal)
-			assert.Equal(tc.priced, got.JobsWithCost)
-			assert.InDelta(tc.usd, got.TotalUSD, 0.0001)
-			assert.Equal(tc.complete, got.Complete)
-		})
-	}
-}
-
-func TestGetCostAggregateMultiRepo(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	mkJob := func(repoID int64, sha, costJSON string) {
-		commit := createCommit(t, db, repoID, sha)
-		job := enqueueJob(t, db, repoID, commit.ID, sha)
-		setJobStatus(t, db, job.ID, JobStatusDone)
-		setJobBranch(t, db, job.ID, "feat")
-		seedCost(t, db, job.ID, costJSON)
-	}
-
-	repoA := createRepo(t, db, "/tmp/cost-multi-a")
-	repoB := createRepo(t, db, "/tmp/cost-multi-b")
-	mkJob(repoA.ID, "multi-a-sha", `{"cost_usd":1.50,"has_cost":true}`)
-	mkJob(repoB.ID, "multi-b-sha", `{"cost_usd":2.00,"has_cost":true}`)
-
-	// Both repos on branch "feat": 2 eligible, 2 priced, $3.50, complete.
-	both, err := db.GetCostAggregate(CostOptions{
-		RepoPaths: []string{repoA.RootPath, repoB.RootPath},
-		Branch:    "feat",
-	})
-	require.NoError(t, err)
-	assert.Equal(2, both.JobsTotal)
-	assert.Equal(2, both.JobsWithCost)
-	assert.InDelta(3.50, both.TotalUSD, 0.0001)
-	assert.True(both.Complete)
-
-	// Scoping to one repo proves the IN clause filters.
-	onlyA, err := db.GetCostAggregate(CostOptions{
-		RepoPaths: []string{repoA.RootPath},
-		Branch:    "feat",
-	})
-	require.NoError(t, err)
-	assert.InDelta(1.50, onlyA.TotalUSD, 0.0001)
-}
-
-func TestGetCostAggregateIncludesPanelMembers(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/cost-panel")
-	commit := createCommit(t, db, repo.ID, "panel-sha")
-	runUUID := testUUID("run-1")
-
-	mkPanelJob := func(role string, costJSON string) *ReviewJob {
-		job, err := db.EnqueueJob(EnqueueOpts{
-			RepoID: repo.ID, CommitID: commit.ID, GitRef: "panel-sha", Agent: "test",
-			PanelRunUUID: &runUUID, PanelRole: role,
-		})
-		require.NoError(t, err)
-		setJobStatus(t, db, job.ID, JobStatusDone)
-		seedCost(t, db, job.ID, costJSON)
-		return job
-	}
-
-	mkPanelJob("member", `{"cost_usd":0.30,"has_cost":true}`)
-	mkPanelJob("member", `{"cost_usd":0.40,"has_cost":true}`)
-	mkPanelJob("synthesis", `{"cost_usd":0.10,"has_cost":true}`)
-
-	got, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}})
-	require.NoError(t, err)
-	assert.Equal(3, got.JobsTotal, "members + synthesis all counted")
-	assert.Equal(3, got.JobsWithCost)
-	assert.InDelta(0.80, got.TotalUSD, 0.0001)
-	assert.True(got.Complete)
-}
-
-// TestGetCostAggregateRerunClearsStaleCost guards against attributing a prior
-// run's spend to a re-run job. Re-enqueuing must clear token_usage and the
-// agent_invoked marker, so a second run that reports no cost is counted as
-// eligible-but-unpriced, not as priced.
-func TestGetCostAggregateRerunClearsStaleCost(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/cost-rerun")
-	commit := createCommit(t, db, repo.ID, "rerun-sha")
-	job := enqueueJob(t, db, repo.ID, commit.ID, "rerun-sha")
-
-	// First run completes with reported cost.
-	setJobStatus(t, db, job.ID, JobStatusDone)
-	seedCost(t, db, job.ID, `{"cost_usd":5.00,"has_cost":true}`)
-
-	opts := CostOptions{RepoPaths: []string{repo.RootPath}}
-	before, err := db.GetCostAggregate(opts)
-	require.NoError(t, err)
-	assert.Equal(1, before.JobsWithCost, "first run is priced")
-	assert.InDelta(5.00, before.TotalUSD, 0.0001)
-
-	// Re-enqueue: this clears the prior attempt's cost and agent-ran marker.
-	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
-	assert.False(getJobAgentInvoked(t, db, job.ID),
-		"rerun clears the prior attempt's agent-ran marker")
-
-	// The second run's agent runs (agent_invoked set) but reports no cost.
-	setJobStatus(t, db, job.ID, JobStatusDone)
-	setJobAgentInvoked(t, db, job.ID)
-
-	after, err := db.GetCostAggregate(opts)
-	require.NoError(t, err)
-	assert.Equal(1, after.JobsTotal, "still eligible after rerun")
-	assert.Equal(0, after.JobsWithCost, "stale cost cleared on rerun")
-	assert.InDelta(0.0, after.TotalUSD, 0.0001)
-	assert.False(after.Complete)
-
-	seedCost(t, db, job.ID, `{"cost_usd":0.25,"has_cost":true}`)
-	priced, err := db.GetCostAggregate(opts)
-	require.NoError(t, err)
-	assert.Equal(CostAggregate{JobsTotal: 1, TotalUSD: 0.25}, priced)
-}
-
 // TestSaveJobTokenUsageIgnoresStaleSession guards the late-write race: a
 // delayed token-usage fetch from a completed attempt must not stamp its cost
 // onto the row after a rerun cleared it and a new attempt took over under a
@@ -445,6 +108,343 @@ func TestResetStaleJobsClearsAttemptDataAndPreservesRebuttalSession(t *testing.T
 		"terminal worker ownership cleared on restart recovery")
 }
 
+type costPlanQuerier struct {
+	Querier
+	t *testing.T
+}
+
+func (q costPlanQuerier) QueryRow(query string, args ...any) *sql.Row {
+	q.t.Helper()
+	assert.Contains(q.t, queryPlan(q.t, q.Querier, query, args...), "USING COVERING INDEX idx_review_jobs_cost", query)
+	return q.Querier.QueryRow(query, args...)
+}
+
+func TestCostAggregateReadsCostIndex(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	for _, tc := range []struct {
+		name string
+		opts CostOptions
+	}{
+		{"all", CostOptions{}},
+		{"shared history", CostOptions{History: &CheckoutHistory{CheckoutID: 1, RepoIDs: []int64{1, 2}}}},
+		{"repo", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}}},
+		{"repo branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, Branch: "main"}},
+		{"repo empty branch", CostOptions{RepoPaths: []string{"/tmp/cost-plan"}, BranchEmpty: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := AggregateCost(costPlanQuerier{Querier: db, t: t}, tc.opts)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestGetCostAggregate(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	repo := createRepo(t, db, "/tmp/cost-repo")
+
+	mkJob := func(sha, branch string, status JobStatus, costJSON string) *ReviewJob {
+		commit := createCommit(t, db, repo.ID, sha)
+		job := enqueueJob(t, db, repo.ID, commit.ID, sha)
+		setJobStatus(t, db, job.ID, status)
+		// Done/failed/canceled rows represent an agent that actually ran, so
+		// they carry the agent_invoked marker and count toward cost eligibility.
+		// Priced rows also get it via seedCost below; this covers the unpriced
+		// ones.
+		switch status {
+		case JobStatusDone, JobStatusFailed, JobStatusCanceled:
+			setJobAgentInvoked(t, db, job.ID)
+		}
+		if branch != "" {
+			setJobBranch(t, db, job.ID, branch)
+		}
+		if costJSON != "" {
+			seedCost(t, db, job.ID, costJSON)
+		}
+		return job
+	}
+
+	// Eligible jobs on branch "feat":
+	mkJob("sha-done", "feat", JobStatusDone, `{"cost_usd":1.00,"has_cost":true}`)           // priced
+	mkJob("sha-failed", "feat", JobStatusFailed, "")                                        // eligible, unpriced
+	mkJob("sha-cancel-run", "feat", JobStatusCanceled, `{"cost_usd":0.50,"has_cost":true}`) // priced
+	// Eligible + priced on empty branch:
+	mkJob("sha-empty", "", JobStatusDone, `{"cost_usd":0.25,"has_cost":true}`)
+	mkJob("sha-partial", "partial", JobStatusDone, `{"cost_usd":0.30,"has_cost":true,"expected_provider_sessions":2,"provider_session_ids":["synthesis-session"]}`)
+
+	// Ineligible jobs:
+	mkJob("sha-running", "feat", JobStatusRunning, "") // no finished_at
+	mkJob("sha-queued", "feat", JobStatusQueued, "")   // never ran
+
+	skipped := mkJob("sha-skip", "feat", JobStatusDone, `{"cost_usd":9.99,"has_cost":true}`)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status='skipped' WHERE id=?`, skipped.ID)
+	require.NoError(t, err)
+	nonTerminal := mkJob("sha-running-finished", "feat", JobStatusDone, `{"cost_usd":8.88,"has_cost":true}`)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='running' WHERE id=?`, nonTerminal.ID)
+	require.NoError(t, err)
+
+	cq := mkJob("sha-cancel-queue", "feat", JobStatusQueued, "")
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='canceled', started_at=NULL, finished_at=datetime('now') WHERE id=?`, cq.ID)
+	require.NoError(t, err)
+
+	// Whole repo: 6 eligible, 4 fully priced, $12.04 including partial cost.
+	all, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}})
+	require.NoError(t, err)
+	assert.Equal(6, all.JobsTotal)
+	assert.Equal(4, all.JobsWithCost)
+	assert.InDelta(12.04, all.TotalUSD, 0.0001)
+	assert.False(all.Complete)
+
+	// Branch "feat": 4 eligible, 3 priced, $11.49.
+	feat, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}, Branch: "feat"})
+	require.NoError(t, err)
+	assert.Equal(4, feat.JobsTotal)
+	assert.Equal(3, feat.JobsWithCost)
+	assert.InDelta(11.49, feat.TotalUSD, 0.0001)
+
+	// Empty branch only: 1 eligible, 1 priced, $0.25, complete.
+	empty, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}, BranchEmpty: true})
+	require.NoError(t, err)
+	assert.Equal(1, empty.JobsTotal)
+	assert.Equal(1, empty.JobsWithCost)
+	assert.InDelta(0.25, empty.TotalUSD, 0.0001)
+	assert.True(empty.Complete)
+
+	// The backfill sentinel belongs to the same empty-branch cost scope.
+	mkJob("sha-none", "(none)", JobStatusDone, `{"cost_usd":0.50,"has_cost":true}`)
+	empty, err = GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}, BranchEmpty: true})
+	require.NoError(t, err)
+	assert.Equal(2, empty.JobsTotal)
+	assert.Equal(2, empty.JobsWithCost)
+	assert.InDelta(0.75, empty.TotalUSD, 0.0001)
+	assert.True(empty.Complete)
+
+	// Empty scope: no eligible jobs.
+	none, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{"/tmp/does-not-exist"}})
+	require.NoError(t, err)
+	assert.Equal(0, none.JobsTotal)
+	assert.False(none.Complete)
+}
+
+// TestGetCostAggregateEligibility pins which terminal rows count toward the
+// cost denominator. A row counts once it proves an agent ran: the
+// agent_invoked marker, or (the AgentRanByUsage fallback for historical,
+// backfilled, or synced rows written before the marker existed) recorded
+// usage. A row counts as priced only when it carries a cost_usd amount.
+func TestGetCostAggregateEligibility(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		status JobStatus
+		usage  string
+		// marked rows are priced the way the worker does (seedCost sets the
+		// agent_invoked marker); unmarked usage is written against the session.
+		marked bool
+	}
+	tests := []struct {
+		name          string
+		rows          []row
+		total, priced int
+		usd           float64
+		complete      bool
+	}{
+		{
+			// A panel synthesis passthrough, an all-failed/all-passed synthesis,
+			// or a job that failed before any agent was available can never
+			// report cost, so it must not drag coverage below 100%.
+			name: "no-agent row excluded",
+			rows: []row{
+				{status: JobStatusDone, usage: `{"cost_usd":0.50,"has_cost":true}`, marked: true},
+				{status: JobStatusDone},
+			},
+			total: 1, priced: 1, usd: 0.50, complete: true,
+		},
+		{
+			// A pre-agent gate failure (an oversized prompt, a worktree-creation
+			// error) never reached MarkJobAgentInvoked.
+			name: "pre-agent failure excluded",
+			rows: []row{
+				{status: JobStatusDone, usage: `{"cost_usd":0.40,"has_cost":true}`, marked: true},
+				{status: JobStatusFailed},
+			},
+			total: 1, priced: 1, usd: 0.40, complete: true,
+		},
+		{
+			name:  "priced row without marker counts",
+			rows:  []row{{status: JobStatusDone, usage: `{"cost_usd":0.75,"has_cost":true}`}},
+			total: 1, priced: 1, usd: 0.75, complete: true,
+		},
+		{
+			// Leaving a cache-write-only row out would overstate coverage.
+			name:  "cache-write-only row without marker counts unpriced",
+			rows:  []row{{status: JobStatusDone, usage: `{"cache_creation_tokens":8192}`}},
+			total: 1,
+		},
+		{
+			// The agentsview v0.39.0 drift: has_cost with no cost_usd has no
+			// dollars to contribute, so counting it as priced would report $0
+			// spend and full coverage while real money went unrecorded.
+			name:  "flag with no amount is unpriced",
+			rows:  []row{{status: JobStatusDone, usage: `{"peak_context_tokens":100,"has_cost":true}`, marked: true}},
+			total: 1,
+		},
+		{
+			name: "explicit $0 is a priced free run",
+			rows: []row{
+				{status: JobStatusDone, usage: `{"peak_context_tokens":100,"has_cost":true}`, marked: true},
+				{status: JobStatusDone, usage: `{"peak_context_tokens":100,"cost_usd":0,"has_cost":true}`, marked: true},
+			},
+			total: 2, priced: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			db := openTestDB(t)
+			repo := createRepo(t, db, "/tmp/cost-eligibility")
+			for i, r := range tc.rows {
+				sha := fmt.Sprintf("eligibility-sha-%d", i)
+				job := enqueueJob(t, db, repo.ID, createCommit(t, db, repo.ID, sha).ID, sha)
+				setJobStatus(t, db, job.ID, r.status)
+				switch {
+				case r.usage == "":
+				case r.marked:
+					seedCost(t, db, job.ID, r.usage)
+				default:
+					sessionID := fmt.Sprintf("sess-unmarked-%d", job.ID)
+					setJobSession(t, db, job.ID, sessionID)
+					require.NoError(t, db.SaveJobTokenUsage(job.ID, sessionID, r.usage))
+				}
+			}
+
+			got, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}})
+			require.NoError(t, err)
+			assert.Equal(tc.total, got.JobsTotal)
+			assert.Equal(tc.priced, got.JobsWithCost)
+			assert.InDelta(tc.usd, got.TotalUSD, 0.0001)
+			assert.Equal(tc.complete, got.Complete)
+		})
+	}
+}
+
+func TestGetCostAggregateMultiRepo(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	mkJob := func(repoID int64, sha, costJSON string) {
+		commit := createCommit(t, db, repoID, sha)
+		job := enqueueJob(t, db, repoID, commit.ID, sha)
+		setJobStatus(t, db, job.ID, JobStatusDone)
+		setJobBranch(t, db, job.ID, "feat")
+		seedCost(t, db, job.ID, costJSON)
+	}
+
+	repoA := createRepo(t, db, "/tmp/cost-multi-a")
+	repoB := createRepo(t, db, "/tmp/cost-multi-b")
+	mkJob(repoA.ID, "multi-a-sha", `{"cost_usd":1.50,"has_cost":true}`)
+	mkJob(repoB.ID, "multi-b-sha", `{"cost_usd":2.00,"has_cost":true}`)
+
+	// Both repos on branch "feat": 2 eligible, 2 priced, $3.50, complete.
+	both, err := GetCostAggregate(db, CostOptions{
+		RepoPaths: []string{repoA.RootPath, repoB.RootPath},
+		Branch:    "feat",
+	})
+	require.NoError(t, err)
+	assert.Equal(2, both.JobsTotal)
+	assert.Equal(2, both.JobsWithCost)
+	assert.InDelta(3.50, both.TotalUSD, 0.0001)
+	assert.True(both.Complete)
+
+	// Scoping to one repo proves the IN clause filters.
+	onlyA, err := GetCostAggregate(db, CostOptions{
+		RepoPaths: []string{repoA.RootPath},
+		Branch:    "feat",
+	})
+	require.NoError(t, err)
+	assert.InDelta(1.50, onlyA.TotalUSD, 0.0001)
+}
+
+func TestGetCostAggregateIncludesPanelMembers(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	repo := createRepo(t, db, "/tmp/cost-panel")
+	commit := createCommit(t, db, repo.ID, "panel-sha")
+	runUUID := testUUID("run-1")
+
+	mkPanelJob := func(role string, costJSON string) *ReviewJob {
+		job, err := db.EnqueueJob(EnqueueOpts{
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: "panel-sha", Agent: "test",
+			PanelRunUUID: &runUUID, PanelRole: role,
+		})
+		require.NoError(t, err)
+		setJobStatus(t, db, job.ID, JobStatusDone)
+		seedCost(t, db, job.ID, costJSON)
+		return job
+	}
+
+	mkPanelJob("member", `{"cost_usd":0.30,"has_cost":true}`)
+	mkPanelJob("member", `{"cost_usd":0.40,"has_cost":true}`)
+	mkPanelJob("synthesis", `{"cost_usd":0.10,"has_cost":true}`)
+
+	got, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}})
+	require.NoError(t, err)
+	assert.Equal(3, got.JobsTotal, "members + synthesis all counted")
+	assert.Equal(3, got.JobsWithCost)
+	assert.InDelta(0.80, got.TotalUSD, 0.0001)
+	assert.True(got.Complete)
+}
+
+// TestGetCostAggregateRerunClearsStaleCost guards against attributing a prior
+// run's spend to a re-run job. Re-enqueuing must clear token_usage and the
+// agent_invoked marker, so a second run that reports no cost is counted as
+// eligible-but-unpriced, not as priced.
+func TestGetCostAggregateRerunClearsStaleCost(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	repo := createRepo(t, db, "/tmp/cost-rerun")
+	commit := createCommit(t, db, repo.ID, "rerun-sha")
+	job := enqueueJob(t, db, repo.ID, commit.ID, "rerun-sha")
+
+	// First run completes with reported cost.
+	setJobStatus(t, db, job.ID, JobStatusDone)
+	seedCost(t, db, job.ID, `{"cost_usd":5.00,"has_cost":true}`)
+
+	opts := CostOptions{RepoPaths: []string{repo.RootPath}}
+	before, err := GetCostAggregate(db, opts)
+	require.NoError(t, err)
+	assert.Equal(1, before.JobsWithCost, "first run is priced")
+	assert.InDelta(5.00, before.TotalUSD, 0.0001)
+
+	// Re-enqueue: this clears the prior attempt's cost and agent-ran marker.
+	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
+	assert.False(getJobAgentInvoked(t, db, job.ID),
+		"rerun clears the prior attempt's agent-ran marker")
+
+	// The second run's agent runs (agent_invoked set) but reports no cost.
+	setJobStatus(t, db, job.ID, JobStatusDone)
+	setJobAgentInvoked(t, db, job.ID)
+
+	after, err := GetCostAggregate(db, opts)
+	require.NoError(t, err)
+	assert.Equal(1, after.JobsTotal, "still eligible after rerun")
+	assert.Equal(0, after.JobsWithCost, "stale cost cleared on rerun")
+	assert.InDelta(0.0, after.TotalUSD, 0.0001)
+	assert.False(after.Complete)
+
+	seedCost(t, db, job.ID, `{"cost_usd":0.25,"has_cost":true}`)
+	priced, err := GetCostAggregate(db, opts)
+	require.NoError(t, err)
+	assert.Equal(CostAggregate{JobsTotal: 1, TotalUSD: 0.25}, priced)
+}
+
 func TestCostAggregateDroppedAttempt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -525,7 +525,7 @@ func TestCostAggregateDroppedAttempt(t *testing.T) {
 			case "failed before invocation":
 				setJobStatus(t, db, id, JobStatusFailed)
 			}
-			got, err := db.GetCostAggregate(CostOptions{RepoPaths: []string{repo.RootPath}})
+			got, err := GetCostAggregate(db, CostOptions{RepoPaths: []string{repo.RootPath}})
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})

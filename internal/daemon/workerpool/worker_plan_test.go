@@ -203,7 +203,7 @@ func TestWorkerPlanPhaseSessionsArePersistedBeforeTerminalReconciliation(t *test
 		require.NoError(t, testutil.CompleteReviewFixture(
 			worker.DB, jobID, "test", "prompt", "No review findings.",
 		))
-		candidate, err := worker.DB.GetTokenCostCandidate(jobID)
+		candidate, err := storage.GetTokenCostCandidate(worker.DB, jobID)
 		require.NoError(t, err)
 		require.NotNil(t, candidate)
 		resolved, reconcileErr := worker.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, worker.Pool.fetchTokenUsage)

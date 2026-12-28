@@ -5,12 +5,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestGetLatestLogicalReviewJobOrdersMixedEnqueueTimestampFormats(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo, jobs := seedJobs(t, db, "/tmp/mixed-projection-order", 2)
+	db := testutil.OpenTestDB(t)
+	repo, jobs := storagetest.SeedJobs(t, db, "/tmp/mixed-projection-order", 2)
 
 	_, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET branch = ?, enqueued_at = ? WHERE id = ?`,

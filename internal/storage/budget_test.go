@@ -8,6 +8,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBudgetFailoverLockSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	var seq int
+	var name, path string
+	require.NoError(t, db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &path))
+	repo := createRepo(t, db, "/tmp/budget-restart-repo")
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "codex"})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-a")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	changed, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-a", "test", "", "", "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	claimed, err = db.ClaimJob("worker-b")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.NoError(t, db.Close())
+	db, err = Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	require.NoError(t, db.ResetStaleJobs())
+	claimed, err = db.ClaimJob("worker-c")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.True(t, claimed.BudgetRoutingLocked)
+	assert.Equal(t, "test", claimed.Agent)
+	assert.Zero(t, claimed.RetryCount)
+}
+
 func TestBudgetSpendCompletionDay(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -30,7 +61,7 @@ func TestBudgetSpendCompletionDay(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done',enqueued_at='2026-01-01T12:00:00Z', started_at='2026-01-01T23:00:00Z',finished_at=?,agent_invoked=1,token_usage=? WHERE id=?`, tc.finished, tc.usage, job.ID)
 		require.NoError(t, err, "case %d", i)
 	}
-	got, err := db.GetBudgetSpend(day)
+	got, err := GetBudgetSpend(db, day)
 	require.NoError(t, err)
 	assert.InDelta(t, 1.55, got.TotalUSD, 0.000001, "known partial costs count toward the budget")
 	assert.Equal(t, 2, got.JobsWithCost, "a missing provider session leaves cost coverage partial")
@@ -45,10 +76,10 @@ func TestBudgetSelectionOwnershipAndLifecycle(t *testing.T) {
 	claimed, err := db.ClaimJob("worker-a")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	ok, err := db.SetJobBudgetAgent(job.ID, "other-worker", "test", "", "", "")
+	ok, err := SetJobBudgetAgent(db, job.ID, "other-worker", "test", "", "", "")
 	require.NoError(t, err)
 	assert.False(t, ok)
-	ok, err = db.SetJobBudgetAgent(job.ID, "worker-a", "codex", "", "gemini", "fallback-model")
+	ok, err = SetJobBudgetAgent(db, job.ID, "worker-a", "codex", "", "gemini", "fallback-model")
 	require.NoError(t, err)
 	require.True(t, ok)
 	got, err := db.GetJobByID(job.ID)
@@ -104,7 +135,7 @@ func TestBudgetFailoverLocksUnroutedJob(t *testing.T) {
 	assert.Zero(t, claimed.RetryCount)
 	err = db.CancelJob(job.ID)
 	require.NoError(t, err)
-	ok, err = db.SetJobBudgetAgent(job.ID, "worker-b", "codex", "", "", "")
+	ok, err = SetJobBudgetAgent(db, job.ID, "worker-b", "codex", "", "", "")
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -117,45 +148,14 @@ func TestBudgetSpendRerunReplacesPriorCost(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done',started_at=datetime('now'),finished_at=datetime('now'),agent_invoked=1,token_usage='{"has_cost":true,"cost_usd":5}' WHERE id=?`, job.ID)
 	require.NoError(t, err)
-	spend, err := db.GetBudgetSpend(time.Now())
+	spend, err := GetBudgetSpend(db, time.Now())
 	require.NoError(t, err)
 	assert.InDelta(t, 5, spend.TotalUSD, 0.00001)
 	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
-	spend, err = db.GetBudgetSpend(time.Now())
+	spend, err = GetBudgetSpend(db, time.Now())
 	require.NoError(t, err)
 	assert.Zero(t, spend.TotalUSD)
 	assert.Zero(t, spend.JobsWithCost)
-}
-
-func TestBudgetFailoverLockSurvivesRestart(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	var seq int
-	var name, path string
-	require.NoError(t, db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &path))
-	repo := createRepo(t, db, "/tmp/budget-restart-repo")
-	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "codex"})
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("worker-a")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	changed, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-a", "test", "", "", "")
-	require.NoError(t, err)
-	require.True(t, changed)
-	claimed, err = db.ClaimJob("worker-b")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	require.NoError(t, db.Close())
-	db, err = Open(path)
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
-	require.NoError(t, db.ResetStaleJobs())
-	claimed, err = db.ClaimJob("worker-c")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.True(t, claimed.BudgetRoutingLocked)
-	assert.Equal(t, "test", claimed.Agent)
-	assert.Zero(t, claimed.RetryCount)
 }
 
 func TestBudgetSpendIncludesPaidSkippedAttempts(t *testing.T) {
@@ -168,7 +168,7 @@ func TestBudgetSpendIncludesPaidSkippedAttempts(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='skipped',started_at=datetime('now'),finished_at=datetime('now'),agent_invoked=?,token_usage=? WHERE id=?`, usage != "", usage, job.ID)
 		require.NoError(t, err)
 	}
-	spend, err := db.GetBudgetSpend(time.Now())
+	spend, err := GetBudgetSpend(db, time.Now())
 	require.NoError(t, err)
 	assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 	assert.Equal(t, 1, spend.JobsWithCost)
@@ -193,7 +193,7 @@ func TestBudgetSpendCountsHistoricalUnpricedInvocations(t *testing.T) {
 			finished_at='2026-01-02T11:00:00Z',agent_invoked=0,token_usage=? WHERE id=?`, usage, job.ID)
 		require.NoError(t, err)
 	}
-	spend, err := db.GetBudgetSpend(day)
+	spend, err := GetBudgetSpend(db, day)
 	require.NoError(t, err)
 	assert.Equal(3, spend.JobsTotal, "usage proves invocation even when the marker is absent")
 	assert.Equal(1, spend.JobsWithCost)

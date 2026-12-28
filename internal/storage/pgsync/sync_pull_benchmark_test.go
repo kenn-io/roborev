@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func BenchmarkPulledRows(b *testing.B) {
@@ -33,7 +34,7 @@ func BenchmarkPulledRows(b *testing.B) {
 		reviews[i] = PulledReview{
 			UUID: uuid.New(), JobUUID: jobs[i].UUID, Agent: "test",
 			JobEnqueuedAt: now, JobSourceMachineID: owner,
-			StructuredOutput: reviewFixtureJSON("pulled finding"),
+			StructuredOutput: testutil.ReviewFixtureJSON("pulled finding"),
 			CreatedAt:        now, UpdatedAt: now, UpdatedByMachineID: owner,
 		}
 		responses[i] = PulledResponse{

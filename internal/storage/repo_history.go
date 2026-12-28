@@ -125,8 +125,8 @@ type CheckoutHistory struct {
 }
 
 func (h CheckoutHistory) Filter() (string, []any) {
-	o := collectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
-	conditions, args := o.appendHistoryFilter(nil, nil)
+	o := CollectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
+	conditions, args := o.AppendHistoryFilter(nil, nil)
 	return strings.Join(conditions, " AND "), args
 }
 

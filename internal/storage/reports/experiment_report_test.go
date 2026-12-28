@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func reportAssignment(arm, subject, plan string) *storage.ExperimentAssignmentInput {
@@ -57,7 +58,7 @@ func reportMetric(t *testing.T, r *ExperimentReport, name string) ExperimentMetr
 func TestExperimentReportSubsecondCompletion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		db, repo := setupDBAndRepo(t, "subsecond-duration")
+		db, repo := storagetest.SetupDBAndRepo(t, "subsecond-duration")
 		_, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", Experiment: reportAssignment("default", "topic", `{"Agent":"test"}`)})
 		require.NoError(t, err)
 		time.Sleep(250 * time.Millisecond)
@@ -79,7 +80,7 @@ func TestExperimentReportSubsecondCompletion(t *testing.T) {
 
 func TestExperimentReportSubjectWeighting(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "report-weight")
+	db, repo := storagetest.SetupDBAndRepo(t, "report-weight")
 	for _, tc := range []struct {
 		subject string
 		cost    float64
@@ -111,9 +112,9 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"complete", "pending advisory", "missing advisory", "execution rates", "missing synthesis", "retained backup", "passthrough", "alias"} {
 		t.Run(mode, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "report-panel")
+			db, repo := storagetest.SetupDBAndRepo(t, "report-panel")
 			enqueue := func(subject, synthesisAgent string, advisory bool) ([]*storage.ReviewJob, *storage.ReviewJob) {
-				run := testUUID(subject)
+				run := storagetest.TestUUID(subject)
 				planMembers := `{"Agent":"test","PanelMemberName":"voter","PanelMemberIndex":0}`
 				opts := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}}
 				if advisory {
@@ -269,7 +270,7 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 
 func TestExperimentReportMissingData(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "report-missing")
+	db, repo := storagetest.SetupDBAndRepo(t, "report-missing")
 	reportJob(t, db, repo.ID, "default", "free", new(0.0))
 	unknown := reportJob(t, db, repo.ID, "default", "unknown", nil)
 	_, err := db.Exec(`UPDATE experiment_assignments SET effective_config_json='{}' WHERE review_unit_uuid=?`, unknown.UUID)
@@ -308,7 +309,7 @@ func TestExperimentReportMissingData(t *testing.T) {
 
 func TestExperimentReportCohortBounds(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "report-bounds")
+	db, repo := storagetest.SetupDBAndRepo(t, "report-bounds")
 	a := reportJob(t, db, repo.ID, "default", "a", new(1.0))
 	b := reportJob(t, db, repo.ID, "experiment", "b", new(2.0))
 	_, err := db.Exec(`UPDATE experiment_assignments SET assigned_at='2026-01-02T00:00:00+02:00' WHERE review_unit_uuid=?`, a.UUID)
@@ -357,7 +358,7 @@ func TestExperimentReportCohortBounds(t *testing.T) {
 
 func TestExperimentReportUnreadableOutput(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "output-coverage")
+	db, repo := storagetest.SetupDBAndRepo(t, "output-coverage")
 	reportJob(t, db, repo.ID, "default", "a", new(1.0))
 	job := reportJob(t, db, repo.ID, "default", "unreadable", new(1.0))
 	_, err := db.Exec(`UPDATE review_jobs SET error='unreadable result' WHERE id=?`, job.ID)
@@ -372,7 +373,7 @@ func TestExperimentReportUnreadableOutput(t *testing.T) {
 
 func TestExperimentReportMixedPendingCoverage(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "mixed-pending")
+	db, repo := storagetest.SetupDBAndRepo(t, "mixed-pending")
 	for i := range 4 {
 		reportJob(t, db, repo.ID, "default", string(rune('a'+i)), new(1.0))
 		reportJob(t, db, repo.ID, "experiment", string(rune('k'+i)), new(2.0))
@@ -402,7 +403,7 @@ func TestExperimentReportReliabilityGate(t *testing.T) {
 	t.Parallel()
 	for _, failures := range []int{1, 4} {
 		t.Run(string(rune('0'+failures)), func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "reliability")
+			db, repo := storagetest.SetupDBAndRepo(t, "reliability")
 			for i := range 4 {
 				reportJob(t, db, repo.ID, "default", string(rune('a'+i)), new(1.0))
 				subject := string(rune('k' + i))
@@ -433,7 +434,7 @@ func TestExperimentReportReliabilityGate(t *testing.T) {
 
 func TestExperimentReportConflictingSubjects(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "conflict")
+	db, repo := storagetest.SetupDBAndRepo(t, "conflict")
 	reportJob(t, db, repo.ID, "default", "same", new(1.0))
 	reportJob(t, db, repo.ID, "experiment", "same", new(2.0))
 	r, err := GetExperimentReport(t.Context(), db, "report-v1", ExperimentReportOptions{MinSubjects: 1})
@@ -447,7 +448,7 @@ func TestExperimentReportConflictingSubjects(t *testing.T) {
 
 func TestExperimentReportUnknownStoredVerdict(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "unknown-verdict")
+	db, repo := storagetest.SetupDBAndRepo(t, "unknown-verdict")
 	for _, arm := range []string{"default", "experiment"} {
 		for i := range 4 {
 			subject := fmt.Sprintf("%s-%d", arm, i)
@@ -486,7 +487,7 @@ func TestExperimentReportUnknownStoredVerdict(t *testing.T) {
 
 func TestExperimentReportHistoricalVerdicts(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "historical-verdict")
+	db, repo := storagetest.SetupDBAndRepo(t, "historical-verdict")
 	for _, arm := range []string{"default", "experiment"} {
 		for i := range 4 {
 			job := reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
@@ -516,7 +517,7 @@ func TestExperimentReportFailedReviewDoesNotBlankVerdictAndFindings(t *testing.T
 		{"v2", `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`, `{"schema_version":2,"summary":"issue","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`},
 	} {
 		t.Run(version.name, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "partial-output")
+			db, repo := storagetest.SetupDBAndRepo(t, "partial-output")
 			for _, arm := range []string{"default", "experiment"} {
 				for i := range 5 {
 					subject := fmt.Sprintf("%s-%d", arm, i)
@@ -568,7 +569,7 @@ func TestExperimentReportFailedReviewDoesNotBlankVerdictAndFindings(t *testing.T
 
 func TestExperimentReportPartialFindingAverage(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "partial-findings")
+	db, repo := storagetest.SetupDBAndRepo(t, "partial-findings")
 	for _, arm := range []string{"default", "experiment"} {
 		for i := range 5 {
 			subject := fmt.Sprintf("%s-%d", arm, i)
@@ -609,9 +610,9 @@ func TestExperimentReportCostliestUnitTies(t *testing.T) {
 		{"positive", "b", 2, 1, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "costliest-ties")
+			db, repo := storagetest.SetupDBAndRepo(t, "costliest-ties")
 			reportJob(t, db, repo.ID, "default", "z", new(tc.maximum))
-			run := testUUID("costliest-panel")
+			run := storagetest.TestUUID("costliest-panel")
 			members, synth, err := db.EnqueuePanelRun(
 				[]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
 				storage.EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("default", tc.panel, `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`)},
@@ -642,7 +643,7 @@ func TestExperimentReportCostliestUnitTies(t *testing.T) {
 
 func TestExperimentReportRetainedAttemptCost(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "retained-attempt")
+	db, repo := storagetest.SetupDBAndRepo(t, "retained-attempt")
 	job := reportJob(t, db, repo.ID, "default", "default-subject", new(2.5))
 	reportJob(t, db, repo.ID, "experiment", "experiment-subject", new(1.0))
 	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET attempt_dropped=1 WHERE id=?", job.ID)
@@ -656,7 +657,7 @@ func TestExperimentReportPartialSessionCost(t *testing.T) {
 	t.Parallel()
 	for _, cost := range []float64{0, 2.5} {
 		t.Run(fmt.Sprint(cost), func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "partial-session-cost")
+			db, repo := storagetest.SetupDBAndRepo(t, "partial-session-cost")
 			job := reportJob(t, db, repo.ID, "default", "default-subject", new(cost))
 			reportJob(t, db, repo.ID, "experiment", "experiment-subject", new(1.0))
 			usage, err := json.Marshal(map[string]any{"has_cost": true, "cost_usd": cost, "expected_provider_sessions": 2, "provider_session_ids": []string{"one"}})
@@ -694,8 +695,8 @@ func TestExperimentReportCheckedSynthesisAttribution(t *testing.T) {
 		{"historical unknown", `{"check":{}}`, `[]`, "backup", "backup", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "checked-synthesis")
-			run := testUUID(tc.name)
+			db, repo := storagetest.SetupDBAndRepo(t, "checked-synthesis")
+			run := storagetest.TestUUID(tc.name)
 			members, synth, err := db.EnqueuePanelRun(
 				[]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
 				storage.EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "planned", PanelRunUUID: &run, PanelMemberConfigJSON: tc.config, Experiment: reportAssignment("default", "subject", `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"planned"}}`)},
@@ -734,8 +735,8 @@ func TestExperimentReportCheckedSynthesisAttribution(t *testing.T) {
 
 func TestExperimentReportFailedSynthesisExecutorUnavailable(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "failed-synthesis")
-	run := testUUID("failed-synthesis")
+	db, repo := storagetest.SetupDBAndRepo(t, "failed-synthesis")
+	run := storagetest.TestUUID("failed-synthesis")
 	members, synth, err := db.EnqueuePanelRun(
 		[]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
 		storage.EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "planned", PanelRunUUID: &run, Experiment: reportAssignment("default", "subject", `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"planned"}}`)},
@@ -756,7 +757,7 @@ func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"failed", "skipped", "missing plan", "unpriced", "invoked without timestamps", "only no spend"} {
 		t.Run(mode, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "cost-eligibility")
+			db, repo := storagetest.SetupDBAndRepo(t, "cost-eligibility")
 			for _, arm := range []string{"default", "experiment"} {
 				for i := range 5 {
 					if mode != "only no spend" || arm != "default" {
@@ -815,8 +816,8 @@ func TestExperimentReportPanelCostEligibility(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"no spend", "mixed no spend", "mixed invoked ineligible", "duplicate role"} {
 		t.Run(mode, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "panel-cost-eligibility")
-			run := testUUID(mode)
+			db, repo := storagetest.SetupDBAndRepo(t, "panel-cost-eligibility")
+			run := storagetest.TestUUID(mode)
 			plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
 			members, synth, err := db.EnqueuePanelRun([]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}}, storage.EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("default", "panel", plan)})
 			require.NoError(t, err)
@@ -861,7 +862,7 @@ func TestExperimentReportNeverStartedUnitDuration(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"canceled queued", "skipped", "canceled panel", "invoked without timestamps"} {
 		t.Run(mode, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "duration-eligibility")
+			db, repo := storagetest.SetupDBAndRepo(t, "duration-eligibility")
 			for _, arm := range []string{"default", "experiment"} {
 				for i := range 4 {
 					reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
@@ -878,7 +879,7 @@ func TestExperimentReportNeverStartedUnitDuration(t *testing.T) {
 				_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='skipped', finished_at='2026-01-01T00:00:10Z' WHERE id=?`, job.ID)
 				require.NoError(t, err)
 			case "canceled panel":
-				run := testUUID("canceled-panel")
+				run := storagetest.TestUUID("canceled-panel")
 				plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
 				members, synth, err := db.EnqueuePanelRun(
 					[]storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "extra", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
@@ -913,13 +914,13 @@ func TestExperimentReportNeverStartedUnitDuration(t *testing.T) {
 
 func TestExperimentReportUnsyncedRemoteUnitPending(t *testing.T) {
 	t.Parallel()
-	db, repo := setupDBAndRepo(t, "unsynced-remote")
+	db, repo := storagetest.SetupDBAndRepo(t, "unsynced-remote")
 	for _, arm := range []string{"default", "experiment"} {
 		for i := range 4 {
 			reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
 		}
 	}
-	remote := testUUID("remote-inflight")
+	remote := storagetest.TestUUID("remote-inflight")
 	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO experiment_assignments(
 			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
@@ -942,7 +943,7 @@ func TestExperimentReportUnsyncedRemoteUnitPending(t *testing.T) {
 
 func TestExperimentReportDeleteRepoCascadeRemovesAssignments(t *testing.T) {
 	t.Parallel()
-	db, keepRepo := setupDBAndRepo(t, "keep-repo")
+	db, keepRepo := storagetest.SetupDBAndRepo(t, "keep-repo")
 	dropRepo, err := db.GetOrCreateRepo("/tmp/drop-repo")
 	require.NoError(t, err)
 	for _, arm := range []string{"default", "experiment"} {
@@ -951,7 +952,7 @@ func TestExperimentReportDeleteRepoCascadeRemovesAssignments(t *testing.T) {
 		}
 	}
 	reportJob(t, db, dropRepo.ID, "default", "drop-standalone", new(2.0))
-	run := testUUID("drop-panel")
+	run := storagetest.TestUUID("drop-panel")
 	plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
 	members, synth, err := db.EnqueuePanelRun(
 		[]storage.EnqueueOpts{{RepoID: dropRepo.ID, GitRef: "drop-panel", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},

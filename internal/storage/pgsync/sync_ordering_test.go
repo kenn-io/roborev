@@ -10,22 +10,25 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestUpsertPulledResponse_MissingParentJob(t *testing.T) {
 	t.Parallel()
 	// This test verifies that UpsertPulledResponse gracefully handles responses
 	// for jobs that don't exist locally (returns nil, doesn't error)
-	db := openTestDB(t)
+	db := testutil.OpenTestDB(t)
 
 	// Try to upsert a response for a job that doesn't exist
-	nonexistentJobUUID := testUUID("missing-parent-job")
+	nonexistentJobUUID := storagetest.TestUUID("missing-parent-job")
 	response := PulledResponse{
-		UUID:            testUUID("missing-parent-response"),
+		UUID:            storagetest.TestUUID("missing-parent-response"),
 		JobUUID:         nonexistentJobUUID,
 		Responder:       "human",
 		Response:        "Test response for missing job",
-		SourceMachineID: testUUID("missing-parent-machine"),
+		SourceMachineID: storagetest.TestUUID("missing-parent-machine"),
 		CreatedAt:       time.Now(),
 	}
 
@@ -48,12 +51,12 @@ func TestUpsertPulledResponse_WithParentJob(t *testing.T) {
 
 	// Upsert a response for the existing job
 	response := PulledResponse{
-		UUID:            testUUID("existing-parent-response"),
+		UUID:            storagetest.TestUUID("existing-parent-response"),
 		JobUUID:         *job.UUID,
 		Responder:       "human",
 		Response:        "Test response for existing job",
 		Source:          storage.ResponseSourceRemoteBrowser,
-		SourceMachineID: testUUID("existing-parent-machine"),
+		SourceMachineID: storagetest.TestUUID("existing-parent-machine"),
 		CreatedAt:       time.Now(),
 	}
 
@@ -261,7 +264,7 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 		{name: "attempt dropped", diverge: set(`attempt_dropped = 1`)},
 		{name: "agent_invoked changed", diverge: set(`agent_invoked = 0`)},
 		{name: "enqueue time changed", diverge: set(`enqueued_at = ?`, storage.PreciseTimestampAt(time.Now().Add(time.Hour)))},
-		{name: "producing machine changed", unpushed: true, diverge: set(`source_machine_id = ?`, testUUID("other-executor"))},
+		{name: "producing machine changed", unpushed: true, diverge: set(`source_machine_id = ?`, storagetest.TestUUID("other-executor"))},
 		{name: "agent changed", diverge: set(`agent = 'claude'`)},
 		{name: "model changed", diverge: set(`model = 'gpt-5'`)},
 		{name: "provider changed", diverge: set(`provider = 'anthropic'`)},
@@ -370,17 +373,17 @@ func TestUpsertPulledReviewUsesStoredVerdict(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 	job := h.createPendingJob("stored-review-verdict")
-	setStatus(t, h.db, job.ID, storage.JobStatusDone)
+	storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
 
 	require.NoError(t, UpsertPulledReview(h.db, PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
-		StructuredOutput:   reviewFixtureJSON("No issues found."),
-		UUID:               testUUID("stored-review-verdict"),
+		StructuredOutput:   testutil.ReviewFixtureJSON("No issues found."),
+		UUID:               storagetest.TestUUID("stored-review-verdict"),
 		JobUUID:            *job.UUID,
 		Agent:              "test",
 		Output:             "No issues found.",
 		VerdictBool:        new(false),
-		UpdatedByMachineID: testUUID("stored-review-machine"),
+		UpdatedByMachineID: storagetest.TestUUID("stored-review-machine"),
 		CreatedAt:          time.Now(),
 		UpdatedAt:          time.Now(),
 	}))
@@ -395,13 +398,13 @@ func TestUpsertPulledReviewIgnoresMarkdown(t *testing.T) {
 	t.Run("without existing review", func(t *testing.T) {
 		h := newSyncTestHelper(t)
 		job := h.createPendingJob("legacy-pulled-review")
-		setStatus(t, h.db, job.ID, storage.JobStatusDone)
+		storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
 		const prose = "I am unable to read the diff."
 		incoming := PulledReview{
 			JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
-			UUID: testUUID("legacy-pulled-review"), JobUUID: *job.UUID,
+			UUID: storagetest.TestUUID("legacy-pulled-review"), JobUUID: *job.UUID,
 			Agent: "test", Output: prose,
-			VerdictBool: new(false), UpdatedByMachineID: testUUID("remote-machine"),
+			VerdictBool: new(false), UpdatedByMachineID: storagetest.TestUUID("remote-machine"),
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 		require.NoError(t, UpsertPulledReview(h.db, incoming))
@@ -419,18 +422,18 @@ func TestUpsertPulledReviewIgnoresMarkdown(t *testing.T) {
 		h := newSyncTestHelper(t)
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		job := PulledJob{
-			UUID: testUUID("ignored-review-parent"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
-			Status: "done", EnqueuedAt: now, UpdatedAt: now, SourceMachineID: testUUID("peer"),
+			UUID: storagetest.TestUUID("ignored-review-parent"), GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
+			Status: "done", EnqueuedAt: now, UpdatedAt: now, SourceMachineID: storagetest.TestUUID("peer"),
 		}
 		require.NoError(t, UpsertPulledJob(h.db, job, h.repo.ID, nil))
 		review := PulledReview{
-			UUID: testUUID("original-result"), JobUUID: job.UUID, Agent: "test",
+			UUID: storagetest.TestUUID("original-result"), JobUUID: job.UUID, Agent: "test",
 			JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
-			StructuredOutput: reviewFixtureJSON("original finding"),
+			StructuredOutput: testutil.ReviewFixtureJSON("original finding"),
 			CreatedAt:        now, UpdatedAt: now, UpdatedByMachineID: job.SourceMachineID,
 		}
 		require.NoError(t, UpsertPulledReview(h.db, review))
-		review.UUID = testUUID("ignored-result")
+		review.UUID = storagetest.TestUUID("ignored-result")
 		review.StructuredOutput = nil
 		review.Output = "I am unable to read the diff."
 		review.CreatedAt = now.Add(time.Second)
@@ -438,7 +441,7 @@ func TestUpsertPulledReviewIgnoresMarkdown(t *testing.T) {
 		require.NoError(t, UpsertPulledReview(h.db, review))
 		var id string
 		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT uuid FROM reviews`).Scan(&id))
-		assert.Equal(t, testUUID("original-result").String(), id)
+		assert.Equal(t, storagetest.TestUUID("original-result").String(), id)
 	})
 }
 
@@ -578,20 +581,20 @@ func TestSyncedReviewVerdictDropsVerdictOnNonReviewOutput(t *testing.T) {
 func TestUpsertPulledReviewLeavesTaskOutputUnrated(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	repo := createRepo(t, h.db, "/tmp/sync-task-repo")
+	repo := storagetest.CreateRepo(t, h.db, "/tmp/sync-task-repo")
 	job, err := h.db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "prompt", Agent: "test",
 		Prompt: "summarize", JobType: storage.JobTypeTask,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, job.UUID)
-	setStatus(t, h.db, job.ID, storage.JobStatusDone)
+	storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
 
 	require.NoError(t, UpsertPulledReview(h.db, PulledReview{
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
-		UUID: testUUID("task-pulled-review"), JobUUID: *job.UUID,
+		UUID: storagetest.TestUUID("task-pulled-review"), JobUUID: *job.UUID,
 		Agent: "test", Output: "Task done. No issues found.",
-		VerdictBool: new(true), UpdatedByMachineID: testUUID("task-machine"),
+		VerdictBool: new(true), UpdatedByMachineID: storagetest.TestUUID("task-machine"),
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}))
 
@@ -623,7 +626,7 @@ func TestUpsertPulledReviewRefreshesSortKeys(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 	job := h.createPendingJob("pulled-review-sort")
-	setStatus(t, h.db, job.ID, storage.JobStatusDone)
+	storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
 
 	check := func(verdict string, closed, findings int64) {
 		t.Helper()
@@ -635,7 +638,7 @@ func TestUpsertPulledReviewRefreshesSortKeys(t *testing.T) {
 			{storage.JobSortClosed, closed},
 			{storage.JobSortFindings, findings},
 		} {
-			jobs, err := h.db.ListJobs("", "", 50, 0, storage.WithFindingCounts(), storage.WithSort(storage.JobSort{Column: tc.column}))
+			jobs, err := listing.ListJobs(h.db, "", "", 50, 0, storage.WithFindingCounts(), storage.WithSort(storage.JobSort{Column: tc.column}))
 			require.NoError(t, err)
 			require.Len(t, jobs, 1)
 			assert.Equal(t, job.ID, jobs[0].ID)
@@ -646,15 +649,15 @@ func TestUpsertPulledReviewRefreshesSortKeys(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	review := PulledReview{
-		UUID: testUUID("pulled-review-sort"), JobUUID: *job.UUID, Agent: "test",
+		UUID: storagetest.TestUUID("pulled-review-sort"), JobUUID: *job.UUID, Agent: "test",
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
-		StructuredOutput: []byte(sortDoc("high")), VerdictBool: new(false), Closed: true,
-		CreatedAt: now, UpdatedAt: now, UpdatedByMachineID: testUUID("pulled-review-sort-peer"),
+		StructuredOutput: []byte(storagetest.SortDoc("high")), VerdictBool: new(false), Closed: true,
+		CreatedAt: now, UpdatedAt: now, UpdatedByMachineID: storagetest.TestUUID("pulled-review-sort-peer"),
 	}
 	require.NoError(t, UpsertPulledReview(h.db, review))
 	check("F", 1, 100_000_000)
 
-	review.StructuredOutput = []byte(sortDoc("low"))
+	review.StructuredOutput = []byte(storagetest.SortDoc("low"))
 	review.VerdictBool = new(true)
 	review.Closed = false
 	review.UpdatedAt = now.Add(time.Second)

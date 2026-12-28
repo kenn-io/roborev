@@ -91,18 +91,6 @@ const tokenCostLookupJoin = `
 		 AND l.started_at = j.started_at
 		 AND l.session_id = j.session_id`
 
-func migrateTokenCostLookups(ctx context.Context, db *DB) error {
-	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS token_cost_lookups (
-  job_id INTEGER PRIMARY KEY REFERENCES review_jobs(id) ON DELETE CASCADE,
-  started_at TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  misses INTEGER NOT NULL,
-  no_usage_session_id TEXT NOT NULL,
-  next_check_at TEXT
- )`)
-	return err
-}
-
 func listTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter time.Time, machineID uuid.UUID) (string, []any) {
 	return listTokenCandidatesQuery(
 		tokenCostCandidateColumns, "",
@@ -135,7 +123,7 @@ func listTokenCandidatesQuery(projection, join, predicate string, predicateArgs 
 // that started earlier: the daemon's periodic reconciliation passes one so
 // permanently unpriceable history (deleted sessions) does not stay in the scan
 // forever, while the manual backfill passes zero to reach every job.
-func (db *DB) ListTokenCostCandidates(
+func ListTokenCostCandidates(db *DB,
 	afterJobID int64, limit int, startedAfter time.Time,
 ) ([]TokenCostCandidate, error) {
 	if limit <= 0 {
@@ -185,8 +173,8 @@ func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, 
 
 // ListDueTokenCostCandidates is ListTokenCostCandidates for the daemon's
 // periodic reconciler. It leaves out attempts whose next lookup comes after now.
-func (db *DB) ListDueTokenCostCandidates(
-	ctx context.Context, afterJobID int64, limit int, startedAfter, now time.Time,
+func ListDueTokenCostCandidates(
+	ctx context.Context, db *DB, afterJobID int64, limit int, startedAfter, now time.Time,
 ) ([]DueTokenCostCandidate, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -226,7 +214,7 @@ func (db *DB) ListDueTokenCostCandidates(
 
 // SaveTokenCostLookup records the periodic reconciler's state for a job
 // attempt, replacing any earlier state for the job.
-func (db *DB) SaveTokenCostLookup(ctx context.Context, lookup TokenCostLookup) error {
+func SaveTokenCostLookup(ctx context.Context, db *DB, lookup TokenCostLookup) error {
 	var nextCheckAt any
 	if !lookup.NextCheckAt.IsZero() {
 		nextCheckAt = formatSQLiteTimestamp(lookup.NextCheckAt)
@@ -253,7 +241,7 @@ func (db *DB) SaveTokenCostLookup(ctx context.Context, lookup TokenCostLookup) e
 // PruneTokenCostLookups deletes lookup state that no longer gates a lookup:
 // the job was priced or started a new attempt, or its attempt started
 // before startedAfter and has left the periodic scan.
-func (db *DB) PruneTokenCostLookups(ctx context.Context, startedAfter time.Time) error {
+func PruneTokenCostLookups(ctx context.Context, db *DB, startedAfter time.Time) error {
 	_, err := db.ExecContext(ctx, `
 		DELETE FROM token_cost_lookups
 		WHERE NOT EXISTS (
@@ -273,7 +261,7 @@ func (db *DB) PruneTokenCostLookups(ctx context.Context, startedAfter time.Time)
 
 // GetTokenCostCandidate returns jobID only while it remains eligible for a
 // late-price lookup. A nil result means the job is no longer a candidate.
-func (db *DB) GetTokenCostCandidate(jobID int64) (*TokenCostCandidate, error) {
+func GetTokenCostCandidate(db *DB, jobID int64) (*TokenCostCandidate, error) {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return nil, fmt.Errorf("get machine ID: %w", err)
@@ -318,7 +306,7 @@ func listTokenUsageLogCandidatesQuery(afterJobID int64, limit int, startedAfter 
 // startedAfter excludes attempts that started earlier, bounding the daemon's
 // periodic scan the same way ListTokenCostCandidates is bounded; pass zero to
 // reach every job.
-func (db *DB) ListTokenUsageLogCandidates(
+func ListTokenUsageLogCandidates(db *DB,
 	afterJobID int64, limit int, startedAfter time.Time,
 ) ([]TokenUsageLogCandidate, error) {
 	if limit <= 0 {

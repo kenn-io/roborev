@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -77,7 +78,7 @@ func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", daemonapi.GoalGateRequest{RepoPath: repo.Path()}))
-	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	jobs, err := listing.ListJobs(server.db, "", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
 }
@@ -328,7 +329,7 @@ func TestGoalGateCandidateIsInMemory(t *testing.T) {
 	after, err := os.ReadFile(filepath.Join(repo.Path(), "docs/superpowers/specs/feature-design.md"))
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	jobs, err := db.ListJobs("", "", 0, 0)
+	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 3, "each evaluation must be recorded in the shared job queue")
 	for _, job := range jobs {

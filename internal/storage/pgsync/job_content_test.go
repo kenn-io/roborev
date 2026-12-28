@@ -9,17 +9,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPulledJobContentFollowsJobChanges(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, t.TempDir())
 	updated := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	pulled := PulledJob{
-		UUID: testUUID("pulled-job"), GitRef: "a..b", Agent: "codex", Status: "failed",
+		UUID: storagetest.TestUUID("pulled-job"), GitRef: "a..b", Agent: "codex", Status: "failed",
 		Prompt: "first attempt", JobType: storage.JobTypeRange, EnqueuedAt: updated,
-		UpdatedAt: updated, SourceMachineID: testUUID("remote"),
+		UpdatedAt: updated, SourceMachineID: storagetest.TestUUID("remote"),
 	}
 	promptAfterPull := func() string {
 		t.Helper()
@@ -50,15 +52,15 @@ func TestPulledJobContentFollowsJobChanges(t *testing.T) {
 
 func TestPulledReviewRefreshesRemoteJobPrompt(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, t.TempDir())
 	local, err := db.GetMachineID()
 	require.NoError(t, err)
 	updated := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	pullJob := func(label string, machine uuid.UUID) int64 {
 		t.Helper()
 		pulled := PulledJob{
-			UUID: testUUID(label), GitRef: "a..b", Agent: "codex", Status: "done",
+			UUID: storagetest.TestUUID(label), GitRef: "a..b", Agent: "codex", Status: "done",
 			Prompt: "earlier attempt prompt", JobType: storage.JobTypeRange, EnqueuedAt: updated,
 			UpdatedAt: updated, SourceMachineID: machine,
 		}
@@ -68,14 +70,14 @@ func TestPulledReviewRefreshesRemoteJobPrompt(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, pulled.UUID).Scan(&id))
 		return id
 	}
-	remoteJob := pullJob("remote-job", testUUID("remote-machine"))
+	remoteJob := pullJob("remote-job", storagetest.TestUUID("remote-machine"))
 	localJob := pullJob("local-job", local)
 	pullReview := func(label string, jobLabel string) {
 		t.Helper()
 		_, err := upsertPulledReview(db, PulledReview{
-			UUID: testUUID(label), JobUUID: testUUID(jobLabel), Agent: "codex",
-			JobPrompt: "rerun prompt", JobEnqueuedAt: updated, JobSourceMachineID: storedJobSourceMachineID(t, db, map[string]int64{"remote-job": remoteJob, "local-job": localJob}[jobLabel]), StructuredOutput: reviewFixtureJSON("No issues found."),
-			CreatedAt: updated, UpdatedAt: updated.Add(time.Minute), UpdatedByMachineID: testUUID("remote-machine"),
+			UUID: storagetest.TestUUID(label), JobUUID: storagetest.TestUUID(jobLabel), Agent: "codex",
+			JobPrompt: "rerun prompt", JobEnqueuedAt: updated, JobSourceMachineID: storedJobSourceMachineID(t, db, map[string]int64{"remote-job": remoteJob, "local-job": localJob}[jobLabel]), StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
+			CreatedAt: updated, UpdatedAt: updated.Add(time.Minute), UpdatedByMachineID: storagetest.TestUUID("remote-machine"),
 		})
 		require.NoError(t, err)
 	}
@@ -101,10 +103,10 @@ func TestPulledReviewRefreshesRemoteJobPrompt(t *testing.T) {
 func TestMigrateJobContentMarksLocalPromptsForSync(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	path, db := openLegacyContentDB(t)
-	repo := createLegacyRepo(t, db, t.TempDir())
-	tx := beginSeedTx(t, db)
-	machine := testUUID("local-machine")
+	path, db := storagetest.OpenLegacyContentDB(t)
+	repo := storagetest.CreateLegacyRepo(t, db, t.TempDir())
+	tx := storagetest.BeginSeedTx(t, db)
+	machine := storagetest.TestUUID("local-machine")
 	_, err := tx.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES ('machine_id', ?)`, machine)
 	require.NoError(t, err)
 	synced := "2026-09-01T12:00:00Z"
@@ -112,7 +114,7 @@ func TestMigrateJobContentMarksLocalPromptsForSync(t *testing.T) {
 		result, err := tx.ExecContext(t.Context(), `INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, job_type, prompt,
 				source_machine_id, updated_at, synced_at, finished_at)
 			VALUES (?, ?, 'a..b', 'codex', 'done', 'range', ?, ?, ?, ?, ?)`,
-			testUUID(label), repo.ID, jobPrompt, owner, synced, synced, synced)
+			storagetest.TestUUID(label), repo.ID, jobPrompt, owner, synced, synced, synced)
 		require.NoError(t, err)
 		id, err := result.LastInsertId()
 		require.NoError(t, err)
@@ -120,8 +122,8 @@ func TestMigrateJobContentMarksLocalPromptsForSync(t *testing.T) {
 		// by closing it.
 		_, err = tx.ExecContext(t.Context(), `INSERT INTO reviews (uuid, job_id, agent, prompt, output, structured_output,
 				closed, updated_by_machine_id, updated_at, synced_at)
-			VALUES (?, ?, 'codex', ?, '', ?, 1, ?, ?, ?)`, testUUID(label+"-review"), id, reviewPrompt,
-			string(reviewFixtureJSON("No issues found.")), machine, "2026-09-02T12:00:00Z", synced)
+			VALUES (?, ?, 'codex', ?, '', ?, 1, ?, ?, ?)`, storagetest.TestUUID(label+"-review"), id, reviewPrompt,
+			string(testutil.ReviewFixtureJSON("No issues found.")), machine, "2026-09-02T12:00:00Z", synced)
 		require.NoError(t, err)
 		return id
 	}
@@ -145,7 +147,7 @@ func TestMigrateJobContentMarksLocalPromptsForSync(t *testing.T) {
 	}
 	// A job pulled from another machine takes its review's prompt, but this
 	// machine never pushes it, so its sync marker must stay.
-	pulled := insertSyncedJob("pulled", testUUID("remote-machine"), "failed attempt prompt", "rerun prompt")
+	pulled := insertSyncedJob("pulled", storagetest.TestUUID("remote-machine"), "failed attempt prompt", "rerun prompt")
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
 

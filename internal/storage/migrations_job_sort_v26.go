@@ -12,7 +12,7 @@ const v26PanelParentCond = "j.panel_role = 'synthesis' AND NULLIF(j.panel_run_uu
 
 const v26PanelMembersFrom = "FROM review_jobs m WHERE m.panel_run_uuid = j.panel_run_uuid AND m.panel_role = 'member'"
 
-func v26VerdictSortExpr() string {
+func V26VerdictSortExpr() string {
 	isTask := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('task', 'insights')" +
 		" ELSE j.commit_id IS NULL AND jc.diff_content IS NULL" +
 		" AND COALESCE(j.git_ref, '') NOT IN ('', 'dirty') AND instr(j.git_ref, '..') = 0 END"
@@ -26,7 +26,7 @@ func v26VerdictSortExpr() string {
 		" ELSE roborev_parse_verdict(rv.output) END"
 }
 
-func v26ElapsedStartExpr(asOf string) string {
+func V26ElapsedStartExpr(asOf string) string {
 	startOf := func(column string) string {
 		started := v26PreciseJulianExpr(column)
 		return "CASE WHEN " + started + " <= julianday(" + asOf + ") THEN " + started + " END"
@@ -39,7 +39,7 @@ func v26ElapsedStartExpr(asOf string) string {
 }
 
 var v26ElapsedSortExpr = func() string {
-	start := v26ElapsedStartExpr("?")
+	start := V26ElapsedStartExpr("?")
 	end := "MIN(COALESCE(" + v26PreciseJulianExpr("j.finished_at") + ", julianday(?)), julianday(?))"
 	// Julian days are floating point, so round to the millisecond before
 	// dropping the fraction; 100 seconds can otherwise come out as 99.
@@ -97,13 +97,13 @@ var v26FindingsSortExpr = func() string {
 	return "CASE WHEN " + hasCounts + " THEN " + total + " ELSE -1 END"
 }()
 
-func v26SortRefreshSQL(where string) string {
+func V26SortRefreshSQL(where string) string {
 	asOf := "'9999-12-31'"
 	elapsed := strings.ReplaceAll(v26ElapsedSortExpr, "?", asOf)
-	start := v26ElapsedStartExpr(asOf)
+	start := V26ElapsedStartExpr(asOf)
 	finish := v26PreciseJulianExpr("j.finished_at")
 	from := "CASE WHEN " + finish + " IS NOT NULL THEN COALESCE(MAX(" + finish + ", " + start + "), " + finish + ") END"
-	expressions := v26VerdictSortExpr() + `, COALESCE(rv.closed, -1), ` + v26CostSortExpr + `, ` + v26FindingsSortExpr + `, ` + elapsed + `, ` + from
+	expressions := V26VerdictSortExpr() + `, COALESCE(rv.closed, -1), ` + v26CostSortExpr + `, ` + v26FindingsSortExpr + `, ` + elapsed + `, ` + from
 	return `UPDATE review_jobs SET (sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, sort_elapsed_from, sort_stale) =
   (SELECT ` + expressions + `, 0
    FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE j.id = review_jobs.id)

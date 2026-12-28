@@ -33,7 +33,7 @@ func (s *Server) retireCIPanelForCanceledSynthesis(job *storage.ReviewJob) {
 	if job == nil || job.PanelRole != storage.PanelRoleSynthesis || job.PanelRunUUID == nil {
 		return
 	}
-	panel, err := s.db.GetCIPanelBySynthesisJobID(job.ID)
+	panel, err := storage.GetCIPanelBySynthesisJobID(s.db, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return
 	}
@@ -41,7 +41,7 @@ func (s *Server) retireCIPanelForCanceledSynthesis(job *storage.ReviewJob) {
 		log.Printf("cancel cascade: lookup CI panel for synthesis %d: %v", job.ID, err)
 		return
 	}
-	if err := s.db.RetirePanelAndDeleteAttempt(panel.ID, storage.PanelRetireReasonCanceled); err != nil {
+	if err := storage.RetirePanelAndDeleteAttempt(s.db, panel.ID, storage.PanelRetireReasonCanceled); err != nil {
 		log.Printf("cancel cascade: retire CI panel %d: %v", panel.ID, err)
 	}
 }
