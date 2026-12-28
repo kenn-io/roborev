@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 func TestFormatStreamingCLIWaitErrorIncludesParseError(t *testing.T) {
 	t.Parallel()
 
-	err := formatStreamingCLIWaitError("codex", streamingCLIResult{
+	err := FormatStreamingCLIWaitError("codex", StreamingCLIResult{
 		WaitErr:  errors.New("exit status 1"),
 		ParseErr: errors.New("bad json"),
 	}, "stderr text")
@@ -24,10 +24,10 @@ func TestFormatStreamingCLIWaitErrorIncludesParseError(t *testing.T) {
 func TestFormatDetailedCLIWaitErrorFallsBackToOutputAndPreservesPartial(t *testing.T) {
 	t.Parallel()
 
-	err := formatDetailedCLIWaitError(streamingCLIResult{
+	err := FormatDetailedCLIWaitError(StreamingCLIResult{
 		WaitErr:  errors.New("exit status 1"),
 		ParseErr: errors.New("bad stream"),
-	}, detailedCLIWaitErrorOptions{
+	}, DetailedCLIWaitErrorOptions{
 		AgentName:      "kilo",
 		FallbackOutput: "raw output",
 		FallbackLabel:  "output",

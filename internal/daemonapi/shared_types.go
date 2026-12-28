@@ -241,7 +241,7 @@ var ErrUpdateDrainActive = errors.New("an update drain is active")
 // Markdown reviews). Breaking changes to nested `document` require a new
 // export schema_version while keeping v2 serving document version 3.
 // When bumping this constant, also update the OpenAPI doc string in
-// internal/daemon/types.go, docs/commands.md, and regenerate clients.
+// internal/daemonapi/types.go, docs/commands.md, and regenerate clients.
 // The CI metrics and CI cost documents version separately.
 const ExportReviewsSchemaVersion = 2
 

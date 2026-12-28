@@ -17,6 +17,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -348,16 +349,16 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 
 	// The agent chooses this command line, so it is the most direct
 	// exfiltration channel there is: never hand it forge credentials
-	// (see forge_env.go). cmd.Environ() rather than os.Environ() so the PWD
+	// (see launch/forge_env.go). cmd.Environ() rather than os.Environ() so the PWD
 	// fix-up for cmd.Dir above survives. The strip is not logged here: the
 	// agent process launch in acp_agent.go already named the removed variables
 	// from the same environment, and a review can open many terminals.
-	env := StripUntrustedEnv(cmd.Environ())
+	env := launch.StripUntrustedEnv(cmd.Environ())
 	for _, envVar := range params.Env {
 		env = append(env, fmt.Sprintf("%s=%s", envVar.Name, envVar.Value))
 	}
 	if c.ciReviewDir != "" {
-		env = ciReviewEnv(env, c.ciReviewDir, c.repoRoot)
+		env = launch.CIReviewEnv(env, c.ciReviewDir, c.repoRoot)
 	}
 	cmd.Env = env
 

@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -81,7 +82,7 @@ func probeHelpOutput(ctx context.Context, command string, args []string, cacheFa
 		}
 	}
 	cmd := procutil.CommandContext(ctx, command, args...)
-	configureCapabilityProbe(ctx, cmd)
+	launch.ConfigureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	outStr := string(output)
 	if err != nil {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestCapabilityProbesRefreshAfterUpgrade(t *testing.T) {
@@ -48,7 +50,7 @@ func TestCapabilityProbesRefreshAfterUpgrade(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "probes")
 			script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho probe >> %q\necho '%%s'\n", marker)
-			command := writeTempCommand(t, fmt.Sprintf(script, ""))
+			command := agenttest.WriteTempCommand(t, fmt.Sprintf(script, ""))
 			for i, want := range []bool{false, true, false} {
 				if want {
 					flags := "--dangerously-skip-permissions --effort --tools --bare --ignore-user-config --dangerously-bypass-approvals-and-sandbox --sandbox --thread-source --allow-all-tools --stream --output-format --disable-builtin-mcps --available-tools"
@@ -76,8 +78,8 @@ func TestCapabilityProbeRefreshesResolvedExecutable(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			oldScript := "#!/bin/sh\necho '               '\n"
 			newScript := "#!/bin/sh\necho '--output-format'\n"
-			oldCommand := writeTempCommand(t, oldScript)
-			newCommand := writeTempCommand(t, newScript)
+			oldCommand := agenttest.WriteTempCommand(t, oldScript)
+			newCommand := agenttest.WriteTempCommand(t, newScript)
 			info, err := os.Stat(oldCommand)
 			require.NoError(t, err)
 			require.NoError(t, os.Chtimes(newCommand, info.ModTime(), info.ModTime()))
@@ -122,7 +124,7 @@ func TestCapabilityProbeRefreshesResolvedExecutable(t *testing.T) {
 func TestCapabilityProbeSeparatesSymlinkedDispatchers(t *testing.T) {
 	// One dispatcher picks its backend by invocation name, so two symlinks to
 	// it can support different flags.
-	dispatcher := writeTempCommand(t, `#!/bin/sh
+	dispatcher := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$(basename "$0")" in
 json-agent) echo '--output-format' ;;
 *) echo 'usage' ;;
@@ -145,7 +147,7 @@ esac
 func TestCapabilityProbeCachesAcceptedNonzeroHelp(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "probes")
 	flags := "--allow-all-tools --stream --output-format --disable-builtin-mcps --available-tools --dangerously-bypass-approvals-and-sandbox --ignore-user-config"
-	command := writeTempCommand(t, fmt.Sprintf("#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho probe >> %q\necho %q\nexit 1\n", marker, flags))
+	command := agenttest.WriteTempCommand(t, fmt.Sprintf("#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho probe >> %q\necho %q\nexit 1\n", marker, flags))
 
 	for range 2 {
 		for name, probe := range map[string]func(context.Context, string) (bool, error){

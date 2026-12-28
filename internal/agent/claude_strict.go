@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -309,10 +310,10 @@ func (a *ClaudeAgent) strictReview(ctx context.Context, repoPath, prompt string,
 	if hasSchema {
 		command = a.runCommand()
 	}
-	result, err := runStreamingCLI(runCtx, streamingCLISpec{
+	result, err := launch.RunStreamingCLI(runCtx, launch.StreamingCLISpec{
 		Name: "claude", Command: command, Args: args, Dir: repoPath, Env: env,
 		Stdin: strings.NewReader(prompt), Output: out,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			var w io.Writer
 			if sw != nil {
 				w = sw
@@ -327,7 +328,7 @@ func (a *ClaudeAgent) strictReview(ctx context.Context, repoPath, prompt string,
 		return "", err
 	}
 	if result.WaitErr != nil {
-		return "", formatDetailedCLIWaitError(result, detailedCLIWaitErrorOptions{AgentName: a.Name(), Stderr: result.Stderr})
+		return "", launch.FormatDetailedCLIWaitError(result, launch.DetailedCLIWaitErrorOptions{AgentName: a.Name(), Stderr: result.Stderr})
 	}
 	if result.ParseErr != nil {
 		return "", result.ParseErr

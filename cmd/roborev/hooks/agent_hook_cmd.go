@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	roborevagent "go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/version"
@@ -369,7 +369,7 @@ func runAgentHook(
 // roborev's own work, so the hook must not record them or remind them about
 // open reviews.
 func insideRoborevAgent() bool {
-	return os.Getenv(roborevagent.HookSuppressEnv) != ""
+	return os.Getenv(launch.HookSuppressEnv) != ""
 }
 
 func addAgentHookRunFlags(cmd *cobra.Command, opts *agenthook.Options) {

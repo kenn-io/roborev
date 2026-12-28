@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 // maxPromptArgLen is a conservative limit for passing prompts as
@@ -111,11 +113,11 @@ func kiroReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, ou
 	// suitable for streaming. Capture and return stripped text.
 	// Local Kiro launches retain legacy GitHub-token authentication. CI reviews
 	// reject Kiro because they strip those publishing tokens.
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:        a.Command,
 		Args:           args,
 		Dir:            repoPath,
-		SubprocessOpts: []subprocessOption{withGitHubCredentials()},
+		SubprocessOpts: []launch.SubprocessOption{launch.WithGitHubCredentials()},
 	})
 	if res.RunErr != nil {
 		if res.CtxErr != nil {
@@ -139,7 +141,7 @@ func kiroReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, ou
 	if len(result) == 0 {
 		return "No review output generated", nil
 	}
-	if sw := newSyncWriter(output); sw != nil {
+	if sw := launch.NewSyncWriter(output); sw != nil {
 		_, _ = sw.Write([]byte(result + "\n"))
 	}
 	return result, nil

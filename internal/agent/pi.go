@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -223,7 +224,7 @@ func (a *PiAgent) classifyArgs(promptPath, outputPath string, schema jsontext.Va
 // review an untrusted checkout. newSession is false when the run resumes a
 // session file or saves none.
 func (a *PiAgent) piUntrustedCheckoutArgs(ctx context.Context, repoPath string, newSession bool) ([]string, error) {
-	if !untrustedCheckout(ctx) {
+	if !launch.UntrustedCheckout(ctx) {
 		return nil, nil
 	}
 	if !piSupportsNoApprove(ctx, a.Command) {
@@ -339,7 +340,7 @@ func (a *PiAgent) runSchema(
 		// Pi ignores an untrusted checkout's settings, so its package list does
 		// not install the schema extension.
 		settingsRepo := repoPath
-		if untrustedCheckout(ctx) {
+		if launch.UntrustedCheckout(ctx) {
 			settingsRepo = ""
 		}
 		schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
@@ -352,7 +353,7 @@ func (a *PiAgent) runSchema(
 		args = append(args, untrustedArgs...)
 	}
 
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.Command,
 		Args:         args,
 		Dir:          repoPath,
@@ -442,7 +443,7 @@ func (a *PiAgent) Review(
 	// We might need to add a small trigger message like "Follow the instructions in the attached file."
 	args = append(args, "@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.Command,
 		Args:         args,
 		Dir:          repoPath,

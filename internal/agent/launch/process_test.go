@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 type countingCloser struct {
@@ -30,7 +32,7 @@ func TestCloseOnContextDoneClosesOnCancel(t *testing.T) {
 		defer cancel()
 
 		closer := &countingCloser{}
-		stop := closeOnContextDone(ctx, closer, nil)
+		stop := CloseOnContextDone(ctx, closer, nil)
 		defer stop()
 
 		cancel()
@@ -46,7 +48,7 @@ func TestCloseOnContextDoneStopPreventsClose(t *testing.T) {
 		defer cancel()
 
 		closer := &countingCloser{}
-		stop := closeOnContextDone(ctx, closer, nil)
+		stop := CloseOnContextDone(ctx, closer, nil)
 		stop()
 		cancel()
 		synctest.Wait()
@@ -59,7 +61,7 @@ func TestCloseOnContextDoneBackgroundIsNoop(t *testing.T) {
 	closer := &countingCloser{}
 	// The no-op branch needs a context whose Done channel is nil, which
 	// t.Context() never has.
-	stop := closeOnContextDone(context.Background(), closer, nil) //nolint:usetesting // see above
+	stop := CloseOnContextDone(context.Background(), closer, nil) //nolint:usetesting // see above
 	stop()
 
 	require.Equal(t, int32(0), closer.closed.Load(), "background context should not close the closer")
@@ -76,30 +78,30 @@ func TestContextProcessError(t *testing.T) {
 	require.ErrorIs(t, contextProcessError(ctx, tracker, nil, fs.ErrClosed), context.Canceled, "expected context cancellation for closed pipe parse error")
 	require.NoError(t, contextProcessError(ctx, tracker, errors.New("agent failed"), fs.ErrClosed), "real subprocess error should not be masked by closed pipe parse error")
 	t.Run("supervisor-exit-143", func(t *testing.T) {
-		skipIfWindows(t)
+		agenttest.SkipIfWindows(t)
 		err := exec.CommandContext(t.Context(), "sh", "-c", "exit 143").Run()
 		require.ErrorIs(t, contextProcessError(ctx, tracker, err, nil), context.Canceled)
 	})
 }
 
 func TestContextProcessErrorRunPathCancellation(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
-	prev := subprocessWaitDelay
-	subprocessWaitDelay = 50 * time.Millisecond
-	t.Cleanup(func() { subprocessWaitDelay = prev })
+	prev := SubprocessWaitDelay
+	SubprocessWaitDelay = 50 * time.Millisecond
+	t.Cleanup(func() { SubprocessWaitDelay = prev })
 
 	// Use a shell script (not a bare binary) to exercise the realistic
 	// process tree: sh forks sleep as a child, so killing sh leaves an
 	// orphan — matching what happens with real agent subprocesses.
 	// The etxtbsy guard prevents Go 1.25's ETXTBSY probe from running
 	// the full script in a second child process that is never killed.
-	cmdPath := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\nsleep 5\n")
+	cmdPath := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\nsleep 5\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the script sleeps 5s, so only the context ends it
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, cmdPath)
-	tracker := configureSubprocess(t.Context(), cmd)
+	tracker := ConfigureSubprocess(t.Context(), cmd)
 
 	err := cmd.Run()
 	require.Error(t, err, "expected command cancellation")
@@ -108,11 +110,11 @@ func TestContextProcessErrorRunPathCancellation(t *testing.T) {
 }
 
 func TestContextProcessErrorDoesNotMaskSignalExitAfterContextDone(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, "sh", "-c", "kill -KILL $$")
-	tracker := configureSubprocess(t.Context(), cmd)
+	tracker := ConfigureSubprocess(t.Context(), cmd)
 
 	err := cmd.Run()
 	require.Error(t, err, "expected signal exit")
@@ -126,7 +128,7 @@ func TestContextProcessErrorDoesNotMaskSignalExitAfterContextDone(t *testing.T) 
 }
 
 func TestConfigureSubprocessEnvironment(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	dir := t.TempDir()
 	for _, tt := range []struct {
@@ -146,7 +148,7 @@ func TestConfigureSubprocessEnvironment(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "sh", "-c", tt.script)
 			cmd.Env = tt.env
 			cmd.Dir = tt.dir
-			configureSubprocess(t.Context(), cmd)
+			ConfigureSubprocess(t.Context(), cmd)
 
 			out, err := cmd.Output()
 			require.NoError(t, err)
@@ -156,7 +158,7 @@ func TestConfigureSubprocessEnvironment(t *testing.T) {
 }
 
 func TestConfigureCapabilityProbePreservesRelativeCommandPath(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	repoDir := t.TempDir()
 	binDir := filepath.Join(repoDir, "bin")
@@ -166,7 +168,7 @@ func TestConfigureCapabilityProbePreservesRelativeCommandPath(t *testing.T) {
 	t.Chdir(repoDir)
 
 	cmd := exec.CommandContext(t.Context(), "./bin/codex", "--help")
-	configureCapabilityProbe(t.Context(), cmd)
+	ConfigureCapabilityProbe(t.Context(), cmd)
 
 	out, err := cmd.Output()
 	require.NoError(t, err)
@@ -175,13 +177,13 @@ func TestConfigureCapabilityProbePreservesRelativeCommandPath(t *testing.T) {
 }
 
 func TestConfigureSubprocessDoesNotMarkCanceledWhenProcessAlreadyExited(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", "exit 0")
-	tracker := configureSubprocess(t.Context(), cmd)
+	tracker := ConfigureSubprocess(t.Context(), cmd)
 
 	require.NoError(t, cmd.Run())
 	require.NotNil(t, cmd.Cancel, "expected wrapped cancel")
@@ -199,7 +201,7 @@ func TestConfigureSubprocessDoesNotMarkCanceledWhenProcessAlreadyExited(t *testi
 // marker (closedPipeOnContext) is what lets contextProcessError still
 // classify the SIGPIPE death as context termination.
 func TestContextPipeCloseClassifiesSIGPIPEWithoutKill(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	// A real SIGPIPE death: Wait returns an ExitError with
 	// "signal: broken pipe", the same shape as an agent killed by the
@@ -214,7 +216,7 @@ func TestContextPipeCloseClassifiesSIGPIPEWithoutKill(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		closer := &countingCloser{}
-		stop := closeOnContextDone(ctx, closer, tracker)
+		stop := CloseOnContextDone(ctx, closer, tracker)
 		defer stop()
 		synctest.Wait()
 		require.True(t, tracker.closedPipeOnContext.Load(),

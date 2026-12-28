@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 func scanStreamJSONLines(r io.Reader, output io.Writer, handle func(string) error) error {
 	br := bufio.NewReader(r)
-	sw, ok := output.(*syncWriter)
+	sw, ok := output.(*launch.SyncWriter)
 	if !ok {
-		sw = newSyncWriter(output)
+		sw = launch.NewSyncWriter(output)
 	}
 
 	for {

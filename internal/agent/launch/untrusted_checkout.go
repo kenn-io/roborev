@@ -1,4 +1,4 @@
-package agent
+package launch
 
 import (
 	"context"
@@ -21,7 +21,7 @@ func WithUntrustedCheckout(ctx context.Context) context.Context {
 	return context.WithValue(ctx, untrustedCheckoutContextKey{}, true)
 }
 
-func untrustedCheckout(ctx context.Context) bool {
+func UntrustedCheckout(ctx context.Context) bool {
 	untrusted, _ := ctx.Value(untrustedCheckoutContextKey{}).(bool)
 	return untrusted
 }
@@ -66,10 +66,10 @@ var untrustedCheckoutEnvValues = []string{
 	"OPENCODE_DISABLE_PROJECT_CONFIG=1",
 }
 
-// untrustedCheckoutEnv returns env adjusted for an agent that runs in an
+// UntrustedCheckoutEnv returns env adjusted for an agent that runs in an
 // untrusted checkout. Other environments are returned unchanged.
-func untrustedCheckoutEnv(ctx context.Context, env []string) []string {
-	if !untrustedCheckout(ctx) {
+func UntrustedCheckoutEnv(ctx context.Context, env []string) []string {
+	if !UntrustedCheckout(ctx) {
 		return env
 	}
 	keys := slices.Clone(untrustedCheckoutEnvKeys)
@@ -77,5 +77,5 @@ func untrustedCheckoutEnv(ctx context.Context, env []string) []string {
 		key, _, _ := strings.Cut(entry, "=")
 		keys = append(keys, key)
 	}
-	return append(filterEnv(env, keys...), untrustedCheckoutEnvValues...)
+	return append(FilterEnv(env, keys...), untrustedCheckoutEnvValues...)
 }

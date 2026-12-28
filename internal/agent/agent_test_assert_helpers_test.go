@@ -2,10 +2,11 @@ package agent
 
 import (
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 // expectedAgents is the single source of truth for registered agent names.
@@ -15,10 +16,10 @@ var expectedAgents = []string{"codex", "claude-code", "gemini", "copilot", "open
 // and validates that the output contains the expected flag and value.
 func verifyAgentPassesFlag(t *testing.T, createAgent func(cmdPath string) Agent, expectedFlag, expectedValue string) {
 	t.Helper()
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	script := "#!/bin/sh\necho \"args: $@\"\n"
-	cmdPath := writeTempCommand(t, script)
+	cmdPath := agenttest.WriteTempCommand(t, script)
 	agent := createAgent(cmdPath)
 
 	result, err := agent.Review(t.Context(), t.TempDir(), "head", "test prompt", nil)
@@ -36,15 +37,6 @@ func verifyAgentPassesFlag(t *testing.T, createAgent func(cmdPath string) Agent,
 
 func containsString(values []string, target string) bool {
 	return slices.Contains(values, target)
-}
-
-// skipIfWindows skips the test on Windows with a message.
-// Use for tests that rely on Unix shell scripts.
-func skipIfWindows(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping test that requires Unix shell scripts")
-	}
 }
 
 // withUnsafeAgents sets the global AllowUnsafeAgents flag and restores it on cleanup.

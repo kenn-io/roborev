@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 )
 
 func BenchmarkAggregateAnalyticsTimeSeries(b *testing.B) {
@@ -59,7 +60,7 @@ func BenchmarkAggregateAnalyticsTimeSeries(b *testing.B) {
 // BenchmarkGetAnalytics measures the complete storage path behind the
 // Analytics view: the window query and the aggregation into a snapshot.
 func BenchmarkGetAnalytics(b *testing.B) {
-	db, until := openAnalyticsBenchmarkDB(b)
+	db, until := storagetest.OpenAnalyticsBenchmarkDB(b)
 	cases := []struct {
 		name string
 		opts AnalyticsOptions
