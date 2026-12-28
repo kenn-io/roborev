@@ -13,6 +13,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -38,23 +39,23 @@ func TestDiscoverySkipsLiveSandboxDaemon(t *testing.T) {
 	dataDir := testenv.SetDataDir(t)
 	t.Setenv("ROBOREV_TEST_PIDNS_DATA", dataDir)
 	t.Setenv("ROBOREV_TEST_PIDNS_SERVE", "1")
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 	testutil.RunPIDNamespaceTest(t, nil, filepath.Join(config.DataDir(), "ready"))
 
-	records, err := runtimeStore().List()
+	records, err := daemonapi.RuntimeStore().List()
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	require.Equal(t, kitdaemon.ProcessScopeForeign, kitdaemon.RuntimeProcessScope(records[0]))
 	path := records[0].SourcePath
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	info, err := GetAnyRunningDaemon()
+	info, err := daemonapi.GetAnyRunningDaemon()
 	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.Nil(t, info)
-	runtimes, err := ListAllRuntimes()
+	runtimes, err := daemonapi.ListAllRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
-	assert.True(t, runtimes[0].unjudged())
+	assert.True(t, runtimes[0].Unjudged())
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
@@ -63,10 +64,10 @@ func TestDiscoverySkipsLiveSandboxDaemon(t *testing.T) {
 func TestServerStartAfterShellLaunchedSandbox(t *testing.T) {
 	if phase := os.Getenv("ROBOREV_TEST_PIDNS_PHASE"); phase != "" {
 		t.Setenv("ROBOREV_DATA_DIR", os.Getenv("ROBOREV_TEST_PIDNS_DATA"))
-		setShortRuntimeDir(t)
+		testutil.ShortRuntimeDir(t)
 		require.Equal(t, 2, os.Getppid(), "shell holds the old daemon's PID")
 		require.Equal(t, 3, os.Getpid())
-		records, err := runtimeStore().List()
+		records, err := daemonapi.RuntimeStore().List()
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, 2, records[0].PID)
@@ -79,41 +80,20 @@ func TestServerStartAfterShellLaunchedSandbox(t *testing.T) {
 		t.Cleanup(func() { _ = server.Close() })
 		errCh, info := startServerAndWaitForRuntime(t, server)
 		assert.Equal(t, 3, info.PID)
-		assert.FileExists(t, filepath.Join(runtimeStore().Dir, "daemon.2.json"))
+		assert.FileExists(t, filepath.Join(daemonapi.RuntimeStore().Dir, "daemon.2.json"))
 		stopTestServer(t, server, errCh)
 		return
 	}
 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ROBOREV_TEST_PIDNS_DATA", testenv.SetDataDir(t))
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 	// Keep the first namespace alive so its inode cannot be reused for start.
 	rec := testutil.UnjudgedRuntimeRecord(t, "tcp", "127.0.0.1:1")
-	_, err := runtimeStore().Write(rec)
+	_, err := daemonapi.RuntimeStore().Write(rec)
 	require.NoError(t, err)
 	t.Setenv("ROBOREV_TEST_RUNTIME_WRITER", "")
 	t.Setenv("ROBOREV_TEST_PIDNS_PHASE", "start")
 	// The trailing command keeps the shell at PID 2 while the daemon runs at PID 3.
 	testutil.RunPIDNamespaceTest(t, []string{"sh", "-c", `"$@"; result=$?; exit "$result"`, "sh"}, "")
-}
-
-func TestSandboxCleanupKeepsHostRuntime(t *testing.T) {
-	if dataDir := os.Getenv("ROBOREV_TEST_HOST_RUNTIME_DATA"); dataDir != "" {
-		t.Setenv("ROBOREV_DATA_DIR", dataDir)
-		assert.Zero(t, CleanupZombieDaemons(DaemonEndpoint{}))
-		return
-	}
-
-	t.Setenv("HOME", t.TempDir())
-	dataDir := testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
-	require.NoError(t, WriteRuntime(DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, "test", nil))
-	path := RuntimePath()
-	before, err := os.ReadFile(path)
-	require.NoError(t, err)
-	t.Setenv("ROBOREV_TEST_HOST_RUNTIME_DATA", dataDir)
-	testutil.RunPIDNamespaceTest(t, nil, "")
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
 }

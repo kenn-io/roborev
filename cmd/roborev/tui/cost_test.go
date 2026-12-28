@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
 )
 
 func TestCostSegmentText(t *testing.T) {
@@ -16,16 +16,16 @@ func TestCostSegmentText(t *testing.T) {
 	_, show := m.costSegmentText()
 	assert.False(show, "nil cost hides segment")
 
-	m.cost = &storage.CostAggregate{}
+	m.cost = &jobcost.CostAggregate{}
 	_, show = m.costSegmentText()
 	assert.False(show, "zero eligible hides segment")
 
-	m.cost = &storage.CostAggregate{TotalUSD: 1.23, JobsWithCost: 18, JobsTotal: 40}
+	m.cost = &jobcost.CostAggregate{TotalUSD: 1.23, JobsWithCost: 18, JobsTotal: 40}
 	text, show := m.costSegmentText()
 	assert.True(show)
 	assert.Equal("~$1.23 (18/40)", text)
 
-	m.cost = &storage.CostAggregate{TotalUSD: 1.23, JobsWithCost: 5, JobsTotal: 5, Complete: true}
+	m.cost = &jobcost.CostAggregate{TotalUSD: 1.23, JobsWithCost: 5, JobsTotal: 5, Complete: true}
 	text, show = m.costSegmentText()
 	assert.True(show)
 	assert.Equal("~$1.23", text)
@@ -36,13 +36,13 @@ func TestHandleCostMsgStaleGuard(t *testing.T) {
 	assert := assert.New(t)
 
 	m := model{fetchSeq: 5}
-	fresh := &storage.CostAggregate{TotalUSD: 2.0, JobsWithCost: 1, JobsTotal: 1}
+	fresh := &jobcost.CostAggregate{TotalUSD: 2.0, JobsWithCost: 1, JobsTotal: 1}
 
 	updated, _ := m.handleCostMsg(costMsg{cost: fresh, seq: 5})
 	assert.Equal(fresh, updated.(model).cost)
 
 	// Stale response from an earlier filter is discarded.
-	stale := &storage.CostAggregate{TotalUSD: 99.0, JobsWithCost: 9, JobsTotal: 9}
+	stale := &jobcost.CostAggregate{TotalUSD: 99.0, JobsWithCost: 9, JobsTotal: 9}
 	updated, _ = updated.(model).handleCostMsg(costMsg{cost: stale, seq: 4})
 	assert.Equal(fresh, updated.(model).cost, "stale seq must not overwrite")
 }
@@ -58,7 +58,7 @@ func TestCostSegmentHiddenAfterFilterChange(t *testing.T) {
 	// Cost fetched for the current filter generation (seq 2) shows.
 	m := model{fetchSeq: 2}
 	updated, _ := m.handleCostMsg(costMsg{
-		cost: &storage.CostAggregate{TotalUSD: 1.50, JobsWithCost: 1, JobsTotal: 2},
+		cost: &jobcost.CostAggregate{TotalUSD: 1.50, JobsWithCost: 1, JobsTotal: 2},
 		seq:  2,
 	})
 	m = updated.(model)
@@ -73,7 +73,7 @@ func TestCostSegmentHiddenAfterFilterChange(t *testing.T) {
 
 	// The refreshed cost for the new generation restores the segment.
 	updated, _ = m.handleCostMsg(costMsg{
-		cost: &storage.CostAggregate{TotalUSD: 0.75, JobsWithCost: 1, JobsTotal: 1, Complete: true},
+		cost: &jobcost.CostAggregate{TotalUSD: 0.75, JobsWithCost: 1, JobsTotal: 1, Complete: true},
 		seq:  3,
 	})
 	m = updated.(model)

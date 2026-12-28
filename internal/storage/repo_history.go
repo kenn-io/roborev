@@ -50,7 +50,7 @@ type historyQuerier interface {
 // Read the registry once, including sync-only rows. Hook deduplication uses
 // the same connection as the insert so concurrent hooks cannot both win.
 func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]historyRepo, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+repoColumns+" FROM repos ORDER BY root_path")
+	rows, err := q.QueryContext(ctx, "SELECT "+RepoColumns+" FROM repos ORDER BY root_path")
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]histo
 		remotes[checkout.Identity] = key
 	}
 	for rows.Next() {
-		r, err := scanRepo(rows)
+		r, err := ScanRepo(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -124,9 +124,9 @@ type CheckoutHistory struct {
 	RepoIDs    []int64
 }
 
-func (h CheckoutHistory) filter() (string, []any) {
-	o := collectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
-	conditions, args := o.appendHistoryFilter(nil, nil)
+func (h CheckoutHistory) Filter() (string, []any) {
+	o := CollectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
+	conditions, args := o.AppendHistoryFilter(nil, nil)
 	return strings.Join(conditions, " AND "), args
 }
 
@@ -137,7 +137,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	if err != nil {
 		return nil, err
 	}
-	path := normalizeRepoPathBestEffort(identifier)
+	path := NormalizeRepoPathBestEffort(identifier)
 	var named, exact []historyRepo
 	for _, r := range repos {
 		if r.RootPath == path {
@@ -178,7 +178,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	return nil, sql.ErrNoRows
 }
 
-func repoIDFilter(ids []int64) (string, []any) {
+func RepoIDFilter(ids []int64) (string, []any) {
 	if len(ids) == 0 {
 		return "0=1", nil
 	}

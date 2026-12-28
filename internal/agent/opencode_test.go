@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func openCodeTextEvent(text string) string {
@@ -23,7 +25,7 @@ func openCodeTextEvent(text string) string {
 
 func TestOpenCodeReview(t *testing.T) {
 	t.Parallel()
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name            string

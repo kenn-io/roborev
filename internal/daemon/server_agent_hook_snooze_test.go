@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -29,7 +30,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 
 	sub := filepath.Join(repo.Root, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
-	setBody, err := json.Marshal(AgentHookSnoozeRequest{
+	setBody, err := json.Marshal(daemonapi.AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: sub,
 		Branch:       "feature/api",
@@ -53,7 +54,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 			"&branch=" + url.QueryEscape("feature/api")
 		resolved := serveHuma(t, server, http.MethodGet, resolvePath, nil)
 		require.Equal(t, http.StatusOK, resolved.Code)
-		var metadata ResolveRepoOutput
+		var metadata daemonapi.ResolveRepoOutput
 		require.NoError(t, json.Unmarshal(resolved.Body.Bytes(), &metadata.Body))
 		require.NotNil(t, metadata.Body.Repo)
 		require.NotNil(t, metadata.Body.Repo.AgentHookSnoozedUntil, "path: %s", path)
@@ -66,12 +67,12 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 		nil,
 	)
 	require.Equal(t, http.StatusOK, other.Code)
-	var otherMetadata ResolveRepoOutput
+	var otherMetadata daemonapi.ResolveRepoOutput
 	require.NoError(t, json.Unmarshal(other.Body.Bytes(), &otherMetadata.Body))
 	require.NotNil(t, otherMetadata.Body.Repo)
 	assert.Nil(otherMetadata.Body.Repo.AgentHookSnoozedUntil)
 
-	offBody, err := json.Marshal(AgentHookSnoozeRequest{
+	offBody, err := json.Marshal(daemonapi.AgentHookSnoozeRequest{
 		RepoPath:     mainRoot,
 		WorktreePath: sub,
 		Branch:       "feature/api",
@@ -98,7 +99,7 @@ func TestAgentHookSnoozeAPIUpdatesResolveMetadata(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(active)
 
-	relative, err := json.Marshal(AgentHookSnoozeRequest{
+	relative, err := json.Marshal(daemonapi.AgentHookSnoozeRequest{
 		RepoPath: mainRoot, WorktreePath: ".", Enabled: true, SnoozedUntil: until,
 	})
 	require.NoError(t, err)

@@ -144,8 +144,8 @@ wire_api = "responses"
 // codexLoginRoute returns the API that accepts the host's Codex login and the
 // Python subscript that reads its credential from auth.json. Codex uses an API
 // key when auth_mode says so, or when auth_mode is absent and a key is stored.
-// The subscript is fixed before the run, so a login that changes kind during
-// it fails instead of sending one kind of credential to the other API.
+// The upstream and subscript are fixed together before the run, so a login that
+// changes kind during it never sends one kind of credential to the other API.
 func codexLoginRoute(path string) (upstream, credential string, err error) {
 	var login struct {
 		Mode   string `json:"auth_mode"`

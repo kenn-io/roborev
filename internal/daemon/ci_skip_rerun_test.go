@@ -12,15 +12,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
-
-// skipReviewLabel is the skip produced by a PR labeled skip-review.
-var skipReviewLabel = ciSkip{
-	description: "Review skipped: label skip-review",
-	reason:      `it has label "skip-review"`,
-}
 
 func TestCIPanelSkipRerunOrdering(t *testing.T) {
 	for _, phase := range []string{"deferred", "done"} {
@@ -31,30 +30,30 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 				h.Cfg.CI.SkipLabels = []string{"skip-review"}
 				comments := h.CaptureComments()
 				statuses := h.CaptureCommitStatuses()
-				pr := ghPR{Number: 7, HeadRefOid: "head-a", BaseRefName: "main", Labels: []string{"skip-review"}}
+				pr := cipoll.GhPR{Number: 7, HeadRefOid: "head-a", BaseRefName: "main", Labels: []string{"skip-review"}}
 				panel, synth, _ := h.seedCIPanelRun(t, "acme/api", pr.Number, pr.HeadRefOid, "base..head-a",
-					[]jobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
+					[]jobtest.JobSpec{{Agent: "test", Status: "failed", Error: "model unavailable"}})
 				h.markJobFailed(t, synth.ID, "no member output")
 				if phase == "done" {
 					for range 2 {
-						require.NoError(t, h.DB.DeferReviewAttempt("acme/api", pr.Number, pr.HeadRefOid,
+						require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid,
 							"genuine", "model unavailable", &panel.PanelRunUUID, time.Now(), true))
 					}
 				}
-				h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-				before, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+				h.Poller.HandleReviewFailed(jobtest.CiEvent(synth.ID, "review.failed"))
+				before, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.Equal(t, phase, before.State)
 				*statuses = nil
 				*comments = nil
-				server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+				server := newServerWithLogs(h.DB, h.Cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 				t.Cleanup(func() { require.NoError(t, server.Close()) })
-				request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, testUUID("skip-rerun")))
-				var rerun RerunJobOutput
+				request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, daemontest.UUID("skip-rerun")))
+				var rerun daemonapi.RerunJobOutput
 				skipCalls := 0
 				skipErr := errors.New("GitHub unavailable")
 				skipFirst := ordering == "skip first" || ordering == "skip check fails" || ordering == "skip status fails"
-				h.Poller.setSkippedCheckFn = func(string, string, string) error {
+				h.Poller.SetSkippedCheckFn = func(string, string, string) error {
 					skipCalls++
 					// The HTTP handler must return while the GitHub call is still
 					// in flight, without acquiring ownership of the skipped target.
@@ -68,7 +67,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					return nil
 				}
 				if ordering == "skip status fails" {
-					h.Poller.setCommitStatusFn = func(string, string, string, string) error {
+					h.Poller.SetCommitStatusFn = func(string, string, string, string) error {
 						response := serveHuma(t, server, http.MethodPost, "/api/job/rerun", request)
 						assert.Equal(http.StatusConflict, response.Code, response.Body.String())
 						return skipErr
@@ -76,14 +75,14 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 				}
 
 				if skipFirst {
-					err = h.Poller.processPR(t.Context(), "acme/api", pr, h.Cfg)
+					err = h.Poller.ProcessPR(t.Context(), "acme/api", pr, h.Cfg)
 					if phase == "done" {
 						require.NoError(t, err)
 						require.Zero(t, skipCalls, "completed attempts use the health reconciliation skip path")
-						h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
-							return []ghPR{pr}, nil
+						h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
+							return []cipoll.GhPR{pr}, nil
 						}
-						err = h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg)
+						err = h.Poller.PollRepo(t.Context(), "acme/api", h.Cfg)
 					}
 					if ordering == "skip first" {
 						require.NoError(t, err)
@@ -91,7 +90,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 						require.ErrorIs(t, err, skipErr)
 					}
 					assert.Equal(1, skipCalls)
-					attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+					attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 					require.NoError(t, err)
 					if ordering == "skip first" {
 						assert.Nil(attempt)
@@ -119,29 +118,29 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 						if ordering == "rerun posted" {
 							h.markJobDoneWithReview(t, members[0].ID, "test", "No issues found.")
 							h.completeSynthesisWithReview(t, rerun.Body.JobID, "No issues found.")
-							h.Poller.handleReviewCompleted(ciEvent(rerun.Body.JobID, "review.completed"))
+							h.Poller.HandleReviewCompleted(jobtest.CiEvent(rerun.Body.JobID, "review.completed"))
 						} else {
 							h.markJobCanceled(t, members[0].ID, reviewpkg.TimeoutErrorPrefix+"deadline")
 							h.markJobFailed(t, rerun.Body.JobID, "no member output")
-							h.Poller.handleReviewFailed(ciEvent(rerun.Body.JobID, "review.failed"))
+							h.Poller.HandleReviewFailed(jobtest.CiEvent(rerun.Body.JobID, "review.failed"))
 						}
-						finished, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+						finished, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 						require.NoError(t, err)
 						require.Equal(t, "done", finished.State)
 					}
 					statusCount := len(*statuses)
 					// The skip decision was made from the previous attempt before
 					// the rerun transferred ownership, possibly finishing already.
-					err = h.Poller.skipPR("acme/api", pr, skipReviewLabel, before)
-					require.ErrorIs(t, err, storage.ErrCIPanelActive)
+					err = h.Poller.SkipPR("acme/api", pr, skipReviewLabel, before)
+					require.ErrorIs(t, err, cistore.ErrCIPanelActive)
 					if ordering == "rerun queued" {
-						err = h.Poller.skipPR("acme/api", pr, skipReviewLabel, nil)
-						require.ErrorIs(t, err, storage.ErrCIPanelActive, "a previously absent attempt cannot erase a new owner")
+						err = h.Poller.SkipPR("acme/api", pr, skipReviewLabel, nil)
+						require.ErrorIs(t, err, cistore.ErrCIPanelActive, "a previously absent attempt cannot erase a new owner")
 					}
 					assert.Zero(skipCalls)
 					assert.Len(*statuses, statusCount, "stale skip must not overwrite successor status")
 				}
-				attempt, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+				attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				require.NotNil(t, attempt, "skip must not remove the successor's attempt")
 				expectedState := "pending"
@@ -149,7 +148,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 					expectedState = "done"
 				}
 				assert.Equal(expectedState, attempt.State)
-				current, err := h.DB.GetActiveCIPanelByPRSHA("acme/api", pr.Number, pr.HeadRefOid)
+				current, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", pr.Number, pr.HeadRefOid)
 				require.NoError(t, err)
 				assert.Equal(*rerun.Body.RunUUID, current.PanelRunUUID)
 			})

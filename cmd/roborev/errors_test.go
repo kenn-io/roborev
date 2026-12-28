@@ -9,49 +9,25 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestUsageErrorPreservesCause(t *testing.T) {
-	assert := assert.New(t)
-	property := func(message string) bool {
-		cause := errors.New(message)
-		cmd := &cobra.Command{Use: "list"}
-		err := usageErr(cmd, cause)
-		var exit *exitError
-		require.ErrorAs(t, err, &exit, "message=%q", message)
-		return assert.Equal(2, exit.code) &&
-			assert.ErrorIs(err, cause) &&
-			assert.Equal(message, err.Error()) &&
-			assert.True(cmd.SilenceUsage)
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
-// Empty messages are valid causes too.
-func TestUsageErrorEmptyMessage(t *testing.T) {
-	cause := errors.New("")
-	err := usageErr(&cobra.Command{Use: "list"}, cause)
-	var exit *exitError
-	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, 2, exit.code)
-	assert.Empty(t, err.Error())
-	assert.ErrorIs(t, err, cause)
-}
-
 func TestCLIUsageRecovery(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("example.txt", "fixture", "fixture")
 	t.Chdir(repo.Dir)
 	for _, tc := range []struct {
@@ -101,8 +77,8 @@ func TestCLIUsageRecovery(t *testing.T) {
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			code := executeCLI(root, tc.args)
-			assert.Equal(t, tc.code, code)
+			Code := cli.Execute(root, tc.args)
+			assert.Equal(t, tc.code, Code)
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), "hint:")
 			assert.Contains(t, stderr.String(), tc.help)
@@ -122,75 +98,8 @@ func TestCLIWordsReachCommandsThatTakeThem(t *testing.T) {
 	}
 }
 
-func TestCLIErrorModeSelectors(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		json bool
-	}{
-		{[]string{"--bogus", "--json"}, true},
-		{[]string{"--json", "--bogus"}, true},
-		{[]string{"--json", "--json=false"}, false},
-		{[]string{"--json=false", "--json"}, true},
-		{[]string{"--json=true"}, true},
-		{[]string{"--json=invalid"}, false},
-		{[]string{"--", "--json"}, false},
-		{[]string{"--prompt", "--json"}, false},
-		{[]string{"-p", "--json"}, false},
-		{[]string{"-vp--json"}, false},
-		{[]string{"--prompt=--json"}, false},
-		{[]string{"--prompt", "data", "--json"}, true},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			cmd := &cobra.Command{Use: "example"}
-			cmd.Flags().Bool("json", false, "")
-			cmd.Flags().BoolP("verbose", "v", false, "")
-			cmd.Flags().StringP("prompt", "p", "", "")
-			assert.Equal(t, tc.json, cliBoolFlag(cmd, tc.args, "json"))
-		})
-	}
-}
-
-func TestCLIErrorSilenceAndFormats(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		args   []string
-		err    error
-		code   int
-		want   string
-		absent string
-	}{
-		{"runtime", nil, errors.New("failed"), 1, "hint: run 'example --help'", "Usage:"},
-		{"agent", []string{"--agent"}, errors.New("failed"), 1, "Hint:", "hint:"},
-		{"quiet", []string{"--quiet"}, invalidValue(errors.New("invalid")), 4, "Error: invalid", "hint:"},
-		{"verdict", nil, &exitError{code: 1}, 1, "", "Error:"},
-		{"diagnostics already printed", []string{"--json"}, &exitError{code: 1, silent: true}, 1, "", "error"},
-		{"export reset", nil, &exitError{code: 3, cause: errors.New("reset cursor")}, 3, "Error: reset cursor", "Usage:"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := &cobra.Command{Use: "example"}
-			cmd.Flags().Bool("json", false, "")
-			cmd.Flags().Bool("agent", false, "")
-			cmd.Flags().Bool("quiet", false, "")
-			var stderr strings.Builder
-			cmd.SetErr(&stderr)
-			assert.Equal(t, tc.code, renderCLIError(cmd, tc.args, tc.err))
-			assert.Contains(t, stderr.String(), tc.want)
-			assert.NotContains(t, stderr.String(), tc.absent)
-		})
-	}
-	t.Run("provider agent is not output mode", func(t *testing.T) {
-		cmd := &cobra.Command{Use: "review"}
-		cmd.Flags().String("agent", "", "")
-		var stderr strings.Builder
-		cmd.SetErr(&stderr)
-		assert.Equal(t, 1, renderCLIError(cmd, []string{"--agent", "test"}, errors.New("failed")))
-		assert.Contains(t, stderr.String(), "hint:")
-		assert.NotContains(t, stderr.String(), "Hint:")
-	})
-}
-
 func TestCLIJSONBuffersDiagnostics(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, fail := range []bool{true, false} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
@@ -198,8 +107,8 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 			cmd, _, err := root.Find([]string{"version"})
 			require.NoError(t, err)
 			cmd.RunE = func(*cobra.Command, []string) error {
-				fmt.Fprintln(lifecycleOut, "startup progress")
-				fmt.Fprintln(cliWarningOut, "configuration warning")
+				fmt.Fprintln(cli.LifecycleOut, "startup progress")
+				fmt.Fprintln(cli.WarningOut, "configuration warning")
 				if fail {
 					return errors.New("failed")
 				}
@@ -208,7 +117,7 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			code := executeCLI(root, []string{"version", "--json"})
+			code := cli.Execute(root, []string{"version", "--json"})
 			assert.Empty(t, out.String())
 			if fail {
 				assert.Equal(t, 1, code)
@@ -222,7 +131,7 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 }
 
 func TestQuietReviewOutsideRepo(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	dir := t.TempDir()
 	testutil.NonGitDir(t, dir)
@@ -233,14 +142,14 @@ func TestQuietReviewOutsideRepo(t *testing.T) {
 			var output strings.Builder
 			root.SetOut(&output)
 			root.SetErr(&output)
-			assert.Equal(t, 0, executeCLI(root, []string{"review", "--quiet", flag, "bogus"}))
+			assert.Equal(t, 0, cli.Execute(root, []string{"review", "--quiet", flag, "bogus"}))
 			assert.Empty(t, output.String())
 		})
 	}
 }
 
 func TestCLIInvalidValuesAndRecovery(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	dir := t.TempDir()
 	testutil.NonGitDir(t, dir)
@@ -287,7 +196,7 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			stdout := captureStdout(t, func() { assert.Equal(t, tc.code, executeCLI(root, tc.args)) })
+			stdout := clitest.CaptureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
 			assert.Empty(t, stdout)
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), tc.hint)
@@ -297,7 +206,7 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 }
 
 func TestCLIExperimentReportErrors(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	server := daemon.NewServer(testutil.OpenTestDB(t), config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
@@ -320,7 +229,7 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 			root.SetOut(&out)
 			root.SetErr(&stderr)
 			args := append([]string{"--server", srv.URL, "report", "experiment", "x-v1"}, tc.args...)
-			assert.Equal(t, 4, executeCLI(root, args))
+			assert.Equal(t, 4, cli.Execute(root, args))
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), tc.message)
 		})
@@ -328,7 +237,7 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 }
 
 func TestCLIRefusedServerKey(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -337,22 +246,24 @@ func TestCLIRefusedServerKey(t *testing.T) {
 	root := newRootCmd()
 	var stderr strings.Builder
 	root.SetErr(&stderr)
-	require.Equal(t, 1, executeCLI(root, []string{"job", "list", "--server", server.URL}))
+	require.Equal(t, 1, cli.Execute(root, []string{"job", "list", "--server", server.URL}))
 	assert.NotContains(t, stderr.String(), "check the --server address")
 	assert.Contains(t, stderr.String(), "auth_key")
 	assert.NotContains(t, stderr.String(), "--help")
 }
 
 func TestCLIDaemonRecoveryHints(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	oldGet, oldStart, oldCleanup := getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons
-	t.Cleanup(func() { getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons = oldGet, oldStart, oldCleanup })
+	oldGet, oldStart, oldCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons
+	t.Cleanup(func() {
+		lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons = oldGet, oldStart, oldCleanup
+	})
 	localFailure := errors.New("synthetic startup failure")
 	starts := 0
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	startDaemonForEnsure = func() error { starts++; return localFailure }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return localFailure }
+	lifecycle.CleanupZombieDaemons = func() int { return 0 }
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
 			args := []string{"list", "--json"}
@@ -366,7 +277,7 @@ func TestCLIDaemonRecoveryHints(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			assert.Equal(t, 1, executeCLI(root, args))
+			assert.Equal(t, 1, cli.Execute(root, args))
 			assert.Empty(t, out.String())
 			var envelope struct {
 				Error struct {
@@ -392,7 +303,7 @@ func TestCLIDaemonRecoveryHints(t *testing.T) {
 }
 
 func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, args := range [][]string{
 		{"show", "--job", "42"},
@@ -418,7 +329,7 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			assert.Equal(t, 1, executeCLI(root, append(args, "--json")))
+			assert.Equal(t, 1, cli.Execute(root, append(args, "--json")))
 			assert.Empty(t, out.String())
 			var envelope map[string]any
 			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope))
@@ -431,7 +342,7 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 }
 
 func TestCLIInputErrorsJSON(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
 		args []string
@@ -455,7 +366,7 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			stdout := captureStdout(t, func() { assert.Equal(t, tc.code, executeCLI(root, tc.args)) })
+			stdout := clitest.CaptureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
 			assert.Empty(t, stdout)
 			assert.Empty(t, out.String())
 			var envelope struct {
@@ -471,65 +382,8 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 	}
 }
 
-func TestCLIJSONArbitraryBytes(t *testing.T) {
-	assert := assert.New(t)
-	property := func(messageBytes, hintBytes []byte) bool {
-		if len(hintBytes) == 0 {
-			hintBytes = []byte{0}
-		}
-		message, hint := string(messageBytes), string(hintBytes)
-		cmd := &cobra.Command{Use: "example"}
-		cmd.Flags().Bool("json", false, "")
-		var out strings.Builder
-		cmd.SetErr(&out)
-		if !assert.Equal(1, renderCLIError(cmd, []string{"--json"}, withHint(errors.New(message), hint))) {
-			return false
-		}
-		var envelope struct {
-			Error struct {
-				Message string `json:"message"`
-				Hint    string `json:"hint"`
-			} `json:"error"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out.String()), &envelope), "message=%q hint=%q", message, hint)
-		return assert.Equal(strings.ToValidUTF8(message, "\uFFFD"), envelope.Error.Message) &&
-			assert.Equal(strings.ToValidUTF8(hint, "\uFFFD"), envelope.Error.Hint)
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
-func TestCLIJSONInvalidUTF8Hint(t *testing.T) {
-	cmd := &cobra.Command{Use: "example"}
-	cmd.Flags().Bool("json", false, "")
-	var out strings.Builder
-	cmd.SetErr(&out)
-	assert.Equal(t, 1, renderCLIError(cmd, []string{"--json"}, withHint(errors.New(""), "\x80")))
-	assert.JSONEq(t, `{"error":{"code":"runtime","message":"","hint":"�","exit_code":1}}`, out.String())
-}
-
-func TestCLIErrorWrapperComposition(t *testing.T) {
-	assert := assert.New(t)
-	property := func(message, hint string, rawCode uint8) bool {
-		if hint == "" {
-			hint = "\x00"
-		}
-		code := int(rawCode%4) + 1
-		cause := errors.New(message)
-		original := &exitError{code: code, cause: cause, hint: hint, kind: "specific"}
-		wrapped := withHint(fmt.Errorf("context: %w", original), "generic")
-		wrapped = usageErr(&cobra.Command{Use: "example"}, wrapped)
-		var exit *exitError
-		require.ErrorAs(t, wrapped, &exit, "message=%q hint=%q code=%d", message, hint, code)
-		return assert.Equal(code, exit.code) &&
-			assert.Equal(hint, exit.hint) &&
-			assert.ErrorIs(wrapped, cause) &&
-			assert.Equal("context: "+message, wrapped.Error())
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
 func TestCLIExecutableParentValidatesServer(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, name := range []string{"init", "install-hook"} {
 		for _, tc := range []struct {
@@ -550,7 +404,7 @@ func TestCLIExecutableParentValidatesServer(t *testing.T) {
 				var out, stderr strings.Builder
 				root.SetOut(&out)
 				root.SetErr(&stderr)
-				assert.Equal(t, tc.code, executeCLI(root, []string{name, "--server", tc.server}))
+				assert.Equal(t, tc.code, cli.Execute(root, []string{name, "--server", tc.server}))
 				assert.False(t, ran, "validation must run before an executable parent can write local state")
 				assert.Empty(t, out.String())
 				assert.Contains(t, stderr.String(), name+" --help")
@@ -560,7 +414,7 @@ func TestCLIExecutableParentValidatesServer(t *testing.T) {
 }
 
 func TestCLIHookFailuresKeepBriefDiagnostics(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
 		args    []string
@@ -574,7 +428,7 @@ func TestCLIHookFailuresKeepBriefDiagnostics(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			assert.Equal(t, 1, executeCLI(root, tc.args))
+			assert.Equal(t, 1, cli.Execute(root, tc.args))
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), "Error: "+tc.message)
 			assert.NotContains(t, stderr.String(), "hint:")
@@ -586,13 +440,13 @@ func TestCLIHookFailuresKeepBriefDiagnostics(t *testing.T) {
 	var out, stderr strings.Builder
 	root.SetOut(&out)
 	root.SetErr(&stderr)
-	assert.Equal(t, 1, executeCLI(root, []string{"post-commit", "--bogus"}))
+	assert.Equal(t, 1, cli.Execute(root, []string{"post-commit", "--bogus"}))
 	assert.Empty(t, out.String())
 	assert.Empty(t, stderr.String())
 }
 
 func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com'\n"), 0o600))
@@ -600,54 +454,14 @@ func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
 	var out, stderr strings.Builder
 	root.SetOut(&out)
 	root.SetErr(&stderr)
-	assert.Equal(t, 2, executeCLI(root, []string{"--server", "https://reviews.example.com", "show"}))
+	assert.Equal(t, 2, cli.Execute(root, []string{"--server", "https://reviews.example.com", "show"}))
 	assert.Empty(t, out.String())
 	assert.Contains(t, stderr.String(), "remote show requires --job")
 	assert.NotContains(t, stderr.String(), "git repository")
 }
 
-func TestCLIOutputSelectorsAgreeWithFlagParser(t *testing.T) {
-	assert := assert.New(t)
-	property := func(value string, first, last, short, separator bool) bool {
-		cmd := &cobra.Command{Use: "example"}
-		cmd.Flags().Bool("json", false, "")
-		cmd.Flags().String("agent", "", "")
-		cmd.Flags().StringP("prompt", "p", "", "")
-		args := []string{"--json=" + fmt.Sprint(first), "--agent", value}
-		if short {
-			args = append(args, "-p", value)
-		} else {
-			args = append(args, "--prompt="+value)
-		}
-		args = append(args, "--json="+fmt.Sprint(last))
-		if separator {
-			args = append(args, "--", "--json="+fmt.Sprint(!last))
-		}
-		require.NoError(t, cmd.ParseFlags(args), "args=%q", args)
-		want, err := cmd.Flags().GetBool("json")
-		require.NoError(t, err, "args=%q", args)
-		return assert.Equal(want, cliBoolFlag(cmd, args, "json")) &&
-			assert.False(cliBoolFlag(cmd, args, "agent"))
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
-// Production executes one command per process; root integration tests must
-// restore the globals also used by standalone command fixtures.
-func isolateCLIErrorGlobals(t *testing.T) {
-	t.Helper()
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	oldVerbose, oldFromSkill := verbose, fromSkill
-	serverAddr, parsedServerEndpoint = "", nil
-	verbose, fromSkill = false, false
-	t.Cleanup(func() {
-		serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint
-		verbose, fromSkill = oldVerbose, oldFromSkill
-	})
-}
-
 func TestCLIReportRejectsPositionalArgs(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, name := range []string{"summary", "insights"} {
 		t.Run(name, func(t *testing.T) {
 			root := newRootCmd()
@@ -659,7 +473,7 @@ func TestCLIReportRejectsPositionalArgs(t *testing.T) {
 			}
 			var stderr strings.Builder
 			root.SetErr(&stderr)
-			require.Equal(t, 2, executeCLI(root, []string{"report", name, "project", "--json"}))
+			require.Equal(t, 2, cli.Execute(root, []string{"report", name, "project", "--json"}))
 			var envelope struct {
 				Error struct {
 					Code     string `json:"code"`
@@ -676,11 +490,11 @@ func TestCLIReportRejectsPositionalArgs(t *testing.T) {
 }
 
 func TestJSONLaunchFlags(t *testing.T) {
-	isolateCLIErrorGlobals(t)
-	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
+	clitest.IsolateCLIErrorGlobals(t)
+	repo := clitest.CreateTestRepo(t, map[string]string{"example.go": "package example\n"})
 	t.Chdir(repo.Dir)
-	handler, state := testutil.NewMockDaemonHandler(MockServerOpts{})
-	daemonFromHandler(t, handler)
+	handler, State := testutil.NewMockDaemonHandler(clitest.MockServerOpts{})
+	clitest.DaemonFromHandler(t, handler)
 
 	for _, args := range [][]string{
 		{"analyze", "refactor", "example.go", "--json", "--wait"},
@@ -697,17 +511,17 @@ func TestJSONLaunchFlags(t *testing.T) {
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			before := state.Enqueues()
-			code := executeCLI(root, args)
+			before := State.Enqueues()
+			Code := cli.Execute(root, args)
 			flag := args[len(args)-1]
 			if flag == "--json" {
-				require.Equal(t, 0, code, stderr.String())
-				assert.Equal(t, before+1, state.Enqueues())
+				require.Equal(t, 0, Code, stderr.String())
+				assert.Equal(t, before+1, State.Enqueues())
 				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
 				return
 			}
-			assert.Equal(t, before, state.Enqueues())
-			assert.Equal(t, 2, code)
+			assert.Equal(t, before, State.Enqueues())
+			assert.Equal(t, 2, Code)
 			assert.Empty(t, out.String())
 			var envelope struct {
 				Error struct {

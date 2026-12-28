@@ -11,8 +11,10 @@ import (
 	"github.com/atotto/clipboard"
 	osc52 "github.com/aymanbagabas/go-osc52/v2"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 )
 
@@ -192,7 +194,7 @@ type (
 		hasMore bool
 		append  bool             // true to append to existing jobs, false to replace
 		seq     int              // fetch sequence number — stale responses (seq < model.fetchSeq) are discarded
-		stats   storage.JobStats // aggregate counts from server
+		stats   listing.JobStats // aggregate counts from server
 	}
 )
 
@@ -201,7 +203,7 @@ type statusMsg struct {
 	gen    uint64 // fetch generation — discard if < model.fetchGen
 }
 type costMsg struct {
-	cost *storage.CostAggregate // nil = hide segment (error or unexpressible scope)
+	cost *jobcost.CostAggregate // nil = hide segment (error or unexpressible scope)
 	seq  int                    // fetch sequence — stale responses (seq < model.fetchSeq) discarded
 }
 type reviewMsg struct {
@@ -475,8 +477,8 @@ type commitMsgMsg struct {
 	err     error
 }
 type reconnectMsg struct {
-	endpoint daemon.DaemonEndpoint // New daemon endpoint if found
-	version  string                // Daemon version (to avoid sync call in Update)
+	endpoint daemonapi.DaemonEndpoint // New daemon endpoint if found
+	version  string                   // Daemon version (to avoid sync call in Update)
 	err      error
 }
 

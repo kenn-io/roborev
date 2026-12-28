@@ -14,7 +14,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -45,7 +45,7 @@ func readErrorBody(body io.Reader, status string) string {
 }
 
 func newDaemonAPI(
-	ep daemon.DaemonEndpoint,
+	ep daemonapi.DaemonEndpoint,
 	httpClient *http.Client,
 ) *roborevclient.Client {
 	client, err := roborevclient.NewWithHTTPClient(

@@ -81,7 +81,7 @@ func createRepo(t *testing.T, db *DB, path string) *Repo {
 // createLegacyRepo seeds a repo without relying on the current schema.
 func createLegacyRepo(t *testing.T, db *DB, path string) *Repo {
 	t.Helper()
-	root, err := normalizeRepoPath(path)
+	root, err := NormalizeRepoPath(path)
 	require.NoError(t, err)
 	name := filepath.Base(root)
 	result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name) VALUES (?, ?)`, root, name)
@@ -156,12 +156,6 @@ func backdateJobStartWithOffset(t *testing.T, db *DB, jobID int64, d time.Durati
 	startTime := time.Now().Add(-d).In(loc).Format(time.RFC3339)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = ? WHERE id = ?`, startTime, jobID)
 	require.NoError(t, err, "failed to backdate job with offset: %v")
-}
-
-func setJobBranch(t *testing.T, db *DB, jobID int64, branch string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = ? WHERE id = ?`, branch, jobID)
-	require.NoError(t, err, "failed to set job branch: %v")
 }
 
 // setJobAgentInvoked marks a job as having actually invoked an agent, which is
@@ -251,12 +245,4 @@ func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID 
 		ID: id, RepoID: repoID, CommitID: &commitID, GitRef: sha,
 		Agent: "codex", Status: JobStatusQueued, UUID: &jobUUID, SourceMachineID: &machineID,
 	}
-}
-
-// markReviewSynced acknowledges a review as pushed without the snapshot
-// checks MarkReviewsSynced applies.
-func markReviewSynced(t *testing.T, db *DB, reviewID int64) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, preciseTimestampAt(time.Now()), reviewID)
-	require.NoError(t, err)
 }

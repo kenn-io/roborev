@@ -232,12 +232,23 @@ For `roborev_list_jobs`, `repo_path` can point anywhere inside a registered
 checkout or linked worktree; unknown paths return `not_found`. Relative paths
 return `invalid_argument`; omit `repo_path` to list every repository.
 
+By default, `roborev_list_jobs` shows each panel's synthesis job. Pass its
+`panel_run_uuid` as `panel_run` to list that run's synthesis job and members, or
+set `include_panel_members` to `true` to include members across runs. Member
+rows include `panel_member_name` and `non_voting`. Pass a member's `id` as
+`job_id` to `roborev_get_review` to read its individual review.
+
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
 member, `roborev_get_review` also returns a top-level `synthesis_job_id` naming
 its run's synthesis parent; comment on and close the parent rather than the
 member. A skipped job has no review and no verdict; its job row carries
 `skip_reason`, such as every changed file being excluded.
+
+For a panel review, `roborev_get_review` also returns `panel_members`: each
+reviewer's `job_id`, name, agent, model, review type, status, verdict, finding
+counts, and `non_voting` flag. The list is present while synthesis is still
+pending, so you can read finished members early.
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
 `failed`, `canceled`, or `skipped` with a note when a job has no output.

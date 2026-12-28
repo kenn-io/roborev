@@ -220,7 +220,7 @@ func TestClaimJobReturnsClaimedRowWhenWorkerHasNewerOrphan(t *testing.T) {
 	// A clock rollback leaves the orphan with a later start than the next claim.
 	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET started_at = ? WHERE id = ?`,
-		preciseTimestampAt(time.Now().Add(time.Hour)), orphan.ID,
+		PreciseTimestampAt(time.Now().Add(time.Hour)), orphan.ID,
 	)
 	require.NoError(t, err)
 
@@ -411,7 +411,7 @@ func TestHasClaimableJobMatchesClaim(t *testing.T) {
 		{name: "retry delay pending", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
 			job := enqueue(EnqueueOpts{})
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
-				preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+				PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 			require.NoError(t, err)
 		}},
 		{name: "session busy", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
@@ -450,7 +450,7 @@ func TestClaimJobSkipsWriteLockWhileQueuedJobWaitsForRetry(t *testing.T) {
 	env := setupJobEnv(t, "/tmp/claim-retry-wait", "claim-retry-wait")
 	_, err := env.db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
-		preciseTimestampAt(time.Now().Add(time.Hour)), env.job.ID)
+		PreciseTimestampAt(time.Now().Add(time.Hour)), env.job.ID)
 	require.NoError(t, err)
 	lockConn, err := env.db.Conn(t.Context())
 	require.NoError(t, err)
@@ -975,7 +975,7 @@ func TestRetryJobBackoffDefersClaim(t *testing.T) {
 	// Once the gate is in the past, the same job is claimable. Set the
 	// column directly instead of sleeping a real backoff — we're testing
 	// the predicate, not the clock.
-	past := preciseTimestampAt(time.Now().Add(-time.Minute))
+	past := PreciseTimestampAt(time.Now().Add(-time.Minute))
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, past, job.ID)
 	require.NoError(t, err)
 
@@ -2192,54 +2192,6 @@ func TestClassifyTransitionsRequireRunningOwner(t *testing.T) {
 	}
 }
 
-// TestJobColumnsRoundTrip verifies the backup, min-severity, and panel
-// columns survive enqueue and every loader that builds a full ReviewJob.
-func TestJobColumnsRoundTrip(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/job-columns-rt")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	runUUID := testUUID("run-1")
-	const configJSON = `{"agent":"test","review_type":"security"}`
-
-	enqueued, err := db.EnqueueJob(EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
-		JobType: JobTypeReview, ReviewType: "security",
-		BackupAgent: "claude-code", BackupModel: "opus", MinSeverity: "high",
-		PanelRunUUID: &runUUID, PanelRole: "member", PanelName: "branch_final",
-		PanelMemberName: "security", PanelMemberIndex: 1, PanelMemberConfigJSON: configJSON,
-	})
-	require.NoError(t, err)
-	assert.False(t, enqueued.ClaimBlocked, "members are never claim_blocked")
-	byID, err := db.GetJobByID(enqueued.ID)
-	require.NoError(t, err)
-	listed, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	claimed := claimJob(t, db, "worker-1")
-
-	for name, job := range map[string]*ReviewJob{
-		"EnqueueJob": enqueued, "GetJobByID": byID, "ListJobs": &listed[0], "ClaimJob": claimed,
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			assert.Equal("claude-code", job.BackupAgent)
-			assert.Equal("opus", job.BackupModel)
-			assert.Equal("high", job.MinSeverity)
-			assert.Equal(&runUUID, job.PanelRunUUID)
-			assert.Equal("member", job.PanelRole)
-			assert.Equal("branch_final", job.PanelName)
-			assert.Equal("security", job.PanelMemberName)
-			assert.Equal(1, job.PanelMemberIndex)
-			assert.JSONEq(configJSON, job.PanelMemberConfigJSON)
-		})
-	}
-
-	plain, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "def456", Agent: "test"})
-	require.NoError(t, err)
-	assert.Empty(t, plain.MinSeverity, "an unset min severity stays empty")
-}
-
 func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2541,30 +2493,6 @@ func TestEnqueuePostCommitJobAbandonedByCallerInsertsNothing(t *testing.T) {
 	})
 }
 
-// Listings treat a non-NULL verdict_bool as proof that a non-empty review
-// output exists (so they can skip reading the output column). An empty or
-// unknown-verdict completion must therefore leave verdict_bool NULL, matching
-// CompleteJob.
-func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/fix-output-repo")
-	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "fix456", Agent: "test", JobType: JobTypeFix})
-	require.NoError(t, err)
-	claimJob(t, db, "w1")
-	require.NoError(t, db.CompleteFixJob(job.ID, "test", "Fixed it", "patch content"))
-
-	var verdict sql.NullInt64
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT verdict_bool FROM reviews WHERE job_id = ?", job.ID).Scan(&verdict))
-	assert.False(t, verdict.Valid)
-
-	jobs, err := db.ListJobs("done", "", 0, 0, WithJobType(JobTypeFix))
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	require.Equal(t, job.ID, jobs[0].ID)
-	assert.Nil(t, jobs[0].Verdict)
-}
-
 func TestClaimableForegroundReviews(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2579,7 +2507,7 @@ func TestClaimableForegroundReviews(t *testing.T) {
 	eligible, err := db.ClaimableForegroundReviews(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, eligible)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0, retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0, retry_not_before = ? WHERE id = ?`, PreciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
 	require.NoError(t, err)
 	eligible, err = db.ClaimableForegroundReviews(t.Context())
 	require.NoError(t, err)

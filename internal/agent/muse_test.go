@@ -13,6 +13,8 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestMuseBuildArgs(t *testing.T) {
@@ -51,9 +53,9 @@ func TestMuseBuildArgs(t *testing.T) {
 }
 
 func TestMuseReviewPromptAndOutput(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 prev=""
 for arg in "$@"; do
@@ -77,13 +79,13 @@ printf 'status message\n' >&2
 }
 
 func TestMuseReviewIsolatesConfigAndData(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	withUnsafeAgents(t, false)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("MUSE_ORIGINAL_HOME", home)
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 set -eu
 test "$HOME" != "$MUSE_ORIGINAL_HOME"
@@ -112,7 +114,7 @@ printf 'No issues found.\n'
 }
 
 func TestPrepareMuseRunIsolatesConfigAndData(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	// auth names the change to the private login; user is the user's
 	// auth.json token afterward.
 	for _, tc := range []struct{ source, key, auth, user string }{
@@ -236,7 +238,7 @@ func TestPrepareMuseRunIsolatesConfigAndData(t *testing.T) {
 }
 
 func TestPrepareMuseRunHomeError(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	tmp := t.TempDir()
@@ -327,7 +329,7 @@ func TestPrepareMuseRunInvalidSettings(t *testing.T) {
 }
 
 func TestMuseNativeEcho(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	muse, err := exec.LookPath("muse")
 	if err != nil {
 		t.Skip("muse is not on PATH")
@@ -342,7 +344,7 @@ func TestMuseNativeEcho(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(config, "muse", "settings.json"), []byte(fmt.Sprintf(museSettingsWithMCP, "mcpServers")), 0o600))
 			t.Setenv("XDG_CONFIG_HOME", config)
 			t.Setenv("MUSE_BINARY", muse)
-			command := writeTempCommand(t, `#!/bin/sh
+			command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 exec "$MUSE_BINARY" "$@" --provider echo
 `)

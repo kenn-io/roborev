@@ -24,6 +24,10 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -77,7 +81,7 @@ func (s *safeRecorder) wasFlushed() bool {
 }
 
 // Call from the bubble root so the subscription settles before inspection.
-func waitForSubscriberIncrease(b Broadcaster, initialCount int) bool {
+func waitForSubscriberIncrease(b events.Broadcaster, initialCount int) bool {
 	synctest.Wait()
 	return b.SubscriberCount() > initialCount
 }
@@ -86,33 +90,6 @@ func waitForSubscriberIncrease(b Broadcaster, initialCount int) bool {
 func waitForEvents(w *safeRecorder, minEvents int) bool {
 	synctest.Wait()
 	return strings.Count(w.bodyString(), "\n") >= minEvents
-}
-
-// newTestServer creates a Server with a test DB and default config.
-// Returns the server, DB (for seeding/assertions), and temp directory.
-// setJobStatus is a test helper to update a job's status.
-func setJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobStatus) {
-	t.Helper()
-	var query string
-	switch status {
-	case storage.JobStatusRunning:
-		query = `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`
-	case storage.JobStatusDone:
-		query = `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	case storage.JobStatusFailed:
-		query = `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`
-	case storage.JobStatusCanceled:
-		query = `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	default:
-		require.Condition(t, func() bool {
-			return false
-		}, "unsupported status in helper: %v", status)
-	}
-	res, err := db.ExecContext(t.Context(), query, jobID)
-	require.NoError(t, err, "failed to set job status")
-	rows, err := res.RowsAffected()
-	require.NoError(t, err, "failed to get rows affected")
-	require.EqualValues(t, 1, rows, "rows affected when setting job status")
 }
 
 // createTestJob is a helper to reduce boilerplate for creating a test repo, commit, and job.
@@ -146,7 +123,7 @@ func newTestServer(t *testing.T) (*Server, *storage.DB, string) {
 	t.Helper()
 	db, tmpDir := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	// Server construction spawns a HookRunner goroutine and worker-pool state. Without
 	// teardown, each test that calls newTestServer leaks them; on slow
 	// Windows runners the cumulative goroutine / channel work pushes the
@@ -184,36 +161,7 @@ func newHandlerAPIClient(t *testing.T, handler http.Handler) *roborevclient.Clie
 	return api
 }
 
-func newTestErrorLog() *ErrorLog {
-	return &ErrorLog{
-		recent:    make([]ErrorEntry, MaxErrorLogEntries),
-		maxRecent: MaxErrorLogEntries,
-	}
-}
-
-func newTestActivityLog() *ActivityLog {
-	return &ActivityLog{
-		recent:        make([]ActivityEntry, activityLogCapacity),
-		maxRecent:     activityLogCapacity,
-		maxSize:       maxActivityLogSize,
-		checkInterval: rotateCheckInterval,
-	}
-}
-
-func setShortRuntimeDir(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets are not supported on Windows")
-	}
-	dir, err := os.MkdirTemp("/tmp", "rr-xdg-*")
-	require.NoError(t, err)
-	require.NoError(t, os.Chmod(dir, 0o700))
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	return dir
-}
-
-func startServerAndWaitForRuntime(t *testing.T, server *Server) (<-chan error, *RuntimeInfo) {
+func startServerAndWaitForRuntime(t *testing.T, server *Server) (<-chan error, *daemonapi.RuntimeInfo) {
 	t.Helper()
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(t.Context()) }()
@@ -230,7 +178,7 @@ func startServerAndWaitForRuntime(t *testing.T, server *Server) (<-chan error, *
 	require.NoError(t, startErr)
 	require.True(t, ready, "daemon exited before publishing runtime info")
 
-	info, err := ReadRuntime()
+	info, err := daemonapi.ReadRuntime()
 	require.NoError(t, err)
 	require.Equal(t, os.Getpid(), info.PID)
 	server.endpointMu.Lock()
@@ -283,7 +231,7 @@ func TestServerStartRejectsExistingDaemonWithOtherKey(t *testing.T) {
 	testenv.SetDataDir(t)
 	existing := httptest.NewServer(newAuthTestServer(t, "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210").httpServer.Handler)
 	defer existing.Close()
-	require.NoError(t, WriteRuntime(authEndpoint(t, existing.URL), nil, "test-version", nil))
+	require.NoError(t, daemonapi.WriteRuntime(testEndpoint(t, existing.URL), nil, "test-version", nil))
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -294,7 +242,7 @@ func TestServerStartRejectsExistingDaemonWithOtherKey(t *testing.T) {
 	// Ping answers without the other daemon's key, so startup still finds it.
 	err := server.Start(t.Context())
 	require.ErrorContains(t, err, "daemon already running")
-	assert.FileExists(t, RuntimePath())
+	assert.FileExists(t, daemonapi.RuntimePath())
 	assert.Empty(t, server.endpoint.Address)
 }
 
@@ -303,7 +251,7 @@ func TestWaitForServerReadySurfacesServeError(t *testing.T) {
 	wantErr := errors.New("serve failed")
 	serveErrCh <- wantErr
 
-	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
+	ready, serveExited, err := waitForServerReady(t.Context(), daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
 	require.False(t, ready, "expected ready=false when serve exits early")
 	require.True(t, serveExited, "expected serveExited=true when serveErrCh was consumed")
 	require.ErrorIs(t, err, wantErr)
@@ -321,7 +269,7 @@ func TestWaitForServerReadyWaitsForSlowListener(t *testing.T) {
 	defer server.Close()
 
 	//nolint:kennlint // deadlinetest: the budget bounds refused connections; this listener accepts, so the result does not depend on timing
-	ready, serveExited, err := waitForServerReady(t.Context(), authEndpoint(t, server.URL), 50*time.Millisecond, make(chan error), config.ClientAuth{})
+	ready, serveExited, err := waitForServerReady(t.Context(), testEndpoint(t, server.URL), 50*time.Millisecond, make(chan error), config.ClientAuth{})
 	require.NoError(t, err)
 	assert.True(t, ready)
 	assert.False(t, serveExited)
@@ -329,7 +277,7 @@ func TestWaitForServerReadyWaitsForSlowListener(t *testing.T) {
 
 func TestWaitForServerReadyGivesUpWhenNothingListens(t *testing.T) {
 	//nolint:kennlint // deadlinetest: nothing listens, so every probe is refused and the budget always expires
-	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, 50*time.Millisecond, make(chan error), config.ClientAuth{})
+	ready, serveExited, err := waitForServerReady(t.Context(), daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, 50*time.Millisecond, make(chan error), config.ClientAuth{})
 	require.ErrorContains(t, err, "failed to become ready")
 	assert.False(t, ready)
 	assert.False(t, serveExited)
@@ -342,7 +290,7 @@ func TestWaitForServerReadyLeavesServeExitUnreadWhenContextAlreadyCanceled(t *te
 	serveErrCh := make(chan error, 1)
 	serveErrCh <- http.ErrServerClosed
 
-	ready, serveExited, err := waitForServerReady(ctx, DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
+	ready, serveExited, err := waitForServerReady(ctx, daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
 	require.False(t, ready, "expected ready=false when startup is canceled")
 	require.False(t, serveExited, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
 	require.NoError(t, err)
@@ -454,7 +402,7 @@ func TestServerStartReadySignalsAfterRuntimePublication(t *testing.T) {
 		default:
 		}
 		assert.False(t, readyEarly)
-		assert.NoFileExists(t, RuntimePath())
+		assert.NoFileExists(t, daemonapi.RuntimePath())
 
 		close(allowPing)
 
@@ -467,14 +415,14 @@ func TestServerStartReadySignalsAfterRuntimePublication(t *testing.T) {
 		require.NoError(t, startErr)
 		require.True(t, ready, "server exited before signaling ready")
 
-		info, err := ReadRuntime()
+		info, err := daemonapi.ReadRuntime()
 		require.NoError(t, err)
 		assert.Equal(t, os.Getpid(), info.PID)
 		server.endpointMu.Lock()
 		endpointAddr := server.endpoint.Address
 		server.endpointMu.Unlock()
 		assert.Equal(t, endpointAddr, info.Address)
-		assert.Equal(t, WebDisabledReasonConfig, info.WebDisabledReason)
+		assert.Equal(t, daemonapi.WebDisabledReasonConfig, info.WebDisabledReason)
 
 		stopTestServer(t, server, errCh)
 	})
@@ -503,11 +451,11 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 		t.Skip("requires Linux process identities")
 	}
 	testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 	rec := kitdaemon.RuntimeRecord{
 		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
 	}
-	path, err := runtimeStore().Write(rec)
+	path, err := daemonapi.RuntimeStore().Write(rec)
 	require.NoError(t, err)
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -548,7 +496,7 @@ func TestServerStartSupportsIPv6LoopbackBindAddr(t *testing.T) {
 
 func TestServerServesPrimaryAndAuxiliaryEndpoints(t *testing.T) {
 	testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -561,7 +509,7 @@ func TestServerServesPrimaryAndAuxiliaryEndpoints(t *testing.T) {
 	assert.Equal(t, "tcp", endpoints[0].Network)
 	assert.Equal(t, "unix", endpoints[1].Network)
 	for _, endpoint := range endpoints {
-		_, err := ProbeDaemon(endpoint, time.Second)
+		_, err := daemonapi.ProbeDaemon(endpoint, time.Second)
 		require.NoError(t, err)
 	}
 	assert.FileExists(t, endpoints[1].Address)
@@ -572,10 +520,10 @@ func TestServerServesPrimaryAndAuxiliaryEndpoints(t *testing.T) {
 
 func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 	testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
 	origListen := listenAuxiliaryEndpointForServer
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, daemonapi.DaemonEndpoint) (net.Listener, *daemonapi.DaemonEndpoint, error) {
 		return nil, nil, errors.New("synthetic auxiliary bind failure")
 	}
 	t.Cleanup(func() { listenAuxiliaryEndpointForServer = origListen })
@@ -592,7 +540,7 @@ func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 	errCh, info := startServerAndWaitForRuntime(t, server)
 
 	assert.Len(t, info.Endpoints(), 1)
-	_, err := ProbeDaemon(info.Endpoint(), time.Second)
+	_, err := daemonapi.ProbeDaemon(info.Endpoint(), time.Second)
 	require.NoError(t, err)
 	// SetOutput waits for in-flight log writes and keeps workers from changing the buffer.
 	log.SetOutput(origLogOutput)
@@ -604,20 +552,20 @@ func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 
 func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	endpoint := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	endpoint := daemonapi.DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
 	origSystemd := getSystemdListenerForServer
-	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
+	getSystemdListenerForServer = func() (net.Listener, daemonapi.DaemonEndpoint, error) {
 		return listener, endpoint, nil
 	}
 	t.Cleanup(func() { getSystemdListenerForServer = origSystemd })
 
 	origListen := listenAuxiliaryEndpointForServer
 	auxiliaryCalls := 0
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, daemonapi.DaemonEndpoint) (net.Listener, *daemonapi.DaemonEndpoint, error) {
 		auxiliaryCalls++
 		return nil, nil, nil
 	}
@@ -746,56 +694,13 @@ func TestGetMachineID(t *testing.T) {
 	})
 }
 
-func TestParseDuration(t *testing.T) {
-	tests := []struct {
-		input string
-		want  time.Duration
-		err   bool
-	}{
-		{"7d", 7 * 24 * time.Hour, false},
-		{"24h", 24 * time.Hour, false},
-		{"2w", 14 * 24 * time.Hour, false},
-		{"106751d", 106751 * 24 * time.Hour, false},
-		{"106752d", 0, true},
-		{"999999d", 0, true},
-		{"2562048h", 0, true},
-		{"15251w", 0, true},
-		{"1d", 24 * time.Hour, false},
-		// Error cases
-		{"", 0, true},
-		{"d", 0, true},
-		{"-7d", 0, true},
-		{"0d", 0, true},
-		{"7m", 0, true},
-		{"abc", 0, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got, err := ParseReportDuration(tt.input)
-			if tt.err {
-				if err == nil {
-					t.Errorf("ParseReportDuration(%q) expected error, got %v", tt.input, got)
-				}
-				return
-			}
-			if err != nil {
-				t.Errorf("ParseReportDuration(%q) unexpected error: %v", tt.input, err)
-				return
-			}
-			if got != tt.want {
-				t.Errorf("ParseReportDuration(%q) = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestServerStop_StopsCIPoller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, db, _ := newTestServer(t)
 		cfg := config.DefaultConfig()
 		cfg.CI.Enabled = true
 		cfg.CI.PollInterval = "1h"
-		poller := NewCIPoller(db, NewStaticConfig(cfg), server.Broadcaster())
+		poller := cipoll.NewCIPoller(db, daemontest.NewStaticConfig(cfg), server.Broadcaster())
 		require.NoError(t, poller.Start())
 		synctest.Wait()
 		healthy, _ := poller.HealthCheck()
@@ -811,7 +716,7 @@ func TestServerStop_StopsCIPoller(t *testing.T) {
 func TestCostOptionsFromInput(t *testing.T) {
 	assert := assert.New(t)
 
-	opts, err := costOptionsFromInput(&GetCostInput{
+	opts, err := costOptionsFromInput(&daemonapi.GetCostInput{
 		Repo:        []string{"/a", "/b"},
 		BranchEmpty: "true",
 	})
@@ -820,13 +725,13 @@ func TestCostOptionsFromInput(t *testing.T) {
 	assert.True(opts.BranchEmpty)
 	assert.True(opts.Since.IsZero(), "empty since means all-time")
 
-	opts, err = costOptionsFromInput(&GetCostInput{Branch: "main", Since: "7d"})
+	opts, err = costOptionsFromInput(&daemonapi.GetCostInput{Branch: "main", Since: "7d"})
 	require.NoError(t, err)
 	assert.Equal("main", opts.Branch)
 	assert.False(opts.BranchEmpty)
 	assert.False(opts.Since.IsZero())
 
-	_, err = costOptionsFromInput(&GetCostInput{Since: "bogus"})
+	_, err = costOptionsFromInput(&daemonapi.GetCostInput{Since: "bogus"})
 	assert.Error(err)
 }
 

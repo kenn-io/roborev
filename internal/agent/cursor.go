@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var cursorDriver = &cliDriver{
@@ -47,7 +49,7 @@ func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, 
 
 	args := cursorBuildArgs(a, agenticMode)
 	env := os.Environ()
-	if untrustedCheckout(ctx) {
+	if launch.UntrustedCheckout(ctx) {
 		// Cursor keeps workspace trust grants in its data directory, and a
 		// grant for a parent directory also trusts the checkout. A trusted
 		// workspace runs hooks from .cursor/hooks.json and .claude settings.
@@ -58,10 +60,10 @@ func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, 
 			return "", fmt.Errorf("create cursor data dir: %w", err)
 		}
 		defer os.RemoveAll(dataDir)
-		env = append(filterEnv(env, "CURSOR_DATA_DIR"), "CURSOR_DATA_DIR="+dataDir)
+		env = append(launch.FilterEnv(env, "CURSOR_DATA_DIR"), "CURSOR_DATA_DIR="+dataDir)
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "cursor agent",
 		Command: a.Command,
 		Args:    args,
@@ -69,7 +71,7 @@ func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, 
 		Env:     env,
 		Stdin:   strings.NewReader(prompt),
 		Output:  output,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
 				return parseStreamJSON(r, nil)
 			}
@@ -80,7 +82,7 @@ func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, 
 		return "", runErr
 	}
 	if runResult.WaitErr != nil {
-		return "", formatStreamingCLIWaitError("cursor agent", runResult, runResult.Stderr)
+		return "", launch.FormatStreamingCLIWaitError("cursor agent", runResult, runResult.Stderr)
 	}
 	if runResult.ParseErr != nil {
 		return "", runResult.ParseErr

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"time"
 	"unicode"
@@ -11,6 +12,8 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	internalgit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
@@ -190,7 +193,7 @@ func rerunAgentEligible(job *storage.ReviewJob) bool {
 func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	repoPath := job.RepoPath
 	if job.IsGoalReviewJob() {
-		repoPath = daemon.GoalReviewConfigRepoPath(job)
+		repoPath = daemonapi.GoalReviewConfigRepoPath(job)
 	} else if job.WorktreePath != "" {
 		repoPath = job.WorktreePath
 	}
@@ -202,6 +205,13 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
+	// Bubble Tea updates carry no context, and a CI job's policy needs Git.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// The daemon checks the policy again with current settings. If it can't be
+	// read here, or the TUI's settings predate the review type, offer every
+	// agent and let the daemon refuse.
+	tools, _ := workerpool.ReviewJobTools(ctx, job, repoPath, cfg)
 	current := agent.StorageNameFromConfig(agent.CanonicalName(job.Agent), repoCfg, cfg)
 	var available []string
 	for _, name := range agent.AvailableNamesFromConfig(repoCfg, cfg) {
@@ -215,7 +225,8 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 		if job.IsGoalReviewJob() && goalreview.ValidateAgent(selected) != nil {
 			continue
 		}
-		if agent.ValidateStructuredReviewSelection(job.ReviewType, selected) == nil {
+		if agent.ValidateStructuredReviewSelection(job.ReviewType, selected) == nil &&
+			agent.ValidateReviewToolSelection(tools, selected, job.Agentic) == nil {
 			available = append(available, name)
 		}
 	}

@@ -17,8 +17,11 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -40,7 +43,7 @@ func TestHumaFindingSummaryOptions(t *testing.T) {
 	}
 	rr := serveHuma(t, srv, http.MethodGet, "/api/summary?findings=true&by=agent&min_samples=1", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var s storage.Summary
+	var s reports.Summary
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &s))
 	require.NotNil(t, s.Findings)
 	assert.Nil(t, s.Findings.Kata, "Kata disabled must omit kata coverage")
@@ -50,7 +53,7 @@ func TestHumaFindingSummaryOptions(t *testing.T) {
 
 	memberResp := serveHuma(t, srv, http.MethodGet, "/api/summary?findings=true&by=member", nil)
 	require.Equal(t, http.StatusOK, memberResp.Code, memberResp.Body.String())
-	var memberSummary storage.Summary
+	var memberSummary reports.Summary
 	require.NoError(t, json.Unmarshal(memberResp.Body.Bytes(), &memberSummary))
 	require.NotNil(t, memberSummary.Findings)
 	assert.Equal(t, "member", memberSummary.Findings.GroupBy)
@@ -64,7 +67,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("retry.go", "package retry\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -79,12 +82,12 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	unpublishedSha := repo.CommitFile("other.go", "package retry\n", "second")
 	_, _ = seedFailedStructuredReview(t, server.db, repo.Path(), unpublishedSha, findings)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Accepted tradeoff: adding retries breaks strict caller timeout budget in retry.go."
-	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonRiskAccepted), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -92,7 +95,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	reqsBeforeSummary := len(fake.Requests())
 	resp := serveHuma(t, server, http.MethodGet, "/api/summary?findings=true&all=true", nil)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &summary))
 	require.NotNil(t, summary.Findings)
 	require.NotNil(t, summary.Findings.Kata)
@@ -118,7 +121,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	remoteW := httptest.NewRecorder()
 	server.Handler().ServeHTTP(remoteW, remoteReq)
 	require.Equal(t, http.StatusOK, remoteW.Code, remoteW.Body.String())
-	var remoteSummary storage.Summary
+	var remoteSummary reports.Summary
 	require.NoError(t, json.Unmarshal(remoteW.Body.Bytes(), &remoteSummary))
 	require.NotNil(t, remoteSummary.Findings)
 	assert.Nil(t, remoteSummary.Findings.Kata)
@@ -130,7 +133,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	server.configWatcher.Config().Integrations.Kata.APIKeyFile = filepath.Join(t.TempDir(), "missing-kata-key")
 	missingResp := serveHuma(t, server, http.MethodGet, "/api/summary?findings=true&all=true", nil)
 	require.Equal(t, http.StatusOK, missingResp.Code, missingResp.Body.String())
-	var degraded storage.Summary
+	var degraded reports.Summary
 	require.NoError(t, json.Unmarshal(missingResp.Body.Bytes(), &degraded))
 	require.NotNil(t, degraded.Findings.Kata)
 	assert.Equal(t, "partial", degraded.Findings.Kata.State)
@@ -153,7 +156,7 @@ func TestFindingSummarySkipsKataProbeWhenOnlyUnpublishedReviewsExist(t *testing.
 
 	resp := serveHuma(t, server, http.MethodGet, "/api/summary?findings=true&all=true", nil)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &summary))
 	require.NotNil(t, summary.Findings)
 	require.NotNil(t, summary.Findings.Kata)
@@ -169,7 +172,7 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("sync.go", "package sync\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	originServer.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -177,12 +180,12 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 		{Severity: "high", Location: "sync.go:10", Problem: "Missing nil guard", Fix: "Check nil"},
 	}
 	originJob, originReview := seedFailedStructuredReview(t, originServer.db, repo.Path(), sha, findings)
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, originServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: originJob.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, originServer, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: originJob.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Confirmed false positive after tracing caller precondition in sync.go."
-	code, _ = doDaemonJSON[KataCommentResponse](t, originServer, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, originServer, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: originJob.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonFalsePositive), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -207,7 +210,7 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 	reqsBefore := len(fake.Requests())
 	resp := serveHuma(t, secondServer, http.MethodGet, "/api/summary?findings=true&all=true", nil)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &summary))
 	require.NotNil(t, summary.Findings)
 	require.NotNil(t, summary.Findings.Kata)
@@ -216,7 +219,7 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 	a.Equal(1, summary.Findings.Kata.Mapped)
 	a.Equal(1, summary.Findings.Kata.Labeled)
 	a.Equal(1, summary.Findings.Kata.Unmapped)
-	a.Equal(storage.RefuteReasonCounts{FalsePositive: 1}, summary.Findings.Total.RefuteReasons)
+	a.Equal(reports.RefuteReasonCounts{FalsePositive: 1}, summary.Findings.Total.RefuteReasons)
 
 	var issueSearches []string
 	for _, r := range fake.Requests()[reqsBefore:] {
@@ -240,7 +243,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("cutoff.go", "package cutoff\n", "init")
-	bindToReviews(t, repo, fake)
+	jobtest.BindToReviews(t, repo, fake)
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
 	}}
@@ -254,12 +257,12 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	_, err := server.db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ?, enqueued_at = ? WHERE id = ?`, reviewFinished, reviewFinished, job.ID)
 	require.NoError(t, err)
 
-	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	code, pub := doDaemonJSON[daemonapi.KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", daemonapi.KataPublishRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "complete", pub.State)
 
 	evidence := "Confirmed spurious noise because cutoff.go intentionally omits the branch."
-	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+	code, _ = doDaemonJSON[daemonapi.KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", daemonapi.KataCommentRequest{
 		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Body: evidence,
 	})
 	require.Equal(t, http.StatusOK, code)
@@ -279,7 +282,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	}
 	issue.Comments = append(issue.Comments, dupRoot)
 
-	stats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
+	stats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, reports.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
 	require.NoError(t, err)
 	require.NotNil(t, stats.Kata)
 	a := assert.New(t)
@@ -287,7 +290,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	a.Equal(2, stats.Kata.Mapped)
 	a.Equal(2, stats.Kata.Readable)
 	a.Zero(stats.Kata.Stale)
-	a.Equal(storage.RefuteReasonCounts{Spurious: 1}, stats.Total.RefuteReasons)
+	a.Equal(reports.RefuteReasonCounts{Spurious: 1}, stats.Total.RefuteReasons)
 
 	// Now remove the post-cutoff duplicate and simulate the issue author editing
 	// finding 0's original root comment after cutoff to carry finding 1's marker
@@ -298,7 +301,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	issue.Comments[0].EditedAt = &editedAfter
 	issue.Comments = append(issue.Comments[:1], issue.Comments[2]) // root 0 (edited to :1) + reply targeting root 0
 
-	editedStats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
+	editedStats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, reports.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
 	require.NoError(t, err)
 	require.NotNil(t, editedStats.Kata)
 	a.Equal("unavailable", editedStats.Kata.State)
@@ -315,17 +318,17 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 	enqueueCompletedInsightsReviewJob(t, db, repo.ID, "base..head", "main", storage.JobTypeReview, failingInsightsOutput("Optional operation may need a retry"))
 
 	t.Run("disabled kata leaves coverage nil", func(t *testing.T) {
-		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{}, "severity")
+		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, reports.SummaryOptions{}, "severity")
 		require.NoError(t, err)
 		assert.Nil(t, stats.Kata)
 	})
 
 	t.Run("outage degrades to unavailable coverage", func(t *testing.T) {
-		s.findingKataReader = func(ctx context.Context, got storage.FindingKataSource) (storage.FindingKataReview, error) {
-			return storage.FindingKataReview{}, errors.New("provider unavailable")
+		s.findingKataReader = func(ctx context.Context, got reports.FindingKataSource) (reports.FindingKataReview, error) {
+			return reports.FindingKataReview{}, errors.New("provider unavailable")
 		}
 		t.Cleanup(func() { s.findingKataReader = nil })
-		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{}, "severity")
+		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, reports.SummaryOptions{}, "severity")
 		require.NoError(t, err)
 		require.NotNil(t, stats.Kata)
 		assert.Equal(t, "unavailable", stats.Kata.State)
@@ -337,15 +340,15 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 		defer cancel()
 		calls := 0
 		var readerCtxErr error
-		s.findingKataReader = func(readCtx context.Context, got storage.FindingKataSource) (storage.FindingKataReview, error) {
+		s.findingKataReader = func(readCtx context.Context, got reports.FindingKataSource) (reports.FindingKataReview, error) {
 			calls++
 			cancel()
 			<-readCtx.Done()
 			readerCtxErr = readCtx.Err()
-			return storage.FindingKataReview{}, readerCtxErr
+			return reports.FindingKataReview{}, readerCtxErr
 		}
 		t.Cleanup(func() { s.findingKataReader = nil })
-		_, err := s.findingStatsWithBudget(ctx, ctx, &findingKataProbe{}, storage.SummaryOptions{}, "severity")
+		_, err := s.findingStatsWithBudget(ctx, ctx, &findingKataProbe{}, reports.SummaryOptions{}, "severity")
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorIs(t, readerCtxErr, context.Canceled)
 		assert.Equal(t, 1, calls)
@@ -355,12 +358,12 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 func TestFindingKataReadBudgetAndSharedDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var active, peak, calls atomic.Int32
-		sources := []storage.FindingKataSource{{ReviewUUID: "a"}, {ReviewUUID: "b"}, {ReviewUUID: "c"}}
+		sources := []reports.FindingKataSource{{ReviewUUID: "a"}, {ReviewUUID: "b"}, {ReviewUUID: "c"}}
 		started := time.Now()
 		budgetCtx, cancel := context.WithTimeout(t.Context(), findingKataReadBudget)
 		defer cancel()
 
-		first, err := readFindingKata(t.Context(), budgetCtx, sources, func(ctx context.Context, source storage.FindingKataSource) (storage.FindingKataReview, error) {
+		first, err := readFindingKata(t.Context(), budgetCtx, sources, func(ctx context.Context, source reports.FindingKataSource) (reports.FindingKataReview, error) {
 			calls.Add(1)
 			n := active.Add(1)
 			defer active.Add(-1)
@@ -370,7 +373,7 @@ func TestFindingKataReadBudgetAndSharedDeadline(t *testing.T) {
 				}
 			}
 			<-ctx.Done()
-			return storage.FindingKataReview{}, ctx.Err()
+			return reports.FindingKataReview{}, ctx.Err()
 		})
 		require.NoError(t, err)
 		a := assert.New(t)
@@ -382,9 +385,9 @@ func TestFindingKataReadBudgetAndSharedDeadline(t *testing.T) {
 
 		// Subsequent period sharing the expired budget returns immediately without another 2s wait.
 		var secondCalls atomic.Int32
-		second, err := readFindingKata(t.Context(), budgetCtx, []storage.FindingKataSource{{ReviewUUID: "d"}}, func(ctx context.Context, source storage.FindingKataSource) (storage.FindingKataReview, error) {
+		second, err := readFindingKata(t.Context(), budgetCtx, []reports.FindingKataSource{{ReviewUUID: "d"}}, func(ctx context.Context, source reports.FindingKataSource) (reports.FindingKataReview, error) {
 			secondCalls.Add(1)
-			return storage.FindingKataReview{Source: source, Complete: true}, nil
+			return reports.FindingKataReview{Source: source, Complete: true}, nil
 		})
 		require.NoError(t, err)
 		a.Len(second, 1)

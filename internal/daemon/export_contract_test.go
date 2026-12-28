@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -253,7 +255,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 
 	repo := testutil.CreateTestRepo(t, db)
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "github.com/acme/widgets"))
 	localMachineID, err := db.GetMachineID()
 	require.NoError(t, err)
 
@@ -298,7 +300,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 		EffectiveConfigHash: "cfg-hash-1",
 		EffectiveConfigJSON: `{"arm":"experiment"}`,
 	}
-	created, memberJobs, synthJob, err := db.CreateCIPanelRun(
+	created, memberJobs, synthJob, err := cistore.CreateCIPanelRun(db,
 		"acme/widgets", 42, panelCommitSHA,
 		[]storage.EnqueueOpts{
 			{
@@ -344,6 +346,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				Kind:       "defect",
 				Topic:      "security",
 				Confidence: 0.85,
+				Unlikely:   true,
 				Problem:    "Missing validation.",
 				Fix:        "Validate input.",
 				File:       "auth/login.go",
@@ -351,7 +354,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				EndLine:    12,
 				Location:   "auth/login.go:10-12",
 			},
-			{Severity: "low", Problem: "Clarify comment.", Fix: "Update comment wording."},
+			{Severity: "low", Nit: true, Problem: "Clarify comment.", Fix: "Update comment wording."},
 		},
 	}
 	synthDoc := structuredreview.Document{
@@ -401,7 +404,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	legacyJobUUID := uuid.New()
 	legacyReviewID := uuid.New()
-	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+	require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 		UUID:            legacyJobUUID,
 		RepoIdentity:    "github.com/acme/widgets",
 		GitRef:          "HEAD",
@@ -412,7 +415,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 		EnqueuedAt:      now.Add(-2 * time.Minute),
 		UpdatedAt:       now.Add(-2 * time.Minute),
 	}, repo.ID, nil))
-	require.NoError(t, db.UpsertPulledReview(storage.PulledReview{
+	require.NoError(t, pgsync.UpsertPulledReview(db, pgsync.PulledReview{
 		UUID:               legacyReviewID,
 		JobUUID:            legacyJobUUID,
 		JobEnqueuedAt:      now.Add(-2 * time.Minute),
@@ -643,6 +646,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2FindingKeys {
 					requireJSONKey(t, populated, key)
 				}
+				assert.True(assertJSONBool(t, populated, "unlikely"))
 				assert.Equal("high", assertJSONString(t, populated, "severity"))
 				assert.Equal("defect", assertJSONString(t, populated, "kind"))
 				assert.Equal("security", assertJSONString(t, populated, "topic"))
@@ -658,6 +662,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2FindingKeys {
 					requireJSONKey(t, nullable, key)
 				}
+				assert.True(assertJSONBool(t, nullable, "nit"))
 				assert.Equal("low", assertJSONString(t, nullable, "severity"))
 				assert.Equal("Clarify comment.", assertJSONString(t, nullable, "problem"))
 				assert.Equal("Update comment wording.", assertJSONString(t, nullable, "fix"))

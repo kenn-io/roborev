@@ -646,66 +646,6 @@ func TestGetReviewByCommitSHAIgnoresNonReviewJobs(t *testing.T) {
 	assert.Contains(review.Output, "No issues found.")
 }
 
-func TestRefLookupIgnoresAutomaticDesignReviews(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, t.TempDir())
-	ids := []int64{repo.ID}
-	const ref = "abc123"
-	opts := EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test", JobType: JobTypeReview}
-	code := createCompletedJobWithOptions(t, db, opts, "Findings: missing validation")
-	opts.Source = JobSourceAutoDesign
-	opts.ReviewType = "design"
-	design, err := db.EnqueueJob(opts)
-	require.NoError(t, err)
-
-	checkLookup := func(t *testing.T) {
-		t.Helper()
-		review, err := db.ReviewByRef(t.Context(), ref, ids)
-		require.NoError(t, err)
-		assert.Equal(t, code.ID, review.JobID)
-		jobs, err := db.ListJobs("", "", 1, 0, WithRepoIDs(ids), WithHistoryCheckout(repo.ID), WithGitRef(ref))
-		require.NoError(t, err)
-		require.Len(t, jobs, 1)
-		assert.Equal(t, code.ID, jobs[0].ID)
-	}
-	t.Run("queued", checkLookup)
-	claimed, err := db.ClaimJob("test-worker")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	require.Equal(t, design.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(db, design.ID, opts.Agent, "prompt", "No issues found."))
-	t.Run("done", checkLookup)
-
-	history, err := db.GetAllReviewsForGitRef(t.Context(), ref, ids)
-	require.NoError(t, err)
-	assert.Len(t, history, 2)
-}
-
-func TestRefLookupRangeFallbackIgnoresAutomaticDesignReviews(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, t.TempDir())
-	ids := []int64{repo.ID}
-	const tip = "def456"
-	rangeOpts := EnqueueOpts{RepoID: repo.ID, GitRef: "abc123.." + tip, Agent: "test", JobType: JobTypeRange}
-	code := createCompletedJobWithOptions(t, db, rangeOpts, "Findings: missing validation")
-	rangeOpts.Source, rangeOpts.ReviewType = JobSourceAutoDesign, "design"
-	createCompletedJobWithOptions(t, db, rangeOpts, "No issues found.")
-	createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID: repo.ID, GitRef: tip, Agent: "test", JobType: JobTypeReview,
-		Source: JobSourceAutoDesign, ReviewType: "design",
-	}, "No issues found.")
-
-	review, err := db.LookupReviewByRef(t.Context(), tip, ids, true)
-	require.NoError(t, err)
-	assert.Equal(t, code.ID, review.JobID)
-	jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(ids), WithHistoryCheckout(repo.ID), WithGitRef(tip), WithRangeFallback())
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal(t, code.ID, jobs[0].ID)
-}
-
 func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -937,48 +877,6 @@ func TestFindCompatibleReusableSessionCandidatesMatchesBranchSourceAndCLI(t *tes
 	assert.NotEqual(t, local.ID, candidates[0].ID)
 	assert.Equal(t, "ci-agy-session", candidates[0].SessionID)
 	assert.Equal(t, "agy", candidates[0].SessionCLI)
-}
-
-func TestFindCompatibleReusableSessionCandidatesMatchesCIPRNumber(t *testing.T) {
-	t.Parallel()
-	db, repo := setupDBAndRepo(t, "compatible-session-ci-pr")
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-
-	const prNumber = 42
-	created, members, _, err := db.CreateCIPanelRun(
-		"owner/repo", prNumber, "abc123",
-		[]EnqueueOpts{{
-			RepoID: repo.ID, GitRef: "abc123", Branch: "feature/session",
-			Agent: "test", PanelName: "ci", PanelMemberName: "reviewer",
-		}},
-		EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Branch: "feature/session", Agent: "test"},
-	)
-	require.NoError(t, err)
-	require.True(t, created)
-	require.Len(t, members, 1)
-
-	claimed, err := db.ClaimJob("session-worker")
-	require.NoError(t, err)
-	require.Equal(t, members[0].ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(db, claimed.ID, "test", "prompt", "No issues found."))
-	setJobSession(t, db, claimed.ID, "ci-session")
-
-	query := ReusableSessionQuery{
-		RepoID: repo.ID, Branch: "feature/session", Source: JobSourceCI,
-		Agent: "test", Reasoning: "thorough", PanelName: "ci",
-		PanelMemberName: "reviewer", SourceMachineID: machineID,
-		CIPRNumber: prNumber,
-	}
-	candidates, err := db.FindCompatibleReusableSessionCandidates(query)
-	require.NoError(t, err)
-	require.Len(t, candidates, 1)
-	assert.Equal(t, claimed.ID, candidates[0].ID)
-
-	query.CIPRNumber = prNumber + 1
-	candidates, err = db.FindCompatibleReusableSessionCandidates(query)
-	require.NoError(t, err)
-	assert.Empty(t, candidates)
 }
 
 func setJobSession(t *testing.T, db *DB, jobID int64, sessionID string) {

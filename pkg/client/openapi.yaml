@@ -6035,6 +6035,9 @@ components:
           type:
             - string
             - "null"
+        nit:
+          description: True for a minor style or naming suggestion. Omitted when false.
+          type: boolean
         problem:
           type: string
         severity:
@@ -6057,6 +6060,9 @@ components:
           type:
             - string
             - "null"
+        unlikely:
+          description: True when the reviewer considers the triggering conditions unlikely. Omitted when false.
+          type: boolean
       required:
         - severity
         - problem

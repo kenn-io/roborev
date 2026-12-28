@@ -594,13 +594,12 @@ only that older commit. Verify each source at the chosen target with
 change and ends at a commit containing the sources, such as the setup commit.
 Hooks review only commits made after setup, so material committed earlier is
 reviewed only when someone asks.
-Offer one review of the commit or range that holds it. Use `--panel none` for
-a standalone custom type so a configured `default_panel` cannot replace the
-rubric with its members. When providers are restricted and budget routing is
+Offer one review of the commit or range that holds it. `--type` runs a
+standalone custom type even when `default_panel` is configured. When providers are restricted and budget routing is
 on, use a panel instead; see [Confidential material](#confidential-material).
 
 ```bash
-roborev review --from-skill --type facts --panel none --wait
+roborev review --from-skill --type facts --wait
 roborev review --from-skill --panel brief --wait
 ```
 

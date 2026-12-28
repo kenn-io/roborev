@@ -238,7 +238,7 @@ When a panel sets instructions:
 |----------|------------|----------|
 | `--panel <name>` | Manual daemon reviews | Runs the named panel. This takes priority over config defaults. |
 | `--panel none` | Manual daemon reviews | Forces single agent review. |
-| `[review] default_panel` | Foreground daemon reviews | Used when no `--panel` flag is set. |
+| `[review] default_panel` | Foreground daemon reviews | Used when neither `--panel` nor `--type` is set. |
 | `[review] hook_review_panel` | Automatic post commit reviews | Used for hook sourced reviews. `default_panel` is not consulted for hook reviews. |
 | `[ci] panel` | CI poller PR reviews | Runs the named panel instead of the implicit CI matrix. |
 
@@ -263,7 +263,7 @@ independently.
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `default_panel` | string | Named panel for manual daemon reviews when `--panel` is not set. |
+| `default_panel` | string | Named panel for manual daemon reviews when neither `--panel` nor `--type` is set. |
 | `hook_review_panel` | string | Named panel for automatic post commit reviews. |
 | `subagents` | table | Named reviewer specs referenced by panels. |
 | `panels` | table | Named panel specs. |

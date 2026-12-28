@@ -5,11 +5,12 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // A supplied review prompt keeps commit/range semantics. Reject inputs that
 // would reinterpret it as a task, fan it out, or derive other review work.
-func validateReviewPromptRequest(req EnqueueRequest) error {
+func validateReviewPromptRequest(req daemonapi.EnqueueRequest) error {
 	if strings.TrimSpace(req.ReviewPrompt) == "" {
 		return fmt.Errorf("review_prompt must contain review instructions")
 	}

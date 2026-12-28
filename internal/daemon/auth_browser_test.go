@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -25,7 +27,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 		local, forwarded                                         bool
 	}{
 		{"shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "", true, false},
-		{"explicit browser token", testBrowserAuthToken, testBrowserAuthToken, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", false, false},
+		{"explicit browser token", daemontest.BrowserAuthToken, daemontest.BrowserAuthToken, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", false, false},
 		{"forwarded shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "", false, true},
 		{"public origin shared key", "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "https://reviews.example.com", false, true},
 	} {
@@ -38,7 +40,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			require.NoError(t, err)
 			s := newAuthTestServer(t, cfg.AuthKey)
 			marker := filepath.Join(t.TempDir(), "comment-hook")
-			s.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.commented", Command: touchCmd(marker)}}
+			s.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.commented", Command: daemontest.TouchCmd(marker)}}
 			s.allowWebCompilationStub = true
 			runtime, err := s.startBrowserServer(t.Context(), cfg.Web)
 			require.NoError(t, err)
@@ -69,16 +71,16 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			a.Equal(http.StatusUnauthorized, wrong.StatusCode)
 			login := request("/api/ui/session/login", `{"token":"`+tc.loginToken+`"}`)
 			require.Equal(t, http.StatusOK, login.StatusCode)
-			var credentials WebSessionCredentials
+			var credentials daemonapi.WebSessionCredentials
 			require.NoError(t, json.UnmarshalRead(login.Body, &credentials))
-			a.Equal(WebSessionCapabilities{CancelAnyJob: tc.local, CancelReviewJob: true, RerunJob: tc.local, EditSettings: tc.local}, credentials.Capabilities)
+			a.Equal(daemonapi.WebSessionCapabilities{CancelAnyJob: tc.local, CancelReviewJob: true, RerunJob: tc.local, EditSettings: tc.local}, credentials.Capabilities)
 			for _, path := range []string{"/api/status", "/api/ping"} {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
 				require.NoError(t, err)
 				req.Host = origin.Host
 				require.Len(t, login.Cookies(), 1)
 				req.AddCookie(login.Cookies()[0])
-				req.Header.Set(WebSessionHeader, credentials.Session)
+				req.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 				resp, err := http.DefaultClient.Do(req)
 				require.NoError(t, err)
 				resp.Body.Close()
@@ -86,7 +88,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			}
 			job := createTestJob(t, s.db, t.TempDir(), "abc123", "test")
 			_, events := s.broadcaster.Subscribe("")
-			body, err := json.Marshal(AddCommentRequest{JobID: job.ID, Commenter: "reviewer", Comment: "Review note"})
+			body, err := json.Marshal(daemonapi.AddCommentRequest{JobID: job.ID, Commenter: "reviewer", Comment: "Review note"})
 			require.NoError(t, err)
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/comment", bytes.NewReader(body))
 			require.NoError(t, err)
@@ -94,8 +96,8 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", runtime.Origin)
 			req.AddCookie(login.Cookies()[0])
-			req.Header.Set(WebSessionHeader, credentials.Session)
-			req.Header.Set(WebCSRFHeader, credentials.CSRF)
+			req.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
+			req.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
 			resp.Body.Close()
@@ -113,7 +115,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			} else {
 				a.NoFileExists(marker)
 			}
-			var event Event
+			var event daemonapi.Event
 			received := false
 			select {
 			case event = <-events:
@@ -158,14 +160,14 @@ func TestAuthProxyBrowserRequiresSharedKeyForSession(t *testing.T) {
 	}
 	login := bootstrap("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	require.Equal(t, http.StatusOK, login.StatusCode)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.UnmarshalRead(login.Body, &credentials))
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/status", nil)
 	require.NoError(t, err)
 	req.Host = "reviews.example.com"
 	require.Len(t, login.Cookies(), 1)
 	req.AddCookie(login.Cookies()[0])
-	req.Header.Set(WebSessionHeader, credentials.Session)
+	req.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	resp.Body.Close()
@@ -179,7 +181,7 @@ func TestAuthBrowserAllowedOrigins(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, authKey, first, second string
 	}{
-		{"browser token", testBrowserAuthToken, "", plain, secure},
+		{"browser token", daemontest.BrowserAuthToken, "", plain, secure},
 		{"shared key", "", key, secure, plain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,20 +227,20 @@ allowed_origins = [%q, %q]
 				require.Len(t, resp.Cookies(), 1)
 				cookie := resp.Cookies()[0]
 				a.Equal(origin.Scheme == "https", cookie.Secure)
-				var credentials WebSessionCredentials
+				var credentials daemonapi.WebSessionCredentials
 				require.NoError(t, json.UnmarshalRead(resp.Body, &credentials))
 
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/status", nil)
 				require.NoError(t, err)
 				req.Host = origin.Host
 				req.AddCookie(cookie)
-				req.Header.Set(WebSessionHeader, credentials.Session)
+				req.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 				a.Equal(http.StatusOK, do(req).StatusCode)
 
 				req.Method = http.MethodDelete
 				req.URL.Path = "/api/ui/session"
 				req.Header.Set("Origin", raw)
-				req.Header.Set(WebCSRFHeader, credentials.CSRF)
+				req.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 				logout := do(req)
 				require.Equal(t, http.StatusNoContent, logout.StatusCode)
 				require.Len(t, logout.Cookies(), 1)

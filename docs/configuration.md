@@ -367,7 +367,7 @@ max_chars = 50000
 | `backup_agent` | string | Fallback agent if primary is unavailable or fails |
 | `review_backup_agent` | string | Fallback agent for reviews, including custom, lookahead, and test-value reviews |
 | `refine_backup_agent` | string | Fallback agent for refine |
-| `fix_backup_agent` | string | Fallback agent for fix |
+| `fix_backup_agent` | string | Fallback agent for fix and compact |
 | `security_backup_agent` | string | Fallback agent for security reviews |
 | `design_backup_agent` | string | Fallback agent for design reviews |
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
@@ -966,6 +966,8 @@ sources = ["read", "find"]
     fails before it starts. Strict policies cannot be combined with agentic
     mode. Only Claude Code supports strict policies; see
     [Strict Claude Code Reviews](/docs/agents/#strict-claude-code-reviews).
+- A rerun with another agent is refused, and the earlier review stays, if that
+    agent cannot enforce the policy.
 
 The operator sets up MCP access in `~/.roborev/config.toml`:
 
@@ -1034,9 +1036,9 @@ configured backup. Each entry requires an `agent` and can set a `model` and
 successful attempt ends the list. Rerunning the panel starts with the original
 agent and the full list.
 
-`default_panel` applies to manual daemon reviews when `--panel` is not set.
-`hook_review_panel` applies to automatic post-commit reviews. CI reviews can
-select a named panel with `[ci] panel = "branch_final"`. Use
+`default_panel` applies to manual daemon reviews when neither `--panel` nor
+`--type` is set. `hook_review_panel` applies to automatic post-commit reviews.
+CI reviews can select a named panel with `[ci] panel = "branch_final"`. Use
 `allow_failure = true` for flaky or best-effort subagents whose failure should
 not fail an otherwise successful panel. Use `non_voting = true` to trial a new
 agent or model: the member runs and stores its review, but it is excluded from
@@ -1251,7 +1253,7 @@ You can also set backup agents per workflow:
 # ~/.roborev/config.toml
 review_backup_agent = "claude-code"   # Fallback for reviews
 refine_backup_agent = "codex"         # Fallback for refine
-fix_backup_agent = "claude-code"      # Fallback for fix
+fix_backup_agent = "claude-code"      # Fallback for fix and compact
 ```
 
 Per-repo overrides work the same way in `.roborev.toml`:
@@ -1808,9 +1810,13 @@ behavior, health fields, and sidecar recovery.
 The daemon automatically watches `~/.roborev/config.toml` for changes. Most
 settings take effect immediately without restarting the daemon.
 
-**Settings that require daemon restart:** `server_addr`, the `[web]` section,
-the `[mcp]` section, the `[sync]` section, the `[search]` section, and
-`poll_interval` in the `[ci]` section.
+**Settings that require daemon restart:** `server_addr`, `auth_key`,
+`auth_key_file`, the `[web]` section, the `[mcp]` section, the `[sync]` section,
+the `[search]` section, and `poll_interval` in the `[ci]` section.
+
+If you add, change or remove the auth key while the daemon runs, the daemon logs
+a warning and keeps the key it started with. A daemon that started without a key
+keeps accepting requests without one until you restart it.
 
 Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
@@ -2122,7 +2128,9 @@ roborev daemon run --addr "unix:///custom/path.sock"
 ```
 
 Stale socket files from previous daemon runs are cleaned up automatically on
-startup. The socket is removed on graceful shutdown.
+startup. The daemon does not start if another process answers on the socket or
+if the path holds any other kind of file. The socket is removed on graceful
+shutdown.
 
 !!! note
 
@@ -2135,6 +2143,18 @@ Set a shared key to require authentication for native daemon APIs, including
 reads, shutdown, streaming, profiling, MCP and the OpenAPI document. With no key
 source configured, authentication stays disabled. Repo config cannot override
 the key.
+
+Without a key, any program that can reach the daemon's TCP address can use the
+API, but web pages cannot. The daemon answers HTTP 403 when:
+
+- The `Host` header is not `localhost` or a loopback IP address. Any port is
+    accepted, so SSH port forwarding works.
+- A browser sends a write, such as a `POST`, for a page from another origin.
+
+A reverse proxy or container that reaches the daemon by another host name must
+send a loopback `Host` header, or you can set a key. Requests over a Unix socket
+skip these checks. So do `GET /api/ping` and `GET /api/health`, which then
+return only the fields that callers without a key get.
 
 To keep the key out of your global config, create a private file in your
 existing roborev directory. On Unix, generate 32 random bytes as 64 lowercase

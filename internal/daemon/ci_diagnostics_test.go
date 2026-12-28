@@ -14,32 +14,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-type diagnosticTransport func(*http.Request) (*http.Response, error)
-
-func (f diagnosticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func discoveryHTTP503Error(t *testing.T) error {
-	t.Helper()
-	client, err := ghpkg.NewClient("", ghpkg.WithHTTPClient(&http.Client{Transport: diagnosticTransport(func(r *http.Request) (*http.Response, error) {
-		assert.Equal(t, "/orgs/acme/repos", r.URL.Path)
-		return &http.Response{StatusCode: 503, Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"sensitive-provider-text"}`))}, nil
-	})}))
-	require.NoError(t, err)
-	_, readErr := client.ListOwnerRepos(t.Context(), "acme", 100)
-	require.Error(t, readErr)
-	return readErr
-}
 
 func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 	for _, category := range []string{"HTTP 503", "timeout", "network interruption", "rate limit (HTTP 429)"} {
 		t.Run(category, func(t *testing.T) {
 			var readErr error
 			synctest.Test(t, func(t *testing.T) {
-				client, err := ghpkg.NewClient("synthetic-token", ghpkg.WithHTTPClient(&http.Client{Timeout: time.Second, Transport: diagnosticTransport(func(r *http.Request) (*http.Response, error) {
+				client, err := ghpkg.NewClient("synthetic-token", ghpkg.WithHTTPClient(&http.Client{Timeout: time.Second, Transport: daemontest.DiagnosticTransport(func(r *http.Request) (*http.Response, error) {
 					if category == "timeout" {
 						<-r.Context().Done()
 						return nil, r.Context().Err()
@@ -60,13 +47,13 @@ func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 			h, server := newCIHealthHarness(t)
 			h.Cfg.CI.Repos = []string{"acme/api"}
 			logPath := filepath.Join(t.TempDir(), "errors.log")
-			errorLog, err := NewErrorLog(logPath)
+			errorLog, err := events.NewErrorLog(logPath)
 			require.NoError(t, err)
 			require.NoError(t, server.errorLog.Close())
 			server.errorLog = errorLog
-			h.Poller.errorLog = errorLog
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, readErr }
-			h.Poller.poll(t.Context())
+			h.Poller.ErrorLog = errorLog
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, readErr }
+			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			message := "polling failed for acme/api: list pull requests: " + category
 			assert.False(t, health.Healthy)
@@ -79,8 +66,8 @@ func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 			assert.Contains(t, string(data), message)
 			assert.NotContains(t, string(data), "sensitive-provider-text")
 			assert.NotContains(t, string(data), "synthetic-token")
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-			h.Poller.poll(t.Context())
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+			h.Poller.Poll(t.Context())
 			health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			assert.True(t, health.Healthy)
 			assert.True(t, health.Ready)
@@ -91,21 +78,21 @@ func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 
 func TestCIHealthSafeDiscoveryDiagnosticsAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		readErr := discoveryHTTP503Error(t)
+		readErr := daemontest.DiscoveryHTTP503Error(t)
 		h, server := newCIHealthHarness(t)
 		h.Cfg.CI.Repos = []string{"acme/*"}
-		h.Poller.repoResolver.listReposFn = func(context.Context, string, string) ([]string, error) { return nil, readErr }
-		h.Poller.poll(t.Context())
+		h.Poller.RepoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return nil, readErr }
+		h.Poller.Poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert.False(t, health.Healthy)
 		assert.Contains(t, health.Components, storage.ComponentHealth{Name: "ci", Healthy: false, Message: "repository discovery failed: list organization repositories: HTTP 503"})
 		require.NotEmpty(t, health.RecentErrors)
 		assert.Contains(t, health.RecentErrors[0].Message, "list organization repositories: HTTP 503")
 		assert.NotContains(t, health.RecentErrors[0].Message, "sensitive-provider-text")
-		h.Poller.repoResolver.listReposFn = func(context.Context, string, string) ([]string, error) { return []string{"acme/api"}, nil }
-		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+		h.Poller.RepoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return []string{"acme/api"}, nil }
+		h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 		time.Sleep(15 * time.Minute)
-		h.Poller.poll(t.Context())
+		h.Poller.Poll(t.Context())
 		assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 	})
 }

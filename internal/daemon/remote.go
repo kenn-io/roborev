@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -91,7 +92,7 @@ func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, erro
 		prepared.keys[entry.ID] = key
 	}
 	if !cfg.TrustedProxy {
-		certificate, err := loadKeyPair("remote.cert_file", cfg.CertFile, "remote.tls_key_file", cfg.TLSKeyFile)
+		certificate, err := daemonapi.LoadKeyPair("remote.cert_file", cfg.CertFile, "remote.tls_key_file", cfg.TLSKeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("cannot load remote TLS identity: %w", err)
 		}
@@ -330,12 +331,12 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 		return
 	}
 	_ = controller.SetWriteDeadline(time.Time{})
-	id, ch, updates := h.server.broadcaster.SubscribeStream("", func(event Event) bool {
+	id, ch, updates := h.server.broadcaster.SubscribeStream("", func(event daemonapi.Event) bool {
 		return g.allRepos || g.repoIDs[event.RepoID]
 	})
 	defer h.server.broadcaster.Unsubscribe(id)
 	for {
-		var event Event
+		var event daemonapi.Event
 		var ok bool
 		select {
 		case <-r.Context().Done():
@@ -351,7 +352,7 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 		job, err := h.server.db.GetJobByIDContext(r.Context(), event.JobID)
 		if event.StreamOnly && (errors.Is(err, sql.ErrNoRows) || err == nil && !g.allRepos && !g.repoIDs[job.RepoID]) {
 			// Earlier updates may have been coalesced into this job's event.
-			event = Event{Type: "review.updated", TS: event.TS}
+			event = daemonapi.Event{Type: "review.updated", TS: event.TS}
 		} else if err != nil || !g.allRepos && !g.repoIDs[job.RepoID] {
 			continue
 		}

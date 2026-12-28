@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +20,7 @@ import (
 
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 const (
@@ -57,7 +60,7 @@ type listReposInput struct {
 }
 
 type listReposOutput struct {
-	Repos []storage.RepoWithCount `json:"repos"`
+	Repos []listing.RepoWithCount `json:"repos"`
 }
 
 type listBranchesInput struct {
@@ -65,10 +68,13 @@ type listBranchesInput struct {
 }
 
 type listBranchesOutput struct {
-	Branches []storage.BranchWithCount `json:"branches"`
+	Branches []listing.BranchWithCount `json:"branches"`
 }
 
 type listJobsInput struct {
+	PanelRun            string `json:"panel_run,omitempty" jsonschema:"panel_run_uuid of one run to list its synthesis and all members"`
+	IncludePanelMembers bool   `json:"include_panel_members,omitempty" jsonschema:"include voting and non-voting members alongside synthesis jobs across runs"`
+
 	RepoPath string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
 	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
 	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
@@ -79,6 +85,10 @@ type listJobsInput struct {
 }
 
 type jobRow struct {
+	PanelRunUUID    string `json:"panel_run_uuid,omitempty"`
+	PanelMemberName string `json:"panel_member_name,omitempty"`
+	NonVoting       *bool  `json:"non_voting,omitempty" jsonschema:"true for advisory panel members excluded from synthesis"`
+
 	PanelRole     string                 `json:"panel_role,omitempty"`
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
 	ID            int64                  `json:"id"`
@@ -132,6 +142,20 @@ type reviewOutput struct {
 	// SynthesisJobID is set for a panel member: the synthesis parent to
 	// comment on and close instead of the member.
 	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty" jsonschema:"for a panel member, the job id of its run's synthesis parent; comment on and close that review, not the member"`
+	// PanelMembers is set for a panel's synthesis parent and for each member.
+	PanelMembers []panelMemberRow `json:"panel_members,omitempty" jsonschema:"for a panel review, every reviewer in its run, including non-voting members; pass a member's job_id to roborev_get_review to read its own review"`
+}
+
+type panelMemberRow struct {
+	JobID         int64                  `json:"job_id"`
+	Name          string                 `json:"name"`
+	Agent         string                 `json:"agent"`
+	Model         string                 `json:"model,omitempty"`
+	ReviewType    string                 `json:"review_type,omitempty"`
+	Status        string                 `json:"status"`
+	Verdict       string                 `json:"verdict,omitempty"`
+	NonVoting     bool                   `json:"non_voting" jsonschema:"true for advisory members excluded from synthesis"`
+	FindingCounts *storage.FindingCounts `json:"finding_counts,omitempty"`
 }
 
 type commentRow struct {
@@ -205,13 +229,14 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_list_jobs",
 		Description: "List review jobs (metadata only, newest first) filtered by repository, " +
-			"branch, status, job type, or closed state. Use next_cursor to page.",
+			"branch, status, job type, or closed state. Panels show only synthesis jobs unless panel_run or include_panel_members is set. Use next_cursor to page.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
 		Description: "Return the full review or analysis output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA. When there is no output because the job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
+			"or the latest review of a commit SHA. When there is no output because the job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error. " +
+			"For a panel, panel_members lists every reviewer, including non-voting ones.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -372,7 +397,7 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 		return listReposOutput{}, err
 	}
 	if repos == nil {
-		repos = []storage.RepoWithCount{}
+		repos = []listing.RepoWithCount{}
 	}
 	return listReposOutput{Repos: repos}, nil
 }
@@ -429,7 +454,7 @@ func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBr
 		return listBranchesOutput{}, err
 	}
 	if branches == nil {
-		branches = []storage.BranchWithCount{}
+		branches = []listing.BranchWithCount{}
 	}
 	return listBranchesOutput{Branches: branches}, nil
 }
@@ -451,6 +476,8 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 		}
 	}
 	query := JobsQuery{
+		IncludePanelMembers: in.IncludePanelMembers,
+
 		RepoPath: path,
 		Branch:   strings.TrimSpace(in.Branch),
 		Status:   strings.TrimSpace(in.Status),
@@ -458,6 +485,13 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 		Closed:   in.Closed,
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(in.Cursor),
+	}
+	if in.PanelRun != "" {
+		run, err := uuid.Parse(strings.TrimSpace(in.PanelRun)) //nolint:forbidigo // MCP tool input is a UUID string.
+		if err != nil || run == uuid.Nil() {
+			return listJobsOutput{}, NewError(ErrorCodeInvalidArgument, "panel_run must be a non-zero UUID")
+		}
+		query.PanelRun = run
 	}
 	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
@@ -490,7 +524,11 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, try again with the full SHA. A job may not have been queued yet; try again later, though it may never be queued."}, nil
 		case job != nil:
 			if job.Status != storage.JobStatusDone {
-				return unavailableReview(job), nil
+				out := unavailableReview(job)
+				if err := s.addPanel(ctx, &out, job); err != nil {
+					return reviewOutput{}, err
+				}
+				return out, nil
 			}
 			review, err = s.backend.GetReview(ctx, ref)
 		}
@@ -509,11 +547,8 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	}
 	if review.Job != nil {
 		row := newJobRow(review.Job)
-		if review.Job.PanelRole == storage.PanelRoleMember && review.Job.PanelRunUUID != nil {
-			out.SynthesisJobID, err = s.panelSynthesisJobID(ctx, *review.Job.PanelRunUUID)
-			if err != nil {
-				return reviewOutput{}, err
-			}
+		if err := s.addPanel(ctx, &out, review.Job); err != nil {
+			return reviewOutput{}, err
 		}
 		out.Job = &row
 		out.Verdict = row.Verdict
@@ -547,20 +582,40 @@ func unavailableReview(job *storage.ReviewJob) reviewOutput {
 	return out
 }
 
-// panelSynthesisJobID returns the job ID of a panel run's synthesis parent,
-// or nil if the run has none.
-func (s *Server) panelSynthesisJobID(ctx context.Context, run uuid.UUID) (*int64, error) {
+// addPanel lists the reviewers of job's panel run in configured order, and
+// names the synthesis parent when job is a member. It does nothing for a job
+// outside a panel.
+func (s *Server) addPanel(ctx context.Context, out *reviewOutput, job *storage.ReviewJob) error {
+	if job.PanelRunUUID == nil || job.PanelRole == "" {
+		return nil
+	}
+	run := *job.PanelRunUUID
 	page, err := s.backend.ListJobs(ctx, JobsQuery{PanelRun: run})
 	if err != nil {
-		return nil, err
+		return err
 	}
+	slices.SortFunc(page.Jobs, func(a, b storage.ReviewJob) int {
+		return cmp.Or(cmp.Compare(a.PanelMemberIndex, b.PanelMemberIndex), cmp.Compare(a.ID, b.ID))
+	})
 	for i := range page.Jobs {
-		job := &page.Jobs[i]
-		if job.PanelRole == storage.PanelRoleSynthesis && job.PanelRunUUID != nil && *job.PanelRunUUID == run {
-			return &job.ID, nil
+		peer := &page.Jobs[i]
+		if peer.PanelRunUUID == nil || *peer.PanelRunUUID != run {
+			continue
+		}
+		switch peer.PanelRole {
+		case storage.PanelRoleSynthesis:
+			if job.PanelRole == storage.PanelRoleMember {
+				out.SynthesisJobID = &peer.ID
+			}
+		case storage.PanelRoleMember:
+			out.PanelMembers = append(out.PanelMembers, panelMemberRow{
+				JobID: peer.ID, Name: peer.PanelMemberName, Agent: peer.Agent, Model: peer.Model,
+				ReviewType: peer.ReviewType, Status: string(peer.Status), Verdict: verdictLabel(peer.Verdict),
+				NonVoting: peer.NonVoting, FindingCounts: peer.FindingCounts,
+			})
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (s *Server) listComments(ctx context.Context, in reviewRefInput) (listCommentsOutput, error) {
@@ -855,6 +910,13 @@ func newJobRow(job *storage.ReviewJob) jobRow {
 	}
 	if job.UUID != nil {
 		row.UUID = job.UUID.String()
+	}
+	if job.PanelRunUUID != nil {
+		row.PanelRunUUID = job.PanelRunUUID.String()
+	}
+	if job.PanelRole == storage.PanelRoleMember {
+		row.PanelMemberName = job.PanelMemberName
+		row.NonVoting = &job.NonVoting
 	}
 	return row
 }

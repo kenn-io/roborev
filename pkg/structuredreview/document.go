@@ -20,14 +20,14 @@
 //   - [Document.Markdown] renders a Document as the Markdown that roborev
 //     shows and exports as review content.
 //
-// [SchemaVersion] versions the document, not this Go API. Every document
-// roborev writes uses it, and encoding a decoded older document writes it too.
+// [SchemaVersion] is the current document version for storage and agent output.
+// Review exports use version 3 with optional nit and unlikely flags.
 // A version 3 or later finding from a reviewing agent carries a kind, a confidence, and
 // a file and line range. Producers without that data, such as goal reviews and
 // converted historical reviews, leave kind and confidence null and may give a
-// free-text location instead of a file. Versions 1 through 3 are only decoded, so
-// stored reviews keep working: versions 1 and 2 carry a free-text location, and version 1
-// has no verdict. [Schema] and [SourcedSchema] are the JSON Schemas that
+// free-text location instead of a file. Versions 1 and 2 carry a free-text
+// location, and version 1 has no verdict.
+// [Schema] and [SourcedSchema] are the JSON Schemas that
 // constrain agent output, and [ConversionSchema] and [ConversionSourcedSchema]
 // constrain converted historical reviews. Storage-only version 0 carries original historical
 // Markdown in Legacy, without extracted findings.
@@ -48,9 +48,8 @@ import (
 	"strings"
 )
 
-// SchemaVersion is the only version roborev writes and the version agents
-// must return. Versions 1 through 3 are still decoded so stored reviews keep
-// working.
+// SchemaVersion is the version agents must return and [Document.MarshalJSON]
+// writes for structured reviews.
 const SchemaVersion = 4
 
 // Kind values tell a proven fault apart from a suggestion. Every finding from
@@ -281,20 +280,6 @@ func (r Document) MarshalVersion3() ([]byte, error) {
 	type plain Document
 	if r.Legacy == nil {
 		r.SchemaVersion = 3
-		r.Findings = slices.Clone(r.Findings)
-		for i := range r.Findings {
-			r.Findings[i].Unlikely = false
-			r.Findings[i].Nit = false
-		}
-		if r.Check != nil {
-			check := *r.Check
-			check.Findings = slices.Clone(check.Findings)
-			for i := range check.Findings {
-				check.Findings[i].Finding.Unlikely = false
-				check.Findings[i].Finding.Nit = false
-			}
-			r.Check = &check
-		}
 	}
 	return json.Marshal(plain(r))
 }
@@ -466,7 +451,7 @@ func Decode(raw jsontext.Value) (Document, error) {
 	for i, finding := range wire.Findings {
 		var err error
 		if wire.SchemaVersion >= 3 {
-			result.Findings[i], err = decodeLocatedFinding(finding, wire.SchemaVersion)
+			result.Findings[i], err = decodeLocatedFinding(finding)
 		} else {
 			result.Findings[i], err = decodeTextLocatedFinding(finding)
 		}
@@ -514,7 +499,7 @@ func Decode(raw jsontext.Value) (Document, error) {
 		if result.SchemaVersion < 3 {
 			return Document{}, fmt.Errorf("structured review check needs schema_version 3")
 		}
-		check, err := decodeCheck(*wire.Check, wire.SchemaVersion)
+		check, err := decodeCheck(*wire.Check)
 		if err != nil {
 			return Document{}, fmt.Errorf("structured review check %w", err)
 		}
@@ -543,7 +528,7 @@ func normalizeFinding(finding *Finding) error {
 // decodeCheck validates the shape of a checker record. It does not re-apply
 // the drop rule, so a reader keeps working if roborev changes that rule.
 // Empty finding and verdict lists decode as nil.
-func decodeCheck(wire checkWire, version int) (Check, error) {
+func decodeCheck(wire checkWire) (Check, error) {
 	check := Check{Status: strings.ToLower(strings.TrimSpace(wire.Status))}
 	switch check.Status {
 	case CheckCompleted:
@@ -567,7 +552,7 @@ func decodeCheck(wire checkWire, version int) (Check, error) {
 		if entry.Finding == nil {
 			return Check{}, fmt.Errorf("finding %d has no finding", i+1)
 		}
-		finding, err := decodeLocatedFinding(*entry.Finding, version)
+		finding, err := decodeLocatedFinding(*entry.Finding)
 		if err == nil {
 			err = normalizeFinding(&finding)
 		}
@@ -591,10 +576,10 @@ func decodeCheck(wire checkWire, version int) (Check, error) {
 // location field and none of the version 3 fields.
 func decodeTextLocatedFinding(wire findingWire) (Finding, error) {
 	if len(wire.Nit) > 0 {
-		return Finding{}, fmt.Errorf("has nit, which needs schema_version 4")
+		return Finding{}, fmt.Errorf("has nit, which needs schema_version 3")
 	}
 	if len(wire.Unlikely) > 0 {
-		return Finding{}, fmt.Errorf("has unlikely, which needs schema_version 4")
+		return Finding{}, fmt.Errorf("has unlikely, which needs schema_version 3")
 	}
 	if wire.Kind != nil || wire.Topic != nil || wire.Confidence != nil || wire.File != nil || wire.StartLine != nil || wire.EndLine != nil {
 		return Finding{}, fmt.Errorf("has kind, topic, confidence, file, or line fields, which need schema_version 3")
@@ -621,15 +606,9 @@ func decodeTextLocatedFinding(wire findingWire) (Finding, error) {
 // both set or both null. A missing topic, file, or line is read as null. A
 // stored location is derived from the file and lines when there is a file,
 // and is kept as free text when there is not.
-func decodeLocatedFinding(wire findingWire, version int) (Finding, error) {
-	if len(wire.Nit) > 0 && version < 4 {
-		return Finding{}, fmt.Errorf("has nit, which needs schema_version 4")
-	}
+func decodeLocatedFinding(wire findingWire) (Finding, error) {
 	if len(wire.Nit) > 0 && !bytes.Equal(wire.Nit, []byte("true")) && !bytes.Equal(wire.Nit, []byte("false")) {
 		return Finding{}, fmt.Errorf("has invalid nit: expected a boolean")
-	}
-	if len(wire.Unlikely) > 0 && version < 4 {
-		return Finding{}, fmt.Errorf("has unlikely, which needs schema_version 4")
 	}
 	if len(wire.Unlikely) > 0 && !bytes.Equal(wire.Unlikely, []byte("true")) && !bytes.Equal(wire.Unlikely, []byte("false")) {
 		return Finding{}, fmt.Errorf("has invalid unlikely: expected a boolean")

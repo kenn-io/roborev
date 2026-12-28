@@ -286,7 +286,7 @@ type Config struct {
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
 	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
-	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/."`
+	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/. Requires daemon restart."`
 	Remote                     RemoteConfig                    `toml:"remote"`
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
@@ -2090,7 +2090,7 @@ func ResolveReuseReviewSessionLookbackFromConfig(
 // (nil, nil) if the file doesn't exist at that ref. Returns an error
 // for unexpected git failures (bad repo, corrupted objects, etc.).
 func LoadRepoConfigFromRef(repoPath, ref string) (*RepoConfig, error) {
-	cfg, _, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+	cfg, _, err := LoadRepoConfigFromRefWithRaw(context.Background(), repoPath, ref)
 	return cfg, err
 }
 
@@ -2117,8 +2117,8 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // LoadRepoConfigFromRefWithRaw loads typed and raw repository configuration
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
-func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
+func LoadRepoConfigFromRefWithRaw(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadPolicyFile(ctx, repoPath, ref, ".roborev.toml")
 	if err != nil {
 		if errors.Is(err, git.ErrUnresolvedLink) {
 			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
@@ -2173,7 +2173,7 @@ func LoadRepoConfigWithFallback(
 ) (RepoConfigSource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := LoadRepoConfigFromRefWithRaw(context.Background(), repoPath, ref)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}

@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +16,7 @@ func TestLegacyReviewArchiveAndExplicitConversion(t *testing.T) {
 	_, err := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, uuid)
  VALUES (?, 'test', 'A finding without a severity or fix.', '11111111-1111-4111-8111-111111111111')`, env.job.ID)
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	records, err := env.db.UnresolvedLegacyReviews()
 	require.NoError(t, err)
 	require.Len(t, records, 1)
@@ -25,7 +24,7 @@ func TestLegacyReviewArchiveAndExplicitConversion(t *testing.T) {
 	assert.Contains(t, records[0].Reason, "AI conversion required")
 	_, err = env.db.GetReviewByJobID(env.job.ID)
 	require.Error(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	records, err = env.db.UnresolvedLegacyReviews()
 	require.NoError(t, err)
 	require.Len(t, records, 1)
@@ -71,7 +70,7 @@ func TestLegacyReviewWithJSONUsesDocument(t *testing.T) {
 	_, err := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, structured_output, uuid)
  VALUES (?, 'test', 'Obsolete Markdown', ?, '22222222-2222-4222-8222-222222222222')`, env.job.ID, raw)
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	got, err := env.db.GetReviewByJobID(env.job.ID)
 	require.NoError(t, err)
 	assert.Contains(t, got.Output, "Canonical summary.")
@@ -107,7 +106,7 @@ func TestLegacySynthesisRequiresKnownSources(t *testing.T) {
 	raw := `{"schema_version":2,"summary":"Synthesis finding.","verdict":"fail","findings":[{"severity":"high","problem":"The operation loses a record.","fix":"Keep the record until completion.","location":null,"sources":[1]}]}`
 	_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, structured_output, uuid) VALUES (?, 'test', 'Original synthesis', ?, ?)`, env.job.ID, raw, testUUID("synthesis-review"))
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	records, err := env.db.UnresolvedLegacyReviews()
 	require.NoError(t, err)
 	require.Len(t, records, 1)
@@ -120,58 +119,11 @@ func TestLegacySynthesisRequiresKnownSources(t *testing.T) {
 	invalid := strings.Replace(raw, `"sources":[1]`, `"sources":[3]`, 1)
 	require.ErrorContains(t, env.db.ResolveLegacyReview(records[0].ID, jsontext.Value(invalid)), "only 2 reviews")
 	require.NoError(t, env.db.ResolveLegacyReview(records[0].ID, jsontext.Value(raw)))
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	got, err := env.db.GetReviewByJobID(env.job.ID)
 	require.NoError(t, err)
 	assert.Contains(t, got.Output, "test")
 	var stored string
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE job_id = ?`, env.job.ID).Scan(&stored))
 	assert.Contains(t, stored, `"source_labels":["test (security)","test (design)"]`)
-}
-
-func TestLegacyReviewResolvedBySync(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/legacy-sync", "sync-head")
-	setStatus(t, env.db, env.job.ID, JobStatusDone)
-	incoming := PulledReview{
-		JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, env.job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, env.job.ID),
-		UUID: testUUID("legacy-sync-review"), JobUUID: *env.job.UUID,
-		Agent: "test", Output: "Unstructured review.",
-		UpdatedByMachineID: testUUID("remote-machine"), CreatedAt: time.Now(), UpdatedAt: time.Now(),
-	}
-	_, seedErr := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, uuid) VALUES (?, 'test', ?, ?)`, env.job.ID, incoming.Output, incoming.UUID)
-	require.NoError(t, seedErr)
-	require.NoError(t, env.db.migrateLegacyReviews())
-	_, err := env.db.GetReviewByJobID(env.job.ID)
-	require.ErrorIs(t, err, ErrLegacyReviewMigration)
-	incoming.StructuredOutput = jsontext.Value(`{"schema_version":2,"summary":"Converted elsewhere.","verdict":"pass","findings":[]}`)
-	require.NoError(t, env.db.UpsertPulledReview(incoming))
-	got, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.Contains(t, got.Output, "Converted elsewhere.")
-	remaining, err := env.db.UnresolvedLegacyReviews()
-	require.NoError(t, err)
-	assert.Empty(t, remaining)
-	var original string
-	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT output FROM legacy_reviews WHERE uuid = ?`, incoming.UUID).Scan(&original))
-	assert.Equal(t, "Unstructured review.", original)
-}
-
-func TestStaleMarkdownSyncKeepsCanonicalReview(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/canonical-sync", "canonical-head")
-	setStatus(t, env.db, env.job.ID, JobStatusDone)
-	raw := jsontext.Value(`{"schema_version":2,"summary":"Canonical review.","verdict":"pass","findings":[]}`)
-	incoming := PulledReview{JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, env.job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, env.job.ID), UUID: testUUID("canonical-sync-review"), JobUUID: *env.job.UUID, Agent: "test", StructuredOutput: raw, UpdatedByMachineID: testUUID("remote-machine"), CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	require.NoError(t, env.db.UpsertPulledReview(incoming))
-	incoming.StructuredOutput = nil
-	incoming.Output = "Stale Markdown"
-	incoming.UpdatedAt = incoming.UpdatedAt.Add(time.Second)
-	require.NoError(t, env.db.UpsertPulledReview(incoming))
-	got, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Canonical review.", got.StructuredOutput["summary"])
-	remaining, err := env.db.UnresolvedLegacyReviews()
-	require.NoError(t, err)
-	assert.Empty(t, remaining)
 }

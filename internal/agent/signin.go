@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 // signInErrorPattern matches the output that supported agent CLIs print when
@@ -165,7 +167,7 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.(CommandAgent).CommandName(), args...)
 	cmd.Env = env
-	configureCapabilityProbe(ctx, cmd)
+	launch.ConfigureCapabilityProbe(ctx, cmd)
 	cmd.WaitDelay = identityProbeWaitDelay
 	output := &limitedProbeWriter{limit: identityProbeMaxOutput}
 	cmd.Stdout, cmd.Stderr = output, output

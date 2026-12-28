@@ -1,15 +1,19 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
-)
 
-const (
-	legacyPathAnnotation  = "roborev.legacy-path"
-	replacementAnnotation = "roborev.replacement"
+	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/data"
+	"go.kenn.io/roborev/cmd/roborev/fix"
+	"go.kenn.io/roborev/cmd/roborev/hooks"
+	"go.kenn.io/roborev/cmd/roborev/jobs"
+	"go.kenn.io/roborev/cmd/roborev/report"
+	"go.kenn.io/roborev/cmd/roborev/review"
+	"go.kenn.io/roborev/cmd/roborev/service"
+	"go.kenn.io/roborev/cmd/roborev/setup"
 )
 
 // Constructors give both spellings independent flag values, completion
@@ -18,31 +22,31 @@ var commandMoves = []struct {
 	legacy, canonical string
 	newCommand        func() *cobra.Command
 }{
-	{"list", "job list", listCmd},
-	{"show", "job show", showCmd},
-	{"wait", "job wait", waitCmd},
-	{"search", "job search", searchCmd},
-	{"comment", "job comment", commentCmd},
-	{"close", "job close", closeCmd},
-	{"cancel", "job cancel", cancelCmd},
-	{"stream", "job stream", streamCmd},
-	{"log", "job log", logCmd},
-	{"compact", "job compact", compactCmd},
-	{"status", "daemon status", statusCmd},
-	{"pause", "daemon pause", pauseCmd},
-	{"unpause", "daemon resume", unpauseCmd},
-	{"install-hook", "hook install", installHookCmd},
-	{"uninstall-hook", "hook uninstall", uninstallHookCmd},
-	{"check-agents", "agent check", checkAgentsCmd},
-	{"skills", "agent skills", skillsCmd},
-	{"agent-hook", "agent hook", agentHookCmd},
-	{"snooze", "agent hook snooze", snoozeCmd},
-	{"summary", "report summary", summaryCmd},
-	{"cost", "report cost", costCmd},
-	{"insights", "report insights", insightsCmd},
-	{"backfill-tokens", "storage backfill-tokens", backfillTokensCmd},
-	{"backfill-verdicts", "storage backfill-verdicts", backfillVerdictsCmd},
-	{"legacy-reviews", "storage legacy-reviews", legacyReviewsCmd},
+	{"list", "job list", jobs.ListCmd},
+	{"show", "job show", jobs.ShowCmd},
+	{"wait", "job wait", jobs.WaitCmd},
+	{"search", "job search", jobs.SearchCmd},
+	{"comment", "job comment", jobs.CommentCmd},
+	{"close", "job close", jobs.CloseCmd},
+	{"cancel", "job cancel", jobs.CancelCmd},
+	{"stream", "job stream", jobs.StreamCmd},
+	{"log", "job log", jobs.LogCmd},
+	{"compact", "job compact", fix.CompactCmd},
+	{"status", "daemon status", service.StatusCmd},
+	{"pause", "daemon pause", service.PauseCmd},
+	{"unpause", "daemon resume", service.UnpauseCmd},
+	{"install-hook", "hook install", setup.InstallHookCmd},
+	{"uninstall-hook", "hook uninstall", setup.UninstallHookCmd},
+	{"check-agents", "agent check", review.CheckAgentsCmd},
+	{"skills", "agent skills", setup.SkillsCmd},
+	{"agent-hook", "agent hook", hooks.AgentHookCmd},
+	{"snooze", "agent hook snooze", jobs.SnoozeCmd},
+	{"summary", "report summary", report.SummaryCmd},
+	{"cost", "report cost", report.CostCmd},
+	{"insights", "report insights", report.InsightsCmd},
+	{"backfill-tokens", "storage backfill-tokens", data.BackfillTokensCmd},
+	{"backfill-verdicts", "storage backfill-verdicts", data.BackfillVerdictsCmd},
+	{"legacy-reviews", "storage legacy-reviews", data.LegacyReviewsCmd},
 	{"signing-init", "signing init", signingInitCmd},
 }
 
@@ -57,10 +61,10 @@ func applyCommandGrammar(root *cobra.Command) {
 	} {
 		root.AddCommand(&cobra.Command{Use: group.name, Short: group.short, Long: group.long, Example: group.example})
 	}
-	directCommand(root, "agent").AddCommand(agentSetupCmd())
-	directCommand(root, "report").AddCommand(reportExperimentCmd())
+	cli.DirectCommand(root, "agent").AddCommand(setup.AgentSetupCmd())
+	cli.DirectCommand(root, "report").AddCommand(report.ReportExperimentCmd())
 	for _, move := range commandMoves {
-		legacy := directCommand(root, move.legacy)
+		legacy := cli.DirectCommand(root, move.legacy)
 		if legacy == nil {
 			panic("missing legacy command: " + move.legacy)
 		}
@@ -68,18 +72,18 @@ func applyCommandGrammar(root *cobra.Command) {
 		if legacy.Annotations == nil {
 			legacy.Annotations = map[string]string{}
 		}
-		legacy.Annotations[replacementAnnotation] = move.canonical
+		legacy.Annotations[cli.ReplacementAnnotation] = move.canonical
 
 		parts := strings.Fields(move.canonical)
 		parent := root
 		for _, name := range parts[:len(parts)-1] {
-			parent = directCommand(parent, name)
+			parent = cli.DirectCommand(parent, name)
 			if parent == nil {
 				panic("missing command group: " + move.canonical)
 			}
 		}
 		name := parts[len(parts)-1]
-		canonical := directCommand(parent, name)
+		canonical := cli.DirectCommand(parent, name)
 		if canonical == nil {
 			canonical = move.newCommand()
 			_, synopsis, _ := strings.Cut(canonical.Use, " ")
@@ -94,49 +98,12 @@ func applyCommandGrammar(root *cobra.Command) {
 		if canonical.Annotations == nil {
 			canonical.Annotations = map[string]string{}
 		}
-		canonical.Annotations[legacyPathAnnotation] = "roborev " + move.legacy
+		canonical.Annotations[cli.LegacyPathAnnotation] = "roborev " + move.legacy
 	}
 	// Keep the existing respond alias alongside the moved comment command.
-	respond := directCommand(root, "respond")
+	respond := cli.DirectCommand(root, "respond")
 	respond.Hidden = true
-	respond.Annotations = map[string]string{replacementAnnotation: "job comment"}
-}
-
-func directCommand(parent *cobra.Command, name string) *cobra.Command {
-	for _, child := range parent.Commands() {
-		if child.Name() == name {
-			return child
-		}
-	}
-	return nil
-}
-
-// Stable identities keep telemetry and hook behavior independent of CLI layout.
-func stableCommandPath(cmd *cobra.Command) string {
-	var suffix []string
-	for current := cmd; current != nil; current = current.Parent() {
-		if path := current.Annotations[legacyPathAnnotation]; path != "" {
-			return strings.Join(append([]string{path}, suffix...), " ")
-		}
-		suffix = append([]string{current.Name()}, suffix...)
-	}
-	return cmd.CommandPath()
-}
-
-func legacyCommandWarning(cmd *cobra.Command, args []string) {
-	if isCLIHook(cmd) || cliBoolFlag(cmd, args, "quiet") {
-		return
-	}
-	suffix := ""
-	for current := cmd; current != nil; current = current.Parent() {
-		if replacement := current.Annotations[replacementAnnotation]; replacement != "" {
-			// Cobra's Deprecated field writes to stdout, corrupting JSON and
-			// streamed output. Emit our migration notice on stderr after success.
-			fmt.Fprintf(cmd.ErrOrStderr(), "Command %q is deprecated, use 'roborev %s%s' instead\n", strings.TrimPrefix(cmd.CommandPath(), "roborev "), replacement, suffix)
-			return
-		}
-		suffix = " " + current.Name() + suffix
-	}
+	respond.Annotations = map[string]string{cli.ReplacementAnnotation: "job comment"}
 }
 
 // Rewrite command references in help, including commands embedded in examples.

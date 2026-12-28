@@ -30,13 +30,13 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	var r Review
 	var reviewFields reviewScanFields
 	var job ReviewJob
-	var jobFields reviewJobScanFields
+	var jobFields ReviewJobScanFields
 	reviewDestinations := reviewScanDestinations(&r, &reviewFields)
 	jobDestinations := jobScanDestinations(&job, &jobFields)
-	diffContentExpr := findingCountsDiffContentExpr(includeFindingCounts)
+	diffContentExpr := FindingCountsDiffContentExpr(includeFindingCounts)
 	err := db.QueryRow(`
 		SELECT `+reviewSelectColumns+`,
-		       `+resultJobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
+		       `+ResultJobSelectColumns(JobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		JOIN repos r ON r.id = j.repo_id
@@ -58,11 +58,11 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	if err := applyReviewScan(&r, reviewFields); err != nil {
 		return nil, err
 	}
-	applyReviewJobScan(&job, jobFields)
+	ApplyReviewJobScan(&job, jobFields)
 	if err := db.attachExperimentAssignments(&job); err != nil {
 		return nil, err
 	}
-	applyJobVerdict(&job, reviewFields.VerdictBool, r.Output, r.Output != "")
+	ApplyJobVerdict(&job, reviewFields.VerdictBool, r.Output, r.Output != "")
 	if includeFindingCounts {
 		applyJobFindingCounts(&job, reviewFields.StructuredOutput)
 	}
@@ -74,10 +74,10 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 
 // Resolve exact jobs through the git_ref index first. The single-row guard
 // drives the CROSS JOIN so SQLite skips the range scan on an exact hit.
-func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any) {
+func ReviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any) {
 	filter, args := "1=1", []any(nil)
 	if ids != nil {
-		filter, args = repoIDFilter(ids)
+		filter, args = RepoIDFilter(ids)
 	}
 	args = append(args, ref)
 	if !rangeFallback {
@@ -129,13 +129,13 @@ func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review
 
 // LookupReviewByRef optionally falls back to a range ending at sha.
 func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, rangeFallback bool) (*Review, error) {
-	target, args := reviewTargetSQL(sha, ids, rangeFallback)
+	target, args := ReviewTargetSQL(sha, ids, rangeFallback)
 	var jobID int64
 	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
 		WHERE `+target+`
-		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
 	`, args...).Scan(&jobID)
 	if err != nil {
@@ -146,14 +146,14 @@ func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, ra
 
 // GetAllReviewsForGitRef returns all reviews for a git ref (commit SHA or range) for re-review context
 func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []int64) ([]Review, error) {
-	filter, args := repoIDFilter(ids)
+	filter, args := RepoIDFilter(ids)
 	rows, err := db.QueryContext(ctx, `
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
 		  AND `+refReviewSQL+`
-		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
+		ORDER BY `+SqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err
@@ -190,7 +190,7 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 	if err != nil {
 		return nil, err
 	}
-	filter, args := repoIDFilter(ids)
+	filter, args := RepoIDFilter(ids)
 	rows, err := db.QueryContext(ctx, `
 		SELECT j.id, j.git_ref
 		FROM reviews rv
@@ -199,7 +199,7 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty', 'synthesis', 'compact')
 		  AND j.git_ref LIKE '%..%'
 		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
+		ORDER BY `+SqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
 	`, args...)
 	if err != nil {
 		return nil, err
@@ -311,7 +311,7 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		args = append(args, q.Experiment.ExperimentID, q.Experiment.Arm,
 			q.Experiment.DefinitionHash)
 	}
-	query += ` ORDER BY ` + sqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
+	query += ` ORDER BY ` + SqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
 	if q.Limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, q.Limit)
@@ -362,7 +362,7 @@ func (db *DB) MarkReviewClosed(reviewID int64, closed bool) error {
 	if closed {
 		val = 1
 	}
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 
 	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE id = ?`, val, machineID, now, reviewID)
@@ -391,7 +391,7 @@ func (db *DB) MarkReviewClosedByJobIDIfReviewUUID(jobID int64, expectedUUID uuid
 }
 
 func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, closed bool) error {
-	now := preciseTimestampAt(time.Now())
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 	// This pre-context API has no caller context yet.
 	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
@@ -408,7 +408,7 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 }
 
 // updateReviewClosed shares the closure update with compact's completion transaction.
-func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
+func updateReviewClosed(ctx context.Context, ex Execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
 	val := 0
 	if closed {
 		val = 1
@@ -479,11 +479,11 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	jobs := make([]ReviewJob, 0, len(jobIDs))
 	for rows.Next() {
 		var j ReviewJob
-		var fields reviewJobScanFields
+		var fields ReviewJobScanFields
 		if err := rows.Scan(jobScanDestinations(&j, &fields)...); err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
-		applyReviewJobScan(&j, fields)
+		ApplyReviewJobScan(&j, fields)
 		jobs = append(jobs, j)
 	}
 	if err := rows.Err(); err != nil {
@@ -492,7 +492,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("close jobs: %w", err)
 	}
-	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
+	if err := db.AttachExperimentAssignmentsToJobs(jobs); err != nil {
 		return nil, fmt.Errorf("attach experiment assignments: %w", err)
 	}
 	result := make(map[int64]JobWithReview, len(jobs))
@@ -521,7 +521,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 
 		if entry, ok := result[r.JobID]; ok {
 			entry.Review = &r
-			applyJobVerdict(&entry.Job, fields.VerdictBool, r.Output, r.Output != "")
+			ApplyJobVerdict(&entry.Job, fields.VerdictBool, r.Output, r.Output != "")
 			result[r.JobID] = entry
 		}
 	}
@@ -550,7 +550,7 @@ func PromptTrustedResponses(responses []Response) []Response {
 	return trusted
 }
 
-func normalizeResponseSource(source string) string {
+func NormalizeResponseSource(source string) string {
 	if source == "" {
 		return ResponseSourceLocal
 	}
@@ -566,7 +566,7 @@ func (db *DB) AddComment(commitID int64, responder, response string) (*Response,
 
 // AddCommentWithSource adds a legacy commit comment with explicit provenance.
 func (db *DB) AddCommentWithSource(commitID int64, responder, response, source string) (*Response, error) {
-	source = normalizeResponseSource(source)
+	source = NormalizeResponseSource(source)
 	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()
@@ -618,7 +618,7 @@ func (db *DB) AddCommentToJobWithSourceIfReviewUUID(
 func (db *DB) addCommentToJob(
 	jobID int64, expectedUUID *uuid.UUID, responder, response, source string,
 ) (*Response, error) {
-	source = normalizeResponseSource(source)
+	source = NormalizeResponseSource(source)
 	responseUUID := uuid.New()
 	machineID, _ := db.GetMachineID()
 	now := time.Now()
@@ -693,7 +693,7 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 		if responseUUID.Valid {
 			r.UUID = &responseUUID.V
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
 		responses = append(responses, r)
 	}
 
@@ -731,7 +731,7 @@ func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 		if responseUUID.Valid {
 			r.UUID = &responseUUID.V
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
+		r.CreatedAt = ParseSQLiteTime(createdAt)
 		responses = append(responses, r)
 	}
 

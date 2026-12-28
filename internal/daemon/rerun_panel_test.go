@@ -16,7 +16,15 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -69,8 +77,8 @@ func rerunAndLoadNewRun(
 	t.Helper()
 	markPanelMembersStatus(t, db, oldUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synthID, storage.JobStatusDone)
-	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synthID},
+	_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synthID},
 	})
 	require.NoError(t, err)
 	newUUID := findOtherPanelRunUUID(t, db, oldUUID)
@@ -87,8 +95,8 @@ func TestRerunSynthesisRejectsNonTerminal(t *testing.T) {
 	runUUID, _, synth := enqueueServerPanelRun(t, db, 2)
 
 	// synth is queued + claim-blocked (members still pending), not terminal.
-	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID},
+	_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID},
 	})
 	require.Error(t, err, "rerunning a non-terminal synthesis must be rejected")
 
@@ -106,8 +114,8 @@ func TestRerunPanelRejectsSelectedAgent(t *testing.T) {
 	markPanelMembersStatus(t, db, runUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID, Agent: "test"},
+	_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID, Agent: "test"},
 	})
 	require.ErrorContains(t, err, "panel synthesis jobs cannot change agents")
 
@@ -131,8 +139,8 @@ func TestRerunPanelRejectsMemberStillStopping(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID},
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID},
 	})
 	require.ErrorContains(t, err, "still stopping")
 
@@ -156,8 +164,8 @@ func TestRerunPanelRejectsActiveMembers(t *testing.T) {
 			markJobStatus(t, db, members[0].ID, status)
 			markJobStatus(t, db, members[1].ID, storage.JobStatusDone)
 
-			_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-				Body: RerunJobRequest{JobID: synth.ID},
+			_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+				Body: daemonapi.RerunJobRequest{JobID: synth.ID},
 			})
 			require.ErrorContains(t, err, "panel member is not rerunnable")
 
@@ -181,8 +189,8 @@ func TestRerunPanelAllowsCompletedClaimedMember(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "P"))
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID},
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -199,8 +207,8 @@ func TestRerunPanelRequestIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	subscriberID, events := server.broadcaster.Subscribe("")
 	defer server.broadcaster.Unsubscribe(subscriberID)
-	requestID := testUUID("panel-request-one")
-	input := &RerunJobInput{Body: RerunJobRequest{
+	requestID := daemontest.UUID("panel-request-one")
+	input := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
 		JobID: synth.ID, RequestID: &requestID,
 	}}
 
@@ -236,14 +244,14 @@ func TestRerunPanelConcurrentRequestsShareSuccessor(t *testing.T) {
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
 	start := make(chan struct{})
-	outputs := make(chan *RerunJobOutput, 2)
+	outputs := make(chan *daemonapi.RerunJobOutput, 2)
 	errors := make(chan error, 2)
 	var workers sync.WaitGroup
-	for _, requestID := range []uuid.UUID{testUUID("panel-request-one"), testUUID("panel-request-two")} {
+	for _, requestID := range []uuid.UUID{daemontest.UUID("panel-request-one"), daemontest.UUID("panel-request-two")} {
 		workers.Go(func() {
 			<-start
-			output, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-				Body: RerunJobRequest{JobID: synth.ID, RequestID: &requestID},
+			output, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+				Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: &requestID},
 			})
 			outputs <- output
 			errors <- err
@@ -257,7 +265,7 @@ func TestRerunPanelConcurrentRequestsShareSuccessor(t *testing.T) {
 	for err := range errors {
 		require.NoError(t, err)
 	}
-	results := make([]*RerunJobOutput, 0, 2)
+	results := make([]*daemonapi.RerunJobOutput, 0, 2)
 	for output := range outputs {
 		require.NotNil(t, output)
 		results = append(results, output)
@@ -279,12 +287,12 @@ func TestRerunPanelCoalescedRequestRemainsIdempotent(t *testing.T) {
 	markPanelMembersStatus(t, db, originalRunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	first, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one")},
+	first, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-one")},
 	})
 	require.NoError(t, err)
-	coalescedInput := &RerunJobInput{Body: RerunJobRequest{
-		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two"),
+	coalescedInput := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
+		JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-two"),
 	}}
 	coalesced, err := server.humaRerunJob(t.Context(), coalescedInput)
 	require.NoError(t, err)
@@ -311,8 +319,8 @@ func TestRerunPanelCompletedSuccessorAllowsFreshRequest(t *testing.T) {
 	markPanelMembersStatus(t, db, originalRunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, synth.ID, storage.JobStatusDone)
 
-	firstInput := &RerunJobInput{Body: RerunJobRequest{
-		JobID: synth.ID, RequestID: testUUIDPtr("panel-request-one"),
+	firstInput := &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{
+		JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-one"),
 	}}
 	first, err := server.humaRerunJob(t.Context(), firstInput)
 	require.NoError(t, err)
@@ -320,8 +328,8 @@ func TestRerunPanelCompletedSuccessorAllowsFreshRequest(t *testing.T) {
 	markPanelMembersStatus(t, db, *first.Body.RunUUID, storage.JobStatusDone)
 	markJobStatus(t, db, first.Body.JobID, storage.JobStatusDone)
 
-	second, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: synth.ID, RequestID: testUUIDPtr("panel-request-two")},
+	second, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: synth.ID, RequestID: daemontest.UUIDPtr("panel-request-two")},
 	})
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Body.JobID, second.Body.JobID)
@@ -343,8 +351,8 @@ func TestRerunPanelMemberRejectsDirectRerun(t *testing.T) {
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 2)
 	markJobStatus(t, db, members[0].ID, storage.JobStatusDone)
 
-	_, err := server.humaRerunJob(t.Context(), &RerunJobInput{
-		Body: RerunJobRequest{JobID: members[0].ID},
+	_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+		Body: daemonapi.RerunJobRequest{JobID: members[0].ID},
 	})
 	require.Error(t, err, "panel members must not rerun independently")
 
@@ -384,8 +392,8 @@ func TestRerunPanelRejectsStaleWorktrees(t *testing.T) {
 			markJobStatus(t, db, createdMembers[0].ID, storage.JobStatusDone)
 			markJobStatus(t, db, synthJob.ID, storage.JobStatusDone)
 
-			_, err = server.humaRerunJob(t.Context(), &RerunJobInput{
-				Body: RerunJobRequest{JobID: synthJob.ID},
+			_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{
+				Body: daemonapi.RerunJobRequest{JobID: synthJob.ID},
 			})
 			require.ErrorContains(t, err, "worktree path is stale or invalid")
 
@@ -443,9 +451,9 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 		PanelRole: storage.PanelRoleSynthesis, PanelName: "panel",
 		JobType: storage.JobTypeSynthesis, CheckLogLabel: "experiment/run",
 	}
-	plan, err := experimentPlanForPanel(srcMembers, srcSynth)
+	plan, err := cipoll.ExperimentPlanForPanel(srcMembers, srcSynth)
 	require.NoError(t, err)
-	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{
+	assignment, err := cipoll.StorageAssignmentForExperiment(&config.ExperimentAssignment{
 		ID: "panel-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: config.ExperimentArmExperimental,
 		SubjectHash: subjectHash,
@@ -515,7 +523,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.NoError(t, err)
 
 	gitRef := "base..headsha"
-	created, _, oldSynth, err := db.CreateCIPanelRun("acme/api", 77, "headsha",
+	created, _, oldSynth, err := cistore.CreateCIPanelRun(db, "acme/api", 77, "headsha",
 		[]storage.EnqueueOpts{{
 			RepoID:           repo.ID,
 			CommitID:         commit.ID,
@@ -534,7 +542,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 
-	oldPanel, err := db.GetCIPanelBySynthesisJobID(oldSynth.ID)
+	oldPanel, err := cistore.GetCIPanelBySynthesisJobID(db, oldSynth.ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET source = NULL WHERE panel_run_uuid = ?", oldPanel.PanelRunUUID)
 	require.NoError(t, err)
@@ -543,7 +551,7 @@ func TestRerunCIPanelPreservesExactCheckoutSource(t *testing.T) {
 	require.Len(t, newMembers, 1)
 
 	assert.Equal(storage.JobSourceCI, newMembers[0].Source, "rerun CI members should retain exact-checkout metadata")
-	requiresExact, err := server.workerPool.jobRequiresCIExactCheckout(&newMembers[0])
+	requiresExact, err := server.workerPool.JobRequiresCIExactCheckout(&newMembers[0])
 	require.NoError(t, err)
 	assert.True(requiresExact, "rerun CI members should still use exact checkouts")
 
@@ -638,7 +646,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(liveCommand, script, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"),
 		fmt.Appendf(nil, "[acp.goose]\ncommand = %q\n", liveCommand), 0o644))
-	snapshot, err := json.Marshal(ciACPExecutionConfig{ACP: config.ACPAgentConfigs{
+	snapshot, err := json.Marshal(reviewplan.CiACPExecutionConfig{ACP: config.ACPAgentConfigs{
 		"goose": {Command: frozenCommand},
 	}})
 	require.NoError(t, err)
@@ -654,7 +662,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 		Source: storage.JobSourceCI, PanelMemberConfigJSON: string(snapshot),
 		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
 	}
-	_, _, synthJob, err := db.CreateCIPanelRun("acme/api", 7, "head", members, synth)
+	_, _, synthJob, err := cistore.CreateCIPanelRun(db, "acme/api", 7, "head", members, synth)
 	require.NoError(t, err)
 	runUUID = *synthJob.PanelRunUUID
 
@@ -663,8 +671,8 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
-	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
-	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
+	pool := workerpool.NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
+	configured, agentName, err := pool.ConfigureSynthesisAgentContext(t.Context(), jobtest.TestWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)

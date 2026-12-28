@@ -17,10 +17,12 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type analysisScheduler struct {
@@ -473,7 +475,7 @@ func matchesSchedulePaths(patterns []string, path string) (bool, error) {
 
 // markDue records which candidates need an analysis of the given type.
 func (w *analysisScheduler) markDue(ctx context.Context, repo storage.Repo, head, typ string, candidates map[string]*analysisCandidate) (deferred []string, err error) {
-	jobs, err := w.server.db.ListJobs("", "", 0, 0, storage.WithRepoIDs([]int64{repo.ID}), storage.WithAnalysisType(typ), storage.WithoutPrompt())
+	jobs, err := listing.ListJobs(w.server.db, "", "", 0, 0, storage.WithRepoIDs([]int64{repo.ID}), storage.WithAnalysisType(typ), storage.WithoutPrompt())
 	if err != nil {
 		return nil, err
 	}
@@ -610,14 +612,14 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 	if state == storage.RepoReviewsRemoved {
 		return 0, fmt.Errorf("scheduled repository was removed")
 	}
-	result, err := w.server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
+	result, err := w.server.humaEnqueue(ctx, &daemonapi.EnqueueInput{Body: daemonapi.EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
 	if err != nil {
 		return 0, err
 	}
 	if result.Status != 201 {
 		return 0, fmt.Errorf("enqueue analysis: %v", result.Body)
 	}
-	created, ok := result.Body.(EnqueueCreatedResponse)
+	created, ok := result.Body.(daemonapi.EnqueueCreatedResponse)
 	if !ok || created.ReviewJob == nil {
 		return 0, fmt.Errorf("enqueue analysis: unexpected response")
 	}

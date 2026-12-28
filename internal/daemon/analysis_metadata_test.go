@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -71,7 +72,7 @@ func TestEnqueueAnalysisMetadataThroughPrompt(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.go", "package a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath:          repo.Path(),
 		GitRef:            "refactor",
 		CustomPrompt:      "analyze",
@@ -88,7 +89,7 @@ func TestEnqueueAnalysisMetadataThroughPrompt(t *testing.T) {
 	assert.Equal(t, []string{"pkg/a.go"}, stored.AnalysisFiles)
 	assert.Equal(t, "head-sha", stored.AnalysisCommitSHA)
 
-	reviewJob := enqueueViaHTTP(t, server, EnqueueRequest{
+	reviewJob := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath:          repo.Path(),
 		GitRef:            repo.HeadSHA(),
 		Agent:             "test",
@@ -140,7 +141,7 @@ func TestAnalysisEnqueueModels(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("a.go", "package a\n", "add source")
 			tc.configure(server.configWatcher.Config())
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: "refactor", CustomPrompt: "analyze", AnalysisType: "refactor", Model: tc.requested})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "refactor", CustomPrompt: "analyze", AnalysisType: "refactor", Model: tc.requested})
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, "test", stored.Agent)
@@ -157,7 +158,7 @@ func TestAnalysisEnqueueExplicitAgentDoesNotInheritOtherAgentModel(t *testing.T)
 	cfg := server.configWatcher.Config()
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = "codex", "codex-analysis-model"
 	cfg.ReviewAgent, cfg.ReviewModel = "test", "test-review-model"
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: "refactor", CustomPrompt: "analyze", AnalysisType: "refactor", Agent: "test"})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: "refactor", CustomPrompt: "analyze", AnalysisType: "refactor", Agent: "test"})
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "test", stored.Agent)
