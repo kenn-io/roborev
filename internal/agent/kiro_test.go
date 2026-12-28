@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
 )
 
 func TestStripKiroOutput(t *testing.T) {
@@ -127,7 +129,7 @@ func TestKiroCommandLine(t *testing.T) {
 }
 
 func TestKiroReview(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name          string
@@ -229,7 +231,7 @@ func TestKiroReview(t *testing.T) {
 				for _, line := range tt.rawScript {
 					sb.AddRaw(line)
 				}
-				cmdPath = writeTempCommand(t, sb.Build())
+				cmdPath = agenttest.WriteTempCommand(t, sb.Build())
 			}
 
 			var a Agent = NewKiroAgent(cmdPath)

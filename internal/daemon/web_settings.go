@@ -129,7 +129,7 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 
 func (s *Server) humaGetWebSettings(ctx context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
-	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.ConfigPath)
 	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
@@ -151,27 +151,27 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 func (s *Server) saveWebSettings(update WebSettingsUpdate) (*config.Config, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.ConfigPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
 	if update.Revision != webSettingsUpdateFromConfig(cfg).Revision {
 		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
 	}
-	if s.configWatcher.pinnedMaxWorkers > 0 && update.MaxWorkers != cfg.MaxWorkers {
+	if s.configWatcher.PinnedMaxWorkers > 0 && update.MaxWorkers != cfg.MaxWorkers {
 		return nil, huma.Error400BadRequest("The worker count is set by the startup option.")
 	}
 	fields, err := applyWebSettings(cfg, update)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := config.UpdateGlobalFields(s.configWatcher.configPath, fields); err != nil {
+	if err := config.UpdateGlobalFields(s.configWatcher.ConfigPath, fields); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("save settings: %v", err))
 	}
-	if err := s.configWatcher.reloadConfig(); err != nil {
+	if err := s.configWatcher.ReloadConfig(); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("settings saved but could not be applied: %v", err))
 	}
-	cfg, err = config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	cfg, err = config.LoadGlobalClientFrom(s.configWatcher.ConfigPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}

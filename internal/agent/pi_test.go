@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -65,9 +67,9 @@ func TestParsePiJSONProviderError(t *testing.T) {
 // TestPiProviderErrorFailsOverWithoutRetry runs each Pi invocation against a
 // CLI that reports a provider rejection and exits 0 without output, as Pi does.
 func TestPiProviderErrorFailsOverWithoutRetry(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
-	cli := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\ncat <<'EOF'\n"+piBedrockImageError+"\nEOF\n")
+	cli := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\ncat <<'EOF'\n"+piBedrockImageError+"\nEOF\n")
 	pi := NewPiAgent(cli)
 	schema := jsonRaw(`{"type":"object"}`)
 	runs := map[string]func() error{
@@ -127,7 +129,7 @@ func TestPiCloneOwnsLaunchArgs(t *testing.T) {
 }
 
 func TestPiReviewSessionFlag(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	dataDir := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", dataDir)
@@ -255,7 +257,7 @@ func TestPiLaunchArgsPrecedeManagedArgsForEveryInvocation(t *testing.T) {
 }
 
 func TestPiReviewToolPermissions(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name      string
@@ -314,7 +316,7 @@ func TestPiStructuredReviewToolPermissions(t *testing.T) {
 }
 
 func TestPiClassifyWithSchemaUsesLockedDownSchemaOutput(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tmpDir := t.TempDir()
 	argsFile := filepath.Join(tmpDir, "args.txt")
@@ -352,7 +354,7 @@ fi
 printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 `, argsFile, promptFile)
 
-	cli := writeTempCommand(t, script)
+	cli := agenttest.WriteTempCommand(t, script)
 	agent := NewPiAgent(cli)
 	agent.Provider = "anthropic"
 	agent.Model = "sonnet"
@@ -395,7 +397,7 @@ printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 }
 
 func TestPiClassifyWithSchemaErrors(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	tests := []struct {
 		name        string
@@ -426,7 +428,7 @@ printf '%s\n' 'not json' > "$json_output"`,
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+tt.script+"\n")
+			cmd := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+tt.script+"\n")
 			_, err := NewPiAgent(cmd).ClassifyWithSchema(
 				t.Context(), t.TempDir(), "HEAD", "classify me", jsonRaw(`{"type":"object"}`), nil,
 			)
@@ -469,7 +471,7 @@ func argAfter(args []string, flag string) string {
 }
 
 func TestPiReviewWithSchemaUsesAnInstalledSchemaExtension(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	const otherVersion = `{"packages":["npm:@nqbao/pi-json-schema@0.0.9"]}`
 	const unrelated = `{"packages":["npm:@other/pi-tools@1.0.0"]}`
@@ -493,7 +495,7 @@ func TestPiReviewWithSchemaUsesAnInstalledSchemaExtension(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
 			argsFile := filepath.Join(tmpDir, "args.txt")
-			cli := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+			cli := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 : > %[1]q
 prev=""
@@ -536,10 +538,10 @@ done
 // TestPiUntrustedCheckoutIgnoresProjectFiles runs each Pi entry point in an
 // untrusted checkout whose .pi/settings.json lists the schema package.
 func TestPiUntrustedCheckoutIgnoresProjectFiles(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	writePi := func(t *testing.T, help string) (string, string) {
 		argsFile := filepath.Join(t.TempDir(), "args.txt")
-		return writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+		return agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --help) echo %[2]q; exit 0;; esac
 : > %[1]q
 prev=""
@@ -581,7 +583,7 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"te
 			assert.NotContains(t, readLineFile(t, argsFile), "--no-approve")
 
 			cli, argsFile = writePi(t, "--no-approve --no-session")
-			require.NoError(t, call.run(WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo))
+			require.NoError(t, call.run(launch.WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo))
 			args := readLineFile(t, argsFile)
 			assert.Contains(t, args, "--no-approve")
 			if call.name == "ClassifyWithSchema" {
@@ -601,7 +603,7 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"te
 			}
 
 			cli, _ = writePi(t, "--no-session")
-			err := call.run(WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo)
+			err := call.run(launch.WithUntrustedCheckout(t.Context()), NewPiAgent(cli), repo)
 			require.ErrorContains(t, err, "--no-approve")
 		})
 	}

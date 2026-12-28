@@ -15,9 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -168,12 +171,12 @@ func TestGoalWatchDoesNotRepeatCompletedSnapshotAfterRestart(t *testing.T) {
 
 	watcher := newGoalWatcher(deps)
 	watcher.poll(t.Context())
-	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1, "restarting must not review unchanged completed evidence again")
 	snapshot.Artifacts[0].Content += "New requirement\n"
 	watcher.poll(t.Context())
-	jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err = listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, snapshot.ID(), jobs[0].GitRef, "changed evidence still needs review")
@@ -245,7 +248,7 @@ func TestGoalWatchSkipsDiscoveryWhenDisabled(t *testing.T) {
 
 func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure watcher")
 	_, err := db.GetOrCreateRepo(repo.Path())
@@ -253,15 +256,15 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	watcher := server.newGoalWatcher()
 	watcher.poll(t.Context())
 	assert.Empty(t, server.errorLog.Recent(), "no auto-discovered spec means the watcher is idle")
-	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
-	manual, err := server.enqueueGoalReview(t.Context(), EnqueueRequest{RepoPath: repo.Path()})
+	manual, err := server.enqueueGoalReview(t.Context(), daemonapi.EnqueueRequest{RepoPath: repo.Path()})
 	require.NoError(t, err)
 	assert.Equal(t, 400, manual.Status, "manual review still needs a spec")
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	watcher.poll(t.Context())
-	jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err = listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1)
 }
@@ -271,15 +274,15 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := tc.state
 			server, db, _ := newTestServer(t)
-			registerGoalReviewPi(t, server.configWatcher.Config())
+			jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure")
-			goalArtifacts(t, repo.Path())
+			jobtest.GoalArtifacts(t, repo.Path())
 			registerStateTestRepo(t, db, repo, tc.remote)
 			watcher := server.newGoalWatcher()
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
 			watcher.poll(t.Context())
-			jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			jobs, err := listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 			require.NoError(t, err)
 			if state == storage.RepoReviewsPaused {
 				require.Len(t, jobs, 1)
@@ -292,7 +295,7 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 			require.Empty(t, checkouts)
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
 			watcher.poll(t.Context())
-			jobs, err = db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			jobs, err = listing.ListJobs(db, "", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 			require.NoError(t, err)
 			require.Len(t, jobs, 1)
 		})
@@ -301,10 +304,10 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 
 func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure watcher")
-	goalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, repo.Path())
 	_, err := db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	watcher := server.newGoalWatcher()
@@ -314,7 +317,7 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 		return enqueue(ctx, checkout, snapshot)
 	}
 	watcher.poll(t.Context())
-	jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	snapshot, err := goalreview.ParseSnapshot(jobs[0].Prompt)
@@ -407,13 +410,13 @@ func TestGoalWatchDiscoversWorktreesDespiteInvalidRepo(t *testing.T) {
 
 func TestGoalWatchUsesRegisteredCheckoutConfig(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	registerGoalReviewPi(t, server.configWatcher.Config())
+	jobtest.RegisterGoalReviewPi(t, server.configWatcher.Config())
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure automatic goal review")
 	linked := filepath.Join(t.TempDir(), "linked")
 	repo.RunGit("worktree", "add", "--detach", linked)
-	goalArtifacts(t, repo.Path())
-	goalArtifacts(t, linked)
+	jobtest.GoalArtifacts(t, repo.Path())
+	jobtest.GoalArtifacts(t, linked)
 	linkedSpec := filepath.Join(linked, "docs/superpowers/specs/feature-design.md")
 	require.NoError(t, os.WriteFile(linkedSpec, []byte("# Linked checkout feature\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"),
@@ -464,7 +467,7 @@ func TestGoalWatchUsesRegisteredCheckoutConfig(t *testing.T) {
 	assert.True(t, rootQueued)
 	assert.True(t, linkedQueued)
 
-	jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	jobs, err := listing.ListJobs(db, "queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	require.Len(t, jobs, 2)
 	for _, job := range jobs {

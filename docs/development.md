@@ -115,11 +115,20 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | Path | Purpose |
 |------|---------|
 | `cmd/roborev/main.go` | CLI entry point, Cobra command registration |
+| `cmd/roborev/cli/` | Exit errors, command identity and client config that every command shares |
+| `cmd/roborev/clitest/` | Test fixtures that command packages share: mock daemon, Git repositories, stand-in processes |
+| `cmd/roborev/fix/`, `review/`, `jobs/`, `hooks/`, `setup/`, `service/`, `report/`, `data/`, `export/`, `ci/` | One package per group of commands; each package comment names its commands |
+| `cmd/roborev/lifecycle/` | Choosing, starting, stopping and recovering the daemon a command talks to |
+| `cmd/roborev/session/` | Root flags, daemon requests, job polling and usage reporting that commands share |
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
+| `internal/daemonapi/` | Finding and calling the daemon: runtime records, endpoints, HTTP client, request and response types |
 | `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
-| `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/daemon/workerpool/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/storage/cistore/`, `jobcost/` | Pull request panels and review attempts; job costs and token usage |
+| `internal/storage/listing/` | Listing, filtering, sorting and counting jobs and repositories |
+| `internal/storage/reports/` | Read-only questions about stored reviews: exports, analytics, summaries, experiment results |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
-| `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
+| `internal/storage/pgsync/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/pgsync/schemas/postgres_v*.sql`) |
 | `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
 | `internal/config/config.go` | Global/repo config structs and `Resolve*` helpers |
 | `internal/prompt/prompt.go`, `prepare.go` | Prompt construction and inline vs. snapshot-file transport |
@@ -158,15 +167,16 @@ To add an agent:
     to `internal/config/config.go`, and document it in `docs/configuration.md`.
 1. Check the sites that switch on the agent name, and extend them if your agent
     shares an output format: `internal/streamfmt/decoder.go`,
-    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog.go`,
-    `internal/daemon/normalize.go`, `internal/daemon/review_invocations.go` and
+    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog/joblog.go`,
+    `internal/daemon/joblog/normalize.go`,
+    `internal/daemon/workerpool/review_invocations.go` and
     `internal/tokens/schema_usage.go`.
 1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
-    `cmd/roborev/review.go`.
+1. Add the agent to the `--agent` help strings in
+    `cmd/roborev/setup/init_cmd.go` and `cmd/roborev/review/review.go`.
 1. Add the agent to `expectedAgents` in
     `internal/agent/agent_test_assert_helpers_test.go` and to the fallback
     order in `internal/agent/spec_test.go`. If the spec has a
@@ -193,13 +203,14 @@ Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
     in `internal/storage/db.go`; do not change either or the helpers `migrate()`
     calls. A migration is recorded only after it finishes, so make it safe to
     rerun. The daemon refuses a database at a newer version than it knows.
-- **PostgreSQL** (`internal/storage/postgres.go` and
-    `internal/storage/schemas/postgres_v*.sql`): Keep schema changes minimal and
-    update both SQLite and PostgreSQL when synced tables or columns change.
+- **PostgreSQL** (`internal/storage/pgsync/postgres.go` and
+    `internal/storage/pgsync/schemas/postgres_v*.sql`): Keep schema changes
+    minimal and update both SQLite and PostgreSQL when synced tables or columns
+    change.
 
 ## Review Event Hooks
 
-Hook dispatch lives in `internal/daemon/hooks.go` (see
+Hook dispatch lives in `internal/daemon/hookrun/hooks.go` (see
 [Branch Filtering](guides/hooks.md#branch-filtering) for user configuration).
 
 - **Central branch allowlist**: Every hook accepts an optional `branches` glob

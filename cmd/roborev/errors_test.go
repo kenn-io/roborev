@@ -15,16 +15,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestCLIUsageRecovery(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("example.txt", "fixture", "fixture")
 	t.Chdir(repo.Dir)
 	for _, tc := range []struct {
@@ -96,7 +99,7 @@ func TestCLIWordsReachCommandsThatTakeThem(t *testing.T) {
 }
 
 func TestCLIJSONBuffersDiagnostics(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, fail := range []bool{true, false} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
@@ -128,7 +131,7 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 }
 
 func TestQuietReviewOutsideRepo(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	dir := t.TempDir()
 	testutil.NonGitDir(t, dir)
@@ -146,7 +149,7 @@ func TestQuietReviewOutsideRepo(t *testing.T) {
 }
 
 func TestCLIInvalidValuesAndRecovery(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	dir := t.TempDir()
 	testutil.NonGitDir(t, dir)
@@ -193,7 +196,7 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			stdout := captureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
+			stdout := clitest.CaptureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
 			assert.Empty(t, stdout)
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), tc.hint)
@@ -203,7 +206,7 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 }
 
 func TestCLIExperimentReportErrors(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	server := daemon.NewServer(testutil.OpenTestDB(t), config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
@@ -234,7 +237,7 @@ func TestCLIExperimentReportErrors(t *testing.T) {
 }
 
 func TestCLIRefusedServerKey(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -250,15 +253,17 @@ func TestCLIRefusedServerKey(t *testing.T) {
 }
 
 func TestCLIDaemonRecoveryHints(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	oldGet, oldStart, oldCleanup := getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons
-	t.Cleanup(func() { getAnyRunningDaemon, startDaemonForEnsure, cleanupZombieDaemons = oldGet, oldStart, oldCleanup })
+	oldGet, oldStart, oldCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons
+	t.Cleanup(func() {
+		lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons = oldGet, oldStart, oldCleanup
+	})
 	localFailure := errors.New("synthetic startup failure")
 	starts := 0
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	startDaemonForEnsure = func() error { starts++; return localFailure }
-	cleanupZombieDaemons = func() int { return 0 }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.StartDaemonForEnsure = func() error { starts++; return localFailure }
+	lifecycle.CleanupZombieDaemons = func() int { return 0 }
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
 			args := []string{"list", "--json"}
@@ -298,7 +303,7 @@ func TestCLIDaemonRecoveryHints(t *testing.T) {
 }
 
 func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, args := range [][]string{
 		{"show", "--job", "42"},
@@ -337,7 +342,7 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 }
 
 func TestCLIInputErrorsJSON(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
 		args []string
@@ -361,7 +366,7 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 			var out, stderr strings.Builder
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			stdout := captureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
+			stdout := clitest.CaptureStdout(t, func() { assert.Equal(t, tc.code, cli.Execute(root, tc.args)) })
 			assert.Empty(t, stdout)
 			assert.Empty(t, out.String())
 			var envelope struct {
@@ -378,7 +383,7 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 }
 
 func TestCLIExecutableParentValidatesServer(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, name := range []string{"init", "install-hook"} {
 		for _, tc := range []struct {
@@ -409,7 +414,7 @@ func TestCLIExecutableParentValidatesServer(t *testing.T) {
 }
 
 func TestCLIHookFailuresKeepBriefDiagnostics(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
 		args    []string
@@ -441,7 +446,7 @@ func TestCLIHookFailuresKeepBriefDiagnostics(t *testing.T) {
 }
 
 func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com'\n"), 0o600))
@@ -455,22 +460,8 @@ func TestCLIRemoteShowDoesNotRequireLocalCheckout(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "git repository")
 }
 
-// Production executes one command per process; root integration tests must
-// restore the globals also used by standalone command fixtures.
-func isolateCLIErrorGlobals(t *testing.T) {
-	t.Helper()
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	oldVerbose, oldFromSkill := verbose, fromSkill
-	serverAddr, parsedServerEndpoint = "", nil
-	verbose, fromSkill = false, false
-	t.Cleanup(func() {
-		serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint
-		verbose, fromSkill = oldVerbose, oldFromSkill
-	})
-}
-
 func TestCLIReportRejectsPositionalArgs(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, name := range []string{"summary", "insights"} {
 		t.Run(name, func(t *testing.T) {
 			root := newRootCmd()
@@ -499,11 +490,11 @@ func TestCLIReportRejectsPositionalArgs(t *testing.T) {
 }
 
 func TestJSONLaunchFlags(t *testing.T) {
-	isolateCLIErrorGlobals(t)
-	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
+	clitest.IsolateCLIErrorGlobals(t)
+	repo := clitest.CreateTestRepo(t, map[string]string{"example.go": "package example\n"})
 	t.Chdir(repo.Dir)
-	handler, state := testutil.NewMockDaemonHandler(MockServerOpts{})
-	daemonFromHandler(t, handler)
+	handler, State := testutil.NewMockDaemonHandler(clitest.MockServerOpts{})
+	clitest.DaemonFromHandler(t, handler)
 
 	for _, args := range [][]string{
 		{"analyze", "refactor", "example.go", "--json", "--wait"},
@@ -520,16 +511,16 @@ func TestJSONLaunchFlags(t *testing.T) {
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			before := state.Enqueues()
+			before := State.Enqueues()
 			Code := cli.Execute(root, args)
 			flag := args[len(args)-1]
 			if flag == "--json" {
 				require.Equal(t, 0, Code, stderr.String())
-				assert.Equal(t, before+1, state.Enqueues())
+				assert.Equal(t, before+1, State.Enqueues())
 				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
 				return
 			}
-			assert.Equal(t, before, state.Enqueues())
+			assert.Equal(t, before, State.Enqueues())
 			assert.Equal(t, 2, Code)
 			assert.Empty(t, out.String())
 			var envelope struct {

@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/kit/embedconfig"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -207,7 +209,7 @@ func TestSearchIntegrationLocalReviewResponseRevisionAndModelCutover(t *testing.
 		return servesGeneration(t, index, clientA)
 	})
 
-	server := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	server.search = serviceA
 	t.Cleanup(func() { _ = server.Close() })
 	for _, testCase := range []struct {
@@ -220,7 +222,7 @@ func TestSearchIntegrationLocalReviewResponseRevisionAndModelCutover(t *testing.
 	} {
 		result := executeSearch(t.Context(), server, url.Values{"q": {testCase.query}, "mode": {testCase.mode}})
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
-		var decoded SearchResponse
+		var decoded daemonapi.SearchResponse
 		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &decoded))
 		require.NotEmpty(t, decoded.Hits)
 		assert.Equal(t, reviewUUID, decoded.Hits[0].ReviewUUID)
@@ -380,7 +382,7 @@ func TestSearchIntegrationProviderRejectionIsSanitized(t *testing.T) {
 		return reconciler.Health().LastError == "authentication"
 	})
 
-	server := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	server.search = service
 	t.Cleanup(func() { _ = server.Close() })
 	response := executeSearch(t.Context(), server, url.Values{"q": {"query-secret"}, "mode": {"semantic"}})

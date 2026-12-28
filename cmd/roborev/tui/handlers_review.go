@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	internalgit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
@@ -191,7 +193,7 @@ func rerunAgentEligible(job *storage.ReviewJob) bool {
 func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	repoPath := job.RepoPath
 	if job.IsGoalReviewJob() {
-		repoPath = daemon.GoalReviewConfigRepoPath(job)
+		repoPath = daemonapi.GoalReviewConfigRepoPath(job)
 	} else if job.WorktreePath != "" {
 		repoPath = job.WorktreePath
 	}
@@ -209,7 +211,7 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	// The daemon checks the policy again with current settings. If it can't be
 	// read here, or the TUI's settings predate the review type, offer every
 	// agent and let the daemon refuse.
-	tools, _ := daemon.ReviewJobTools(ctx, job, repoPath, cfg)
+	tools, _ := workerpool.ReviewJobTools(ctx, job, repoPath, cfg)
 	current := agent.StorageNameFromConfig(agent.CanonicalName(job.Agent), repoCfg, cfg)
 	var available []string
 	for _, name := range agent.AvailableNamesFromConfig(repoCfg, cfg) {

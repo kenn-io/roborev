@@ -2917,6 +2917,15 @@ func readGitConfig(repoPath, key string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// BranchMergeBase returns the merge base of tip and the branch that base names.
+func BranchMergeBase(ctx context.Context, root, base, tip string) (string, error) {
+	_, sha, err := ResolveBranchTarget(ctx, root, base)
+	if err != nil {
+		return "", err
+	}
+	return GetMergeBase(root, sha, tip)
+}
+
 // GetMergeBase returns the merge-base (common ancestor) between two refs
 func GetMergeBase(repoPath, ref1, ref2 string) (string, error) {
 	cmd := newGitCmd("merge-base", ref1, ref2)

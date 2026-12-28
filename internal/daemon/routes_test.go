@@ -22,7 +22,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/pgsync"
+	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -86,7 +93,7 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 			`INSERT INTO review_jobs
 			 (repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type)
 			 VALUES (?, ?, ?, ?, 'test-agent', 'done', ?, ?, ?, 'review')`,
-			repoID, commitID, testUUID("job-"+sha), sha, createdAt, createdAt, createdAt,
+			repoID, commitID, daemontest.UUID("job-"+sha), sha, createdAt, createdAt, createdAt,
 		)
 		require.NoError(t, err)
 		jobID, err := res.LastInsertId()
@@ -95,7 +102,7 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 			`INSERT INTO reviews
 			 (job_id, uuid, agent, output, created_at, updated_at, verdict_bool)
 			 VALUES (?, ?, 'test-agent', 'No issues found.', ?, ?, 1)`,
-			jobID, testUUID("review-"+sha), createdAt, createdAt,
+			jobID, daemontest.UUID("review-"+sha), createdAt, createdAt,
 		)
 		require.NoError(t, err)
 	}
@@ -177,7 +184,7 @@ func TestHumaGetStatus(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
 	testutil.CreateTestJobs(t, db, repo, 2, "test-agent")
-	srv.endpoint = DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	srv.endpoint = daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 
 	rr := serveHuma(
 		t, srv, http.MethodGet, "/api/status", nil,
@@ -259,7 +266,7 @@ func TestHumaGetReview_Found(t *testing.T) {
 func TestHumaExportReviews(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
+	require.NoError(t, pgsync.SetRepoIdentity(db, repo.ID, "github.com/acme/widgets"))
 	first := testutil.CreateCompletedReview(
 		t, db, repo.ID, "export-a", "test-agent", "No issues found.",
 	)
@@ -285,7 +292,7 @@ func TestHumaExportReviews(t *testing.T) {
 		Window        map[string]*string     `json:"window"`
 		Truncated     bool                   `json:"truncated"`
 		NextCursor    *string                `json:"next_cursor"`
-		Reviews       []storage.ExportReview `json:"reviews"`
+		Reviews       []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 	assert.Equal(t, 2, body.SchemaVersion)
@@ -316,7 +323,7 @@ func TestHumaExportReviews(t *testing.T) {
 		DatabaseID uuid.UUID              `json:"database_id"`
 		Truncated  bool                   `json:"truncated"`
 		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+		Reviews    []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(rr2.Body.Bytes(), &page2))
 	assert.Equal(t, databaseID, page2.DatabaseID)
@@ -434,7 +441,7 @@ func TestHumaExportReviewsUpdatedSincePicksUpLaterClose(t *testing.T) {
 	collected := export("profile=metadata")
 	require.NotNil(t, collected.NextCursor)
 	bound := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	closeBody, err := json.Marshal(CloseReviewRequest{JobID: closedLater.ID, Closed: true})
+	closeBody, err := json.Marshal(daemonapi.CloseReviewRequest{JobID: closedLater.ID, Closed: true})
 	require.NoError(t, err)
 	closeRR := serveHuma(t, srv, http.MethodPost, "/api/review/close", closeBody)
 	require.Equal(t, http.StatusOK, closeRR.Code, closeRR.Body.String())
@@ -478,7 +485,7 @@ func TestHumaExportReviewsUpdatedSincePaginatesWithCursor(t *testing.T) {
 		var body struct {
 			Truncated  bool                   `json:"truncated"`
 			NextCursor *string                `json:"next_cursor"`
-			Reviews    []storage.ExportReview `json:"reviews"`
+			Reviews    []reports.ExportReview `json:"reviews"`
 		}
 		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 		for _, review := range body.Reviews {
@@ -523,7 +530,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 
 	firstDB, err := storage.Open(dbPath)
 	require.NoError(t, err)
-	firstServer := newServerWithLogs(firstDB, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	firstServer := newServerWithLogs(firstDB, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	firstRepo := testutil.CreateTestRepo(t, firstDB)
 	firstJob := testutil.CreateCompletedReview(
 		t, firstDB, firstRepo.ID, "export-before-reset", "test-agent", "No issues found.",
@@ -548,7 +555,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 	secondDB, err := storage.Open(dbPath)
 	require.NoError(t, err)
 	defer secondDB.Close()
-	secondServer := newServerWithLogs(secondDB, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	secondServer := newServerWithLogs(secondDB, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	defer secondServer.Close()
 	secondRepo := testutil.CreateTestRepo(t, secondDB)
 	secondJob := testutil.CreateCompletedReview(
@@ -567,7 +574,7 @@ func TestHumaExportReviewsRejectsCursorAfterDatabaseRecreation(t *testing.T) {
 	var backfill struct {
 		DatabaseID string                 `json:"database_id"`
 		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+		Reviews    []reports.ExportReview `json:"reviews"`
 	}
 	require.NoError(t, json.Unmarshal(backfillRR.Body.Bytes(), &backfill))
 	assert.NotEmpty(t, backfill.DatabaseID)
@@ -643,7 +650,7 @@ func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
 			var body struct {
 				Truncated  bool                   `json:"truncated"`
 				NextCursor *string                `json:"next_cursor"`
-				Reviews    []storage.ExportReview `json:"reviews"`
+				Reviews    []reports.ExportReview `json:"reviews"`
 			}
 			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 			assert.Len(t, body.Reviews, tc.want)
@@ -658,7 +665,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 	repo := testutil.CreateTestRepo(t, db)
 
 	// Seed one finalized panel exactly as the storage tests do.
-	created, err := db.ReserveReviewAttempt("o/r", 5, "headsha5",
+	created, err := cistore.ReserveReviewAttempt(db, "o/r", 5, "headsha5",
 		time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	require.True(t, created)
@@ -666,27 +673,27 @@ func TestHumaExportCIMetrics(t *testing.T) {
 		{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test", PanelMemberIndex: 0},
 	}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "b..headsha5", Agent: "test"}
-	ok, _, _, err := db.CreateCIPanelRun("o/r", 5, "headsha5", members, synthesis)
+	ok, _, _, err := cistore.CreateCIPanelRun(db, "o/r", 5, "headsha5", members, synthesis)
 	require.NoError(t, err)
 	require.True(t, ok)
-	panel, err := db.GetCIPanelByPRSHA("o/r", 5, "headsha5")
+	panel, err := cistore.GetCIPanelByPRSHA(db, "o/r", 5, "headsha5")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkPanelPosted(panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
+	require.NoError(t, cistore.MarkPanelPosted(db, panel.ID, cistore.PanelOutcomeReviewPosted, "", ""))
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCIMetricsDocument
+	var doc daemonapi.ExportCIMetricsDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	assert.Equal(t, 1, doc.SchemaVersion)
 	assert.Equal(t, "roborev", doc.Tool)
 	assert.NotEmpty(t, doc.DatabaseID)
 	assert.Equal(t, "posted_at", doc.Window.Field)
 	require.Len(t, doc.Panels, 1)
-	assert.Equal(t, storage.PanelOutcomeReviewPosted, doc.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeReviewPosted, doc.Panels[0].Outcome)
 
 	// Cursor from a different database → 409.
 	foreign, err := json.Marshal(map[string]any{
-		"version": 1, "database_id": testUUID("other-database"),
+		"version": 1, "database_id": daemontest.UUID("other-database"),
 		"posted_at": "2026-07-01T00:00:00Z", "panel_id": 1,
 	})
 	require.NoError(t, err)
@@ -725,10 +732,10 @@ func TestHumaExportCIMetricsLegacy(t *testing.T) {
 
 	rr := serveHuma(t, srv, http.MethodGet, "/api/export/ci-metrics?legacy=true", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var doc ExportCIMetricsDocument
+	var doc daemonapi.ExportCIMetricsDocument
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &doc))
 	require.Len(t, doc.Panels, 1)
-	assert.Equal(t, storage.PanelOutcomeLegacyReview, doc.Panels[0].Outcome)
+	assert.Equal(t, cistore.PanelOutcomeLegacyReview, doc.Panels[0].Outcome)
 	assert.Equal(t, repo.Name, doc.Panels[0].GithubRepo)
 	assert.Equal(t, "legacy-sha", doc.Panels[0].HeadSHA)
 	require.Len(t, doc.Panels[0].Jobs, 2)
@@ -771,7 +778,7 @@ func TestHumaCloseReview(t *testing.T) {
 	)
 
 	t.Run("close review", func(t *testing.T) {
-		body, _ := json.Marshal(CloseReviewRequest{
+		body, _ := json.Marshal(daemonapi.CloseReviewRequest{
 			JobID: job.ID, Closed: true,
 		})
 		rr := serveHuma(
@@ -785,7 +792,7 @@ func TestHumaCloseReview(t *testing.T) {
 	})
 
 	t.Run("close nonexistent review returns 404", func(t *testing.T) {
-		body, _ := json.Marshal(CloseReviewRequest{
+		body, _ := json.Marshal(daemonapi.CloseReviewRequest{
 			JobID: 99999, Closed: true,
 		})
 		rr := serveHuma(
@@ -1151,7 +1158,7 @@ func TestHumaGetSummary(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
 	assert.GreaterOrEqual(t, summary.Overview.Total, 1)
 }
@@ -1194,7 +1201,7 @@ func TestReportsSharedHistory(t *testing.T) {
 	query := "?repo=" + url.QueryEscape(clone.RootPath) + "&shared_history=true"
 	rr := serveHuma(t, srv, http.MethodGet, "/api/summary"+query+"&findings=true", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	var summary storage.Summary
+	var summary reports.Summary
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
 	assert.Equal(t, 1, summary.Overview.Total)
 	require.NotNil(t, summary.Findings)
@@ -1203,7 +1210,7 @@ func TestReportsSharedHistory(t *testing.T) {
 
 	rr = serveHuma(t, srv, http.MethodGet, "/api/cost"+query, nil)
 	require.Equal(t, http.StatusOK, rr.Code)
-	var cost storage.CostAggregate
+	var cost jobcost.CostAggregate
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cost))
 	assert.Equal(t, 1, cost.JobsTotal)
 }

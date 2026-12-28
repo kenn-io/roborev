@@ -12,12 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), daemonapi.DaemonEndpoint{
 		Network: "tcp",
 		Address: "127.0.0.1:7373",
 	})
@@ -37,10 +39,10 @@ func TestListenAuxiliaryEndpointForTCP(t *testing.T) {
 }
 
 func TestListenUnixEndpointKeepsRegularFile(t *testing.T) {
-	path := filepath.Join(setShortRuntimeDir(t), "notes.txt")
+	path := filepath.Join(testutil.ShortRuntimeDir(t), "notes.txt")
 	require.NoError(t, os.WriteFile(path, []byte("my notes"), 0o600))
 
-	_, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+	_, err := listenUnixEndpoint(t.Context(), daemonapi.DaemonEndpoint{Network: "unix", Address: path})
 
 	require.ErrorContains(t, err, path)
 	content, err := os.ReadFile(path)
@@ -49,12 +51,12 @@ func TestListenUnixEndpointKeepsRegularFile(t *testing.T) {
 }
 
 func TestListenUnixEndpointKeepsLiveSocket(t *testing.T) {
-	path := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
-	first, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+	path := filepath.Join(testutil.ShortRuntimeDir(t), "daemon.sock")
+	first, err := listenUnixEndpoint(t.Context(), daemonapi.DaemonEndpoint{Network: "unix", Address: path})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, first.Close()) })
 
-	_, err = listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+	_, err = listenUnixEndpoint(t.Context(), daemonapi.DaemonEndpoint{Network: "unix", Address: path})
 
 	require.ErrorContains(t, err, path)
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
@@ -63,11 +65,11 @@ func TestListenUnixEndpointKeepsLiveSocket(t *testing.T) {
 }
 
 func TestListenUnixEndpointThroughSymlinkedDirectory(t *testing.T) {
-	dir := setShortRuntimeDir(t)
+	dir := testutil.ShortRuntimeDir(t)
 	target, link := filepath.Join(dir, "private"), filepath.Join(dir, "link")
 	require.NoError(t, os.Mkdir(target, 0o700))
 	require.NoError(t, os.Symlink(target, link))
-	ep := DaemonEndpoint{Network: "unix", Address: filepath.Join(link, "daemon.sock")}
+	ep := daemonapi.DaemonEndpoint{Network: "unix", Address: filepath.Join(link, "daemon.sock")}
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "unix://" + ep.Address
 	_, err := PrepareStartup(cfg)
@@ -84,25 +86,25 @@ func TestListenUnixEndpointThroughSymlinkedDirectory(t *testing.T) {
 }
 
 func TestListenUnixEndpointReplacesStaleSocket(t *testing.T) {
-	path := filepath.Join(setShortRuntimeDir(t), "daemon.sock")
+	path := filepath.Join(testutil.ShortRuntimeDir(t), "daemon.sock")
 	crashed, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	require.NoError(t, err)
 	crashed.SetUnlinkOnClose(false)
 	require.NoError(t, crashed.Close())
 	require.FileExists(t, path)
 
-	listener, err := listenUnixEndpoint(t.Context(), DaemonEndpoint{Network: "unix", Address: path})
+	listener, err := listenUnixEndpoint(t.Context(), daemonapi.DaemonEndpoint{Network: "unix", Address: path})
 
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
 }
 
 func TestListenAuxiliaryEndpointSkipsUnixPrimary(t *testing.T) {
-	setShortRuntimeDir(t)
+	testutil.ShortRuntimeDir(t)
 
-	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), DaemonEndpoint{
+	listener, endpoint, err := listenAuxiliaryEndpoint(t.Context(), daemonapi.DaemonEndpoint{
 		Network: "unix",
-		Address: DefaultSocketPath(),
+		Address: daemonapi.DefaultSocketPath(),
 	})
 
 	require.NoError(t, err)
@@ -111,8 +113,8 @@ func TestListenAuxiliaryEndpointSkipsUnixPrimary(t *testing.T) {
 }
 
 func TestListenAuxiliaryEndpointIsolatesDataDirectories(t *testing.T) {
-	setShortRuntimeDir(t)
-	primary := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	testutil.ShortRuntimeDir(t)
+	primary := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	firstListener, firstEndpoint, err := listenAuxiliaryEndpoint(t.Context(), primary)

@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -96,13 +98,13 @@ func (r *countingSearchReconciler) counts() (int, int) {
 }
 
 type blockingSearchBroadcaster struct {
-	Broadcaster
+	events.Broadcaster
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (b *blockingSearchBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
+func (b *blockingSearchBroadcaster) Subscribe(repoPath string) (int, <-chan daemonapi.Event) {
 	b.once.Do(func() { close(b.entered) })
 	<-b.release
 	return b.Broadcaster.Subscribe(repoPath)
@@ -143,7 +145,7 @@ func newSearchHTTPServer(t *testing.T, search reviewSearcher) *Server {
 	t.Helper()
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = search
 	t.Cleanup(func() { _ = server.Close() })
@@ -262,7 +264,7 @@ func TestSearchEndpointResolvesRepositoryAndKeepsGlobalScope(t *testing.T) {
 	require.NoError(t, err)
 	searcher := &recordingReviewSearcher{result: searchindex.SearchResult{Hits: []searchindex.SearchHit{}}}
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = searcher
 	t.Cleanup(func() { _ = server.Close() })
@@ -287,7 +289,7 @@ func TestResolveSearchRepoSentinelsPreserveLookupCause(t *testing.T) {
 	require := require.New(t)
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	t.Cleanup(func() { _ = server.Close() })
 
@@ -316,7 +318,7 @@ func TestSearchEndpointMapsRepoLookupFailureToFixed500(t *testing.T) {
 	require := require.New(t)
 	db := testutil.OpenTestDB(t)
 	server := newServerWithLogs(
-		db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog(),
+		db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog(),
 	)
 	server.search = &recordingReviewSearcher{}
 	t.Cleanup(func() { _ = server.Close() })
@@ -366,18 +368,18 @@ func TestSearchEndpointPreservesResponseAndEmptyHits(t *testing.T) {
 
 	response := executeSearch(t.Context(), server, url.Values{"q": {"needle"}})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var got SearchResponse
+	var got daemonapi.SearchResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
 	expectedBacklog := int64(3)
-	assert.Equal(t, SearchResponse{
+	assert.Equal(t, daemonapi.SearchResponse{
 		Query: "needle", Mode: "hybrid",
 		Degraded: true, DegradedReason: searchindex.ReasonSemanticCeiling,
 		Bounded: true, BoundedReason: searchindex.ReasonSemanticCeiling, Partial: true,
-		Coverage: SearchCoverage{
+		Coverage: daemonapi.SearchCoverage{
 			MirrorComplete: true, MirrorBacklog: &expectedBacklog, EmbeddingsConfigured: true,
 			VectorState: searchindex.VectorReplacing, EmbeddingBacklog: 9, Skipped: 2,
 		},
-		Hits: []SearchHit{{
+		Hits: []daemonapi.SearchHit{{
 			JobID: 11, JobUUID: "job-uuid", ReviewID: 12, ReviewUUID: "review-uuid",
 			RepoName: "repo", RepoPath: "/src/repo", GitRef: "abc123", CommitSHA: "abc123",
 			CommitSubject: "fix search", Branch: "main", ReviewType: "security",
@@ -434,12 +436,12 @@ func TestSearchReconcilerLifecycleAndEventWakes(t *testing.T) {
 			"review.completed", "review.closed", "review.reopened", "review.commented",
 			"goal_review.completed", "goal_review.closed", "goal_review.reopened", "goal_review.commented",
 		} {
-			server.broadcaster.Broadcast(Event{Type: eventType, JobID: 7})
+			server.broadcaster.Broadcast(daemonapi.Event{Type: eventType, JobID: 7})
 		}
 		// Legacy commit comments and remaps affect more than one job.
-		server.broadcaster.Broadcast(Event{Type: "review.commented", SHA: "abc123"})
-		server.broadcaster.Broadcast(Event{Type: "review.remapped"})
-		server.broadcaster.Broadcast(Event{Type: "review.started", JobID: 7})
+		server.broadcaster.Broadcast(daemonapi.Event{Type: "review.commented", SHA: "abc123"})
+		server.broadcaster.Broadcast(daemonapi.Event{Type: "review.remapped"})
+		server.broadcaster.Broadcast(daemonapi.Event{Type: "review.started", JobID: 7})
 		synctest.Wait()
 		require.Len(t, reconciler.jobs, 8)
 		for range 8 {
@@ -562,7 +564,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 	_, err = db.FailJob(job.ID, "", "some error")
 	require.NoError(t, err)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, reconciler.jobs, 1)
@@ -572,7 +574,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 
 func TestSearchRejectsAmbiguousRepoName(t *testing.T) {
 	db := testutil.OpenTestDB(t)
-	server := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	searcher := &recordingReviewSearcher{}
 	server.search = searcher
 	t.Cleanup(func() { _ = server.Close() })

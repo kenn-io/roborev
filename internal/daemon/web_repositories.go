@@ -16,6 +16,9 @@ import (
 	"go.kenn.io/kit/fsname"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -116,7 +119,7 @@ func ownsReviewSettings(ctx context.Context, root string) bool {
 		return true
 	}
 	main, err := gitrepo.MainRoot(ctx, root)
-	return err == nil && samePath(main, root)
+	return err == nil && workerpool.SamePath(main, root)
 }
 
 // Keep Git probes out of this list. Agent discovery can stop as soon as it
@@ -179,7 +182,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 		}
 		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
 	}
-	if input.Body.ExactRoot && !samePath(checkoutRoot, path) {
+	if input.Body.ExactRoot && !workerpool.SamePath(checkoutRoot, path) {
 		return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
 	}
 	mainRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
@@ -207,7 +210,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 // user presses again after a repair.
 func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot, button string) error {
 	action, retry := "add this checkout", fmt.Sprintf("press %s again", button)
-	checkoutHooks, err := trustedGit().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
+	checkoutHooks, err := checkouts.TrustedGit().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
@@ -331,15 +334,15 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if !isCheckoutRoot(ctx, repo.RootPath) {
 		return nil, huma.Error404NotFound("checkout not found")
 	}
-	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
+	result, err := s.humaEnqueue(ctx, &daemonapi.EnqueueInput{Body: daemonapi.EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
 	if err != nil {
 		return nil, err
 	}
 	out := &WebReviewOutput{}
 	switch body := result.Body.(type) {
-	case EnqueueSkippedResponse:
+	case daemonapi.EnqueueSkippedResponse:
 		out.Body.Reason = body.Reason
-	case ErrorResponse:
+	case daemonapi.ErrorResponse:
 		if result.Status >= http.StatusInternalServerError {
 			// An overlapping request with the same ID fails to save its
 			// receipt, so it reports the other request's outcome.
@@ -384,19 +387,9 @@ type WebReviewOutput struct {
 
 func isCheckoutRoot(ctx context.Context, path string) bool {
 	root, err := gitrepo.Root(ctx, path)
-	return err == nil && samePath(root, path)
+	return err == nil && workerpool.SamePath(root, path)
 }
 
 func (repo watchedRepo) postCommitHookActive(ctx context.Context) bool {
 	return githook.HookActive(ctx, repo.RootPath, "post-commit")
-}
-
-func samePath(a, b string) bool {
-	if resolved, err := filepath.EvalSymlinks(a); err == nil {
-		a = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(b); err == nil {
-		b = resolved
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }

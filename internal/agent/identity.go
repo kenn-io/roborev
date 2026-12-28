@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -175,7 +176,7 @@ func probeVersionIdentityWithRunner(command string, runProbe func(context.Contex
 	defer cancel()
 	// Availability checks run before an agent is selected and have no review
 	// context. Version identification never needs Git credentials or helpers.
-	ctx, cleanup, err := WithCIReview(ctx)
+	ctx, cleanup, err := launch.WithCIReview(ctx)
 	if err != nil {
 		return identityUnknown
 	}
@@ -244,7 +245,7 @@ func (w *limitedProbeWriter) Bytes() []byte {
 
 func runIdentityProbe(ctx context.Context, command string, arg string) ([]byte, error) {
 	cmd := procutil.CommandContext(ctx, command, arg)
-	configureCapabilityProbe(ctx, cmd)
+	launch.ConfigureCapabilityProbe(ctx, cmd)
 	// No stdin. The probe uses the same credential filtering as agent runs.
 	cmd.Stdin = nil
 	// Non-zero WaitDelay so Wait returns after context kill even when an

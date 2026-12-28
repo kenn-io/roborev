@@ -10,6 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -32,7 +37,7 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/experiment",
@@ -55,7 +60,7 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	assignment, err := db.GetExperimentAssignmentInputForJobUUID(*stored.UUID)
 	require.NoError(t, err)
 	require.NotNil(t, assignment)
-	var plan experimentJobPlan
+	var plan reviewplan.ExperimentJobPlan
 	require.NoError(t, json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan))
 	assert.JSONEq(t, stored.PanelMemberConfigJSON, plan.PanelMemberConfigJSON)
 	var settings config.ReviewSettings
@@ -63,7 +68,7 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	assert.True(t, settings.BinaryEvidence)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "change review")
-	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "HEAD",
 		Branch:      "feature/experiment",
@@ -90,7 +95,7 @@ func TestEnqueuePanelPersistsOneExperimentForWholeRun(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("review.go", "package review\n", "add panel review")
-	response := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	response := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/panel-experiment",
@@ -133,9 +138,9 @@ func TestFrozenExperimentPlanSelectsPanelMember(t *testing.T) {
 		Agent: "test", JobType: storage.JobTypeSynthesis,
 		PanelName: "review", PanelRole: storage.PanelRoleSynthesis,
 	}
-	plan, err := experimentPlanForPanel(members, synthesis)
+	plan, err := cipoll.ExperimentPlanForPanel(members, synthesis)
 	require.NoError(t, err)
-	assignment, err := storageAssignmentForExperiment(&config.ExperimentAssignment{
+	assignment, err := cipoll.StorageAssignmentForExperiment(&config.ExperimentAssignment{
 		ID: "panel-clear-v1", DefinitionHash: "definition-hash",
 		DefinitionJSON: `{"ratio":1}`, Arm: config.ExperimentArmExperimental,
 		SubjectHash: "subject-hash",
@@ -144,11 +149,11 @@ func TestFrozenExperimentPlanSelectsPanelMember(t *testing.T) {
 
 	job := &storage.ReviewJob{
 		Agent:        "current-attempt-agent",
-		PanelRunUUID: testUUIDPtr("run"), PanelRole: storage.PanelRoleMember,
+		PanelRunUUID: daemontest.UUIDPtr("run"), PanelRole: storage.PanelRoleMember,
 		PanelName: "review", PanelMemberName: "second", PanelMemberIndex: 1,
 		MinSeverity: "critical", BackupAgent: "claude-code", BackupModel: "stale",
 	}
-	require.NoError(t, applyFrozenExperimentSettings(job, assignment))
+	require.NoError(t, workerpool.ApplyFrozenExperimentSettings(job, assignment))
 	assert.Equal(t, "current-attempt-agent", job.Agent)
 	assert.Empty(t, job.MinSeverity)
 	assert.Empty(t, job.BackupAgent)
@@ -198,7 +203,7 @@ func TestExperimentPanelRerunPreservesNormalTargetType(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", panelTOML)
 			gitRef := tt.prepare(repo)
-			response := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+			response := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: gitRef,
 				Branch: "feature/panel-rerun", Agent: "test",
 			})
@@ -233,7 +238,7 @@ func TestExperimentPersistsLocalReviewBackupPlans(t *testing.T) {
 
 	standaloneRepo := testutil.NewGitRepo(t)
 	standaloneRepo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: standaloneRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/standalone-backup", Agent: "test", Panel: config.PanelNone,
 	})
@@ -243,7 +248,7 @@ func TestExperimentPersistsLocalReviewBackupPlans(t *testing.T) {
 	panelRepo := testutil.NewGitRepo(t)
 	panelRepo.WriteFile(".roborev.toml", panelTOML)
 	panelRepo.CommitFile("review.go", "package review\n", "add panel review")
-	panel := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	panel := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: panelRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/panel-backup", Agent: "test",
 	})
@@ -263,7 +268,7 @@ func TestNonExperimentLocalReviewsKeepRuntimeBackupResolution(t *testing.T) {
 
 	standaloneRepo := testutil.NewGitRepo(t)
 	standaloneRepo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: standaloneRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/standalone-backup", Agent: "test", Panel: config.PanelNone,
 	})
@@ -273,7 +278,7 @@ func TestNonExperimentLocalReviewsKeepRuntimeBackupResolution(t *testing.T) {
 	panelRepo := testutil.NewGitRepo(t)
 	panelRepo.WriteFile(".roborev.toml", panelTOML)
 	panelRepo.CommitFile("review.go", "package review\n", "add panel review")
-	panel := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	panel := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: panelRepo.Path(), GitRef: "HEAD",
 		Branch: "feature/panel-backup", Agent: "test",
 	})
@@ -309,7 +314,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Branch: "feature/frozen-rerun",
 		Agent: "test", Provider: "openai", Panel: config.PanelNone,
 	})
@@ -336,7 +341,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg.ReviewBackupAgent = ""
 	cfg.ReviewBackupModel = ""
 
-	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	rerun, err := db.GetJobByID(job.ID)
@@ -367,7 +372,7 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	firstSHA := repo.CommitFile("review.go", "package review\n", "first review")
-	first := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	first := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/session-experiment", Agent: "test",
 	})
@@ -390,7 +395,7 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	))
 	secondSHA := repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")
 	require.NotEqual(t, firstSHA, secondSHA)
-	second := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	second := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/session-experiment", Agent: "test",
 	})
@@ -413,93 +418,6 @@ func TestPanelExperimentResumesCompatibleMemberSession(t *testing.T) {
 	assert.Empty(t, synthesis.ResumeSourceJobUUID)
 }
 
-func TestCIPollerUsesStoredRepoAndSourceBranchExperimentIdentity(t *testing.T) {
-	poller, db, storedRepo, repo, cfg := newCIPanelGitHarness(t)
-	enabled := true
-	ratio := 1.0
-	cfg.Experiments = map[string]config.ExperimentDefinition{
-		"ci-session-v1": {
-			Enabled: &enabled, Ratio: &ratio,
-			Workflows: []config.ExperimentWorkflow{
-				config.ExperimentWorkflowReview,
-				config.ExperimentWorkflowCI,
-			},
-			Config: map[string]any{"reuse_review_session": true},
-		},
-	}
-
-	base := repo.HeadSHA()
-	head := repo.CommitFile("review.go", "package review\n", "add CI review")
-	poller.mergeBaseFn = func(_, _, _ string) (string, error) { return base, nil }
-	err := poller.processPR(t.Context(), "acme/api", ghPR{
-		Number:      41,
-		HeadRefOid:  head,
-		HeadRefName: "feature/ci-experiment",
-		BaseRefName: "main",
-	}, cfg)
-	require.NoError(t, err)
-
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 41, head)
-	require.NoError(t, err)
-	members, err := db.GetPanelMembers(panel.PanelRunUUID)
-	require.NoError(t, err)
-	require.NotEmpty(t, members)
-	synthesis, err := db.GetJobByID(*panel.SynthesisJobID)
-	require.NoError(t, err)
-	require.Len(t, synthesis.Experiments, 1)
-	assert.Equal(t, "ci-session-v1", synthesis.Experiments[0].ID)
-	assert.Equal(t, "feature/ci-experiment", synthesis.Branch)
-	expected, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
-		Workflow: config.ExperimentWorkflowReview,
-		Subject: config.ExperimentSubject{
-			Repository: storedRepo.Identity,
-			Branch:     "feature/ci-experiment",
-		},
-		Global: cfg,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, expected.Assignment)
-	assert.Equal(t, expected.Assignment.SubjectHash, synthesis.Experiments[0].SubjectHash)
-	for _, member := range members {
-		assert.Equal(t, synthesis.Experiments, member.Experiments)
-		assert.Equal(t, "feature/ci-experiment", member.Branch)
-	}
-}
-
-func TestCIPollerExperimentFreezesSynthesisSeverity(t *testing.T) {
-	poller, db, _, repo, cfg := newCIPanelGitHarness(t)
-	enabled := true
-	ratio := 1.0
-	cfg.CI.MinSeverity = "high"
-	cfg.Experiments = map[string]config.ExperimentDefinition{
-		"ci-severity-v1": {
-			Enabled: &enabled, Ratio: &ratio,
-			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowCI},
-			Config: map[string]any{"ci": map[string]any{
-				"min_severity": "critical",
-			}},
-		},
-	}
-
-	base := repo.HeadSHA()
-	head := repo.CommitFile("review.go", "package review\n", "add CI review")
-	poller.mergeBaseFn = func(_, _, _ string) (string, error) { return base, nil }
-	err := poller.processPR(t.Context(), "acme/api", ghPR{
-		Number:      42,
-		HeadRefOid:  head,
-		HeadRefName: "feature/ci-severity",
-		BaseRefName: "main",
-	}, cfg)
-	require.NoError(t, err)
-
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 42, head)
-	require.NoError(t, err)
-	require.NotNil(t, panel)
-	synthesis, err := db.GetJobByID(*panel.SynthesisJobID)
-	require.NoError(t, err)
-	assert.Equal(t, "critical", synthesis.MinSeverity)
-}
-
 func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	enabled := true
@@ -515,7 +433,7 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("review.go", "package review\n", "first review")
-	first := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	first := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/machine-session", Agent: "test",
 	})
@@ -524,11 +442,11 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	require.Equal(t, &first.PanelRunUUID, claimed.PanelRunUUID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "No issues found."))
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, source_machine_id = ? WHERE id = ?`,
-		"foreign-session", testUUID("foreign-machine"), claimed.ID)
+		"foreign-session", daemontest.UUID("foreign-machine"), claimed.ID)
 	require.NoError(t, err)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")
-	second := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+	second := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD",
 		Branch: "feature/machine-session", Agent: "test",
 	})
@@ -543,52 +461,52 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 func TestSynthesisExperimentPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
-		jobConfig  synthesisJobConfig
+		jobConfig  reviewplan.SynthesisJobConfig
 		agent      string
 		backup     string
 		iterations int
 	}{
 		{
 			name: "ACP deterministic",
-			jobConfig: synthesisJobConfig{
-				ciACPExecutionConfig: ciACPExecutionConfig{ACP: config.ACPAgentConfigs{
+			jobConfig: reviewplan.SynthesisJobConfig{
+				CiACPExecutionConfig: reviewplan.CiACPExecutionConfig{ACP: config.ACPAgentConfigs{
 					"primary": {Command: "primary-acp", Args: []string{"--review"}, Model: "primary-model"},
 					"backup":  {Command: "backup-acp", ReadOnlyMode: "plan", Model: "backup-model"},
 				}},
 				Instructions: "Combine reviews",
-				Check:        &ciCheckConfig{Rewrite: true, Model: "checker"},
+				Check:        &reviewplan.CiCheckConfig{Rewrite: true, Model: "checker"},
 			},
 			agent: "acp.primary", backup: "acp.backup", iterations: 100,
 		},
 		{
 			name: "pull request",
-			jobConfig: synthesisJobConfig{
+			jobConfig: reviewplan.SynthesisJobConfig{
 				Instructions: "Combine reviews",
-				Check:        &ciCheckConfig{Rewrite: true, Model: "checker", PullRequest: "first PR body"},
+				Check:        &reviewplan.CiCheckConfig{Rewrite: true, Model: "checker", PullRequest: "first PR body"},
 			},
 			iterations: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobConfig := tc.jobConfig
-			snapshot, err := jobConfig.encode()
+			snapshot, err := jobConfig.Encode()
 			require.NoError(t, err)
 			opts := storage.EnqueueOpts{
 				JobType: storage.JobTypeSynthesis, PanelRole: storage.PanelRoleSynthesis,
 				Agent: tc.agent, BackupAgent: tc.backup, PanelMemberConfigJSON: snapshot,
 			}
-			firstPlan, err := experimentPlanForPanel(nil, opts)
+			firstPlan, err := cipoll.ExperimentPlanForPanel(nil, opts)
 			require.NoError(t, err)
 			firstHash, err := config.FingerprintExperimentConfig(firstPlan)
 			require.NoError(t, err)
 
 			if jobConfig.Check.PullRequest != "" {
 				jobConfig.Check.PullRequest = "second PR body"
-				opts.PanelMemberConfigJSON, err = jobConfig.encode()
+				opts.PanelMemberConfigJSON, err = jobConfig.Encode()
 				require.NoError(t, err)
 			}
 			for i := range tc.iterations {
-				plan, err := experimentPlanForPanel(nil, opts)
+				plan, err := cipoll.ExperimentPlanForPanel(nil, opts)
 				require.NoError(t, err)
 				hash, err := config.FingerprintExperimentConfig(plan)
 				require.NoError(t, err)
@@ -597,12 +515,12 @@ func TestSynthesisExperimentPlan(t *testing.T) {
 				rerun := opts
 				require.NoError(t, applyExperimentJobPlan(&rerun, firstPlan.Synthesis))
 				if jobConfig.Check.PullRequest != "" {
-					got, err := synthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON})
+					got, err := reviewplan.SynthesisConfig(&storage.ReviewJob{JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: rerun.PanelMemberConfigJSON})
 					require.NoError(t, err)
 					require.NotNil(t, got.Check)
 					assert.Equal(t, jobConfig, got)
 				} else {
-					rerunPlan, err := experimentPlanForPanel(nil, rerun)
+					rerunPlan, err := cipoll.ExperimentPlanForPanel(nil, rerun)
 					require.NoError(t, err)
 					rerunHash, err := config.FingerprintExperimentConfig(rerunPlan)
 					require.NoError(t, err)
