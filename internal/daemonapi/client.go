@@ -165,22 +165,6 @@ func NewHTTPClient(ep DaemonEndpoint) *HTTPClient {
 	}
 }
 
-// NewHTTPClientFromRuntime creates an HTTP client using daemon runtime info
-func NewHTTPClientFromRuntime(ctx context.Context) (*HTTPClient, error) {
-	client, err := backoff.Retry(ctx, func() (*HTTPClient, error) {
-		info, err := GetAnyRunningDaemonContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return NewHTTPClient(info.Endpoint()), nil
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)),
-		backoff.WithMaxTries(5), backoff.WithMaxElapsedTime(0))
-	if err != nil {
-		return nil, fmt.Errorf("daemon not running: %w", backoff.AsRetryError(err).LastErr)
-	}
-	return client, nil
-}
-
 // SetPollInterval sets the polling interval for WaitForReview
 func (c *HTTPClient) SetPollInterval(interval time.Duration) {
 	c.pollInterval = interval

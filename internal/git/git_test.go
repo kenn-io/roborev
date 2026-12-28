@@ -2163,24 +2163,10 @@ func TestIsWorkingTreeClean(t *testing.T) {
 		repo.WriteFile("untracked.txt", "untracked")
 
 		require.False(t, IsWorkingTreeClean(repo.Dir), "expected untracked file to make tree dirty")
+
+		repo.Run("config", "status.showUntrackedFiles", "no")
+		require.False(t, IsWorkingTreeClean(repo.Dir), "a Git setting must not hide the file")
 	})
-}
-
-func TestResetWorkingTree(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-	repo.WriteFile("staged.txt", "staged")
-	repo.Run("add", ".")
-	repo.WriteFile("initial.txt", "modified")
-	repo.WriteFile("untracked.txt", "untracked")
-
-	require.NoError(t, ResetWorkingTree(repo.Dir))
-
-	assert.True(t, IsWorkingTreeClean(repo.Dir))
-	content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "initial content", string(content))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "staged.txt"))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "untracked.txt"))
 }
 
 func TestUpstreamIsTrunk(t *testing.T) {

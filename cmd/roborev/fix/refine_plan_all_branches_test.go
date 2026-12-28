@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -217,8 +218,7 @@ func findMainReviewSince(t *testing.T, repo *clitest.GitRepo, base, head string)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	clitest.DaemonFromHandler(t, server.Handler())
-	client, err := daemonapi.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
+	client := daemonapi.NewHTTPClient(lifecycle.GetDaemonEndpoint())
 	commits, err := git.GetCommitsSince(repo.Dir, base)
 	require.NoError(t, err)
 	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, commits, nil)
@@ -253,8 +253,7 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	clitest.DaemonFromHandler(t, server.Handler())
-	client, err := daemonapi.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
+	client := daemonapi.NewHTTPClient(lifecycle.GetDaemonEndpoint())
 	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{base, head}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, review)
@@ -409,8 +408,7 @@ func TestRefineIgnoresCIReviews(t *testing.T) {
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	clitest.DaemonFromHandler(t, server.Handler())
-	client, err := daemonapi.NewHTTPClientFromRuntime(t.Context())
-	require.NoError(t, err)
+	client := daemonapi.NewHTTPClient(lifecycle.GetDaemonEndpoint())
 	enqueue := func(ref, source string) int64 {
 		t.Helper()
 		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner.ID, GitRef: ref, JobType: storage.JobTypeReview, Agent: "test", Source: source})

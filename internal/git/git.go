@@ -3121,9 +3121,11 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 		strings.Contains(lower, "trailer")
 }
 
-// IsWorkingTreeClean returns true if the working tree has no uncommitted or untracked changes
+// IsWorkingTreeClean returns true if the working tree has no uncommitted or
+// untracked changes. It ignores status.showUntrackedFiles, which can hide files
+// that a later "git add" would commit.
 func IsWorkingTreeClean(repoPath string) bool {
-	cmd := newGitCmd("-C", repoPath, "status", "--porcelain")
+	cmd := newGitCmd("-C", repoPath, "status", "--porcelain", "--untracked-files=normal")
 	output, err := cmd.Output()
 	if err != nil {
 		return false // Assume dirty if we can't check
@@ -3142,21 +3144,6 @@ func CheckoutBranch(repoPath, branch string) error {
 			"git checkout %s: %w: %s",
 			branch, err, stderr.String(),
 		)
-	}
-	return nil
-}
-
-// ResetWorkingTree discards all uncommitted changes (staged and unstaged)
-func ResetWorkingTree(repoPath string) error {
-	// Reset staged changes
-	resetCmd := newGitCmd("-C", repoPath, "reset", "--hard", "HEAD")
-	if _, err := gitOutput(resetCmd); err != nil {
-		return fmt.Errorf("git reset --hard: %w", err)
-	}
-	// Clean untracked files
-	cleanCmd := newGitCmd("-C", repoPath, "clean", "-fd")
-	if _, err := gitOutput(cleanCmd); err != nil {
-		return fmt.Errorf("git clean: %w", err)
 	}
 	return nil
 }

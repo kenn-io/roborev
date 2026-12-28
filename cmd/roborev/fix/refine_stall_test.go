@@ -36,7 +36,7 @@ func stubRefineFix(t *testing.T, repo *clitest.GitRepo) {
 	state, fix := captureRefineRepoState, runRefineFix
 	t.Cleanup(func() { captureRefineRepoState, runRefineFix = state, fix })
 	captureRefineRepoState = func(context.Context, string) (refineRepoState, error) {
-		return refineRepoState{clean: true, head: repo.HeadSHA()}, nil
+		return refineRepoState{head: repo.HeadSHA()}, nil
 	}
 	runRefineFix = func(ctx context.Context, step refineFixStep) (refineFixResult, error) {
 		output, err := step.agent.Review(ctx, step.repoPath, "HEAD", step.prompt, io.Discard)

@@ -265,6 +265,13 @@ roborev refine --all-branches
 roborev refine --all-branches --newest-first
 ```
 
+Refine stops if a branch ends with uncommitted changes, whether they are your
+edits or a fix it could not commit. It leaves the files and the checked-out
+branch as they are. Commit or stash the changes, then run it again.
+
+A branch that uses a different submodule commit is skipped with a warning,
+because Git does not update submodules when refine switches branches.
+
 ### Preview
 
 Use `--list` to see which reviews would be refined without running any agents:

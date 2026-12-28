@@ -437,10 +437,7 @@ func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
-	client, err := daemonapi.NewHTTPClientFromRuntime(ctx)
-	if err != nil {
-		return fmt.Errorf("cannot connect to daemon: %w", err)
-	}
+	client := daemonapi.NewHTTPClient(lifecycle.GetDaemonEndpoint())
 	client.BindCheckout(ctx, repoPath)
 	if runCtx.PollInterval > 0 {
 		client.SetPollInterval(runCtx.PollInterval)
@@ -998,7 +995,6 @@ func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error
 // refineRepoState is the user's checkout before an agent runs. A fix must not
 // change it by any way other than refine's own commit.
 type refineRepoState struct {
-	clean        bool
 	head, branch string
 	submodules   autofix.SubmoduleSnapshot
 }
@@ -1030,7 +1026,11 @@ var (
 )
 
 func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState, error) {
-	clean := git.IsWorkingTreeClean(repoPath)
+	// The user can edit files while refine waits for a review. The fix commit
+	// would include those edits.
+	if !git.IsWorkingTreeClean(repoPath) {
+		return refineRepoState{}, fmt.Errorf("working tree changed during refine - commit or stash your changes, then run refine again")
+	}
 	head, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
 	if err != nil {
 		return refineRepoState{}, fmt.Errorf("cannot determine HEAD: %w", err)
@@ -1043,7 +1043,7 @@ func readRefineRepoState(ctx context.Context, repoPath string) (refineRepoState,
 	if dirtySubmodules := autofix.DirtySubmodules(submodules); len(dirtySubmodules) > 0 {
 		return refineRepoState{}, dirtyRefineSubmodulesError(dirtySubmodules)
 	}
-	return refineRepoState{clean: clean, head: head, branch: branch, submodules: submodules}, nil
+	return refineRepoState{head: head, branch: branch, submodules: submodules}, nil
 }
 
 func refineSignals() []os.Signal {
@@ -1164,7 +1164,7 @@ retryImplementation:
 	}
 
 	// Safety checks on main repo (before applying any changes)
-	if before.clean && !git.IsWorkingTreeClean(step.repoPath) {
+	if !git.IsWorkingTreeClean(step.repoPath) {
 		cleanup()
 		return refineFixResult{}, fmt.Errorf("working tree changed during refine - aborting to prevent data loss")
 	}
@@ -1572,18 +1572,35 @@ func runRefineAllBranches(
 			failedBranches = append(failedBranches, b)
 			continue
 		}
+		if !git.IsWorkingTreeClean(repoPath) {
+			// Checkout leaves a submodule on its old commit, which is not an edit.
+			fmt.Printf(
+				"Warning: checkout of %q left changes, such as a different submodule commit (skipping)\n", b,
+			)
+			failedBranches = append(failedBranches, b)
+			continue
+		}
 
 		branchOpts := opts
 		branchOpts.branch = b
 		branchOpts.allBranches = false
 
-		if err := runRefine(ctx, runContext{
+		err := runRefine(ctx, runContext{
 			WorkingDir: repoPath,
-		}, branchOpts); err != nil {
-			if _, changed := errors.AsType[*planningStateError](err); changed {
-				// Preserve caller changes, including their current branch.
-				return err
+		}, branchOpts)
+		if _, changed := errors.AsType[*planningStateError](err); changed {
+			// Preserve caller changes, including their current branch.
+			return err
+		}
+		if !git.IsWorkingTreeClean(repoPath) {
+			// The changes can be the user's, so leave them and the branch alone.
+			const stopped = "stopped on branch %q and left its uncommitted changes in place"
+			if err != nil {
+				return fmt.Errorf(stopped+": %w", b, err)
 			}
+			return fmt.Errorf(stopped, b)
+		}
+		if err != nil {
 			if waitAbandoned(ctx, err) {
 				waitErr = err
 				break
@@ -1592,15 +1609,6 @@ func runRefineAllBranches(
 				"Warning: refine on %q: %v\n", b, err,
 			)
 			failedBranches = append(failedBranches, b)
-			// Reset dirty tree so the next checkout can succeed
-			if !git.IsWorkingTreeClean(repoPath) {
-				if resetErr := git.ResetWorkingTree(repoPath); resetErr != nil {
-					fmt.Printf(
-						"Warning: reset working tree: %v\n",
-						resetErr,
-					)
-				}
-			}
 		}
 	}
 

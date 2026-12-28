@@ -1081,6 +1081,10 @@ Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
 If the daemon stays unreachable for 10 minutes, refine stops, including with
 `--all-branches`, and restores the original branch.
 
+If you edit files in the checkout while refine runs, it stops at its next check
+and leaves your edits in place. `--all-branches` then stays on the branch it was
+refining and does not continue with the others.
+
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
 `--trailer` options. See
