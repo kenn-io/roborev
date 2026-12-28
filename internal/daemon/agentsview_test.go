@@ -69,9 +69,9 @@ func TestAgentsViewWorkerAndReconciliation(t *testing.T) {
 func TestAgentsViewMaintenance(t *testing.T) {
 	cfg := agentsViewFixture(t)
 	server, db, _ := newTestServer(t)
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "Author", "Subject", time.Now())

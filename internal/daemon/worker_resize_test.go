@@ -14,6 +14,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -28,7 +30,7 @@ func TestWorkerPoolResizesWhileRunning(t *testing.T) {
 		db.SetMaxOpenConns(1)
 		cfg := config.DefaultConfig()
 		cfg.MaxWorkers = 1
-		server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+		server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 		t.Cleanup(func() { _ = server.Close() })
 		repo := testutil.NewTestRepoWithCommit(t)
 		storedRepo, err := db.GetOrCreateRepo(repo.Path())
@@ -119,7 +121,7 @@ func TestConfigReloadResizesWorkerPool(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
-			writeTestFile(t, path, "max_workers = 2\n")
+			daemontest.WriteTestFile(t, path, "max_workers = 2\n")
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 			var options []ServerOption
@@ -128,14 +130,14 @@ func TestConfigReloadResizesWorkerPool(t *testing.T) {
 				cfg.MaxWorkers = test.pinned
 				options = append(options, WithPinnedMaxWorkers(test.pinned))
 			}
-			server := newServerWithLogs(testutil.OpenTestDB(t), cfg, path, newTestErrorLog(), newTestActivityLog())
+			server := newServerWithLogs(testutil.OpenTestDB(t), cfg, path, events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			for _, option := range options {
 				option(server)
 			}
 			t.Cleanup(func() { _ = server.Close() })
 
-			writeTestFile(t, path, "max_workers = 6\n")
-			server.configWatcher.reloadConfig()
+			daemontest.WriteTestFile(t, path, "max_workers = 6\n")
+			server.configWatcher.ReloadConfig()
 
 			assert.Equal(t, test.want, server.workerPool.MaxWorkers())
 			assert.Equal(t, test.want, server.configWatcher.Config().MaxWorkers)
@@ -145,11 +147,11 @@ func TestConfigReloadResizesWorkerPool(t *testing.T) {
 
 func TestConfigReloadAppliesWorkerCountsInOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	writeTestFile(t, path, "max_workers = 1\n")
+	daemontest.WriteTestFile(t, path, "max_workers = 1\n")
 	cfg, err := config.LoadGlobalFrom(path)
 	require.NoError(t, err)
-	watcher := NewConfigWatcher(path, cfg, NewBroadcaster(), nil)
-	pool := NewWorkerPool(nil, watcher, 1, NewBroadcaster(), nil, nil)
+	watcher := events.NewConfigWatcher(path, cfg, events.NewBroadcaster(), nil)
+	pool := NewWorkerPool(nil, watcher, 1, events.NewBroadcaster(), nil, nil)
 	entered, release := make(chan struct{}), make(chan struct{})
 	watcher.OnReload(func(cfg *config.Config) {
 		if cfg.MaxWorkers == 0 {
@@ -159,12 +161,12 @@ func TestConfigReloadAppliesWorkerCountsInOrder(t *testing.T) {
 		pool.SetMaxWorkers(cfg.MaxWorkers)
 	})
 
-	writeTestFile(t, path, "max_workers = 0\n")
+	daemontest.WriteTestFile(t, path, "max_workers = 0\n")
 	var reloads sync.WaitGroup
-	reloads.Go(func() { _ = watcher.reloadConfig() })
+	reloads.Go(func() { _ = watcher.ReloadConfig() })
 	<-entered
-	writeTestFile(t, path, "max_workers = 3\n")
-	reloads.Go(func() { _ = watcher.reloadConfig() })
+	daemontest.WriteTestFile(t, path, "max_workers = 3\n")
+	reloads.Go(func() { _ = watcher.ReloadConfig() })
 	// Reloads perform filesystem I/O and contend on a mutex; synctest
 	// cannot treat either operation as durably blocked.
 	assert.Never(t, func() bool { return watcher.ReloadCounter() > 1 }, 100*time.Millisecond, time.Millisecond)
@@ -202,8 +204,8 @@ func TestWorkerPoolShrinkDuringClaimBackoff(t *testing.T) {
 				// five-second retry backoff without a pending SQLite operation.
 				_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET panel_member_index = 'invalid' WHERE id = ?", job.ID)
 				require.NoError(t, err)
-				errorLog := newTestErrorLog()
-				pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), errorLog, nil)
+				errorLog := events.NewMemoryErrorLog()
+				pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), errorLog, nil)
 				pool.Start()
 				defer pool.Stop()
 				// SQLite's busy handler can durably block before hydration fails.
@@ -249,7 +251,7 @@ func TestWorkerPoolShrinkDuringBlockedClaim(t *testing.T) {
 	require.NoError(t, err)
 	// t.Context is already canceled when cleanups run.
 	t.Cleanup(func() { _, _ = lockConn.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK") })
-	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	pool := NewWorkerPool(db, daemontest.NewStaticConfig(config.DefaultConfig()), 1, events.NewBroadcaster(), nil, nil)
 	pool.Start()
 	defer pool.Stop()
 	// SQLite lock waits run outside synctest's virtual clock.

@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -29,11 +31,11 @@ func TestStopReturnsWithHungShellHook(t *testing.T) {
 	}
 	server := setupTestServer(t)
 	var logs bytes.Buffer
-	server.hookRunner.logger = log.New(&logs, "", 0)
-	server.hookRunner.shutdownGrace = 200 * time.Millisecond
+	server.hookRunner.Logger = log.New(&logs, "", 0)
+	server.hookRunner.ShutdownGrace = 200 * time.Millisecond
 	marker := filepath.Join(t.TempDir(), "started")
 	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", daemonapi.ShellEscape(marker))
-	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
+	server.hookRunner.CfgGetter = daemontest.NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
 		Event: "review.completed", Command: command,
 	}}})
 	server.broadcaster.Broadcast(daemonapi.Event{Type: "review.completed"})
@@ -208,7 +210,7 @@ func TestServerStartClearsInterruptedShutdownDrain(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	errCh, _ := startServerAndWaitForRuntime(t, server)
 
 	draining, err := db.IsShutdownDraining()

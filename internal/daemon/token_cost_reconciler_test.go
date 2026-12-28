@@ -19,6 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -97,7 +100,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
 	marker := filepath.Join(t.TempDir(), "hook-fired")
-	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
+	hooks := hookrun.NewHookRunner(daemontest.NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: daemontest.TouchCmd(marker)}}}), tc.Broadcaster, log.Default())
 	t.Cleanup(hooks.Stop)
 	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
@@ -314,7 +317,7 @@ func TestTokenCostReconcilerRejectsJobLogFromPriorAttempt(t *testing.T) {
 	require.NotNil(t, completed.StartedAt)
 	writeCodexUsageLog(t, completed, "prior-session", 512, 0, 32)
 	priorAttempt := completed.StartedAt.Add(-time.Minute)
-	require.NoError(t, os.Chtimes(JobLogPath(job.ID), priorAttempt, priorAttempt))
+	require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), priorAttempt, priorAttempt))
 
 	tc.Pool.recoverTokenUsageLogs(t.Context())
 
@@ -430,7 +433,7 @@ func TestTokenCostReconcilerBackoffSurvivesRestart(t *testing.T) {
 		tc.Pool.Stop()
 
 		cfg := config.DefaultConfig()
-		restarted := NewWorkerPool(tc.DB, NewStaticConfig(cfg), cfg.MaxWorkers, tc.Broadcaster, nil, nil)
+		restarted := NewWorkerPool(tc.DB, daemontest.NewStaticConfig(cfg), cfg.MaxWorkers, tc.Broadcaster, nil, nil)
 		restarted.tokenUsageFetcher = fetcher
 		startQuietTokenCostReconciler(t, restarted)
 		t.Cleanup(restarted.Stop)

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -88,9 +89,9 @@ func TestHandleJobOutput(t *testing.T) {
 	t.Run("polling completed job restores persisted output", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-persisted"), "def456", "test-agent")
 		setJobStatus(t, db, job.ID, storage.JobStatusDone)
-		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(
-			JobLogPath(job.ID),
+			joblog.JobLogPath(job.ID),
 			[]byte("first persisted line\nsecond persisted line\n"),
 			0o600,
 		))
@@ -98,7 +99,7 @@ func TestHandleJobOutput(t *testing.T) {
 		// fall in the previous second. The attempt check then treats a log
 		// just written for this job as stale.
 		fresh := time.Now().Add(2 * time.Second)
-		require.NoError(t, os.Chtimes(JobLogPath(job.ID), fresh, fresh))
+		require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), fresh, fresh))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -118,8 +119,8 @@ func TestHandleJobOutput(t *testing.T) {
 
 	t.Run("polling queued job does not restore output from a prior attempt", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-requeued"), "queue123", "test-agent")
-		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte("stale attempt\n"), 0o600))
+		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("stale attempt\n"), 0o600))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -132,10 +133,10 @@ func TestHandleJobOutput(t *testing.T) {
 	t.Run("polling failed rerun ignores output older than the attempt", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-failed-rerun"), "retry123", "test-agent")
 		setJobStatus(t, db, job.ID, storage.JobStatusFailed)
-		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte("prior attempt output\n"), 0o600))
+		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("prior attempt output\n"), 0o600))
 		oldTime := time.Now().Add(-time.Hour)
-		require.NoError(t, os.Chtimes(JobLogPath(job.ID), oldTime, oldTime))
+		require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), oldTime, oldTime))
 		require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
 		setJobStatus(t, db, job.ID, storage.JobStatusFailed)
 
@@ -151,14 +152,14 @@ func TestHandleJobOutput(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-agent-alias"), "agent123", "claude")
 		setJobStatus(t, db, job.ID, storage.JobStatusRunning)
 		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "claude-code", "prompt", "No issues found."))
-		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(
-			JobLogPath(job.ID),
+			joblog.JobLogPath(job.ID),
 			[]byte(`{"type":"assistant","message":{"content":"normalized review output"}}`+"\n"),
 			0o600,
 		))
 		fresh := time.Now().Add(2 * time.Second)
-		require.NoError(t, os.Chtimes(JobLogPath(job.ID), fresh, fresh))
+		require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), fresh, fresh))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
@@ -217,10 +218,10 @@ func TestHandleJobLog(t *testing.T) {
 
 	t.Run("returns log content with headers", func(t *testing.T) {
 		// Create a log file
-		logDir := JobLogDir()
+		logDir := joblog.JobLogDir()
 		require.NoError(t, os.MkdirAll(logDir, 0o755))
 		logContent := `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}` + "\n"
-		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
+		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(logContent), 0o644))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
@@ -238,7 +239,7 @@ func TestHandleJobLog(t *testing.T) {
 		require.NoError(t, err, "ClaimJob")
 
 		// Remove any log file to simulate startup race
-		os.Remove(JobLogPath(claimed.ID))
+		os.Remove(joblog.JobLogPath(claimed.ID))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", claimed.ID), nil)
 
@@ -264,12 +265,12 @@ func TestHandleJobLogOffset(t *testing.T) {
 	require.NoError(t, err, "EnqueueJob")
 
 	// Create log file with two JSONL lines.
-	logDir := JobLogDir()
+	logDir := joblog.JobLogDir()
 	require.NoError(t, os.MkdirAll(logDir, 0o755))
 	line1 := `{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}` + "\n"
 	line2 := `{"type":"assistant","message":{"content":[{"type":"text","text":"second"}]}}` + "\n"
 	logContent := line1 + line2
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(logContent), 0o644))
 
 	t.Run("offset=0 returns full content", func(t *testing.T) {
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=0", job.ID), nil)
@@ -370,7 +371,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 		// Write a complete line + partial line.
 		completeLine := `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n"
 		partialLine := `{"type":"assistant","message":{"content":`
-		require.NoError(t, os.WriteFile(JobLogPath(job2.ID), []byte(completeLine+partialLine), 0o644))
+		require.NoError(t, os.WriteFile(joblog.JobLogPath(job2.ID), []byte(completeLine+partialLine), 0o644))
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job2.ID), nil)
 
@@ -404,9 +405,9 @@ func TestHandleJobLogCanceledFailoverKeepsLogAgent(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 
 	const logContent = `{"type":"item.completed","item":{"type":"agent_message","text":"prior output"}}` + "\n"
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o600))
-	require.NoError(t, RecordJobLogAgent(job.ID, "codex"))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(logContent), 0o600))
+	require.NoError(t, joblog.RecordJobLogAgent(job.ID, "codex"))
 	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
@@ -437,9 +438,9 @@ func TestHandleJobLogAutoDesignUsesPromotedAgent(t *testing.T) {
 	require.NoError(t, err)
 
 	const logContent = `{"type":"system","subtype":"init","session_id":"classifier"}` + "\n"
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o600))
-	require.NoError(t, RecordJobLogAgent(job.ID, storage.AutoDesignAgentSentinel))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(logContent), 0o600))
+	require.NoError(t, joblog.RecordJobLogAgent(job.ID, storage.AutoDesignAgentSentinel))
 
 	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=0", job.ID), nil)
 
@@ -472,9 +473,9 @@ func TestHandleJobLogAutoDesignFailoverSignalsReset(t *testing.T) {
 	require.Equal(t, "grok", claimed.Agent)
 
 	const replacement = "replacement prefix and longer backup output\n"
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(replacement), 0o600))
-	require.NoError(t, RecordJobLogAgent(job.ID, "grok"))
+	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(replacement), 0o600))
+	require.NoError(t, joblog.RecordJobLogAgent(job.ID, "grok"))
 
 	req := httptest.NewRequestWithContext(t.Context(),
 		http.MethodGet,
@@ -539,8 +540,8 @@ func TestHandleJobLogRunningReturnsRawLog(t *testing.T) {
 			_, err = db.ClaimJob("worker-log")
 			require.NoError(t, err)
 
-			require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-			require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(tc.payload), 0o600))
+			require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
+			require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte(tc.payload), 0o600))
 
 			w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 

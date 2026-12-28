@@ -2,14 +2,19 @@ package daemon
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemon/events"
 )
 
 func TestNoteClaimErrorSkipsBusy(t *testing.T) {
-	el, _ := createTestErrorLog(t)
+	el, err := events.NewErrorLog(filepath.Join(t.TempDir(), "errors.log"))
+	require.NoError(t, err)
+	t.Cleanup(func() { el.Close() })
 	wp := &WorkerPool{errorLog: el}
 
 	wp.noteClaimError("worker-1", errors.New("database is locked (5) (SQLITE_BUSY)"))

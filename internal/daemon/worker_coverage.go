@@ -6,6 +6,7 @@ import (
 	"log"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -96,7 +97,7 @@ func (wp *WorkerPool) skipJob(ctx context.Context, workerID string, job *storage
 		}
 		log.Printf("[%s] Job %d %s skipped: %s", workerID, job.ID, job.RepoName, reason)
 		wp.invalidateBudgetSpend()
-		wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
+		wp.broadcaster.Broadcast(events.EventForJob("review.completed", job, job.ID))
 		wp.releaseIfPanelMember(job)
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/auth"
+	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemonapi"
 )
 
@@ -70,7 +71,7 @@ func webPageRefusal(r *http.Request) string {
 	}
 	// A page can point its own host name at loopback and then read responses as
 	// same-origin. A TLS client has already checked the name.
-	if r.TLS == nil && !isLoopbackAuthority(r.Host) {
+	if r.TLS == nil && !browser.IsLoopbackAuthority(r.Host) {
 		return "without auth_key the daemon accepts only loopback host names: use 127.0.0.1 or localhost, or set auth_key"
 	}
 	if webPageRequests.Check(r) != nil {

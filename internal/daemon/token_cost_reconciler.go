@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -188,7 +189,7 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 }
 
 func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandidate) {
-	current, err := JobLogIsCurrentAttempt(candidate.JobID, &candidate.StartedAt)
+	current, err := joblog.JobLogIsCurrentAttempt(candidate.JobID, &candidate.StartedAt)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -200,7 +201,7 @@ func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandid
 		return
 	}
 	existing := tokens.ParseJSON(candidate.TokenUsage)
-	logUsage, err := parseJobLogUsage(candidate.JobID, candidate.Agent)
+	logUsage, err := joblog.ParseJobLogUsage(candidate.JobID, candidate.Agent)
 	if err != nil {
 		log.Printf("token cost reconciliation: job %d log: %v", candidate.JobID, err)
 		return

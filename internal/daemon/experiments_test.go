@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -145,7 +146,7 @@ func TestFrozenExperimentPlanSelectsPanelMember(t *testing.T) {
 
 	job := &storage.ReviewJob{
 		Agent:        "current-attempt-agent",
-		PanelRunUUID: testUUIDPtr("run"), PanelRole: storage.PanelRoleMember,
+		PanelRunUUID: daemontest.UUIDPtr("run"), PanelRole: storage.PanelRoleMember,
 		PanelName: "review", PanelMemberName: "second", PanelMemberIndex: 1,
 		MinSeverity: "critical", BackupAgent: "claude-code", BackupModel: "stale",
 	}
@@ -525,7 +526,7 @@ func TestExperimentSessionReuseStaysOnSourceMachine(t *testing.T) {
 	require.Equal(t, &first.PanelRunUUID, claimed.PanelRunUUID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "No issues found."))
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, source_machine_id = ? WHERE id = ?`,
-		"foreign-session", testUUID("foreign-machine"), claimed.ID)
+		"foreign-session", daemontest.UUID("foreign-machine"), claimed.ID)
 	require.NoError(t, err)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "second review")

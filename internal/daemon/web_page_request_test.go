@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -155,19 +157,19 @@ func TestReloadReportsAuthKeyNeedsRestart(t *testing.T) {
 					return "auth_key = '" + key + "'\n"
 				}
 			}
-			writeTestFile(t, configFile, line(tc.before))
+			daemontest.WriteTestFile(t, configFile, line(tc.before))
 			cfg, err := config.LoadGlobalFrom(configFile)
 			require.NoError(t, err)
 			db, _ := testutil.OpenTestDBWithDir(t)
-			s := newServerWithLogs(db, cfg, configFile, newTestErrorLog(), newTestActivityLog())
+			s := newServerWithLogs(db, cfg, configFile, events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 			var logged bytes.Buffer
 			previous := log.Writer()
 			log.SetOutput(&logged)
 			t.Cleanup(func() { log.SetOutput(previous) })
-			writeTestFile(t, configFile, line(tc.after)+"review_context_count = 4\n")
-			require.NoError(t, s.configWatcher.reloadConfig())
+			daemontest.WriteTestFile(t, configFile, line(tc.after)+"review_context_count = 4\n")
+			require.NoError(t, s.configWatcher.ReloadConfig())
 
 			require.Contains(t, logged.String(), "Config reloaded successfully")
 			if tc.want == "" {

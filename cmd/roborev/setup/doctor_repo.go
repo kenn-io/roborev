@@ -8,7 +8,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
@@ -72,7 +72,7 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 			binary = res.Path
 		}
 		var warnings []string
-		for _, w := range daemon.ReadOnlyHookWarnings(env.ctx, env.repoPath, binary) {
+		for _, w := range hookrun.ReadOnlyHookWarnings(env.ctx, env.repoPath, binary) {
 			w = strings.TrimPrefix(w, "Warning: ")
 			w = strings.Replace(w, " in "+env.repoPath, "", 1)
 			w, _, _ = strings.Cut(w, " -- ")

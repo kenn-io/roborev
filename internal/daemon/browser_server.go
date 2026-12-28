@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemonapi"
 	webassets "go.kenn.io/roborev/internal/web"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -37,7 +38,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if authToken == "" && web.AuthMode != config.WebAuthModeProxy {
 		sharedKey = s.authKey
 	}
-	endpoint, err := ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
+	endpoint, err := browser.ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +52,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 		_ = endpoint.Listener.Close()
 		return nil, err
 	}
-	policy, err := NewBrowserPolicy(endpoint, s.webDevOrigin)
+	policy, err := browser.NewBrowserPolicy(endpoint, s.webDevOrigin)
 	if err != nil {
 		return fail(err)
 	}
@@ -59,12 +60,12 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if s.webDevOrigin != "" {
 		sessionOrigin = s.webDevOrigin
 	}
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
+	sessions, err := browser.NewBrowserSessionManager(browser.BrowserSessionConfig{
 		Origin:     sessionOrigin,
 		AuthToken:  authToken,
 		AuthKey:    sharedKey,
-		AllowLocal: endpoint.authentication == "local",
-		AllowProxy: endpoint.authentication == "proxy",
+		AllowLocal: endpoint.Authentication == "local",
+		AllowProxy: endpoint.Authentication == "proxy",
 		CookiePath: joinBrowserPath(web.BasePath, "/"),
 		Entropy:    rand.Reader,
 		Clock:      time.Now,
@@ -127,9 +128,9 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	}, nil
 }
 
-func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
+func waitForBrowserReady(endpoint browser.BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
 	host := endpoint.Address
-	if endpoint.nonLoopback {
+	if endpoint.NonLoopback {
 		// The bind address isn't implicitly trusted as a browser Host.
 		origin, err := url.Parse(endpoint.Origin)
 		if err != nil {

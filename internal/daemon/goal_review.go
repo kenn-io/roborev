@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -168,16 +169,16 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	if runner == nil {
 		runner = goalreview.RunPrepared
 	}
-	outputWriter := wp.outputBuffers.Writer(job.ID, GetNormalizer(a.Name()))
+	outputWriter := wp.outputBuffers.Writer(job.ID, joblog.GetNormalizer(a.Name()))
 	defer outputWriter.Flush()
-	jobLog := newAgentJobLogWriter(job.ID, a.Name())
+	jobLog := joblog.NewAgentJobLogWriter(job.ID, a.Name())
 	defer func() {
 		if err := jobLog.Close(); err != nil {
 			log.Printf("[%s] close goal review log: %v", workerID, err)
 		}
 		wp.captureSessionlessUsage(workerID, job, a.Name())
 	}()
-	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
+	logOutput := joblog.NewPiInvocationLogWriter(a.Name(), jobLog)
 	findings, err := runner(ctx, a, root, snapshot, prepared, io.MultiWriter(logOutput, outputWriter))
 	if ctx.Err() != nil {
 		// ctx has ended; this lookup decides how to report that.
@@ -238,7 +239,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 // their own output is the source of usage. Store only the terminal attempt
 // that produced this log.
 func (wp *WorkerPool) captureSessionlessUsage(workerID string, job *storage.ReviewJob, agentName string) {
-	file, err := os.Open(JobLogPath(job.ID))
+	file, err := os.Open(joblog.JobLogPath(job.ID))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
