@@ -2,6 +2,7 @@ package fix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -34,10 +35,11 @@ func newRefineRepo(t *testing.T) (*clitest.GitRepo, string) {
 }
 
 // refineDaemon serves one failed review per branch, oldest first, with its job ID counted from 1.
-func refineDaemon(t *testing.T, finding string, onComments func(), branches ...[2]string) *httptest.Server {
+// It calls onRequest with the path of each request for jobs and comments.
+func refineDaemon(t *testing.T, finding string, onRequest func(path string), branches ...[2]string) *httptest.Server {
 	t.Helper()
-	daemon := clitest.NewMockDaemonBuilder(t).WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-		onComments()
+	daemon := clitest.NewMockDaemonBuilder(t).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+		onRequest(r.URL.Path)
 		_, _ = io.WriteString(w, `{"responses":[]}`)
 	})
 	var jobs []storage.ReviewJob
@@ -49,7 +51,10 @@ func refineDaemon(t *testing.T, finding string, onComments func(), branches ...[
 		})
 		daemon.WithReview(int64(i+1), finding)
 	}
-	return daemon.WithJobs(jobs).Build()
+	return daemon.WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		onRequest(r.URL.Path)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"jobs": jobs}))
+	}).Build()
 }
 
 // runRefineCLI runs the command for one iteration with an agent that calls onRun and then fails.
@@ -77,24 +82,28 @@ func runRefineCLI(t *testing.T, onRun func(prompt string), args ...string) (stri
 }
 
 func TestRefineAllBranchesKeepsUserEdits(t *testing.T) {
-	for _, duringAgent := range []bool{true, false} {
-		t.Run(map[bool]string{true: "during agent run", false: "before agent run"}[duringAgent], func(t *testing.T) {
+	for _, tc := range []struct {
+		editDuring, branch, message string
+	}{
+		{"/api/jobs", "main", `stopped before branch "feature"`},
+		{"/api/comments", "feature", `stopped on branch "feature"`},
+		{"agent run", "feature", `stopped on branch "feature"`},
+	} {
+		t.Run(tc.editDuring, func(t *testing.T) {
 			repo, head := newRefineRepo(t)
-			edit := func() {
-				assert.NoError(t, os.WriteFile("source.go", []byte("user edit"), 0o600))
-				assert.NoError(t, os.WriteFile("notes.txt", []byte("notes"), 0o600))
-			}
-			refineDaemon(t, "High: bug", func() {
-				if !duringAgent {
-					edit()
+			step := func(name string) {
+				if name == tc.editDuring {
+					assert.NoError(t, os.WriteFile("source.go", []byte("user edit"), 0o600))
+					assert.NoError(t, os.WriteFile("notes.txt", []byte("notes"), 0o600))
 				}
-			}, [2]string{"feature", head})
+			}
+			refineDaemon(t, "High: bug", step, [2]string{"feature", head})
 			runs := 0
-			_, err := runRefineCLI(t, func(string) { runs++; edit() }, "--all-branches")
+			_, err := runRefineCLI(t, func(string) { runs++; step("agent run") }, "--all-branches")
 
-			require.ErrorContains(t, err, `stopped on branch "feature" and left its uncommitted changes in place`)
-			assert.Equal(t, duringAgent, runs == 1, "an agent must not start on a checkout with user edits")
-			assert.Equal(t, "feature", repo.Run("branch", "--show-current"))
+			require.ErrorContains(t, err, tc.message)
+			assert.Equal(t, tc.editDuring == "agent run", runs == 1, "an agent must not start on a checkout with user edits")
+			assert.Equal(t, tc.branch, repo.Run("branch", "--show-current"))
 			source, err := os.ReadFile("source.go")
 			require.NoError(t, err)
 			assert.Equal(t, "user edit", string(source))
@@ -117,7 +126,7 @@ func TestRefineAllBranchesSkipsOtherSubmoduleCommit(t *testing.T) {
 	repo.Run("-C", "sub", "checkout", "--detach", "HEAD~1")
 	feature := repo.CommitFile("next.go", "package source\n", "Next")
 	repo.Run("checkout", "main")
-	refineDaemon(t, "High: bug", func() {}, [2]string{"other", other}, [2]string{"feature", feature})
+	refineDaemon(t, "High: bug", func(string) {}, [2]string{"other", other}, [2]string{"feature", feature})
 	out, err := runRefineCLI(t, func(string) {}, "--all-branches")
 
 	require.ErrorContains(t, err, "refine failed on 2 branch(es): other, feature")
@@ -129,9 +138,9 @@ func TestRefineAllBranchesSkipsOtherSubmoduleCommit(t *testing.T) {
 func TestRefineUsesSelectedServer(t *testing.T) {
 	repo, head := newRefineRepo(t)
 	repo.Run("checkout", "feature")
-	selected := refineDaemon(t, "High: from the selected server", func() {}, [2]string{"feature", head})
+	selected := refineDaemon(t, "High: from the selected server", func(string) {}, [2]string{"feature", head})
 	// The local daemon has the same job ID with another review.
-	refineDaemon(t, "High: from the local daemon", func() {}, [2]string{"feature", head})
+	refineDaemon(t, "High: from the local daemon", func(string) {}, [2]string{"feature", head})
 	var prompts []string
 	_, err := runRefineCLI(t, func(prompt string) { prompts = append(prompts, prompt) }, "--server", selected.URL)
 

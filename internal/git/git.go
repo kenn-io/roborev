@@ -3123,9 +3123,9 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 
 // IsWorkingTreeClean returns true if the working tree has no uncommitted or
 // untracked changes. It ignores status.showUntrackedFiles, which can hide files
-// that a later "git add" would commit.
-func IsWorkingTreeClean(repoPath string) bool {
-	cmd := newGitCmd("-C", repoPath, "status", "--porcelain", "--untracked-files=normal")
+// that a later "git add" would commit. Extra options are passed to git status.
+func IsWorkingTreeClean(repoPath string, options ...string) bool {
+	cmd := newGitCmd(append([]string{"-C", repoPath, "status", "--porcelain", "--untracked-files=normal"}, options...)...)
 	output, err := cmd.Output()
 	if err != nil {
 		return false // Assume dirty if we can't check

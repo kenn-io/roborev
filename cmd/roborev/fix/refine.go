@@ -1562,6 +1562,11 @@ func runRefineAllBranches(
 	var waitErr error
 
 	for _, b := range branches {
+		// A skipped branch can leave a submodule on another commit. Any other
+		// change is an edit, which must not move to the next branch.
+		if !git.IsWorkingTreeClean(repoPath, "--ignore-submodules=all") {
+			return fmt.Errorf("stopped before branch %q and left the uncommitted changes in place", b)
+		}
 		fmt.Printf("\n=== Refining branch %q ===\n", b)
 
 		if err := git.CheckoutBranch(repoPath, b); err != nil {
