@@ -157,6 +157,25 @@ func TestFindJobForCommit(t *testing.T) {
 			expectFound: true,
 		},
 		{
+			name:      "skips newer automatic design reviews",
+			commitSHA: "def456",
+			setupTest: func(t *testing.T) (string, []MockStep) {
+				repoDir := clitest.NormalizePath(t, t.TempDir())
+				return repoDir, []MockStep{
+					{
+						Jobs: []storage.ReviewJob{
+							{ID: 4, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesignDuplicate},
+							{ID: 3, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign},
+							{ID: 2, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview},
+						},
+						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"},
+					},
+				}
+			},
+			expectedID:  2,
+			expectFound: true,
+		},
+		{
 			name:      "returns nil when not found",
 			commitSHA: "notfound",
 			setupTest: func(t *testing.T) (string, []MockStep) {
