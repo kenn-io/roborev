@@ -266,6 +266,19 @@ go test ./internal/agent/  # Test specific package
 Ordinary unit tests are deterministic and offline. They do not authenticate to
 Codex, contact a model, or run the live skill conformance evaluation.
 
+Write property tests with [Hegel](https://pkg.go.dev/hegel.dev/go/hegel), not
+`testing/quick` or another library. Hegel has no engine for Intel Macs, so put
+properties in a file with this build constraint and keep deterministic tests in
+unconstrained files:
+
+```go
+//go:build (darwin && arm64) || ((linux || windows) && (amd64 || arm64))
+```
+
+Hegel shrinks a failing input and saves it under the package's ignored `.hegel/`
+directory, so the next local run tries it first. With `CI=true` it uses a fixed
+seed and saves nothing.
+
 ### CI on pull requests and on main
 
 A pull request runs the logic tests once on Linux, plus lint, the API checks,

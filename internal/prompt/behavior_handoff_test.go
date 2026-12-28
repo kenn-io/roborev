@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || ((linux || windows) && (amd64 || arm64))
+
 package prompt
 
 import (
@@ -6,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"hegel.dev/go/hegel"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -43,12 +45,14 @@ func TestBehaviorHandoffSurvivesAddressAndPlanning(t *testing.T) {
 			// on every generated case. The context and repository are fixed.
 			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), nil, 0o600))
 			builder := NewBuilder(nil).WithContext(t.Context()).ForRepo(repo, 0)
-			property := func(context, caveat string, severityIndex, thresholdIndex uint8) bool {
-				assert := assert.New(t)
+			hegel.Test(t, func(ht *hegel.T) {
+				assert := assert.New(ht)
+				context := hegel.Draw(ht, hegel.Text().MaxSize(49))
+				caveat := hegel.Draw(ht, hegel.Text().MaxSize(49))
+				severity := hegel.Draw(ht, hegel.SampledFrom([]string{"critical", "high", "medium", "low"}))
+				threshold := hegel.Draw(ht, hegel.SampledFrom([]string{"", "low", "medium", "high", "critical"}))
 				problem := strings.TrimSpace(example.problem + "\nContext: " + context)
 				fix := strings.TrimSpace(example.fix + "\nCaveat: " + caveat)
-				severity := []string{"critical", "high", "medium", "low"}[severityIndex%4]
-				threshold := []string{"", "low", "medium", "high", "critical"}[thresholdIndex%5]
 				document := structuredreview.Document{
 					Summary: "Synthetic review", Verdict: structuredreview.VerdictFail,
 					Findings: []structuredreview.Finding{{
@@ -57,25 +61,23 @@ func TestBehaviorHandoffSurvivesAddressAndPlanning(t *testing.T) {
 					}},
 				}
 				raw, err := json.Marshal(document)
-				require.NoError(t, err)
+				require.NoError(ht, err)
 				decoded, err := structuredreview.Decode(raw)
-				require.NoError(t, err)
-				require.Len(t, decoded.Findings, 1)
+				require.NoError(ht, err)
+				require.Len(ht, decoded.Findings, 1)
 				assert.Equal(problem, decoded.Findings[0].Problem)
 				assert.Equal(fix, decoded.Findings[0].Fix)
 				// Severity changes the verdict/instruction, never the finding text.
 				markdown := decoded.Markdown(threshold)
 				review := &storage.Review{JobID: 7, Output: markdown}
 				address, err := builder.BuildAddressPrompt(review, nil, threshold)
-				require.NoError(t, err)
+				require.NoError(ht, err)
 				plan, err := builder.BuildPlanPrompt(review, nil, threshold)
-				require.NoError(t, err)
+				require.NoError(ht, err)
 				for _, body := range []string{markdown, address, plan} {
 					assert.Contains(body, "**Problem:** "+problem+"\n\n**Fix:** "+fix+"\n")
 				}
-				return !t.Failed()
-			}
-			require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
+			}, hegel.WithTestCases(1000))
 		})
 	}
 }
