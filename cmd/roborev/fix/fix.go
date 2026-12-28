@@ -1692,22 +1692,11 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots cli.RepoRoot
 		return fmt.Errorf("resolve fix commit metadata: %w", err)
 	}
 
-	// Resolve minimum severity filter. Suppress if any entry is a
-	// task job — task/analyze output has no severity labels, so the
-	// instruction would confuse the agent for those entries.
 	minSev, err := config.ResolveFixMinSeverity(
 		opts.minSeverity, roots.WorktreeRoot, cfg,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve min-severity: %w", err)
-	}
-	if minSev != "" {
-		for _, e := range entries {
-			if e.Job.IsTaskJob() {
-				minSev = ""
-				break
-			}
-		}
 	}
 
 	// Split into batches by prompt size (after severity resolution
@@ -1748,6 +1737,12 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots cli.RepoRoot
 				continue
 			}
 		}
+		// Task and analysis output has no severity labels, so the filter would
+		// confuse the agent there.
+		batchMinSev := minSev
+		if slices.ContainsFunc(batch, func(e prompt.FixBatchEntry) bool { return e.Job.IsTaskJob() }) {
+			batchMinSev = ""
+		}
 		batchJobIDs := make([]int64, len(batch))
 		for j, e := range batch {
 			batchJobIDs[j] = e.JobID
@@ -1778,10 +1773,10 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots cli.RepoRoot
 
 		primary := tracker.base.Name()
 		var cleanupPrompt func()
-		fixPrompt := prompt.BuildBatchFixPrompt(batch, minSev, metadata, cfg.FixGuidelines)
+		fixPrompt := prompt.BuildBatchFixPrompt(batch, batchMinSev, metadata, cfg.FixGuidelines)
 		if opts.plan || opts.planOnly {
 			findings := batchPlanningContext(ctx, roots.WorktreeRoot, batch)
-			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.WorktreeRoot, cfg, findings, minSev, nil, "", "")
+			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.WorktreeRoot, cfg, findings, batchMinSev, nil, "", "")
 			if planErr != nil {
 				return planErr
 			}
@@ -1836,7 +1831,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots cli.RepoRoot
 		for _, e := range batch {
 			if err := recordAndCloseFixJob(
 				ctx, result, cmd, batchAddr, e.JobID, responseText,
-				cfg.FixGuidelines, keptState(result, minSev, e.Job), opts.quiet,
+				cfg.FixGuidelines, keptState(result, batchMinSev, e.Job), opts.quiet,
 			); err != nil {
 				_ = skipFixJob(cmd, opts, tracker, err, "%v", err) // errs only under --plan-only
 			}
