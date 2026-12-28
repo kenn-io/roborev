@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
@@ -64,7 +65,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 		require.NoError(t, os.Mkdir(orgDir, 0o755), "Failed to create org dir")
 
 		// Ensure we are in a safe directory (tmpDir) before modifying permissions of orgDir
-		chdir(t, tmpDir)
+		clitest.Chdir(t, tmpDir)
 
 		require.NoError(t, os.Chmod(orgDir, 0o000), "Failed to chmod")
 		defer func() { _ = os.Chmod(orgDir, 0o755) }()
@@ -76,8 +77,8 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 	// 3. Git repo resolution
 	t.Run("git repo resolution", func(t *testing.T) {
-		root := newTestGitRepo(t).Dir
-		otherRoot := newTestGitRepo(t).Dir
+		root := clitest.NewGitRepo(t).Dir
+		otherRoot := clitest.NewGitRepo(t).Dir
 		// Create common structure: root/sub/dir and a regular file root/web
 		subDir := filepath.Join(root, "sub", "dir")
 		require.NoError(t, os.MkdirAll(subDir, 0o755))
@@ -165,7 +166,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				chdir(t, tt.dir)
+				clitest.Chdir(t, tt.dir)
 				got := resolve(t, tt.input)
 				assert.Equal(t, tt.want, got)
 			})
@@ -179,7 +180,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 			otherLink := filepath.Join(root, "other-link")
 			require.NoError(t, os.Symlink(otherRoot, otherLink))
 
-			chdir(t, root)
+			clitest.Chdir(t, root)
 			assert.Equal(t, repopath.Identifier{Root: "sub-link"}, resolve(t, "sub-link"))
 			assert.Equal(t, repopath.Identifier{Root: "other-link", PathCandidate: otherRoot}, resolve(t, "other-link"))
 		})
@@ -194,8 +195,8 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
-			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos") {
 						return false
 					}
@@ -251,7 +252,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			tc := cases[action]
 			command := repoCmd()
 			command.SetArgs(tc.args)
-			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			output := clitest.CaptureStdout(t, func() { require.NoError(t, command.Execute()) })
 			assert.Equal(t, tc.want, calls)
 			for _, want := range tc.output {
 				assert.Contains(t, output, want)
@@ -263,7 +264,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 func repoCommandTarget(t *testing.T, action string) string {
 	t.Helper()
 	if action == "move" {
-		return filepath.ToSlash(newTestGitRepo(t).Dir)
+		return filepath.ToSlash(clitest.NewGitRepo(t).Dir)
 	}
 	return "/target"
 }
@@ -279,8 +280,8 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 		{"show", []string{"show", "source"}, "/api/repos/detail", map[string]any{"repo": map[string]any{"id": 11, "name": "source", "root_path": "/source", "created_at": "2026-01-01T00:00:00Z"}, "open_reviews": 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 					if r.URL.Path != tc.path {
 						return false
 					}
@@ -291,7 +292,7 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 			})
 			cmd := repoCmd()
 			cmd.SetArgs(tc.args)
-			output := captureStdout(t, func() {
+			output := clitest.CaptureStdout(t, func() {
 				err := cmd.Execute()
 				require.ErrorContains(t, err, "upgrade the daemon")
 			})
@@ -301,7 +302,7 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 }
 
 func TestRepoListAlignsWideNames(t *testing.T) {
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{
@@ -313,7 +314,7 @@ func TestRepoListAlignsWideNames(t *testing.T) {
 	cmd := repoCmd()
 	cmd.SetArgs([]string{"list"})
 
-	output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+	output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 
 	// Each Japanese character fills two terminal columns, so the name fills 14.
 	assert.Contains(t, output, "NAME            PATH           REVIEWS\n"+
@@ -339,8 +340,8 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 	for _, action := range []string{"delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			var mutations int
-			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos") {
 						return false
 					}
@@ -365,7 +366,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 				args = append(args, "target")
 			}
 			command.SetArgs(args)
-			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			output := clitest.CaptureStdout(t, func() { require.NoError(t, command.Execute()) })
 			assert.Contains(t, output, "Cancelled")
 			if action == "merge" {
 				assert.Contains(t, output, "Source: source (/src/source)")
@@ -377,7 +378,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 }
 
 func TestRepoCommandShowsDaemonError(t *testing.T) {
-	NewMockDaemon(t, MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotFound)
@@ -394,11 +395,11 @@ func TestRepoCommandShowsDaemonError(t *testing.T) {
 func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 	for _, action := range []string{"show", "rename"} {
 		t.Run(action, func(t *testing.T) {
-			root := newTestGitRepo(t).Dir
-			chdir(t, filepath.Dir(root))
+			root := clitest.NewGitRepo(t).Dir
+			clitest.Chdir(t, filepath.Dir(root))
 			var calls int
-			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 						return false
 					}
@@ -424,7 +425,7 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 				args = append(args, "friendly")
 			}
 			command.SetArgs(args)
-			out := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			out := clitest.CaptureStdout(t, func() { require.NoError(t, command.Execute()) })
 			if action == "show" {
 				created := time.Date(2025, 12, 31, 15, 0, 0, 0, time.UTC)
 				assert.Contains(t, out, "Created:    "+created.Local().Format(time.DateTime))
@@ -441,7 +442,7 @@ func TestRepoCommandExplicitServerDoesNotManageLocalDaemon(t *testing.T) {
 	origTransport := http.DefaultTransport
 	http.DefaultTransport = server.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = origTransport })
-	patchServerAddr(t, "http://127.0.0.1:7373")
+	clitest.PatchServerAddr(t, "http://127.0.0.1:7373")
 	origGet, origStart, origCleanup := lifecycle.GetAnyRunningDaemon, lifecycle.StartDaemonForEnsure, lifecycle.CleanupZombieDaemons
 	origService := lifecycle.FindDaemonService
 	t.Cleanup(func() {
@@ -469,7 +470,7 @@ func TestRepoCommandWaitsForMutation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/ping" {
-				newMockRefineState().handlePing(w, r)
+				clitest.NewMockRefineState().HandlePing(w, r)
 				return
 			}
 			time.Sleep(31 * time.Second)
@@ -479,7 +480,7 @@ func TestRepoCommandWaitsForMutation(t *testing.T) {
 		origTransport := http.DefaultTransport
 		http.DefaultTransport = server.Client().Transport
 		t.Cleanup(func() { http.DefaultTransport = origTransport })
-		patchServerAddr(t, "http://127.0.0.1:7373")
+		clitest.PatchServerAddr(t, "http://127.0.0.1:7373")
 		command := repoCmd()
 		command.SetArgs([]string{"rename", "project-a", "friendly"})
 		command.SilenceUsage = true
@@ -494,7 +495,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	}{
 		{"show", []string{"show", "widgets"}},
 		{"rename", []string{"rename", "widgets", "friendly"}},
-		{"move", []string{"move", "widgets", newTestGitRepo(t).Dir}},
+		{"move", []string{"move", "widgets", clitest.NewGitRepo(t).Dir}},
 		{"delete", []string{"delete", "--yes", "--cascade", "widgets"}},
 		{"merge source", []string{"merge", "--yes", "widgets", "unique"}},
 		{"merge target", []string{"merge", "--yes", "unique", "widgets"}},
@@ -502,7 +503,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutations []string
-			NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 				if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 					return false
 				}
@@ -535,13 +536,13 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 
 func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	stalePath := filepath.Join(t.TempDir(), "removed-checkout")
-	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath, "created_at": "2026-01-01T00:00:00Z"}}))
 	}}})
 	command := repoCmd()
 	command.SetArgs([]string{"rename", "unique", "widgets"})
-	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
+	_, output := clitest.CaptureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
 }
 
@@ -598,8 +599,8 @@ func mountFakeRepoDaemon(t *testing.T, repos []*fakeTrackedRepo) *[]string {
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail}))
 	}
 
-	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
 			if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 				return false
 			}
@@ -723,7 +724,7 @@ func mountFakeRepoDaemon(t *testing.T, repos []*fakeTrackedRepo) *[]string {
 }
 
 func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
-	appRepo := newTestGitRepo(t).Dir
+	appRepo := clitest.NewGitRepo(t).Dir
 	webSubdir := filepath.Join(appRepo, "web")
 	require.NoError(t, os.Mkdir(webSubdir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(appRepo, "notes"), []byte("hi"), 0o644))
@@ -747,7 +748,7 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				chdir(t, appRepo)
+				clitest.Chdir(t, appRepo)
 				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
 					{ID: 2, Name: "web", RootPath: webRepo, Jobs: 1},
@@ -755,7 +756,7 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 				})
 				cmd := repoCmd()
 				cmd.SetArgs(tc.args)
-				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 				assert.Contains(t, output, tc.wantOutput)
 				assert.Equal(t, tc.wantMutation, *mutations)
 			})
@@ -777,7 +778,7 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				chdir(t, appRepo)
+				clitest.Chdir(t, appRepo)
 				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
 					{ID: 3, Name: "other", RootPath: otherRepo, Jobs: 2},
@@ -795,14 +796,14 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 	t.Run("explicit relative or absolute path still resolves to enclosing repo", func(t *testing.T) {
 		for _, target := range []string{"./web", webSubdir} {
 			t.Run(target, func(t *testing.T) {
-				chdir(t, appRepo)
+				clitest.Chdir(t, appRepo)
 				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 					{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
 					{ID: 2, Name: "web", RootPath: webRepo, Jobs: 1},
 				})
 				cmd := repoCmd()
 				cmd.SetArgs([]string{"delete", "--cascade", "--yes", target})
-				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 				assert.Contains(t, output, `Deleted repository "app" and 5 jobs`)
 				assert.Equal(t, []string{"delete:1"}, *mutations)
 			})
@@ -810,14 +811,14 @@ func TestRepoCommandsBareSubdirUsesNameNotEnclosingRepo(t *testing.T) {
 	})
 
 	t.Run("bare regular file does not shadow tracked repo name", func(t *testing.T) {
-		chdir(t, appRepo)
+		clitest.Chdir(t, appRepo)
 		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 			{ID: 1, Name: "app", RootPath: filepath.ToSlash(appRepo), Jobs: 5},
 			{ID: 2, Name: "notes", RootPath: webRepo, Jobs: 1},
 		})
 		cmd := repoCmd()
 		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "notes"})
-		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 		assert.Contains(t, output, `Deleted repository "notes" and 1 jobs`)
 		assert.Equal(t, []string{"delete:2"}, *mutations)
 	})
@@ -835,13 +836,13 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	moveTarget := repoCommandTarget(t, "move")
 
 	t.Run("resolves when name and local git repo refer to the same repo", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
+		clitest.Chdir(t, filepath.Dir(localRepo))
 		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 			{ID: 1, Name: "web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
 		})
 		cmd := repoCmd()
 		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
-		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 		assert.Contains(t, output, `Deleted repository "web" and 2 jobs`)
 		assert.Equal(t, []string{"delete:1"}, *mutations)
 	})
@@ -861,14 +862,14 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				chdir(t, filepath.Dir(localRepo))
+				clitest.Chdir(t, filepath.Dir(localRepo))
 				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 					{ID: 1, Name: "acme-web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
 					{ID: 3, Name: "extra", RootPath: extraRepo, Jobs: 1},
 				})
 				cmd := repoCmd()
 				cmd.SetArgs(tc.args)
-				output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+				output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 				assert.Contains(t, output, tc.wantOutput)
 				assert.Equal(t, tc.wantMutation, *mutations)
 			})
@@ -881,25 +882,25 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 		require.NoError(t, os.Mkdir(plainDir, 0o755))
 		resolvedPlain, err := filepath.EvalSymlinks(plainDir)
 		require.NoError(t, err)
-		chdir(t, filepath.Dir(resolvedPlain))
+		clitest.Chdir(t, filepath.Dir(resolvedPlain))
 		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 			{ID: 1, Name: "acme-plain", RootPath: filepath.ToSlash(resolvedPlain), Jobs: 1},
 		})
 		cmd := repoCmd()
 		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "plain"})
-		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 		assert.Contains(t, output, `Deleted repository "acme-plain" and 1 jobs`)
 		assert.Equal(t, []string{"delete:1"}, *mutations)
 	})
 
 	t.Run("resolves by name when local git repo is untracked", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
+		clitest.Chdir(t, filepath.Dir(localRepo))
 		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 			{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
 		})
 		cmd := repoCmd()
 		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
-		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		output := clitest.CaptureStdout(t, func() { require.NoError(t, cmd.Execute()) })
 		assert.Contains(t, output, `Deleted repository "web" and 3 jobs`)
 		assert.Equal(t, []string{"delete:2"}, *mutations)
 	})
@@ -918,7 +919,7 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				chdir(t, filepath.Dir(localRepo))
+				clitest.Chdir(t, filepath.Dir(localRepo))
 				mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 					{ID: 1, Name: "acme-web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
 					{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
@@ -937,7 +938,7 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	})
 
 	t.Run("rejects duplicate-name ambiguity even when a matching local git repo exists", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
+		clitest.Chdir(t, filepath.Dir(localRepo))
 		mutations := mountFakeRepoDaemon(t, []*fakeTrackedRepo{
 			{ID: 1, Name: "web", RootPath: filepath.ToSlash(localRepo), Jobs: 2},
 			{ID: 2, Name: "web", RootPath: otherWeb, Jobs: 3},
@@ -953,7 +954,7 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	})
 
 	t.Run("reports not found using the input name when neither name nor path is tracked", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
+		clitest.Chdir(t, filepath.Dir(localRepo))
 		mutations := mountFakeRepoDaemon(t, nil)
 		cmd := repoCmd()
 		cmd.SetArgs([]string{"delete", "--cascade", "--yes", "web"})
@@ -964,9 +965,9 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	})
 
 	t.Run("propagates non-404 daemon error from name lookup", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
+		clitest.Chdir(t, filepath.Dir(localRepo))
 		var pathChecks int
-		NewMockDaemon(t, MockRefineHooks{
+		clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 			Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("by_path") == "true" {
@@ -987,8 +988,8 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	})
 
 	t.Run("propagates non-404 daemon error from path lookup", func(t *testing.T) {
-		chdir(t, filepath.Dir(localRepo))
-		NewMockDaemon(t, MockRefineHooks{
+		clitest.Chdir(t, filepath.Dir(localRepo))
+		clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 			Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/problem+json")

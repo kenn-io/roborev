@@ -4,11 +4,12 @@ import (
 	"testing"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
 var (
-	NewTestGitRepo        = newTestGitRepo
+	NewTestGitRepo        = clitest.NewGitRepo
 	SetupWorktree         = setupWorktree
 	RepoCmd               = repoCmd
 	ExecuteSearchCmd      = executeSearchCmd
@@ -18,10 +19,10 @@ var (
 	ExecuteCLI            = cli.Execute
 	DoctorCmd             = doctorCmd
 	DoctorRepoRoot        = doctorRepoRoot
-	SetupConfigEnv        = setupConfigEnv
+	SetupConfigEnv        = clitest.SetupConfigEnv
 	MissingGooseConfig    = missingGooseConfig
 	CheckAgentsCmd        = checkAgentsCmd
-	CaptureOutput         = captureOutput
+	CaptureOutput         = clitest.CaptureOutput
 	SetupRepoWithWorktree = setupRepoWithWorktree
 	TUICmd                = tuiCmd
 	ResolveTUIFilters     = resolveTUIFilters

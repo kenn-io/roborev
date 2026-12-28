@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -88,7 +89,7 @@ func TestParseSinceDuration(t *testing.T) {
 }
 
 func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("README.md", "hello\n", "init")
 	repo.Run("checkout", "-b", "feature")
 
@@ -98,14 +99,14 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 		err := json.NewDecoder(r.Body).Decode(&enqueued)
 		assert.NoError(t, err)
 		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, storage.ReviewJob{
+		clitest.WriteJSON(w, storage.ReviewJob{
 			ID:     99,
 			Agent:  "codex",
 			Status: storage.JobStatusQueued,
 		})
 	})
 
-	daemonFromHandler(t, mux)
+	clitest.DaemonFromHandler(t, mux)
 
 	cmd := &cobra.Command{}
 	cmd.SetOut(&bytes.Buffer{})
@@ -130,16 +131,16 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 }
 
 func TestRunInsightsIgnoresQuotedTruncationNote(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("README.md", "hello", "init")
 	body := prompt.BuildInsightsPrompt(prompt.InsightsData{
 		Scope: &prompt.InsightsScope{}, Guidelines: "Check errors.",
 		Reviews: []prompt.InsightsReview{{Verdict: "F", Output: "Unexpected warning: " + prompt.InsightsGuidelinesTruncated}},
 	})
 	require.Contains(t, body, "Unexpected warning: "+prompt.InsightsGuidelinesTruncated)
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
+		clitest.WriteJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
 	}))
 	var stderr bytes.Buffer
 	cmd := &cobra.Command{}
@@ -150,11 +151,11 @@ func TestRunInsightsIgnoresQuotedTruncationNote(t *testing.T) {
 
 func TestRunInsightsWarnsOnTruncatedGuidelines(t *testing.T) {
 	body := prompt.BuildInsightsPrompt(prompt.InsightsData{Scope: &prompt.InsightsScope{}, Guidelines: strings.Repeat("x", prompt.MaxPromptSize)})
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("README.md", "hello", "init")
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
+		clitest.WriteJSON(w, storage.ReviewJob{ID: 99, Prompt: body})
 	}))
 
 	for _, asJSON := range []bool{false, true} {

@@ -7,11 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestCostStdout(t *testing.T) {
-	newMockDaemonBuilder(t).WithHandler("/api/cost", func(w http.ResponseWriter, r *http.Request) {
+	clitest.NewMockDaemonBuilder(t).WithHandler("/api/cost", func(w http.ResponseWriter, r *http.Request) {
 		assert.NoError(t, json.MarshalWrite(w, storage.CostAggregate{JobsTotal: 1, JobsWithCost: 1, Complete: true, TotalUSD: 1.75}))
 	}).Build()
 

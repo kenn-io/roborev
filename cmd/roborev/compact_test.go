@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/review"
@@ -154,11 +155,11 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got daemon.EnqueueRequest
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 					w.WriteHeader(http.StatusCreated)
-					writeJSON(w, storage.ReviewJob{ID: 1})
+					clitest.WriteJSON(w, storage.ReviewJob{ID: 1})
 				}).
 				Build()
 			require.NoError(t, os.WriteFile(
@@ -167,7 +168,7 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 				0o644,
 			))
 
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
 			id := uuid.New()
@@ -188,15 +189,15 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 
 func TestCompactWorktreeBranchResolution(t *testing.T) {
 	var receivedRepo string
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			receivedRepo = r.URL.Query().Get("repo")
-			writeJobs(w, nil)
+			clitest.WriteJobs(w, nil)
 		}).
 		Build()
 
 	repo, worktreeDir := setupWorktree(t)
-	chdir(t, worktreeDir)
+	clitest.Chdir(t, worktreeDir)
 
 	cmd := &cobra.Command{}
 	var buf bytes.Buffer
@@ -210,11 +211,11 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 }
 
 func TestCompactDryRunStdout(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "initial")
-	chdir(t, repo.Dir)
-	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}})
+	clitest.Chdir(t, repo.Dir)
+	clitest.NewMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}})
 	}).Build()
 
 	out := runForStdout(t, compactCmd(), "--dry-run", "--all-branches")
@@ -225,9 +226,9 @@ func TestCompactDryRunStdout(t *testing.T) {
 
 func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	t.Run("eligible limit and lineage", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("a.txt", "a", "initial")
-		chdir(t, repo.Dir)
+		clitest.Chdir(t, repo.Dir)
 		verdict, passed := "F", "P"
 		jobs := []storage.ReviewJob{
 			{ID: 1, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
@@ -246,9 +247,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		var enqueued []daemon.EnqueueRequest
 		var requests [][]int64
 		var projections []string
-		_ = newMockDaemonBuilder(t).
+		_ = clitest.NewMockDaemonBuilder(t).
 			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+				clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 			}).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				projection := r.URL.Query().Get("include_findings")
@@ -261,7 +262,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 						metadata[i].FindingCounts = &storage.FindingCounts{Low: 1}
 					}
 				}
-				writeJobs(w, metadata)
+				clitest.WriteJobs(w, metadata)
 			}).
 			WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
@@ -292,14 +293,14 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 					}
 					results[j.ID] = storage.JobWithReview{Job: j, Review: rv}
 				}
-				writeJSON(w, map[string]any{"results": results})
+				clitest.WriteJSON(w, map[string]any{"results": results})
 			}).
 			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 				var req daemon.EnqueueRequest
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				enqueued = append(enqueued, req)
 				w.WriteHeader(http.StatusCreated)
-				writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+				clitest.WriteJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
 			}).Build()
 		cmd := &cobra.Command{}
 		var output bytes.Buffer
@@ -323,9 +324,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		assert.Equal(t, int64(6), m.Sources[1].JobID)
 	})
 	t.Run("current and detached branch", func(t *testing.T) {
-		repo := newTestGitRepo(t)
+		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("source.txt", "source", "initial")
-		chdir(t, repo.Dir)
+		clitest.Chdir(t, repo.Dir)
 		current := repo.Run("branch", "--show-current")
 		current = strings.TrimSpace(current)
 		id := uuid.New()
@@ -336,9 +337,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 			{ID: 2, Responder: "roborev-fix", Response: "No changes made."},
 		}
 		var enqueued []daemon.EnqueueRequest
-		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+		_ = clitest.NewMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "1", r.URL.Query().Get("job_id"))
-			writeJSON(w, map[string]any{"responses": comments})
+			clitest.WriteJSON(w, map[string]any{"responses": comments})
 		}).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
@@ -349,13 +350,13 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 				j := jobs[n-1]
 				results[n] = storage.JobWithReview{Job: j, Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
 			}
-			writeJSON(w, map[string]any{"results": results})
+			clitest.WriteJSON(w, map[string]any{"results": results})
 		}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			var req daemon.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			enqueued = append(enqueued, req)
 			w.WriteHeader(http.StatusCreated)
-			writeJSON(w, storage.ReviewJob{ID: 99})
+			clitest.WriteJSON(w, storage.ReviewJob{ID: 99})
 		}).Build()
 		cmd := &cobra.Command{}
 		cmd.SetOut(&bytes.Buffer{})
@@ -376,12 +377,12 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 }
 
 func TestCompactExcludedTarget(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.SetHeadBranch("main")
 	repo.CommitFile(".roborev.toml", `excluded_branches = ["main", "topic"]`, "exclude targets")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 	verdict := "F"
-	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+	_ = clitest.NewMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
 		{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict},
 		{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "topic", Verdict: &verdict},
 	}).Build()
@@ -414,16 +415,16 @@ func TestCompactCommentsNeedsTheCommitLookup(t *testing.T) {
 		{"unknown SHA", storage.ReviewJob{JobType: storage.JobTypeReview, GitRef: sha}, http.StatusNotFound, false, []string{"on the job"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_ = newMockDaemonBuilder(t).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			_ = clitest.NewMockDaemonBuilder(t).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Has("job_id") {
-					writeJSON(w, map[string]any{"responses": []storage.Response{{ID: 1, Responder: "alice", Response: "on the job"}}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{{ID: 1, Responder: "alice", Response: "on the job"}}})
 					return
 				}
 				w.WriteHeader(tt.status)
 				if tt.status == http.StatusOK {
-					writeJSON(w, map[string]any{"responses": []storage.Response{{ID: 2, Responder: "bob", Response: "on the commit"}}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{{ID: 2, Responder: "bob", Response: "on the commit"}}})
 				} else {
-					writeJSON(w, map[string]any{"detail": "synthetic failure"})
+					clitest.WriteJSON(w, map[string]any{"detail": "synthetic failure"})
 				}
 			}).Build()
 
@@ -463,9 +464,9 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newTestGitRepo(t)
+			repo := clitest.NewGitRepo(t)
 			repo.CommitFile("source.txt", "source", "initial")
-			chdir(t, repo.Dir)
+			clitest.Chdir(t, repo.Dir)
 			verdict := "F"
 			jobs := []storage.ReviewJob{
 				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "refs/heads/alpha", Verdict: &verdict},
@@ -475,14 +476,14 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			var enqueued []string
 			var observed []string
 			var completed []string
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					id := r.URL.Query().Get("id")
 					if id == "" {
-						writeJobs(w, jobs)
+						clitest.WriteJobs(w, jobs)
 						return
 					}
 					observed = append(observed, id)
@@ -494,7 +495,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 							job.Error = "synthetic failure"
 						}
 					}
-					writeJobs(w, []storage.ReviewJob{job})
+					clitest.WriteJobs(w, []storage.ReviewJob{job})
 				}).
 				WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 					var req struct {
@@ -511,7 +512,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 						id := uuid.New()
 						results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
 					}
-					writeJSON(w, map[string]any{"results": results})
+					clitest.WriteJSON(w, map[string]any{"results": results})
 				}).
 				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 					var req daemon.EnqueueRequest
@@ -522,11 +523,11 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 						return
 					}
 					w.WriteHeader(http.StatusCreated)
-					writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+					clitest.WriteJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 					completed = append(completed, r.URL.Query().Get("job_id"))
-					writeJSON(w, storage.Review{Output: "completed"})
+					clitest.WriteJSON(w, storage.Review{Output: "completed"})
 				}).Build()
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})

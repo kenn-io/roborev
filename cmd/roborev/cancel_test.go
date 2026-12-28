@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 func mockCancelHandler(t *testing.T, receivedJobID *int64, statusCode int) http.HandlerFunc {
@@ -70,7 +72,7 @@ func TestCancelCmd(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var receivedJobID int64
-			daemonFromHandler(t, mockCancelHandler(t, &receivedJobID, tt.statusCode))
+			clitest.DaemonFromHandler(t, mockCancelHandler(t, &receivedJobID, tt.statusCode))
 
 			cmd := cancelCmd()
 			cmd.SetArgs(tt.args)

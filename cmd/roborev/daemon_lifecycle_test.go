@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -55,12 +56,12 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 		{name: "live unresponsive managed daemon", probeErr: errors.New("probe timed out"), managed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateDaemonSelection(t)
+			clitest.IsolateDaemonSelection(t)
 			t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
 			var service *lifecycle.DaemonService
 			if tc.managed {
-				stubServiceRecovery(t)
-				service = ownedDaemonService(t)
+				clitest.StubServiceRecovery(t)
+				service = clitest.OwnedDaemonService(t)
 			}
 			oldDiscovery, oldStatus, oldOut := lifecycle.GetAnyRunningDaemonForStart, lifecycle.FetchStatusForEnsure, cli.LifecycleOut
 			t.Cleanup(func() {

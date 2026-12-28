@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -49,7 +50,7 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 		if jobs == nil {
 			jobs = []storage.ReviewJob{}
 		}
-		writeJobs(w, jobs)
+		clitest.WriteJobs(w, jobs)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Review != nil {
@@ -73,7 +74,7 @@ func requireExitCode(t *testing.T, err error, code int) {
 
 // waitEnv holds common test fixtures for wait command tests.
 type waitEnv struct {
-	repo *TestGitRepo
+	repo *clitest.GitRepo
 	sha  string
 }
 
@@ -81,10 +82,10 @@ type waitEnv struct {
 // and chdirs into the repo. Cleanup is automatic via t.Cleanup.
 func newWaitEnv(t *testing.T, handler http.Handler) *waitEnv {
 	t.Helper()
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	sha := repo.CommitFile("file.txt", "content", "initial commit")
-	daemonFromHandler(t, handler)
-	chdir(t, repo.Dir)
+	clitest.DaemonFromHandler(t, handler)
+	clitest.Chdir(t, repo.Dir)
 	return &waitEnv{repo: repo, sha: sha}
 }
 
@@ -143,9 +144,9 @@ func TestWaitArgValidation(t *testing.T) {
 func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	// Validation errors should be returned before contacting the daemon.
 	// This test does NOT start a mock daemon.
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "0")
 	require.ErrorContains(t, err, "invalid job ID")
@@ -326,7 +327,7 @@ func TestWaitNamesReviewedRange(t *testing.T) {
 func TestWaitNumericFallbackToJobID(t *testing.T) {
 	setupFastPolling(t)
 
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("subdir/42", "content", "initial commit")
 
 	// "42" is not a valid git ref, so the wait command should fall back to
@@ -342,8 +343,8 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 		},
 	}
 
-	daemonFromHandler(t, newWaitMockHandler(mock))
-	chdir(t, repo.Dir)
+	clitest.DaemonFromHandler(t, newWaitMockHandler(mock))
+	clitest.Chdir(t, repo.Dir)
 	t.Chdir("subdir")
 
 	_, err := runWait(t, "42", "--quiet")
@@ -506,9 +507,9 @@ func TestWaitMultipleGenericErrors(t *testing.T) {
 func TestWaitMultipleValidationBeforeDaemon(t *testing.T) {
 	// Validation errors for --job should surface before contacting
 	// the daemon. This test does NOT start a mock daemon.
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "10", "abc")
 	require.ErrorContains(t, err, "invalid job ID")
@@ -519,9 +520,9 @@ func TestWaitMultipleValidationBeforeDaemon(t *testing.T) {
 
 func TestWaitMultipleJobIDsValidation(t *testing.T) {
 	// --sha is incompatible with multiple args
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--sha", "HEAD", "10", "20")
 	require.ErrorContains(t, err, "cannot use both")
@@ -542,12 +543,12 @@ func newMultiJobMockHandler(jobs map[int64]mockJobResult) http.HandlerFunc {
 			id, _ := strconv.ParseInt(idStr, 10, 64)
 			if result, ok := jobs[id]; ok {
 				w.WriteHeader(http.StatusOK)
-				writeJobs(w, []storage.ReviewJob{result.job})
+				clitest.WriteJobs(w, []storage.ReviewJob{result.job})
 				return
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		writeJobs(w, nil)
+		clitest.WriteJobs(w, nil)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		jobIDStr := r.URL.Query().Get("job_id")
@@ -615,7 +616,7 @@ func TestWaitLookupNon200Response(t *testing.T) {
 func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string) {
 	t.Helper()
 	// Create main repo with initial commit
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	mainSHA = repo.CommitFile("file.txt", "content", "initial on main")
 
 	// Create a worktree on a new branch with a different commit
@@ -624,7 +625,7 @@ func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string)
 	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
 
 	// Make a new commit in the worktree so HEAD differs from main
-	wtRepo := &TestGitRepo{Dir: wtDir, T: t}
+	wtRepo := &clitest.GitRepo{Dir: wtDir, T: t}
 	wtSHA = wtRepo.CommitFile("wt-file.txt", "worktree content", "commit in worktree")
 
 	assert.NotEqual(t, mainSHA, wtSHA)
@@ -651,9 +652,9 @@ func TestWaitWorktreeResolvesRefFromWorktreeAndRepoFromMain(t *testing.T) {
 		},
 	}
 
-	daemonFromHandler(t, newWaitMockHandler(mock))
+	clitest.DaemonFromHandler(t, newWaitMockHandler(mock))
 
-	chdir(t, worktreeDir)
+	clitest.Chdir(t, worktreeDir)
 
 	_, err := runWait(t, "--sha", "HEAD", "--quiet")
 	require.NoError(t, err)
@@ -688,11 +689,11 @@ func TestWaitFoldedFindings(t *testing.T) {
 		run  func(t *testing.T) (string, error)
 	}{
 		{"review", func(t *testing.T) (string, error) {
-			repo, mux := setupTestEnvironment(t)
+			repo, mux := clitest.SetupTestEnvironment(t)
 			repo.CommitFile("file.txt", "content", "initial commit")
-			mockEnqueueQueued(mux, "abc123")
-			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { handleJobsDone(w, r, storage.JobStatusDone) })
-			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { respondJSON(w, http.StatusOK, review) })
+			clitest.MockEnqueueQueued(mux, "abc123")
+			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { clitest.HandleJobsDone(w, r, storage.JobStatusDone) })
+			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { clitest.RespondJSON(w, http.StatusOK, review) })
 			result := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--all")
 			return result.stdout, result.err
 		}},
@@ -739,8 +740,8 @@ func TestWaitAnnotatedTags(t *testing.T) {
 }
 
 func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	chdir(t, repo.Dir)
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	clitest.Chdir(t, repo.Dir)
 	db := testutil.OpenTestDB(t)
 	stored, err := db.GetOrCreateRepo(repo.Dir)
 	require.NoError(t, err)
@@ -750,7 +751,7 @@ func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
 	}, "No issues found.")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
-	daemonFromHandler(t, server.Handler())
+	clitest.DaemonFromHandler(t, server.Handler())
 
 	out, err := runWait(t, "HEAD")
 
@@ -759,8 +760,8 @@ func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
 }
 
 func TestWaitOutsideRepositoryWithServer(t *testing.T) {
-	chdir(t, t.TempDir())
-	patchServerAddr(t, "127.0.0.1:7374")
+	clitest.Chdir(t, t.TempDir())
+	clitest.PatchServerAddr(t, "127.0.0.1:7374")
 	cmd := waitCmd()
 	cmd.SetArgs([]string{"HEAD"})
 	err := cmd.Execute()
@@ -771,7 +772,7 @@ func TestWaitOutsideRepositoryWithServer(t *testing.T) {
 }
 
 func TestWaitOutsideRepository(t *testing.T) {
-	chdir(t, t.TempDir())
+	clitest.Chdir(t, t.TempDir())
 	cmd := waitCmd()
 	cmd.SetArgs([]string{})
 	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")

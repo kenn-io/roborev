@@ -18,6 +18,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -30,7 +31,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 	for _, wrapper := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wrapper=%t", wrapper), func(t *testing.T) {
 			check := assert.New(t)
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			dataDir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dataDir)
 			t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")

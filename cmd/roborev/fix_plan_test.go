@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -36,37 +37,30 @@ func TestFixPlanFlags(t *testing.T) {
 	}
 }
 
-func newPlanTestRepo(t *testing.T, files map[string]string) *TestGitRepo {
-	t.Helper()
-	repo := createTestRepo(t, files)
-	repo.Run("config", "core.autocrlf", "false")
-	return repo
-}
-
 func TestFixPlanSingleJob(t *testing.T) {
 	for _, only := range []bool{false, true} {
 		t.Run(map[bool]string{false: "implement", true: "plan-only"}[only], func(t *testing.T) {
 			home := t.TempDir()
 			globalConfig := testutil.UseIsolatedGlobalGitConfig(t, home)
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			excludes := filepath.Join(home, "ignore")
 			require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
 			repo.Run("config", "--file", globalConfig, "core.excludesFile", excludes)
 			repo.WriteFile("ignored.txt", "")
 			before := repo.Run("rev-parse", "HEAD")
-			ts, state := newMockServer(t, MockServerOpts{
+			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{
 				ReviewOutput: "High: cancellation not checked",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
-					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 				},
 			})
-			patchServerAddr(t, ts.URL)
+			clitest.PatchServerAddr(t, ts.URL)
 			var prompts []string
 			a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
 				prompts = append(prompts, p)
 				return "Check cancellation before claiming work", nil
 			}}
-			cmd, out := newTestCmd(t)
+			cmd, out := clitest.NewTestCmd(t)
 			err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true, planOnly: only, quiet: only}, &fixSessionTracker{base: a, out: io.Discard})
 			require.NoError(t, err)
 			require.NotEmpty(t, prompts)
@@ -91,22 +85,22 @@ func TestFixPlanSingleJob(t *testing.T) {
 }
 
 func TestFixPlanDiscoveryAbortsOnPlanningStateError(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "source.go"), []byte("dirty\n"), 0o600))
 	jobQueries := 0
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			jobQueries++
 			jobID := int64(7)
 			if r.URL.Query().Get("id") == "8" {
 				jobID = 8
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithReview(7, "High: cancellation not checked").
 		WithReview(8, "High: cancellation not checked").
 		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).Build()
 	agentCalls := 0
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
@@ -114,7 +108,7 @@ func TestFixPlanDiscoveryAbortsOnPlanningStateError(t *testing.T) {
 		return "Add cancellation check", nil
 	}}
 	seen := make(map[int64]bool)
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		tracker := &fixSessionTracker{base: a, out: io.Discard}
 		return runFixWithSeen(cmd, []int64{7, 8}, fixOptions{plan: true, quiet: true}, seen, tracker)
 	})
@@ -140,9 +134,9 @@ func TestFixPlanDiscoveryPropagatesPlanningAgentLimits(t *testing.T) {
 		{name: "session", kind: agent.LimitKindSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queriedIDs []string
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					id := r.URL.Query().Get("id")
 					queriedIDs = append(queriedIDs, id)
@@ -150,12 +144,12 @@ func TestFixPlanDiscoveryPropagatesPlanningAgentLimits(t *testing.T) {
 					if id == "8" {
 						jobID = 8
 					}
-					writeJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
 				}).
 				WithReview(7, "High: cancellation not checked").
 				WithReview(8, "High: cancellation not checked").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).Build()
 
 			agentCalls := 0
@@ -175,7 +169,7 @@ func TestFixPlanDiscoveryPropagatesPlanningAgentLimits(t *testing.T) {
 				},
 			}
 			seen := make(map[int64]bool)
-			out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				tracker := &fixSessionTracker{base: a, out: io.Discard}
 				return runFixWithSeen(cmd, []int64{7, 8}, opts, seen, tracker)
 			})
@@ -198,13 +192,13 @@ func TestFixPlanDiscoveryPropagatesPlanningAgentLimits(t *testing.T) {
 }
 
 func TestFixPlanOnlyDoesNotClosePassingReview(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	verdict := "P"
-	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "No issues found.", OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Verdict: &verdict}})
+	ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: "No issues found.", OnJobs: func(w http.ResponseWriter, r *http.Request) {
+		clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Verdict: &verdict}})
 	}})
-	patchServerAddr(t, ts.URL)
-	cmd, _ := newTestCmd(t)
+	clitest.PatchServerAddr(t, ts.URL)
+	cmd, _ := clitest.NewTestCmd(t)
 	err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{planOnly: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 	require.NoError(t, err)
 	assert.Zero(t, state.Closes())
@@ -212,21 +206,21 @@ func TestFixPlanOnlyDoesNotClosePassingReview(t *testing.T) {
 }
 
 func TestFixPlanOnlyStdout(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	newMockDaemonBuilder(t).
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{JobID: 7, Output: "High: missing check"})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "High: missing check"})
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 		}).Build()
-	chdir(t, repo.Dir)
+	clitest.Chdir(t, repo.Dir)
 
 	out := runForStdout(t, fixCmd(), "--plan-only", "--quiet", "--agent", "test", "7")
 
@@ -234,20 +228,20 @@ func TestFixPlanOnlyStdout(t *testing.T) {
 }
 
 func TestFixPlanOnlyDiscoveryIsFinite(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	verdict := "F"
 	queries := 0
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("id") == "" {
 				queries++
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test", Branch: strings.TrimSpace(repo.Run("branch", "--show-current")), Verdict: &verdict}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test", Branch: strings.TrimSpace(repo.Run("branch", "--show-current")), Verdict: &verdict}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{JobID: 7, Output: "High: cancellation not checked"})
+			clitest.WriteJSON(w, storage.Review{JobID: 7, Output: "High: cancellation not checked"})
 		}).Build()
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runFixOpen(cmd, "", false, false, false, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 	})
 	require.NoError(t, err)
@@ -255,18 +249,18 @@ func TestFixPlanOnlyDiscoveryIsFinite(t *testing.T) {
 }
 
 func TestFixPlanRejectsCallerChanges(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "High: missing check", OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: "High: missing check", OnJobs: func(w http.ResponseWriter, r *http.Request) {
+		clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 	}})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 	calls := 0
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
 		calls++
 		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "source.go"), []byte("concurrent change\n"), 0o600))
 		return "Add cancellation check", nil
 	}}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	err := fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard})
 	require.ErrorContains(t, err, "changed during planning")
 	assert.Equal(t, 1, calls)
@@ -275,22 +269,22 @@ func TestFixPlanRejectsCallerChanges(t *testing.T) {
 }
 
 func TestFixBatchContinuesAfterPlanningFailure(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-	newMockDaemonBuilder(t).
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			assert.NoError(t, err)
-			writeJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{Output: "High: missing cancellation"})
+			clitest.WriteJSON(w, storage.Review{Output: "High: missing cancellation"})
 		}).Build()
 	var prompts []string
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
 		prompts = append(prompts, p)
 		return "", fmt.Errorf("planning failed on call %d", len(prompts))
 	}}
-	_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runFixBatch(cmd, []int64{7, 8}, "", false, false, false, 1, fixOptions{plan: true, quiet: true}, &fixSessionTracker{base: a, out: io.Discard})
 	})
 	require.ErrorContains(t, err, "planning failed on call 1")
@@ -299,7 +293,7 @@ func TestFixBatchContinuesAfterPlanningFailure(t *testing.T) {
 }
 
 func TestFixPlanOnlyBatch(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	refs := map[int64]string{
 		7: repo.CommitFile("old.go", "package source\n// historical cancellation path seven\n", "Add first path"),
 		8: repo.CommitFile("old.go", "package source\n// historical cancellation path eight\n", "Change path"),
@@ -310,21 +304,21 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 		calls = append(calls, p)
 		return "Fix both\ncan\u202ecellation paths", nil
 	}}
-	_ = newMockDaemonBuilder(t).
+	_ = clitest.NewMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id := int64(7)
 			if r.URL.Query().Get("id") == "8" {
 				id = 8
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: id, GitRef: refs[id], Status: storage.JobStatusDone, Agent: "test"}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: id, GitRef: refs[id], Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, storage.Review{Output: "High: cancellation missing " + r.URL.Query().Get("job_id")})
+			clitest.WriteJSON(w, storage.Review{Output: "High: cancellation missing " + r.URL.Query().Get("job_id")})
 		}).
 		WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"responses": []storage.Response{{Responder: "developer", Response: "Scope comment " + r.URL.Query().Get("job_id")}}})
+			clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{{Responder: "developer", Response: "Scope comment " + r.URL.Query().Get("job_id")}}})
 		}).Build()
-	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+	out, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 		return runFixBatch(cmd, []int64{7, 8}, "", false, false, false, 2, fixOptions{planOnly: true, quiet: true}, &fixSessionTracker{base: a, out: io.Discard})
 	})
 	require.NoError(t, err)
@@ -350,12 +344,12 @@ func TestFixPlanOnlyBatchPropagatesPlanningAgentLimits(t *testing.T) {
 		{name: "session", kind: agent.LimitKindSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-			_ = newMockDaemonBuilder(t).
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}).
 				WithReview(7, "High: cancellation not checked").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+					clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).Build()
 
 			a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
@@ -373,7 +367,7 @@ func TestFixPlanOnlyBatchPropagatesPlanningAgentLimits(t *testing.T) {
 				},
 			}
 
-			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				return runFixBatch(
 					cmd, []int64{7}, "", false, false, false, 1,
 					opts, &fixSessionTracker{base: a, out: io.Discard},
@@ -403,30 +397,30 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 		{"review recheck", "fetch review 7", []int64{7}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var reads atomic.Int32
-			_ = newMockDaemonBuilder(t).
+			_ = clitest.NewMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "7", r.URL.Query().Get("id"))
 					if tc.name == "job" {
-						writeJobs(w, nil)
+						clitest.WriteJobs(w, nil)
 						return
 					}
 					status := storage.JobStatusDone
 					if tc.name == "incomplete" {
 						status = storage.JobStatusFailed
 					}
-					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status, Agent: "test"}})
+					clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: status, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					if tc.recheck && reads.Add(1) == 1 {
-						writeJSON(w, storage.Review{Output: "High: cancellation missing"})
+						clitest.WriteJSON(w, storage.Review{Output: "High: cancellation missing"})
 						return
 					}
 					http.Error(w, "temporary fetch failure", http.StatusBadGateway)
 				}).Build()
 
-			_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			_, err := clitest.RunWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 				return runFixBatch(cmd, tc.ids, "", false, false, false, 0, fixOptions{planOnly: true, quiet: true, openOnly: tc.recheck}, &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard})
 			})
 
@@ -438,9 +432,9 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 func TestFixPlanFailureStopsImplementation(t *testing.T) {
 	for _, mode := range []string{"empty", "error"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
-			ts, state := newMockServer(t, MockServerOpts{})
-			patchServerAddr(t, ts.URL)
+			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{})
+			clitest.PatchServerAddr(t, ts.URL)
 			calls := 0
 			a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
@@ -455,7 +449,7 @@ func TestFixPlanFailureStopsImplementation(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.DefaultMaxPromptSize = 1000
 			planning, implementation := "Analyze cancellation", "## Review Findings\n\nMissing cancellation check"
-			cmd, _ := newTestCmd(t)
+			cmd, _ := clitest.NewTestCmd(t)
 			_, err := planFix(t.Context(), cmd, repo.Dir, &fixSessionTracker{base: a}, planning, implementation, []int64{7}, fixOptions{plan: true}, cfg)
 			require.Error(t, err)
 			assert.Equal(t, 1, calls)
@@ -467,16 +461,16 @@ func TestFixPlanFailureStopsImplementation(t *testing.T) {
 }
 
 func TestFixPlanCompletePromptTransport(t *testing.T) {
-	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".roborev.toml"), []byte("max_prompt_size = 1000\n"), 0o600))
 	repo.Run("add", ".roborev.toml")
 	repo.Run("commit", "-m", "Set prompt transport threshold")
 	findings := "High: cancellation not checked " + strings.Repeat("context ", 500)
 	plan := strings.TrimSpace("Check cancellation before claiming work " + strings.Repeat("step ", 500))
-	ts, _ := newMockServer(t, MockServerOpts{ReviewOutput: findings, OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
+	ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: findings, OnJobs: func(w http.ResponseWriter, r *http.Request) {
+		clitest.WriteJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 	}})
-	patchServerAddr(t, ts.URL)
+	clitest.PatchServerAddr(t, ts.URL)
 	var paths []string
 	calls := 0
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, dir, ref, p string, _ io.Writer) (string, error) {
@@ -499,7 +493,7 @@ func TestFixPlanCompletePromptTransport(t *testing.T) {
 		assert.Contains(t, string(body), "## Plan\n\n"+plan)
 		return "No changes required", nil
 	}}
-	cmd, _ := newTestCmd(t)
+	cmd, _ := clitest.NewTestCmd(t)
 	require.NoError(t, fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 7, fixOptions{plan: true}, &fixSessionTracker{base: a, out: io.Discard}))
 	assert.Equal(t, 2, calls)
 	for _, path := range paths {

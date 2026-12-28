@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -20,7 +21,7 @@ func TestFixSingleGoalReviewRejected(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}})
+			clitest.WriteJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}})
 		case "/api/review":
 			reviews.Add(1)
 			http.Error(w, "unexpected review fetch", http.StatusBadRequest)
@@ -29,8 +30,8 @@ func TestFixSingleGoalReviewRejected(t *testing.T) {
 		}
 	}))
 	t.Cleanup(ts.Close)
-	patchServerAddr(t, ts.URL)
-	cmd, _ := newTestCmd(t)
+	clitest.PatchServerAddr(t, ts.URL)
+	cmd, _ := clitest.NewTestCmd(t)
 	tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 	err := fixSingleJob(cmd, singleCheckoutRoots(t.TempDir()), 99, fixOptions{agentName: "test"}, tracker)
 	require.ErrorContains(t, err, "goal reviews")
@@ -49,7 +50,7 @@ func TestFixBatchSkipsGoalReviews(t *testing.T) {
 		} {
 			t.Run(verdict+"/"+tc.name, func(t *testing.T) {
 				assert := assert.New(t)
-				repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+				repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
 				var reviews, mutations atomic.Int64
 				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
@@ -61,7 +62,7 @@ func TestFixBatchSkipsGoalReviews(t *testing.T) {
 							job.JobType = storage.JobTypeGoalReview
 							job.Verdict = &verdict
 						}
-						writeJobs(w, []storage.ReviewJob{job})
+						clitest.WriteJobs(w, []storage.ReviewJob{job})
 					case "/api/review":
 						reviews.Add(1)
 						review := storage.Review{Output: "No issues found.", VerdictBool: new(1)}
@@ -69,19 +70,19 @@ func TestFixBatchSkipsGoalReviews(t *testing.T) {
 							review.Output = "- medium: Missing acceptance criteria"
 							review.VerdictBool = new(0)
 						}
-						writeJSON(w, review)
+						clitest.WriteJSON(w, review)
 					case "/api/comments":
-						writeJSON(w, map[string]any{"responses": []storage.Response{}})
+						clitest.WriteJSON(w, map[string]any{"responses": []storage.Response{}})
 					case "/api/comment", "/api/review/close":
 						mutations.Add(1)
-						writeJSON(w, map[string]any{})
+						clitest.WriteJSON(w, map[string]any{})
 					default:
 						http.NotFound(w, r)
 					}
 				}))
 				t.Cleanup(ts.Close)
-				patchServerAddr(t, ts.URL)
-				cmd, _ := newTestCmd(t)
+				clitest.PatchServerAddr(t, ts.URL)
+				cmd, _ := clitest.NewTestCmd(t)
 				tester := agent.NewTestAgent()
 				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
 				tracker := &fixSessionTracker{base: tester, out: io.Discard}

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -21,13 +22,13 @@ func missingGooseConfig(t *testing.T) string {
 }
 
 func TestCheckAgentsHonorsConfiguredCodexCommand(t *testing.T) {
-	setupConfigEnv(t, "codex_cmd = 'codex-proxy'\n", "")
+	clitest.SetupConfigEnv(t, "codex_cmd = 'codex-proxy'\n", "")
 	t.Cleanup(testutil.MockExecutable(t, "codex", 1))
 	t.Cleanup(testutil.MockExecutable(t, "codex-proxy", 1))
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "codex", "--timeout", "1"})
-	output := captureOutput(t, cmd.Execute)
+	output := clitest.CaptureOutput(t, cmd.Execute)
 
 	assert.Regexp(t, `(?m)^  \? codex\s+codex-proxy \(`, output)
 }
@@ -58,7 +59,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			originalUnsafe := agent.AllowUnsafeAgents()
 			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
 			agent.SetAllowUnsafeAgents(false)
-			setupConfigEnv(t, "", "")
+			clitest.SetupConfigEnv(t, "", "")
 			binDir := t.TempDir()
 			argsFile := filepath.Join(binDir, "args.log")
 			script := "#!/bin/sh\n" +
@@ -80,7 +81,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			cmd := checkAgentsCmd()
 			cmd.SetArgs([]string{"--agent", "claude", "--timeout", "10"})
 			var execErr error
-			output := captureOutput(t, func() error {
+			output := clitest.CaptureOutput(t, func() error {
 				execErr = cmd.Execute()
 				return nil
 			})
@@ -107,25 +108,25 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 }
 
 func TestCheckAgentsDiscoversConfiguredACPAgent(t *testing.T) {
-	setupConfigEnv(t, missingGooseConfig(t), "")
+	clitest.SetupConfigEnv(t, missingGooseConfig(t), "")
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "acp.goose", "--timeout", "1"})
-	output := captureOutput(t, cmd.Execute)
+	output := clitest.CaptureOutput(t, cmd.Execute)
 
 	assert.Regexp(t, `(?m)^  - acp\.goose\s+agent "acp\.goose" command ".*missing-goose-acp" unavailable:`, output)
 	assert.Contains(t, output, "1 skipped")
 }
 
 func TestCheckAgentsDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
-	env := setupConfigEnv(t, "", "[acp.goose]\ncommand = 'missing-nested-goose-acp'\n")
+	env := clitest.SetupConfigEnv(t, "", "[acp.goose]\ncommand = 'missing-nested-goose-acp'\n")
 	nested := filepath.Join(env.RepoDir, "nested", "directory")
 	require.NoError(t, os.MkdirAll(nested, 0o755))
 	t.Chdir(nested)
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--agent", "acp.goose", "--timeout", "1"})
-	output := captureOutput(t, cmd.Execute)
+	output := clitest.CaptureOutput(t, cmd.Execute)
 
 	assert.Regexp(t, `(?m)^  - acp\.goose\s+agent "acp\.goose" command "missing-nested-goose-acp" unavailable:`, output)
 	assert.Contains(t, output, "1 skipped")
@@ -137,12 +138,12 @@ func TestCheckAgentsAlignsWideNames(t *testing.T) {
 	// widens the column for every name.
 	const short, long = "acp.日本語", "acp.日本語レビュー"
 	commands := []string{"short-acp", "long-acp"}
-	setupConfigEnv(t, "[acp.\"日本語\"]\ncommand = 'short-acp'\n"+
+	clitest.SetupConfigEnv(t, "[acp.\"日本語\"]\ncommand = 'short-acp'\n"+
 		"[acp.\"日本語レビュー\"]\ncommand = 'long-acp'\n", "")
 	check := func(args ...string) string {
 		cmd := checkAgentsCmd()
 		cmd.SetArgs(append([]string{"--timeout", "1"}, args...))
-		return captureOutput(t, func() error {
+		return clitest.CaptureOutput(t, func() error {
 			_ = cmd.Execute() // the fake agents fail their health checks
 			return nil
 		})
@@ -165,13 +166,13 @@ func TestCheckAgentsAlignsWideNames(t *testing.T) {
 }
 
 func TestCheckAgentsLongPlainNamePushesOutOnlyItsRow(t *testing.T) {
-	setupConfigEnv(t, "[acp.goose]\ncommand = 'short-acp'\n"+
+	clitest.SetupConfigEnv(t, "[acp.goose]\ncommand = 'short-acp'\n"+
 		"[acp.averylongagentname]\ncommand = 'long-acp'\n", "")
 	t.Setenv("PATH", t.TempDir())
 
 	cmd := checkAgentsCmd()
 	cmd.SetArgs([]string{"--timeout", "1"})
-	output := captureOutput(t, cmd.Execute)
+	output := clitest.CaptureOutput(t, cmd.Execute)
 
 	assert.Contains(t, output, "  - acp.goose      agent ")
 	assert.Contains(t, output, "  - acp.averylongagentname agent ")
@@ -207,7 +208,7 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 		{"disable sandbox", "disable_codex_sandbox = true\n", true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			setupConfigEnv(t, tt.config, "")
+			clitest.SetupConfigEnv(t, tt.config, "")
 			agent.SetAllowUnsafeAgents(false)
 			agent.SetCodexSandboxDisabled(false)
 			log := mockCodexArgs(t, `case "$*" in
@@ -236,7 +237,7 @@ func TestLocalReviewCodexSandboxDisabled(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
 	}
-	setupConfigEnv(t, "disable_codex_sandbox = true\n", "")
+	clitest.SetupConfigEnv(t, "disable_codex_sandbox = true\n", "")
 	original := agent.CodexSandboxDisabled()
 	t.Cleanup(func() { agent.SetCodexSandboxDisabled(original) })
 	agent.SetCodexSandboxDisabled(false)

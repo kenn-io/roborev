@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 )
 
 type cliSearchDocument struct {
@@ -36,7 +37,7 @@ func executeCLISearch(args ...string) (int, string, string) {
 
 func TestCLISearchDiscovery(t *testing.T) {
 	assert := assert.New(t)
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	code, output, diagnostics := executeCLISearch("--help")
 	require.Equal(t, 0, code)
 	assert.Empty(diagnostics)
@@ -56,7 +57,7 @@ func TestCLISearchDiscovery(t *testing.T) {
 
 func TestCLISearchRunsOffline(t *testing.T) {
 	assert := assert.New(t)
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	home, data, outside := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("ROBOREV_DATA_DIR", data)
@@ -90,7 +91,7 @@ func TestCLISearchRunsOffline(t *testing.T) {
 
 func TestCLISearchOutput(t *testing.T) {
 	assert := assert.New(t)
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	code, output, diagnostics := executeCLISearch("cli", "search", "review", "uncommitted", "changes", "--json")
 	require.Equal(t, 0, code, diagnostics)
 	assert.Empty(diagnostics)
@@ -116,7 +117,7 @@ func TestCLISearchOutput(t *testing.T) {
 }
 
 func TestCLISearchQueryWhitespace(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	code, output, diagnostics := executeCLISearch("cli", "search", "  zzqxvnonexistent  ", "--json")
 	assert.Equal(t, 0, code, diagnostics)
 	assert.JSONEq(t, `{"query":"zzqxvnonexistent","results":[]}`, output)
@@ -124,7 +125,7 @@ func TestCLISearchQueryWhitespace(t *testing.T) {
 
 func TestCLISearchUsageErrors(t *testing.T) {
 	assert := assert.New(t)
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, args := range [][]string{
 		{},
 		{" "},
@@ -204,7 +205,7 @@ func assertCLISearchResults(t *testing.T, document cliSearchDocument) {
 }
 
 func TestCLISearchTasks(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, task := range cliSearchTasks {
 		t.Run(task.query, func(t *testing.T) {
 			code, output, diagnostics := executeCLISearch("cli", "search", task.query, "--json")
@@ -219,7 +220,7 @@ func TestCLISearchTasks(t *testing.T) {
 }
 
 func TestCLISearchEligibleParents(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, path := range []string{"init", "hook install", "agent skills", "job log"} {
 		code, output, diagnostics := executeCLISearch("cli", "search", path, "--limit", "20", "--json")
 		require.Equal(t, 0, code, diagnostics)
@@ -247,7 +248,7 @@ func FuzzCLISearch(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, query string) {
 		assert := assert.New(t)
-		isolateCLIErrorGlobals(t)
+		clitest.IsolateCLIErrorGlobals(t)
 		args := []string{"cli", "search", "--json", "--", query}
 		code, output, diagnostics := executeCLISearch(args...)
 		again, repeated, repeatedDiagnostics := executeCLISearch(args...)
@@ -276,7 +277,7 @@ func (failingCLISearchWriter) Write([]byte) (int, error) {
 }
 
 func TestCLISearchWriterError(t *testing.T) {
-	isolateCLIErrorGlobals(t)
+	clitest.IsolateCLIErrorGlobals(t)
 	for _, jsonMode := range []bool{false, true} {
 		root := newRootCmd()
 		root.SetOut(failingCLISearchWriter{})

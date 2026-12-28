@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
@@ -414,7 +415,7 @@ func waitForUpdateTestSignal(ch <-chan struct{}, timeout time.Duration) bool {
 func TestRestartAndVerifyUpdatedDaemonThroughLaunchdJob(t *testing.T) {
 	for _, respawned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("respawned=%t", respawned), func(t *testing.T) {
-			stubServiceRecovery(t)
+			clitest.StubServiceRecovery(t)
 			stubs := stubRestartVars(t)
 			started := respawned
 			ready := false

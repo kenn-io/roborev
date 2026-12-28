@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -96,14 +97,14 @@ func TestGitSHAValidation(t *testing.T) {
 }
 
 func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
-	repo := newTestGitRepo(t)
+	repo := clitest.NewGitRepo(t)
 	t.Chdir(repo.Dir)
 	repo.CommitFile("base", "base", "base")
 	oldSHA := repo.CommitFile("file", "change", "original")
 	repo.Run("commit", "--amend", "-m", "rewritten")
 	newSHA := repo.Run("rev-parse", "HEAD")
 	pair := oldSHA + " " + newSHA
-	isolateDaemonSelection(t)
+	clitest.IsolateDaemonSelection(t)
 	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	lifecycle.CleanupZombieDaemons = func() int { return 0 }
 	requests := make(chan daemon.RemapRequest, 1)
@@ -117,14 +118,14 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 			requests <- req
 			_, _ = io.WriteString(w, `{"remapped":1}`)
 		})
-		daemonFromHandler(t, mux)
+		clitest.DaemonFromHandler(t, mux)
 		return nil
 	}
 	setTestStdin(t, pair)
 	var err error
 	cmd := remapCmd()
 	cmd.SetArgs([]string{"--quiet"})
-	stdout, stderr := captureStdoutStderr(t, func() { err = cmd.Execute() })
+	stdout, stderr := clitest.CaptureStdoutStderr(t, func() { err = cmd.Execute() })
 	require.NoError(t, err)
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
