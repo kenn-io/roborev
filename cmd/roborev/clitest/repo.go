@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/testutil"
@@ -75,4 +76,37 @@ func SetupWorktree(t *testing.T) (mainRepo *GitRepo, worktreeDir string) {
 	os.Remove(wtDir)
 	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
 	return repo, wtDir
+}
+
+// NormalizePath resolves symlinks and returns the absolute path
+func NormalizePath(t *testing.T, path string) string {
+	t.Helper()
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return path
+}
+
+// SetupRepoWithWorktree creates a repo, a worktree, and commits in both.
+// It returns the repo path, worktree path, main SHA, and worktree SHA.
+func SetupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string) {
+	t.Helper()
+	// Create main repo with initial commit
+	repo := NewGitRepo(t)
+	mainSHA = repo.CommitFile("file.txt", "content", "initial on main")
+
+	// Create a worktree on a new branch with a different commit
+	wtDir = t.TempDir()
+	os.Remove(wtDir) // git worktree add needs to create it
+	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
+
+	// Make a new commit in the worktree so HEAD differs from main
+	wtRepo := &GitRepo{Dir: wtDir, T: t}
+	wtSHA = wtRepo.CommitFile("wt-file.txt", "worktree content", "commit in worktree")
+
+	assert.NotEqual(t, mainSHA, wtSHA)
+	return repo.Dir, wtDir, mainSHA, wtSHA
 }

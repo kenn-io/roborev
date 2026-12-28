@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
@@ -453,4 +454,45 @@ func OpenRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, 
 	}
 	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
 	return open
+}
+
+func EmptySearchResponse(query, mode string) map[string]any {
+	return map[string]any{
+		"query": query, "mode": mode, "degraded": false, "bounded": false, "partial": false,
+		"coverage": map[string]any{
+			"mirror_complete": true, "embeddings_configured": false,
+			"vector_state": "disabled", "embedding_backlog": 0, "skipped": 0,
+		},
+		"hits": []any{},
+	}
+}
+
+func WriteSearchResponse(t *testing.T, w http.ResponseWriter, response any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	assert.NoError(t, json.NewEncoder(w).Encode(response))
+}
+
+// CaptureEnqueue registers a handler on mux that captures full enqueue
+// requests. The returned channel receives at most one request.
+func CaptureEnqueue(t *testing.T, mux *http.ServeMux) <-chan daemon.EnqueueRequest {
+	t.Helper()
+	ch := make(chan daemon.EnqueueRequest, 1)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case ch <- req:
+		default:
+			assert.Fail(t, "unexpected extra request")
+			http.Error(w, "duplicate request", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1})
+	})
+	return ch
 }

@@ -167,3 +167,21 @@ func RequireExitCode(t *testing.T, err error, code int) {
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, exitErr.Code, code)
 }
+
+type StreamOutputFunc func([]byte) (int, error)
+
+func (f StreamOutputFunc) Write(p []byte) (int, error) { return f(p) }
+
+func SetStdin(t *testing.T, data string) {
+	t.Helper()
+	input, err := os.CreateTemp(t.TempDir(), "stdin")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = input.Close() })
+	_, err = input.WriteString(data)
+	require.NoError(t, err)
+	_, err = input.Seek(0, 0)
+	require.NoError(t, err)
+	original := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() { os.Stdin = original })
+}

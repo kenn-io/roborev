@@ -58,3 +58,22 @@ func TestResolveReasoningWithFast(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitTrimmed(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"a,b,c", []string{"a", "b", "c"}},
+		{"a, b , c", []string{"a", "b", "c"}},
+		{"single", []string{"single"}},
+		{" , , ", nil},
+	}
+	for _, tt := range tests {
+		got := SplitTrimmed(tt.in)
+		assert.Len(t, tt.want, len(got))
+		for i := range got {
+			assert.Equal(t, got[i], tt.want[i])
+		}
+	}
+}

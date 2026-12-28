@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"syscall"
 
 	"go.kenn.io/kit/textcut"
@@ -49,4 +50,15 @@ func SanitizeLine(value string) string {
 // the read end early.
 func IsBrokenPipe(err error) bool {
 	return err != nil && errors.Is(err, syscall.EPIPE)
+}
+
+func SplitTrimmed(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

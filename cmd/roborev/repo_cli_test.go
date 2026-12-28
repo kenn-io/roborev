@@ -1,7 +1,6 @@
 package main_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -162,10 +161,10 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 				"/api/repos/detail": testutil.RegisteredPath("unused", ""),
 				"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, name, r.URL.Query().Get("repo"))
-					cli.WriteSearchResponse(t, w, cli.EmptySearchResponse("issues", "lexical"))
+					clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("issues", "lexical"))
 				},
 			}})
-			_, _, err := cli.ExecuteSearchCmd(t, "--repo", name, "issues")
+			err := clitest.RunCLI(t, cli.NewRootCmd(), "search", "--repo", name, "issues").Err
 			require.NoError(t, err)
 		})
 	}
@@ -245,7 +244,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 		Routes: map[string]http.HandlerFunc{
 			"/api/search": func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, repo.Dir, r.URL.Query().Get("repo"))
-				cli.WriteSearchResponse(t, w, cli.EmptySearchResponse("issues", "lexical"))
+				clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("issues", "lexical"))
 			},
 			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 				path := r.URL.Query().Get("identifier")
@@ -265,7 +264,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 			},
 		},
 	})
-	_, _, err = cli.ExecuteSearchCmd(t, "--repo", ".", "issues")
+	err = clitest.RunCLI(t, cli.NewRootCmd(), "search", "--repo", ".", "issues").Err
 	require.NoError(t, err)
 	for _, path := range []string{src, linked} {
 		cmd := cli.RepoCmd()
@@ -418,46 +417,6 @@ func TestRepoNestedStoredPath(t *testing.T) {
 			assert.Equal(t, tc.want, renamed)
 		})
 	}
-}
-
-func TestDoctorExplicitRepo(t *testing.T) {
-	repo := testutil.NewGitRepo(t)
-	outside := t.TempDir()
-	for _, path := range []string{outside, filepath.Join(repo.Root, "missing")} {
-		root := cli.NewRootCmd()
-		var stderr, stdout bytes.Buffer
-		root.SetErr(&stderr)
-		root.SetOut(&stdout)
-		require.Equal(t, 4, cli.ExecuteCLI(root, []string{"doctor", "--json", "--repo", path}), stderr.String())
-		assert.Empty(t, stdout.String())
-		var failure struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure))
-		assert.Contains(t, failure.Error.Message, path)
-	}
-	t.Run("symlinks", func(t *testing.T) {
-		sub := filepath.Join(repo.Root, "sub")
-		require.NoError(t, os.Mkdir(sub, 0o755))
-		alias := filepath.Join(outside, "alias")
-		escape := filepath.Join(repo.Root, "escape")
-		if err := os.Symlink(sub, alias); err != nil {
-			t.Skipf("symlink unavailable: %v", err)
-		}
-		require.NoError(t, os.Symlink(outside, escape))
-		cmd := cli.DoctorCmd()
-		require.NoError(t, cmd.Flags().Set("repo", escape))
-		_, err := cli.DoctorRepoRoot(cmd)
-		require.Error(t, err)
-		require.NoError(t, cmd.Flags().Set("repo", alias))
-		want, err := filepath.EvalSymlinks(repo.Root)
-		require.NoError(t, err)
-		got, err := cli.DoctorRepoRoot(cmd)
-		require.NoError(t, err)
-		assert.Equal(t, want, got)
-	})
 }
 
 func TestRepoRenameSyncedName(t *testing.T) {

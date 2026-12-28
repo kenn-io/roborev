@@ -312,7 +312,7 @@ func roborevBranchReviewTokens(tokens []string) bool {
 		tokens[1] == "review" && tokens[2] == "--from-skill" && tokens[3] == "--branch" && tokens[4] == "--wait"
 }
 
-// roborevCountedPaths mirrors the CLI's counted command paths (cmd/roborev cli_use.go) without the leading "roborev".
+// roborevCountedPaths mirrors the CLI's counted command paths (cmd/roborev/session/use.go) without the leading "roborev".
 var roborevCountedPaths = map[string]bool{
 	"review": true, "wait": true, "status": true, "show": true, "list": true, "search": true,
 	"comment": true, "respond": true, "close": true, "cancel": true, "fix": true, "refine": true,
