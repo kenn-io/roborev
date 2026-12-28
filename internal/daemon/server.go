@@ -52,6 +52,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/storage/reports"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -102,7 +103,7 @@ type Server struct {
 	browserStopping         bool
 	allowWebCompilationStub bool
 	webDevOrigin            string
-	syncWorker              *storage.SyncWorker
+	syncWorker              *pgsync.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
 	ciPoller                *cipoll.CIPoller
 	hookRunner              *hookrun.HookRunner
@@ -1041,17 +1042,17 @@ func (s *Server) runSetupFinishedTelemetry(ctx context.Context) {
 			if s.setupFinishedClaimed.Load() {
 				return struct{}{}, nil
 			}
-			claim, err := s.db.ClaimSetupFinished(ctx)
+			claim, err := pgsync.ClaimSetupFinished(ctx, s.db)
 			if err != nil {
 				if !storage.IsSQLiteBusy(err) && !errors.Is(err, context.DeadlineExceeded) {
 					return struct{}{}, backoff.Permanent(err)
 				}
 				return struct{}{}, err
 			}
-			if claim != storage.SetupFinishedIneligible {
+			if claim != pgsync.SetupFinishedIneligible {
 				s.setupFinishedClaimed.Store(true)
 			}
-			if claim == storage.SetupFinishedNewClaim {
+			if claim == pgsync.SetupFinishedNewClaim {
 				_ = s.telemetry.Capture(telemetry.EventSetupFinished, nil)
 			}
 			return struct{}{}, nil
@@ -1124,7 +1125,7 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 }
 
 // SetSyncWorker sets the sync worker for triggering manual syncs
-func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
+func (s *Server) SetSyncWorker(sw *pgsync.SyncWorker) {
 	s.syncWorker = sw
 	sw.SetAfterPullWrite(s.wakeSearchChanges)
 	sw.SetOnSyncFailed(func(reason string) {
@@ -4430,9 +4431,9 @@ func (s *Server) humaSyncStatus(
 	// Preserve the CLI's existing status query cap and >= display at the cap.
 	const maxPending = 1000
 	resp.Body.PendingLimit = maxPending
-	jobs, jobsErr := s.db.GetJobsToSync(machineID, maxPending)
-	reviews, reviewsErr := s.db.GetReviewsToSync(machineID, maxPending)
-	comments, commentsErr := s.db.GetCommentsToSync(machineID, maxPending)
+	jobs, jobsErr := pgsync.GetJobsToSync(s.db, machineID, maxPending)
+	reviews, reviewsErr := pgsync.GetReviewsToSync(s.db, machineID, maxPending)
+	comments, commentsErr := pgsync.GetCommentsToSync(s.db, machineID, maxPending)
 	resp.Body.PendingPush = daemonapi.SyncPendingCounts{Jobs: len(jobs), Reviews: len(reviews), Comments: len(comments)}
 	resp.Body.PendingIncomplete = jobsErr != nil || reviewsErr != nil || commentsErr != nil
 	if err := ctx.Err(); err != nil {
@@ -4797,7 +4798,7 @@ func (s *Server) humaSyncNow(
 			}
 
 			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
-				func(p storage.SyncProgress) bool {
+				func(p pgsync.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
 						"phase":       p.Phase,
@@ -4931,7 +4932,7 @@ func writeHumaNDJSON(writer io.Writer, v any) bool {
 	return true
 }
 
-func syncCompletePayload(stats *storage.SyncStats, includeType bool) map[string]any {
+func syncCompletePayload(stats *pgsync.SyncStats, includeType bool) map[string]any {
 	message := "Sync completed"
 	if stats.UploadsRemaining {
 		message = "Sync incomplete: more work is waiting. Run `roborev sync now` again or wait for the next background sync"

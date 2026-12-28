@@ -151,13 +151,13 @@ func (db *DB) CreateCIBranchReviewRun(ctx context.Context, githubRepo, branch, s
 		return false, nil, err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return false, nil, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("CreateCIBranchReviewRun: rollback failed: %v", err)
 			}
 		}
@@ -222,13 +222,13 @@ func (db *DB) RecordCIBranchCommitOutcome(ctx context.Context, githubRepo, branc
 		return err
 	}
 	defer conn.Close()
-	if err := beginImmediate(ctx, conn); err != nil {
+	if err := BeginImmediate(ctx, conn); err != nil {
 		return err
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			if err := rollbackConn(conn); err != nil {
+			if err := RollbackConn(conn); err != nil {
 				log.Printf("RecordCIBranchCommitOutcome: rollback failed: %v", err)
 			}
 		}

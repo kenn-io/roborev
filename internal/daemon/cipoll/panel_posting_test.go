@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -577,7 +578,7 @@ func TestPanelUndeliverableTargetPostsNothing(t *testing.T) {
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 18, reviewedHead, "base.."+reviewedHead,
 				[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Private finding"}})
 			if tc.repoIdentity != "" {
-				require.NoError(t, h.DB.SetRepoIdentity(h.Repo.ID, tc.repoIdentity))
+				require.NoError(t, pgsync.SetRepoIdentity(h.DB, h.Repo.ID, tc.repoIdentity))
 			}
 			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
 

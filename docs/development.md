@@ -126,7 +126,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `internal/daemon/workerpool/worker.go` | Worker pool, job processing, retry and failover |
 | `internal/storage/reports/` | Read-only questions about stored reviews: exports, analytics, summaries, experiment results |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
-| `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
+| `internal/storage/pgsync/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/pgsync/schemas/postgres_v*.sql`) |
 | `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
 | `internal/config/config.go` | Global/repo config structs and `Resolve*` helpers |
 | `internal/prompt/prompt.go`, `prepare.go` | Prompt construction and inline vs. snapshot-file transport |
@@ -201,9 +201,10 @@ Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
     in `internal/storage/db.go`; do not change either or the helpers `migrate()`
     calls. A migration is recorded only after it finishes, so make it safe to
     rerun. The daemon refuses a database at a newer version than it knows.
-- **PostgreSQL** (`internal/storage/postgres.go` and
-    `internal/storage/schemas/postgres_v*.sql`): Keep schema changes minimal and
-    update both SQLite and PostgreSQL when synced tables or columns change.
+- **PostgreSQL** (`internal/storage/pgsync/postgres.go` and
+    `internal/storage/pgsync/schemas/postgres_v*.sql`): Keep schema changes
+    minimal and update both SQLite and PostgreSQL when synced tables or columns
+    change.
 
 ## Review Event Hooks
 

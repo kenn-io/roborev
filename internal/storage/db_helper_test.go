@@ -81,7 +81,7 @@ func createRepo(t *testing.T, db *DB, path string) *Repo {
 // createLegacyRepo seeds a repo without relying on the current schema.
 func createLegacyRepo(t *testing.T, db *DB, path string) *Repo {
 	t.Helper()
-	root, err := normalizeRepoPath(path)
+	root, err := NormalizeRepoPath(path)
 	require.NoError(t, err)
 	name := filepath.Base(root)
 	result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name) VALUES (?, ?)`, root, name)
@@ -251,12 +251,4 @@ func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID 
 		ID: id, RepoID: repoID, CommitID: &commitID, GitRef: sha,
 		Agent: "codex", Status: JobStatusQueued, UUID: &jobUUID, SourceMachineID: &machineID,
 	}
-}
-
-// markReviewSynced acknowledges a review as pushed without the snapshot
-// checks MarkReviewsSynced applies.
-func markReviewSynced(t *testing.T, db *DB, reviewID int64) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, PreciseTimestampAt(time.Now()), reviewID)
-	require.NoError(t, err)
 }

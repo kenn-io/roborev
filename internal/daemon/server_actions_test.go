@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -328,7 +329,7 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 
 func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
 	t.Helper()
-	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
+	repoID, err := pgsync.GetOrCreateRepoByIdentity(db, "https://example.com/acme/widget.git", "remote")
 	require.NoError(t, err)
 	return testutil.CreateCompletedReview(t, db, repoID, "abc123", "test", "FAIL: issues found").ID
 }
@@ -1386,7 +1387,7 @@ func TestHandleAddCommentSecondCheckout(t *testing.T) {
 	server, db, dir := newTestServer(t)
 	for _, name := range []string{"original", "twin"} {
 		job := createTestJob(t, db, filepath.Join(dir, name), "abc123", "test")
-		require.NoError(t, db.SetRepoIdentity(job.RepoID, "https://example.invalid/team/repo.git"))
+		require.NoError(t, pgsync.SetRepoIdentity(db, job.RepoID, "https://example.invalid/team/repo.git"))
 		claimed, err := db.ClaimJob("worker-1")
 		require.NoError(t, err)
 		require.Equal(t, job.ID, claimed.ID)
@@ -1432,7 +1433,7 @@ func TestHandleAddCommentRefFallback(t *testing.T) {
 			case "dirty":
 				ref = "dirty"
 				for _, j := range []*storage.ReviewJob{job, twin} {
-					require.NoError(t, db.SetRepoIdentity(j.RepoID, "https://example.invalid/team/repo.git"))
+					require.NoError(t, pgsync.SetRepoIdentity(db, j.RepoID, "https://example.invalid/team/repo.git"))
 					_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET git_ref = 'dirty' WHERE id = ?", j.ID)
 					require.NoError(t, err)
 					_, err = db.ClaimJob("worker")

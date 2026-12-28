@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -704,7 +705,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 			job := seedCompletedReview(t, db, registeredRoot)
 			_, err := db.GetOrCreateRepo(nested)
 			require.NoError(t, err)
-			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
+			syncedID, err := pgsync.GetOrCreateRepoByIdentity(db, synced, "")
 			require.NoError(t, err)
 			seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: syncedID, GitRef: "HEAD", Branch: "stored", Agent: "test"})
 			require.NoError(t, err)

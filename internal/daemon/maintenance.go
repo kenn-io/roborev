@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -319,7 +320,7 @@ func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *daemonapi.
 	var report storage.LegacyConversionReport
 	var err error
 	if input.Body.PostgresURL != "" {
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}
@@ -340,8 +341,8 @@ type ExportLegacyReviewsInput struct {
 
 type ExportLegacyReviewsOutput struct {
 	Body struct {
-		SQLiteRecords   []storage.LegacyReview         `json:"sqlite_records"`
-		PostgresRecords []storage.PostgresLegacyReview `json:"postgres_records"`
+		SQLiteRecords   []storage.LegacyReview        `json:"sqlite_records"`
+		PostgresRecords []pgsync.PostgresLegacyReview `json:"postgres_records"`
 	}
 }
 
@@ -352,7 +353,7 @@ func (s *Server) humaExportLegacyReviews(ctx context.Context, input *ExportLegac
 	out := &ExportLegacyReviewsOutput{}
 	var err error
 	if input.Body.PostgresURL != "" {
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}
@@ -379,7 +380,7 @@ func (s *Server) humaImportLegacyReview(ctx context.Context, input *daemonapi.Im
 		if input.Body.UUID == uuid.Nil() {
 			return nil, huma.Error400BadRequest("a legacy review UUID is required")
 		}
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}

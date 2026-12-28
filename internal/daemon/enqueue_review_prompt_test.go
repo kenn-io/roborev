@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -80,7 +81,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 				if kind == "imported rerun" && run == 1 {
 					machineID, err := db.GetMachineID()
 					require.NoError(t, err)
-					jobs, err := db.GetJobsToSync(machineID, 10)
+					jobs, err := pgsync.GetJobsToSync(db, machineID, 10)
 					require.NoError(t, err)
 					require.Len(t, jobs, 1)
 					exported := jobs[0]
@@ -91,7 +92,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 						exported.CommitAuthor, exported.CommitSubject, exported.CommitTimestamp)
 					require.NoError(t, err)
 					// Sync carries the source and prompt, but no prompt_prebuilt field.
-					require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+					require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 						UUID: exported.UUID, GitRef: exported.GitRef, Agent: exported.Agent,
 						Source: exported.Source, Prompt: exported.Prompt, JobType: exported.JobType,
 						Status: exported.Status, EnqueuedAt: exported.EnqueuedAt,

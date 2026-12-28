@@ -36,8 +36,8 @@ type schemaMigration struct {
 	apply   func(ctx context.Context, db *DB) error
 }
 
-// schemaMigrations lists every SQLite schema migration in version order.
-var schemaMigrations = []schemaMigration{
+// SchemaMigrations lists every SQLite schema migration in version order.
+var SchemaMigrations = []schemaMigration{
 	{1, "baseline", migrateBaseline},
 	{2, "compress job content", migrateJobContent},
 	{3, "CI panel retirement reasons", migrateCIPanelRetireReason},
@@ -307,9 +307,9 @@ func migrateBaseline(_ context.Context, db *DB) error {
 	return db.migrate()
 }
 
-// runSchemaMigrations applies every migration newer than the database's
+// RunSchemaMigrations applies every migration newer than the database's
 // recorded version, in order.
-func (db *DB) runSchemaMigrations(ctx context.Context, migrations []schemaMigration) error {
+func (db *DB) RunSchemaMigrations(ctx context.Context, migrations []schemaMigration) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
 		name TEXT NOT NULL,

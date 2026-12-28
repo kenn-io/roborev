@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -114,7 +115,7 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 	assert.Equal(1, backupCalls)
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
-	exported, err := db.GetJobsToSync(machineID, 10)
+	exported, err := pgsync.GetJobsToSync(db, machineID, 10)
 	require.NoError(t, err)
 	require.Len(t, exported, 1)
 	e := exported[0]
@@ -123,7 +124,7 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(localRepo.ID, e.CommitSHA, e.CommitAuthor, e.CommitSubject, e.CommitTimestamp)
 	require.NoError(t, err)
-	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+	require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 		UUID: e.UUID, GitRef: e.GitRef, Agent: e.Agent, Model: e.Model, Source: e.Source, Prompt: e.Prompt, JobType: e.JobType,
 		Status: e.Status, EnqueuedAt: e.EnqueuedAt, FinishedAt: e.FinishedAt, UpdatedAt: e.UpdatedAt, SourceMachineID: e.SourceMachineID,
 		PanelMemberConfigJSON: e.PanelMemberConfigJSON,

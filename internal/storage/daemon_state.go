@@ -222,7 +222,7 @@ func (r Repo) ReviewOrigin() string {
 }
 
 func (db *DB) reviewOrigin(ctx context.Context, path string) (string, error) {
-	r, err := scanRepo(db.QueryRowContext(ctx, "SELECT "+repoColumns+" FROM repos WHERE root_path = ?", path))
+	r, err := ScanRepo(db.QueryRowContext(ctx, "SELECT "+RepoColumns+" FROM repos WHERE root_path = ?", path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return path, nil
 	}
