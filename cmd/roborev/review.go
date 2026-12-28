@@ -18,6 +18,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -255,7 +256,7 @@ Examples:
 
 			// Ensure daemon is running (skip for --local mode)
 			if !local {
-				if err := ensureDaemon(); err != nil {
+				if err := lifecycle.EnsureDaemon(); err != nil {
 					return err // Return error (quiet mode silences output, not exit code)
 				}
 			}
@@ -442,7 +443,7 @@ Examples:
 				return fmt.Errorf("encode review request: %w", err)
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)

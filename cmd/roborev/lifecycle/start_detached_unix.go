@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package lifecycle
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-func startDetachedDaemon(ctx context.Context, opts detachedDaemonOptions) error {
+func StartDetachedDaemon(ctx context.Context, opts DetachedDaemonOptions) error {
 	return kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable:      opts.Executable,
 		Args:            opts.Args,

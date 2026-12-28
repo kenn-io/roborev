@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/requestsigning"
 )
@@ -76,9 +77,9 @@ func TestRemoteShowRequiresCommentsBeforeOutput(t *testing.T) {
 			require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 			t.Setenv("TEST_SHOW_SIGNING_SECRET", hex.EncodeToString(secret))
 			require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "[remote_client]\nexternal_url='%s/history'\nkey_id='reader'\nsecret_env='TEST_SHOW_SIGNING_SECRET'\nca_file='%s'\n", server.URL, caFile), 0o600))
-			oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-			serverAddr, parsedServerEndpoint = server.URL+"/history", nil
-			t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+			oldAddr, oldEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+			lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = server.URL+"/history", nil
+			t.Cleanup(func() { lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = oldAddr, oldEndpoint })
 			cmd := showCmd()
 			args := []string{"--job", "42"}
 			if tc.json {

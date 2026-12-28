@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -73,11 +74,11 @@ export, or vice versa.`),
 			if err := validateExportCIMetricsOpts(opts, limitSet); err != nil {
 				return cli.UsageError(cmd, err)
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
-			doc, err := fetchAllExportCIMetrics(getDaemonEndpoint(), opts, limitSet)
+			doc, err := fetchAllExportCIMetrics(lifecycle.GetDaemonEndpoint(), opts, limitSet)
 			if err != nil {
 				return exportCommandError(err)
 			}

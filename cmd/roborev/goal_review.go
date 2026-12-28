@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -30,10 +31,10 @@ func runGoalReview(cmd *cobra.Command, root string, options goalreview.AgentOpti
 
 func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview.AgentOptions, local, wait, quiet, all bool, spec, plan *string, runner goalReviewRunner) error {
 	if !local {
-		if err := ensureDaemon(); err != nil {
+		if err := lifecycle.EnsureDaemon(); err != nil {
 			return err
 		}
-		ep := getDaemonEndpoint()
+		ep := lifecycle.GetDaemonEndpoint()
 		data, err := json.Marshal(daemon.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning, SpecFile: spec, PlanFile: plan})
 		if err != nil {
 			return err

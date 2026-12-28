@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"context"
@@ -53,36 +53,36 @@ func extendServiceStartTimeout() (stop func()) {
 	}
 }
 
-func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
+func TakeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
 	pid := os.Getpid()
-	owner, err := findDaemonService(ctx, pid)
+	owner, err := FindDaemonService(ctx, pid)
 	if err != nil || owner == nil {
 		return nil
 	}
-	if takeoverUnitIsRoborev(owner.unit) {
+	if takeoverUnitIsRoborev(owner.Unit) {
 		if owner.supported() != nil {
 			return nil
 		}
-	} else if owner.mainPID == pid {
+	} else if owner.MainPID == pid {
 		if owner.keepReason(pid) != "" {
 			return nil
 		}
 	} else {
 		return nil
 	}
-	runtimes, err := liveDaemonRuntimes()
+	runtimes, err := LiveDaemonRuntimes()
 	if err != nil {
 		return nil
 	}
 	var holders []*daemon.RuntimeInfo
 	for _, info := range runtimes {
 		if info.PID != pid {
-			service, err := findDaemonService(ctx, info.PID)
+			service, err := FindDaemonService(ctx, info.PID)
 			if err != nil {
 				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
 			}
 			if takeoverOwnsDaemon(service, info.PID) {
-				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
+				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, ServiceDescription, service.Unit)
 			}
 			holders = append(holders, info)
 		}
@@ -91,99 +91,99 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 		return nil
 	}
 	defer extendServiceStartTimeout()()
-	return stopDaemonSnapshotWithMessage(holders, drain, os.Stderr, daemonShutdownWaitMessage)
+	return StopDaemonSnapshotWithMessage(holders, drain, os.Stderr, DaemonShutdownWaitMessage)
 }
 
-type daemonService struct {
-	unit, executable string
-	mainPID          int
+type DaemonService struct {
+	Unit, Executable string
+	MainPID          int
 	// Recovery refuses these unit settings before draining.
-	serviceType                string
-	remainAfterExit, transient bool
+	ServiceType                string
+	RemainAfterExit, Transient bool
 }
 
-type managedRecoveryError struct {
-	unit  string
-	cause error
+type ManagedRecoveryError struct {
+	Unit  string
+	Cause error
 }
 
-func (e *managedRecoveryError) Error() string {
-	return fmt.Sprintf("%s %s: %v", serviceDescription, e.unit, e.cause)
+func (e *ManagedRecoveryError) Error() string {
+	return fmt.Sprintf("%s %s: %v", ServiceDescription, e.Unit, e.Cause)
 }
-func (e *managedRecoveryError) Unwrap() error { return e.cause }
+func (e *ManagedRecoveryError) Unwrap() error { return e.Cause }
 
 var (
-	restartThroughService = false
-	serviceDescription    = "systemd service"
-	serviceRestartCommand = "systemctl --user restart"
-	serviceStartCommand   = "systemctl --user start"
-	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
-	// unitRunsRoborev reports whether a unit is roborev's own. Automatic
+	RestartThroughService = false
+	ServiceDescription    = "systemd service"
+	ServiceRestartCommand = "systemctl --user restart"
+	ServiceStartCommand   = "systemctl --user start"
+	CLIExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
+	// UnitRunsRoborev reports whether a unit is roborev's own. Automatic
 	// recovery, explicit restart and takeover treat a daemon below its main
 	// process as its wrapper child. A daemon that runs as a wrapper child of
 	// any other unit is treated like one outside any service. Restart stops
 	// on a failed lookup of the unit; recovery still reports an unreadable
 	// unit, because it cannot tell whether that unit runs the daemon
 	// directly. Restart restarts such a daemon detached.
-	unitRunsRoborev = func(string) bool { return true }
+	UnitRunsRoborev = func(string) bool { return true }
 
-	errRecoveryLock = errors.New("wait for daemon recovery lock")
+	ErrRecoveryLock = errors.New("wait for daemon recovery lock")
 
-	findDaemonService  = lookupDaemonService
-	daemonCgroupUnit   = serviceCgroup
-	serviceMainPID     = userServiceMainPID
-	startDaemonService = startUserService
-	drainManagedDaemon = daemon.KillDaemon
+	FindDaemonService  = LookupDaemonService
+	DaemonCgroupUnit   = serviceCgroup
+	ServiceMainPID     = UserServiceMainPID
+	StartDaemonService = StartUserService
+	DrainManagedDaemon = daemon.KillDaemon
 )
 
 // supported reports unit settings that a service start cannot replace safely.
-func (s *daemonService) supported() error {
+func (s *DaemonService) supported() error {
 	switch {
-	case s.transient:
-		return fmt.Errorf("transient units require manual restart; run %s %s", serviceRestartCommand, s.unit)
-	case s.remainAfterExit:
-		return fmt.Errorf("RemainAfterExit=yes requires manual restart; run %s %s", serviceRestartCommand, s.unit)
-	case !slices.Contains([]string{"simple", "exec", "notify"}, s.serviceType):
-		return fmt.Errorf("unsupported service Type=%s; run %s %s", s.serviceType, serviceRestartCommand, s.unit)
+	case s.Transient:
+		return fmt.Errorf("transient units require manual restart; run %s %s", ServiceRestartCommand, s.Unit)
+	case s.RemainAfterExit:
+		return fmt.Errorf("RemainAfterExit=yes requires manual restart; run %s %s", ServiceRestartCommand, s.Unit)
+	case !slices.Contains([]string{"simple", "exec", "notify"}, s.ServiceType):
+		return fmt.Errorf("unsupported service Type=%s; run %s %s", s.ServiceType, ServiceRestartCommand, s.Unit)
 	}
 	return nil
 }
 
 // keepReason explains why the service manager cannot replace a responsive daemon in
 // place, or returns "" when it can.
-func (s *daemonService) keepReason(pid int) string {
-	if s.mainPID != pid {
+func (s *DaemonService) keepReason(pid int) string {
+	if s.MainPID != pid {
 		// A wrapper child stays in use; the service manager cannot replace it directly.
-		return fmt.Sprintf("%s %s runs the daemon as a child process", serviceDescription, s.unit)
+		return fmt.Sprintf("%s %s runs the daemon as a child process", ServiceDescription, s.Unit)
 	}
 	same, err := s.sameInstallation()
 	if err != nil {
-		return fmt.Sprintf("%s %s: cannot confirm executable %s: %v", serviceDescription, s.unit, s.executable, err)
+		return fmt.Sprintf("%s %s: cannot confirm executable %s: %v", ServiceDescription, s.Unit, s.Executable, err)
 	}
 	if !same {
-		return fmt.Sprintf("%s %s uses another installation (%s)", serviceDescription, s.unit, s.executable)
+		return fmt.Sprintf("%s %s uses another installation (%s)", ServiceDescription, s.Unit, s.Executable)
 	}
 	if err := s.supported(); err != nil {
-		return (&managedRecoveryError{s.unit, err}).Error()
+		return (&ManagedRecoveryError{s.Unit, err}).Error()
 	}
 	return ""
 }
 
-func pauseServiceBeforeRecovery(ctx context.Context, info *daemon.RuntimeInfo, unit string) error {
+func PauseServiceBeforeRecovery(ctx context.Context, info *daemon.RuntimeInfo, unit string) error {
 	resp, err := info.Endpoint().APIClient(0).PauseQueueWithResponse(ctx)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("daemon lacks queue-pause support; recovery stopped before shutdown; wait for active reviews to finish, then run %s %s and retry roborev pause", serviceRestartCommand, unit)
+		return fmt.Errorf("daemon lacks queue-pause support; recovery stopped before shutdown; wait for active reviews to finish, then run %s %s and retry roborev pause", ServiceRestartCommand, unit)
 	}
 	return err
 }
 
 // sameInstallation follows the configured ExecStart path to the installed binary.
-func (s *daemonService) sameInstallation() (bool, error) {
-	selected, err := os.Stat(s.executable)
+func (s *DaemonService) sameInstallation() (bool, error) {
+	selected, err := os.Stat(s.Executable)
 	if err != nil {
 		return false, err
 	}
-	cli, err := cliExecutableInfo()
+	cli, err := CLIExecutableInfo()
 	if err != nil {
 		return false, err
 	}
@@ -206,7 +206,7 @@ func acquireRecoveryLock(ctx context.Context) (func(), error) {
 // snapshotDaemonService treats a vanished PID as unmanaged when it ran
 // outside every user service at discovery, or when no user manager could
 // restart it, so recovery need not wait for a replacement.
-func snapshotDaemonService(ctx context.Context, pid int, outsideService bool) (*daemonService, error) {
+func snapshotDaemonService(ctx context.Context, pid int, outsideService bool) (*DaemonService, error) {
 	owner, err := lookupOwningService(ctx, pid)
 	if errors.Is(err, os.ErrNotExist) && (outsideService || !userManagerAvailable(ctx)) {
 		return nil, nil
@@ -216,14 +216,14 @@ func snapshotDaemonService(ctx context.Context, pid int, outsideService bool) (*
 
 // serviceOwnsDaemon reports whether s manages the daemon at pid: the unit's
 // main process, or a wrapper child of a unit that runs roborev.
-func serviceOwnsDaemon(s *daemonService, pid int) bool {
-	return s != nil && (s.mainPID == pid || unitRunsRoborev(s.unit))
+func serviceOwnsDaemon(s *DaemonService, pid int) bool {
+	return s != nil && (s.MainPID == pid || UnitRunsRoborev(s.Unit))
 }
 
 // lookupOwningService returns the service that manages the daemon at pid, or
 // nil when it runs outside every service or below an unrelated one.
-func lookupOwningService(ctx context.Context, pid int) (*daemonService, error) {
-	owner, err := findDaemonService(ctx, pid)
+func lookupOwningService(ctx context.Context, pid int) (*DaemonService, error) {
+	owner, err := FindDaemonService(ctx, pid)
 	if err != nil || !serviceOwnsDaemon(owner, pid) {
 		return nil, err
 	}
@@ -234,18 +234,18 @@ func lookupOwningService(ctx context.Context, pid int) (*daemonService, error) {
 // outside every user service. Callers read it before slow probes, while the
 // PID is known to be alive.
 func discoveredOutsideService(pid int) bool {
-	unit, err := daemonCgroupUnit(pid)
+	unit, err := DaemonCgroupUnit(pid)
 	return err == nil && unit == ""
 }
 
-func recoverDaemon(info *daemon.RuntimeInfo, probeErr error, outsideService bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), daemonStartTimeout)
+func RecoverDaemon(info *daemon.RuntimeInfo, probeErr error, outsideService bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), DaemonStartTimeout)
 	snapshot, snapshotErr := snapshotDaemonService(ctx, info.PID, outsideService)
 	cancel()
 	return recoverDaemonWithSnapshot(info, probeErr, snapshot, snapshotErr)
 }
 
-func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapshot *daemonService, snapshotErr error) error {
+func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapshot *DaemonService, snapshotErr error) error {
 	probeFailed := probeErr != nil
 	if probeErr == nil && snapshotErr == nil && snapshot != nil {
 		// Keeping a responsive daemon changes nothing, so it needs no lock.
@@ -256,14 +256,14 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	}
 	release, err := acquireRecoveryLock(context.Background())
 	if err != nil {
-		return fmt.Errorf("%w: %w", errRecoveryLock, err)
+		return fmt.Errorf("%w: %w", ErrRecoveryLock, err)
 	}
 	defer func() {
 		if release != nil {
 			release()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), daemonStartTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), DaemonStartTimeout)
 	defer cancel()
 	current, err := findDaemonForStart(ctx)
 	if err != nil {
@@ -283,7 +283,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 			return candidate, nil
 		}, backoff.WithBackOff(backoff.NewConstantBackOff(50*time.Millisecond)), backoff.WithMaxElapsedTime(0))
 		if err != nil {
-			return &managedRecoveryError{"unknown", fmt.Errorf("daemon ownership uncertain after PID %d disappeared: %w", info.PID, err)}
+			return &ManagedRecoveryError{"unknown", fmt.Errorf("daemon ownership uncertain after PID %d disappeared: %w", info.PID, err)}
 		}
 	}
 	responsive := current != nil
@@ -293,7 +293,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	if responsive && current.PID == info.PID && probeErr != nil {
 		// Discovery retains the runtime record's version. Confirm the live
 		// version before reusing a daemon whose earlier probe failed.
-		probe, err := probeDaemonForEnsure(current.Endpoint(), 2*time.Second)
+		probe, err := ProbeDaemonForEnsure(current.Endpoint(), 2*time.Second)
 		if daemon.IsDaemonAccessError(err) {
 			return err
 		}
@@ -330,33 +330,33 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 		return err
 	}
 	if owner == nil {
-		if err := stopDaemonRuntimes(listAllRuntimes, drainManagedDaemon, cli.LifecycleOut); err != nil && !errors.Is(err, ErrDaemonNotRunning) {
+		if err := StopDaemonRuntimes(ListAllRuntimes, DrainManagedDaemon, cli.LifecycleOut); err != nil && !errors.Is(err, ErrDaemonNotRunning) {
 			return err
 		}
 		release()
 		release = nil
-		if unit, managed := managedDaemon(); managed {
+		if unit, managed := ManagedDaemon(); managed {
 			// The stopped daemon ran outside the service; let the service replace it.
-			return awaitManagedDaemon(unit, managedDaemonWait)
+			return awaitManagedDaemon(unit, ManagedDaemonWait)
 		}
-		return startDaemonForEnsure()
+		return StartDaemonForEnsure()
 	}
-	fail := func(err error) error { return &managedRecoveryError{owner.unit, err} }
+	fail := func(err error) error { return &ManagedRecoveryError{owner.Unit, err} }
 	if responsive {
 		if reason := owner.keepReason(current.PID); reason != "" {
 			fmt.Fprintf(cli.LifecycleOut, "Daemon recovery skipped; %s\n", reason)
 			return nil
 		}
 	} else {
-		if owner.mainPID != current.PID {
-			return fail(fmt.Errorf("service child requires attention: %w; run %s %s", probeErr, serviceRestartCommand, owner.unit))
+		if owner.MainPID != current.PID {
+			return fail(fmt.Errorf("service child requires attention: %w; run %s %s", probeErr, ServiceRestartCommand, owner.Unit))
 		}
 		same, err := owner.sameInstallation()
 		if err != nil {
-			return fail(fmt.Errorf("cannot confirm executable %s: %w", owner.executable, err))
+			return fail(fmt.Errorf("cannot confirm executable %s: %w", owner.Executable, err))
 		}
 		if !same {
-			return fail(fmt.Errorf("installation %s requires attention: %w; run %s %s", owner.executable, probeErr, serviceRestartCommand, owner.unit))
+			return fail(fmt.Errorf("installation %s requires attention: %w; run %s %s", owner.Executable, probeErr, ServiceRestartCommand, owner.Unit))
 		}
 		if err := owner.supported(); err != nil {
 			return fail(err)
@@ -366,39 +366,39 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 			if !errors.Is(probeErr, kitdaemon.ErrDaemonUnreachable) {
 				cause = fmt.Errorf("daemon is unresponsive: %w", probeErr)
 			}
-			return fail(fmt.Errorf("%w; run %s %s", cause, serviceRestartCommand, owner.unit))
+			return fail(fmt.Errorf("%w; run %s %s", cause, ServiceRestartCommand, owner.Unit))
 		}
 	}
 	// Discovery can miss a daemon that later answers shutdown retries.
 	// Persist pause before any drain or service start, or leave it alone.
-	if pendingStartPause != nil && *pendingStartPause {
+	if PendingStartPause != nil && *PendingStartPause {
 		if vanished {
-			return fail(fmt.Errorf("pause queue before shutdown: daemon PID %d has exited; run %s %s, then retry roborev pause", current.PID, serviceStartCommand, owner.unit))
+			return fail(fmt.Errorf("pause queue before shutdown: daemon PID %d has exited; run %s %s, then retry roborev pause", current.PID, ServiceStartCommand, owner.Unit))
 		}
-		if err := pauseServiceBeforeRecovery(ctx, current, owner.unit); err != nil {
+		if err := PauseServiceBeforeRecovery(ctx, current, owner.Unit); err != nil {
 			return fail(fmt.Errorf("pause queue before shutdown: %w", err))
 		}
 	}
 	if !vanished {
 		fmt.Fprintln(cli.LifecycleOut, "Waiting for daemon shutdown; no new reviews will start, and any running reviews will finish first...")
-		if err := drainManagedDaemon(current); err != nil {
+		if err := DrainManagedDaemon(current); err != nil {
 			return fail(err)
 		}
 	}
-	_, err = startServiceReplacement(context.Background(), owner)
+	_, err = StartServiceReplacement(context.Background(), owner)
 	return err
 }
 
-func startServiceReplacement(ctx context.Context, owner *daemonService) (*daemon.RuntimeInfo, error) {
-	fail := func(err error) error { return &managedRecoveryError{owner.unit, err} }
+func StartServiceReplacement(ctx context.Context, owner *DaemonService) (*daemon.RuntimeInfo, error) {
+	fail := func(err error) error { return &ManagedRecoveryError{owner.Unit, err} }
 	// Reviews may take longer than startup. Give the replacement a fresh budget.
-	readyCtx, readyCancel := context.WithTimeout(ctx, daemonStartTimeout)
+	readyCtx, readyCancel := context.WithTimeout(ctx, DaemonStartTimeout)
 	defer readyCancel()
 	// Start leaves a socket-activated replacement running.
-	if err := startDaemonService(readyCtx, owner.unit); err != nil {
+	if err := StartDaemonService(readyCtx, owner.Unit); err != nil {
 		return nil, fail(err)
 	}
-	info, err := awaitServiceReplacement(readyCtx, owner.unit)
+	info, err := awaitServiceReplacement(readyCtx, owner.Unit)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -409,7 +409,7 @@ func startServiceReplacement(ctx context.Context, owner *daemonService) (*daemon
 // process. Unit startup can precede runtime publication.
 func awaitServiceReplacement(ctx context.Context, unit string) (*daemon.RuntimeInfo, error) {
 	return backoff.Retry(ctx, func() (*daemon.RuntimeInfo, error) {
-		replacement, err := getAnyRunningDaemonForStart(ctx)
+		replacement, err := GetAnyRunningDaemonForStart(ctx)
 		if err != nil {
 			err = fmt.Errorf("replacement readiness: %w", err)
 			if !errors.Is(err, os.ErrNotExist) {
@@ -417,7 +417,7 @@ func awaitServiceReplacement(ctx context.Context, unit string) (*daemon.RuntimeI
 			}
 			return nil, err
 		}
-		mainPID, err := serviceMainPID(ctx, unit)
+		mainPID, err := ServiceMainPID(ctx, unit)
 		if err != nil {
 			return nil, backoff.Permanent(err)
 		}
@@ -429,11 +429,11 @@ func awaitServiceReplacement(ctx context.Context, unit string) (*daemon.RuntimeI
 		backoff.WithMaxElapsedTime(0))
 }
 
-// restartService checks ownership before an explicit restart shuts down a daemon.
-func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo, error)) (owner *daemonService, runtimes []*daemon.RuntimeInfo, release func(), err error) {
+// RestartService checks ownership before an explicit restart shuts down a daemon.
+func RestartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo, error)) (owner *DaemonService, runtimes []*daemon.RuntimeInfo, release func(), err error) {
 	release, err = acquireRecoveryLock(ctx)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%w: %w", errRecoveryLock, err)
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrRecoveryLock, err)
 	}
 	defer func() {
 		if err != nil || owner == nil {
@@ -451,13 +451,13 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 			continue
 		}
 		liveCount++
-		candidate, err := findDaemonService(ctx, info.PID)
+		candidate, err := FindDaemonService(ctx, info.PID)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, release, fmt.Errorf("daemon exited during restart; run it again: %w", err)
 		}
 		if err != nil {
-			var managed *managedRecoveryError
-			if errors.As(err, &managed) && managed.unit != "unknown" && !unitRunsRoborev(managed.unit) {
+			var managed *ManagedRecoveryError
+			if errors.As(err, &managed) && managed.Unit != "unknown" && !UnitRunsRoborev(managed.Unit) {
 				// A failed lookup returns no owner, so it cannot tell this unit
 				// from the terminal or agent session that started the daemon.
 				continue
@@ -468,7 +468,7 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 			continue
 		}
 		if reason := candidate.keepReason(info.PID); reason != "" {
-			hint := fmt.Sprintf("run %s %s", serviceRestartCommand, candidate.unit)
+			hint := fmt.Sprintf("run %s %s", ServiceRestartCommand, candidate.Unit)
 			if strings.HasSuffix(reason, hint) {
 				return nil, nil, release, errors.New(reason)
 			}
@@ -477,7 +477,7 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 		owner = candidate
 	}
 	if liveCount > 1 && owner != nil {
-		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each %s", liveCount, serviceDescription)
+		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each %s", liveCount, ServiceDescription)
 	}
 	return owner, runtimes, release, nil
 }

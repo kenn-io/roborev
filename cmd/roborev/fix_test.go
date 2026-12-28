@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -45,7 +46,7 @@ func TestFirstLineStripsColorBeforeTruncation(t *testing.T) {
 func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	t.Helper()
 
-	oldServerAddr := serverAddr
+	oldServerAddr := lifecycle.ServerAddr
 	oldMaxRetries := fixDaemonMaxRetries
 	oldRecoveryWait := fixDaemonRecoveryWait
 	oldRecoveryPoll := fixDaemonRecoveryPoll
@@ -60,14 +61,14 @@ func patchFixDaemonRetryForTest(t *testing.T, ensure func() error) {
 	if ensure != nil {
 		fixDaemonEnsure = ensure
 	} else {
-		fixDaemonEnsure = ensureDaemon
+		fixDaemonEnsure = lifecycle.EnsureDaemon
 	}
 	fixDaemonSleep = time.Sleep
 	enqueueIfNeededProbeAttempts = 1
 	enqueueIfNeededProbeDelay = 5 * time.Millisecond
 
 	t.Cleanup(func() {
-		serverAddr = oldServerAddr
+		lifecycle.ServerAddr = oldServerAddr
 		fixDaemonMaxRetries = oldMaxRetries
 		fixDaemonRecoveryWait = oldRecoveryWait
 		fixDaemonRecoveryPoll = oldRecoveryPoll
@@ -423,22 +424,22 @@ func TestWithFixDaemonRetryContextRecoversOnlyFromMissingDaemon(t *testing.T) {
 		wantErr     error
 		wantEnsures int32
 	}{
-		{name: "missing runtime starts the daemon", discovery: os.ErrNotExist, wantErr: ErrDaemonNotRunning, wantEnsures: 1},
+		{name: "missing runtime starts the daemon", discovery: os.ErrNotExist, wantErr: lifecycle.ErrDaemonNotRunning, wantEnsures: 1},
 		{name: "discovery failure is returned", discovery: discoveryErr, wantErr: discoveryErr, wantEnsures: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateDaemonSelection(t)
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, tc.discovery }
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, tc.discovery }
 			var ensureCalls atomic.Int32
 			patchFixDaemonRetryForTest(t, func() error {
 				ensureCalls.Add(1)
 				return nil
 			})
 
-			_, err := withFixDaemonRetryContext(t.Context(), getDaemonEndpoint().BaseURL(), func(addr string) (struct{}, error) {
+			_, err := withFixDaemonRetryContext(t.Context(), lifecycle.GetDaemonEndpoint().BaseURL(), func(addr string) (struct{}, error) {
 				getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, addr+"/api/jobs", nil)
 				require.NoError(t, err)
-				resp, err := getDaemonHTTPClientForURL(addr, time.Second).Do(getRequest)
+				resp, err := lifecycle.GetDaemonHTTPClientForURL(addr, time.Second).Do(getRequest)
 				if resp != nil {
 					_ = resp.Body.Close()
 				}
@@ -566,10 +567,10 @@ func TestAddJobResponseAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 	defer recoveryServer.Close()
 
 	patchFixDaemonRetryForTest(t, func() error {
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
-	serverAddr = startServer.URL
+	lifecycle.ServerAddr = startServer.URL
 
 	err := addJobResponse(t.Context(), startServer.URL, 123, "roborev-fix", "Fix applied")
 	require.NoError(t, err, "addJobResponse: %v")
@@ -1048,7 +1049,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 	var ensureCalls atomic.Int32
 	patchFixDaemonRetryForTest(t, func() error {
 		ensureCalls.Add(1)
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
 
@@ -1080,7 +1081,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 			// Simulate daemon death after responding
 			daemonDead.Store(true)
 			removeAllDaemonFiles(t)
-			serverAddr = deadURL
+			lifecycle.ServerAddr = deadURL
 		}).
 		WithHandler("/api/enqueue", deadHandler).
 		WithHandler("/api/comment", deadHandler).
@@ -1508,7 +1509,7 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 	var ensureCalls atomic.Int32
 	patchFixDaemonRetryForTest(t, func() error {
 		ensureCalls.Add(1)
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
 
@@ -1533,10 +1534,10 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			// Simulate daemon death: remove runtime file so
-			// getDaemonEndpoint falls back to serverAddr, then
-			// point serverAddr at a dead address.
+			// GetDaemonEndpoint falls back to ServerAddr, then
+			// point ServerAddr at a dead address.
 			removeAllDaemonFiles(t)
-			serverAddr = deadURL
+			lifecycle.ServerAddr = deadURL
 		}).
 		Build()
 
@@ -1953,7 +1954,7 @@ func TestEnqueueIfNeededReturnsAuthDeniedDuringJobProbe(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	serverAddr = ts.URL
+	lifecycle.ServerAddr = ts.URL
 
 	err := enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha)
 	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
@@ -2030,10 +2031,10 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 	defer recoveryServer.Close()
 
 	patchFixDaemonRetryForTest(t, func() error {
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
-	serverAddr = startServer.URL
+	lifecycle.ServerAddr = startServer.URL
 
 	err := enqueueIfNeeded(t.Context(), startServer.URL, repo.Dir, sha)
 	require.NoError(t, err, "enqueueIfNeeded: %v")
@@ -2069,7 +2070,7 @@ func TestEnqueueIfNeededSkipsEnqueueAfterTransientProbeFailure(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	serverAddr = ts.URL
+	lifecycle.ServerAddr = ts.URL
 
 	err := enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha)
 	require.NoError(t, err, "enqueueIfNeeded: %v")
@@ -2112,10 +2113,10 @@ func TestEnqueueIfNeededVerificationFailureReturnsErrorWithoutDuplicatePost(t *t
 	defer recoveryServer.Close()
 
 	patchFixDaemonRetryForTest(t, func() error {
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
-	serverAddr = startServer.URL
+	lifecycle.ServerAddr = startServer.URL
 
 	err := enqueueIfNeeded(t.Context(), startServer.URL, repo.Dir, sha)
 	require.Error(t, err)
@@ -2147,7 +2148,7 @@ func TestEnqueueIfNeededDeadlineExceededCancelsProbeRequest(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	serverAddr = ts.URL
+	lifecycle.ServerAddr = ts.URL
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the handler blocks until the request context ends
 	defer cancel()
@@ -2189,7 +2190,7 @@ func TestEnqueueIfNeededRefreshesProbeAddressAfterConnectionError(t *testing.T) 
 
 	patchFixDaemonRetryForTest(t, func() error {
 		ensureCalls.Add(1)
-		serverAddr = recoveryServer.URL
+		lifecycle.ServerAddr = recoveryServer.URL
 		return nil
 	})
 
@@ -2229,9 +2230,9 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	oldServerAddr := serverAddr
-	serverAddr = ts.URL
-	t.Cleanup(func() { serverAddr = oldServerAddr })
+	oldServerAddr := lifecycle.ServerAddr
+	lifecycle.ServerAddr = ts.URL
+	t.Cleanup(func() { lifecycle.ServerAddr = oldServerAddr })
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the handler blocks until the request context ends
 	defer cancel()
@@ -2347,7 +2348,7 @@ func TestRunFixList(t *testing.T) {
 			}}).
 			WithReview(42, "Found \u202e3 issues:\n- Missing error handling\n- Unused variable").
 			Build()
-			// serverAddr is patched by daemonFromHandler called inside Build()
+			// ServerAddr is patched by daemonFromHandler called inside Build()
 
 		chdir(t, repo.Dir)
 		out := runForStdout(t, fixCmd(), "--list", "--all-branches")
@@ -2920,8 +2921,8 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 			// Simulate daemon death after responding
 			daemonDead.Store(true)
 			removeAllDaemonFiles(t)
-			serverAddr = deadURL
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.ServerAddr = deadURL
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				return nil, os.ErrNotExist
 			}
 		}).
@@ -3971,7 +3972,7 @@ func TestIncompletePanelFix(t *testing.T) {
 	counting := &agent.FakeAgent{NameStr: "test-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { calls.Add(1); return "", nil }}
 	opts := fixOptions{agentName: counting.Name()}
 	tracker := &fixSessionTracker{base: counting, out: io.Discard}
-	command := followupCommand(getDaemonEndpoint())
+	command := followupCommand(lifecycle.GetDaemonEndpoint())
 	for _, mode := range []string{"single", "batch", "list", "quiet"} {
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			switch mode {

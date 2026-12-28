@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/postcommit"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -119,15 +120,15 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			requests := mockEnqueue(t, mux)
 			reads := 0
 			if deferred {
-				serverAddr, parsedServerEndpoint = "", nil
+				lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
-				oldOut, oldStatus := cli.LifecycleOut, fetchStatusForEnsure
-				t.Cleanup(func() { cli.LifecycleOut, fetchStatusForEnsure = oldOut, oldStatus })
+				oldOut, oldStatus := cli.LifecycleOut, lifecycle.FetchStatusForEnsure
+				t.Cleanup(func() { cli.LifecycleOut, lifecycle.FetchStatusForEnsure = oldOut, oldStatus })
 				cli.LifecycleOut = io.Discard
-				probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+				lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 					return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
 				}
-				fetchStatusForEnsure = func(context.Context, daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+				lifecycle.FetchStatusForEnsure = func(context.Context, daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
 					reads++
 					return &generated.DaemonStatus{RunningJobs: 1}, nil
 				}

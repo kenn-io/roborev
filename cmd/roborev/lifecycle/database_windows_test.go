@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"os"
@@ -12,7 +12,7 @@ func TestCheckDaemonDatabasePathMissingDrive(t *testing.T) {
 	for drive := 'Z'; drive >= 'A'; drive-- {
 		root := string(drive) + `:\`
 		if _, err := os.Stat(root); os.IsNotExist(err) {
-			err = checkDaemonDatabasePath(filepath.Join(root, "missing", "reviews.db"))
+			err = CheckDaemonDatabasePath(filepath.Join(root, "missing", "reviews.db"))
 			require.Error(t, err)
 			return
 		}

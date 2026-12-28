@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/editor"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -104,10 +105,10 @@ Examples:
 			}
 
 			// Ensure daemon is running
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 
 			// Pin the review before the editor opens so a rerun while the
 			// user types can't receive this comment or be closed by it.
@@ -237,7 +238,7 @@ func closeCmd() *cobra.Command {
 				return cli.WithHint(cli.InvalidValue(fmt.Errorf("invalid job_id: %s", args[0])), "use a positive job ID from 'roborev list'")
 			}
 
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
@@ -272,7 +273,7 @@ func closeCmd() *cobra.Command {
 // the response status with its body.
 func postCloseReview(ctx context.Context, req daemon.CloseReviewRequest) (int, string, error) {
 	reqBody, _ := json.Marshal(req)
-	resp, err := getDaemonEndpoint().APIClient(5*time.Second).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
+	resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return 0, "", err
 	}

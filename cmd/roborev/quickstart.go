@@ -13,6 +13,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -57,7 +58,7 @@ var quickstartCheckIDs = []string{
 }
 
 func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstartState {
-	_, probeErr := probeDaemonWithRetry(getDaemonEndpoint(), time.Second)
+	_, probeErr := lifecycle.ProbeDaemonWithRetry(lifecycle.GetDaemonEndpoint(), time.Second)
 	daemonUp := probeErr == nil
 	global, _ := cli.LoadConfig()
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
@@ -126,14 +127,14 @@ func checkDaemon(err error) quickstartCheck {
 	c := quickstartCheck{ID: "daemon_running", Status: statusMissing, Details: "daemon is not reachable"}
 	if errors.Is(err, daemon.ErrDaemonAccessDenied) {
 		c.Details = "the daemon refused the key because it is missing or wrong"
-		c.FixCommand = getDaemonEndpoint().AuthKeyHint()
+		c.FixCommand = lifecycle.GetDaemonEndpoint().AuthKeyHint()
 	} else if daemon.IsDaemonAccessError(err) {
 		c.Details = err.Error()
 		if errors.Is(err, daemon.ErrClientConfig) {
-			c.Details += "; " + clientConfigHint()
+			c.Details += "; " + lifecycle.ClientConfigHint()
 		}
 	} else {
-		command, advice := daemonStartAdvice()
+		command, advice := lifecycle.DaemonStartAdvice()
 		c.FixCommand = command
 		if command == "" {
 			c.Details += "; " + advice
@@ -208,7 +209,7 @@ func checkRepoRegistered(ctx context.Context, repoRoot string, inGitRepo, daemon
 }
 
 func repoTracked(ctx context.Context, repoRoot string) (*generated.ResolveRepoResponse, error) {
-	return getDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
+	return lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
 		Query: &generated.ResolveRepoQuery{Path: new(repoRoot)},
 	})
 }

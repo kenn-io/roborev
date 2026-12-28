@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/version"
@@ -22,13 +23,13 @@ var mcpProbeDaemon = daemon.ProbeDaemonPing
 // --server address is only probed: auto-start would launch a daemon at the
 // configured address rather than the selected one and then fail to connect.
 func ensureMCPDaemon() error {
-	if serverAddr == "" {
-		if err := ensureDaemon(); err != nil {
+	if lifecycle.ServerAddr == "" {
+		if err := lifecycle.EnsureDaemon(); err != nil {
 			return fmt.Errorf("connect to daemon: %w", err)
 		}
 		return nil
 	}
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	probe, err := mcpProbeDaemon(ep, 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("daemon at %s is not running (explicit --server endpoints are not started automatically): %w", ep, err)
@@ -90,7 +91,7 @@ Example client configuration:
 			if err := ensureMCPDaemon(); err != nil {
 				return err
 			}
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			backend := mcpserver.NewHTTPBackend(ep.BaseURL(), ep.HTTPClient(mcpRequestTimeout))
 			server := mcpserver.New(backend, version.Version, func(ctx context.Context) { reportMCPActivity(ctx, ep) })
 			return server.RunStdio(cmd.Context())

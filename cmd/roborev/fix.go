@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/autofix"
@@ -46,7 +47,7 @@ var (
 	fixDaemonMaxRetries          = 3
 	fixDaemonRecoveryWait        = 1 * time.Minute
 	fixDaemonRecoveryPoll        = 1 * time.Second
-	fixDaemonEnsure              = ensureDaemon
+	fixDaemonEnsure              = lifecycle.EnsureDaemon
 	fixDaemonSleep               = time.Sleep
 	enqueueIfNeededProbeAttempts = 10
 	enqueueIfNeededProbeDelay    = 1 * time.Second
@@ -696,7 +697,7 @@ func runFix(cmd *cobra.Command, jobIDs []int64, opts fixOptions, tracker *fixSes
 
 func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen map[int64]bool, tracker *fixSessionTracker) error {
 	// Ensure daemon is running
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
@@ -764,7 +765,7 @@ func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen ma
 // opposed to auto-resolving the current branch).
 func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, newestFirst bool, opts fixOptions, tracker *fixSessionTracker) error {
 	// Ensure daemon is running
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 	ctx := cmd.Context()
@@ -930,7 +931,7 @@ func localJobMatcher(ctx context.Context, mainRoot string) func(storage.ReviewJo
 		}
 		if status == nil {
 			var err error
-			status, err = fetchDaemonStatus(ctx, getDaemonEndpoint())
+			status, err = lifecycle.FetchDaemonStatus(ctx, lifecycle.GetDaemonEndpoint())
 			if err != nil {
 				return false, err
 			}
@@ -986,7 +987,7 @@ func queryOpenJobMetadata(
 		query.Branch = &branch
 		query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
 	}
-	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
+	jobs, err := withFixDaemonRetryContext(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
 		return queryFixJobs(ctx, addr, query)
 	})
 	if err != nil {
@@ -996,7 +997,7 @@ func queryOpenJobMetadata(
 }
 
 func incompletePanelMessage(id int64) string {
-	command := followupCommand(getDaemonEndpoint())
+	command := followupCommand(lifecycle.GetDaemonEndpoint())
 	return fmt.Sprintf("Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close %d", id, command, command, id)
 }
 
@@ -1034,7 +1035,7 @@ func runFixList(
 	branch string,
 	allBranches, explicitBranch, newestFirst, quiet bool,
 ) error {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 	ctx := cmd.Context()
@@ -1060,7 +1061,7 @@ func runFixList(
 
 	fmt.Fprintf(out, "Found %d open job(s):\n\n", len(jobIDs))
 
-	listAddr := getDaemonEndpoint().BaseURL()
+	listAddr := lifecycle.GetDaemonEndpoint().BaseURL()
 	for _, id := range jobIDs {
 		job, err := fetchJob(ctx, listAddr, id)
 		if err != nil {
@@ -1132,8 +1133,8 @@ func isConnectionError(err error) bool {
 	if err == nil || daemon.IsDaemonAccessError(err) || errors.Is(err, auth.ErrUnexpectedOrigin) {
 		return false
 	}
-	if _, ok := errors.AsType[*daemonEndpointSelectionError](err); ok {
-		return isRecoverableSelectionError(err)
+	if _, ok := errors.AsType[*lifecycle.DaemonEndpointSelectionError](err); ok {
+		return lifecycle.IsRecoverableSelectionError(err)
 	}
 	if _, ok := errors.AsType[*url.Error](err); ok {
 		return true
@@ -1180,7 +1181,7 @@ func queryFixJobs(ctx context.Context, addr string, query generated.ListJobsQuer
 	query.OmitStats = new(generated.ListJobsQueryOmitStatsTrue)
 	query.Limit = new(int64(0))
 	query.OmitPrompt = new(generated.ListJobsQueryOmitPromptTrue)
-	resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
+	resp, err := newDaemonAPI(addr, lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
 	if err != nil {
 		return nil, err
 	}
@@ -1232,7 +1233,7 @@ func fixSingleJob(cmd *cobra.Command, roots currentRepoRoots, jobID int64, opts 
 	// Snapshot the daemon address once for the entire operation.
 	// The retry helpers (withFixDaemonRetryContext) handle re-resolution
 	// internally if a connection error triggers daemon recovery.
-	addr := getDaemonEndpoint().BaseURL()
+	addr := lifecycle.GetDaemonEndpoint().BaseURL()
 
 	// Fetch the job to check status
 	job, err := fetchJob(ctx, addr, jobID)
@@ -1502,7 +1503,7 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 	if opts.classify == nil {
 		opts.classify = agent.ClassifyLimit
 	}
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 	ctx := cmd.Context()
@@ -1605,7 +1606,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		return nil
 	}
 
-	batchAddr := getDaemonEndpoint().BaseURL()
+	batchAddr := lifecycle.GetDaemonEndpoint().BaseURL()
 	// Validate every job before reading reviews or closing passing jobs.
 	jobs := make([]*storage.ReviewJob, len(jobIDs))
 	for i, id := range jobIDs {
@@ -1865,7 +1866,7 @@ func formatJobIDs(ids []int64) string {
 // fetchJob retrieves a job from the daemon
 func fetchJob(ctx context.Context, serverAddr string, jobID int64) (*storage.ReviewJob, error) {
 	return withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (*storage.ReviewJob, error) {
-		client := getDaemonHTTPClientForURL(addr, 30*time.Second)
+		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
 		resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
 		if err != nil {
@@ -1886,7 +1887,7 @@ func fetchJob(ctx context.Context, serverAddr string, jobID int64) (*storage.Rev
 // fetchReview retrieves the review output for a job
 func fetchReview(ctx context.Context, serverAddr string, jobID int64) (*storage.Review, error) {
 	return withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (*storage.Review, error) {
-		client := getDaemonHTTPClientForURL(addr, 30*time.Second)
+		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
 		resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, &generated.GetReviewRequestOptions{Query: &generated.GetReviewQuery{JobID: &jobID}})
 		if err != nil {
@@ -1905,7 +1906,7 @@ func fetchReview(ctx context.Context, serverAddr string, jobID int64) (*storage.
 // (unambiguous) when available, falls back to SHA for legacy jobs.
 func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64, gitRef string) ([]storage.Response, error) {
 	return withFixDaemonRetryContext(ctx, serverAddr, func(addr string) ([]storage.Response, error) {
-		client := getDaemonHTTPClientForURL(addr, 30*time.Second)
+		client := lifecycle.GetDaemonHTTPClientForURL(addr, 30*time.Second)
 
 		// Fetch by job ID
 		resp, err := newDaemonAPI(addr, client).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
@@ -2019,7 +2020,7 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 
 	currentAddr := serverAddr
 	for attempt := 0; ; attempt++ {
-		resp, err := newDaemonAPI(currentAddr, getDaemonHTTPClientForURL(currentAddr, 30*time.Second)).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := newDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
 			if err := daemonAccessError(resp.StatusCode); err != nil {
@@ -2092,7 +2093,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
-	client := daemon.NewHTTPClient(getDaemonEndpoint())
+	client := daemon.NewHTTPClient(lifecycle.GetDaemonEndpoint())
 	job, _ := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, sha)
 	if job != nil {
 		return nil
@@ -2109,7 +2110,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 
 	for attempt := 0; ; attempt++ {
-		resp, err := newDaemonAPI(currentAddr, getDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		resp, err := newDaemonAPI(currentAddr, lifecycle.GetDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err == nil {
 			defer resp.Body.Close()
 			if err := daemonAccessError(resp.StatusCode); err != nil {
@@ -2149,20 +2150,20 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 
 func refreshFixDaemonAddr(ctx context.Context) (string, error) {
 	if shouldStopFixDaemonRetry(ctx) {
-		return getDaemonEndpoint().BaseURL(), ctx.Err()
+		return lifecycle.GetDaemonEndpoint().BaseURL(), ctx.Err()
 	}
 	if err := fixDaemonEnsure(); err != nil {
-		return getDaemonEndpoint().BaseURL(), err
+		return lifecycle.GetDaemonEndpoint().BaseURL(), err
 	}
 	if shouldStopFixDaemonRetry(ctx) {
-		return getDaemonEndpoint().BaseURL(), ctx.Err()
+		return lifecycle.GetDaemonEndpoint().BaseURL(), ctx.Err()
 	}
-	return getDaemonEndpoint().BaseURL(), nil
+	return lifecycle.GetDaemonEndpoint().BaseURL(), nil
 }
 
 // hasJobForSHAContext reports whether a job already exists for sha.
 func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
+	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
 	if err != nil {
 		return false, err
 	}
@@ -2171,7 +2172,7 @@ func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, err
 }
 
 func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, commenter, response string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
+	resp, err := newDaemonAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListCommentsRaw(ctx, &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &jobID}})
 	if err != nil {
 		return false, err
 	}
@@ -2223,23 +2224,23 @@ func waitForFixDaemonRecovery(ctx context.Context) (string, error) {
 	var lastErr error
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			return getDaemonEndpoint().BaseURL(), ctx.Err()
+			return lifecycle.GetDaemonEndpoint().BaseURL(), ctx.Err()
 		}
 		if err := fixDaemonEnsure(); err == nil {
-			return getDaemonEndpoint().BaseURL(), nil
+			return lifecycle.GetDaemonEndpoint().BaseURL(), nil
 		} else if daemon.IsDaemonAccessError(err) {
-			return getDaemonEndpoint().BaseURL(), err
+			return lifecycle.GetDaemonEndpoint().BaseURL(), err
 		} else {
 			lastErr = err
 		}
 		if time.Now().After(deadline) {
 			if lastErr != nil {
-				return getDaemonEndpoint().BaseURL(), lastErr
+				return lifecycle.GetDaemonEndpoint().BaseURL(), lastErr
 			}
-			return getDaemonEndpoint().BaseURL(), fmt.Errorf("daemon recovery timed out")
+			return lifecycle.GetDaemonEndpoint().BaseURL(), fmt.Errorf("daemon recovery timed out")
 		}
 		if ctx != nil && ctx.Err() != nil {
-			return getDaemonEndpoint().BaseURL(), ctx.Err()
+			return lifecycle.GetDaemonEndpoint().BaseURL(), ctx.Err()
 		}
 		fixDaemonSleep(fixDaemonRecoveryPoll)
 	}

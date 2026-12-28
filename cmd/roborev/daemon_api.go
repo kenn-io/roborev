@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -37,7 +38,7 @@ func (a daemonReviewAPI) getJob(ctx context.Context, jobID int64) (*storage.Revi
 		return nil, err
 	}
 	if len(result.Jobs) == 0 {
-		return nil, fmt.Errorf("%w: %d", ErrJobNotFound, jobID)
+		return nil, fmt.Errorf("%w: %d", lifecycle.ErrJobNotFound, jobID)
 	}
 	return &result.Jobs[0], nil
 }

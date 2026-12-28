@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -94,7 +95,7 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		return "", planErr
 	}
 	for _, jobID := range jobIDs {
-		if err := addJobResponse(ctx, getDaemonEndpoint().BaseURL(), jobID, "roborev-plan", "## Plan\n\n"+plan); err != nil {
+		if err := addJobResponse(ctx, lifecycle.GetDaemonEndpoint().BaseURL(), jobID, "roborev-plan", "## Plan\n\n"+plan); err != nil {
 			return "", fmt.Errorf("store plan for job %d: %w", jobID, err)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
@@ -115,9 +116,9 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 }
 
 func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
-	oldStart, oldMax := pollStartInterval, pollMaxInterval
-	pollStartInterval, pollMaxInterval = time.Hour, time.Hour
-	t.Cleanup(func() { pollStartInterval, pollMaxInterval = oldStart, oldMax })
+	oldStart, oldMax := lifecycle.PollStartInterval, lifecycle.PollMaxInterval
+	lifecycle.PollStartInterval, lifecycle.PollMaxInterval = time.Hour, time.Hour
+	t.Cleanup(func() { lifecycle.PollStartInterval, lifecycle.PollMaxInterval = oldStart, oldMax })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	served := make(chan struct{})
@@ -341,9 +342,9 @@ func TestCompactPauseAfterQueueing(t *testing.T) {
 	defer server.Close()
 	patchServerAddr(t, server.URL)
 	synctest.Test(t, func(t *testing.T) {
-		old := pollStartInterval
-		pollStartInterval = 6 * time.Second
-		defer func() { pollStartInterval = old }()
+		old := lifecycle.PollStartInterval
+		lifecycle.PollStartInterval = 6 * time.Second
+		defer func() { lifecycle.PollStartInterval = old }()
 		var out strings.Builder
 		_, err := waitForJobCompletion(t.Context(), server.URL, 7, &out)
 		require.NoError(t, err)

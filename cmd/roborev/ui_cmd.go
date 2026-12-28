@@ -11,13 +11,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
 var (
 	uiEnsureDaemon        = ensureUIDaemon
-	uiGetAnyRunningDaemon = getAnyRunningDaemon
+	uiGetAnyRunningDaemon = lifecycle.GetAnyRunningDaemon
 	uiListAllRuntimes     = daemon.ListAllRuntimes
 	uiProbeDaemon         = daemon.ProbeDaemon
 )
@@ -64,10 +65,10 @@ func webUIDisabledError(reason string) error {
 }
 
 func ensureUIDaemon() error {
-	if serverAddr == "" {
-		return ensureDaemon()
+	if lifecycle.ServerAddr == "" {
+		return lifecycle.EnsureDaemon()
 	}
-	_, err := daemon.ProbeDaemon(getDaemonEndpoint(), 2*time.Second)
+	_, err := daemon.ProbeDaemon(lifecycle.GetDaemonEndpoint(), 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("daemon error: %w", err)
 	}
@@ -75,10 +76,10 @@ func ensureUIDaemon() error {
 }
 
 func uiRuntimeInfo() (*daemon.RuntimeInfo, error) {
-	if serverAddr == "" {
+	if lifecycle.ServerAddr == "" {
 		return uiGetAnyRunningDaemon()
 	}
-	selected := getDaemonEndpoint()
+	selected := lifecycle.GetDaemonEndpoint()
 	probe, err := uiProbeDaemon(selected, 2*time.Second)
 	if err != nil {
 		return nil, err

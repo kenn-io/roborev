@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -42,10 +43,10 @@ func kataShowCmd() *cobra.Command {
 			if err != nil {
 				return cli.ValidationError(cmd, err)
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
-			api := getDaemonEndpoint().APIClient(0)
+			api := lifecycle.GetDaemonEndpoint().APIClient(0)
 			resp, err := api.KataDiscussion(cmd.Context(), &generated.KataDiscussionRequestOptions{Query: query})
 			if err != nil {
 				return formatKataCLIError("Kata discussion", err)
@@ -73,10 +74,10 @@ func kataCreateCmd() *cobra.Command {
 			if err != nil || jobID <= 0 {
 				return cli.ValidationError(cmd, errors.New("job ID must be a positive integer"))
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
-			api := getDaemonEndpoint().APIClient(0)
+			api := lifecycle.GetDaemonEndpoint().APIClient(0)
 			resp, err := api.KataPublish(cmd.Context(), &generated.KataPublishRequestOptions{
 				Body: &generated.KataPublishRequest{JobID: jobID},
 			})
@@ -167,10 +168,10 @@ func kataCommentCmd() *cobra.Command {
 					req.Workdir = &wd
 				}
 			}
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
-			api := getDaemonEndpoint().APIClient(0)
+			api := lifecycle.GetDaemonEndpoint().APIClient(0)
 			resp, err := api.KataComment(cmd.Context(), &generated.KataCommentRequestOptions{Body: &req})
 			if err != nil {
 				return formatKataCLIError("Kata reply", err)
@@ -391,7 +392,7 @@ func fetchKataDiscussionPromptForJob(ctx context.Context, addr string, job *stor
 	if review == nil || review.UUID == nil {
 		return ""
 	}
-	httpClient := getDaemonHTTPClientForURL(addr, 15*time.Second)
+	httpClient := lifecycle.GetDaemonHTTPClientForURL(addr, 15*time.Second)
 	api := newDaemonAPI(addr, httpClient)
 	jobID := job.ID
 	resp, err := api.KataDiscussion(ctx, &generated.KataDiscussionRequestOptions{

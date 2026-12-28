@@ -20,6 +20,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/update"
@@ -36,9 +37,9 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 	originalSkills := updateSkillsForUpdateCommand
 	originalSkillsInstalled := installedSkillsForUpdateCommand
 	originalWaitLegacy := waitLegacyDaemonExitForCommand
-	originalDiscover := getAnyRunningDaemon
-	originalList := listAllRuntimes
-	originalVerbose := verbose
+	originalDiscover := lifecycle.GetAnyRunningDaemon
+	originalList := lifecycle.ListAllRuntimes
+	originalVerbose := cli.Verbose
 	t.Cleanup(func() {
 		checkForUpdateForCommand = originalCheck
 		performUpdateForCommand = originalPerform
@@ -48,11 +49,11 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 		updateSkillsForUpdateCommand = originalSkills
 		installedSkillsForUpdateCommand = originalSkillsInstalled
 		waitLegacyDaemonExitForCommand = originalWaitLegacy
-		getAnyRunningDaemon = originalDiscover
-		listAllRuntimes = originalList
-		verbose = originalVerbose
+		lifecycle.GetAnyRunningDaemon = originalDiscover
+		lifecycle.ListAllRuntimes = originalList
+		cli.Verbose = originalVerbose
 	})
-	verbose = false
+	cli.Verbose = false
 	info := &update.UpdateInfo{
 		CurrentVersion: "v1.0.0",
 		LatestVersion:  "v1.1.0",
@@ -70,7 +71,7 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 	updateSkillsForUpdateCommand = func(context.Context, string) error { return nil }
 	installedSkillsForUpdateCommand = func() bool { return true }
 	waitLegacyDaemonExitForCommand = func(context.Context, *daemon.RuntimeInfo) error { return nil }
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
+	lifecycle.ListAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
 	return info
 }
 
@@ -140,7 +141,7 @@ func TestPrintUpdateSummaryHidesVerboseFields(t *testing.T) {
 
 func TestUpdateCommandNoDaemonPrintsStablePhaseOrder(t *testing.T) {
 	info := stubUpdateCommand(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, errors.New("not running")
 	}
 	var out bytes.Buffer
@@ -163,7 +164,7 @@ func TestUpdateCommandInteractiveAbortReturnsSuccess(t *testing.T) {
 	stubUpdateCommand(t)
 	var prepareCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(2, &prepareCalls, nil, nil))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	var out bytes.Buffer
@@ -181,7 +182,7 @@ func TestUpdateCommandExplicitAbortBusyIsNonzero(t *testing.T) {
 	stubUpdateCommand(t)
 	var prepareCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(2, &prepareCalls, nil, nil))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	cmd := updateCmd()
@@ -221,11 +222,11 @@ func TestUpdateCommandReportsRunningReviewWait(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
+		context.Context, string, string, *daemon.RuntimeInfo, *lifecycle.DaemonService,
 	) error {
 		return nil
 	}
@@ -247,14 +248,14 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsBeforeInstall(t *testing.T) {
 	var restartCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, &prepareCalls, nil, nil))
 	runtimeInfo := &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if discoveries.Add(1) == 1 {
 			return nil, errors.New("not running")
 		}
 		return runtimeInfo, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, _ *daemonService,
+		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, _ *lifecycle.DaemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Same(t, runtimeInfo, previous)
@@ -273,20 +274,20 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsBeforeInstall(t *testing.T) {
 func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 	stubUpdateCommand(t)
 	stubServiceRecovery(t)
-	restartThroughService = false
+	lifecycle.RestartThroughService = false
 	var discoveries atomic.Int32
 	var prepareCalls atomic.Int32
 	var restartCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, &prepareCalls, nil, nil))
 	runtimeInfo := &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		if discoveries.Add(1) < 3 {
 			return nil, errors.New("not running")
 		}
 		return runtimeInfo, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, owner *daemonService,
+		_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, owner *lifecycle.DaemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Same(t, runtimeInfo, previous)
@@ -305,7 +306,7 @@ func TestUpdateCommandCoordinatesDaemonThatAppearsAfterInstall(t *testing.T) {
 
 func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 	stubUpdateCommand(t)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, errors.New("not running")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -340,10 +341,10 @@ func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 		PID: math.MaxInt32, Network: "tcp", Address: "127.0.0.1:1",
 	})
 	require.NoError(t, err)
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, errors.New("probe failed")
 	}
-	listAllRuntimes = daemon.ListAllRuntimes
+	lifecycle.ListAllRuntimes = daemon.ListAllRuntimes
 
 	info, err := discoverDaemonForUpdate()
 
@@ -357,7 +358,7 @@ func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {
 	var releaseCalls atomic.Int32
 	var shutdownCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, &releaseCalls, &shutdownCalls))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -386,12 +387,12 @@ func TestUpdateCommandCancelAfterShutdownReportsFinishingState(t *testing.T) {
 	var releaseCalls atomic.Int32
 	var shutdownCalls atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, &releaseCalls, &shutdownCalls))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
+		context.Context, string, string, *daemon.RuntimeInfo, *lifecycle.DaemonService,
 	) error {
 		cancel()
 		return context.Canceled
@@ -415,11 +416,11 @@ func TestUpdateCommandCancelAfterShutdownReportsFinishingState(t *testing.T) {
 func TestUpdateCommandRestartVerificationFailureSuppressesSuccess(t *testing.T) {
 	stubUpdateCommand(t)
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, nil))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		context.Context, string, string, *daemon.RuntimeInfo, *daemonService,
+		context.Context, string, string, *daemon.RuntimeInfo, *lifecycle.DaemonService,
 	) error {
 		return errors.New("daemon version mismatch")
 	}
@@ -454,14 +455,14 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 		}
 	}))
 	runtimeInfo := &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return runtimeInfo, nil }
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return runtimeInfo, nil }
 	waitLegacyDaemonExitForCommand = func(_ context.Context, previous *daemon.RuntimeInfo) error {
 		waitCalls.Add(1)
 		assert.Same(t, runtimeInfo, previous)
 		return nil
 	}
 	restartUpdatedDaemonForCommand = func(
-		_ context.Context, _ string, version string, previous *daemon.RuntimeInfo, _ *daemonService,
+		_ context.Context, _ string, version string, previous *daemon.RuntimeInfo, _ *lifecycle.DaemonService,
 	) error {
 		restartCalls.Add(1)
 		assert.Equal(t, info.LatestVersion, version)
@@ -491,7 +492,7 @@ func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 		return nil
 	}
 	var discoverCalls atomic.Int32
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoverCalls.Add(1)
 		return nil, errors.New("not running")
 	}
@@ -511,7 +512,7 @@ func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 func TestUpdateCheckReturnsBeforeDaemonDiscovery(t *testing.T) {
 	stubUpdateCommand(t)
 	var discoverCalls atomic.Int32
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoverCalls.Add(1)
 		return nil, errors.New("not running")
 	}
@@ -587,7 +588,7 @@ func TestUpdateCommandInstallsSelfUpdatingBuild(t *testing.T) {
 		t.Run("distribution="+distribution, func(t *testing.T) {
 			info := stubUpdateCommand(t)
 			stubDistribution(t, distribution)
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				return nil, errors.New("not running")
 			}
 			var installs atomic.Int32
@@ -685,10 +686,10 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
 			stubUpdateCommand(t)
-			restartThroughService = true
+			lifecycle.RestartThroughService = true
 			owner := ownedDaemonService(t)
 			binDir := t.TempDir()
-			binary := updatedRoborevBinary(binDir)
+			binary := lifecycle.UpdatedRoborevBinary(binDir)
 			require.NoError(t, os.WriteFile(binary, nil, 0o600))
 			var prepareCalls atomic.Int32
 			endpoint := updateTestEndpoint(t, updateDaemonHandler(0, &prepareCalls, nil, nil))
@@ -697,13 +698,13 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 				return nil
 			}
 			installed, restarted := false, false
-			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 				if tc.appeared && !installed {
 					return nil, os.ErrNotExist
 				}
 				return &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}, nil
 			}
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 				assertRecoveryLock(t, false)
 				assert.Equal(t, os.Getpid(), pid)
 				if tc.refused {
@@ -714,11 +715,11 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 			performUpdateForCommand = func(context.Context, *update.UpdateInfo, update.Reporter) error {
 				installed = true
 				if tc.appeared {
-					owner.executable = binary
+					owner.Executable = binary
 				}
 				return nil
 			}
-			restartUpdatedDaemonForCommand = func(_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, got *daemonService) error {
+			restartUpdatedDaemonForCommand = func(_ context.Context, _ string, _ string, previous *daemon.RuntimeInfo, got *lifecycle.DaemonService) error {
 				assert.Equal(t, os.Getpid(), previous.PID)
 				assertRecoveryLock(t, false)
 				assert.Same(t, owner, got)
@@ -751,14 +752,14 @@ func TestUpdateCommandThroughLaunchdJob(t *testing.T) {
 func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
 	stubServiceRecovery(t)
 	info := stubUpdateCommand(t)
-	restartThroughService = true
+	lifecycle.RestartThroughService = true
 	owner := ownedDaemonService(t)
 	var shutdowns atomic.Int32
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, &shutdowns))
 	previous := &daemon.RuntimeInfo{PID: 1 << 30, Network: endpoint.Network, Address: endpoint.Address}
 	current := &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}
 	discoveries := 0
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoveries++
 		if discoveries == 1 {
 			return previous, nil
@@ -766,13 +767,13 @@ func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
 		return current, nil
 	}
 	lookups := 0
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+	lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
 		assert.Equal(t, current.PID, pid)
 		lookups++
 		return owner, nil
 	}
 	restarts := 0
-	restartUpdatedDaemonForCommand = func(_ context.Context, _, _ string, got *daemon.RuntimeInfo, service *daemonService) error {
+	restartUpdatedDaemonForCommand = func(_ context.Context, _, _ string, got *daemon.RuntimeInfo, service *lifecycle.DaemonService) error {
 		assert.Same(t, current, got)
 		assert.Same(t, owner, service)
 		restarts++
@@ -789,9 +790,9 @@ func TestUpdateRediscoverAfterConfirmation(t *testing.T) {
 func TestUpdateCancellationWhileWaitingForRecovery(t *testing.T) {
 	stubServiceRecovery(t)
 	info := stubUpdateCommand(t)
-	restartThroughService = true
+	lifecycle.RestartThroughService = true
 	endpoint := updateTestEndpoint(t, updateDaemonHandler(0, nil, nil, nil))
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: endpoint.Network, Address: endpoint.Address}, nil
 	}
 	release, err := daemon.RuntimeStore().AcquireStartLock(t.Context())

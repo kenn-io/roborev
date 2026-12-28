@@ -2,6 +2,8 @@ package main
 
 import (
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
 func backfillVerdictsCmd() *cobra.Command {
@@ -10,10 +12,10 @@ func backfillVerdictsCmd() *cobra.Command {
 		Short:  "Backfill verdict_bool for legacy reviews",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return err
 			}
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			result, err := ep.APIClient(0).BackfillVerdicts(cmd.Context())
 			if err != nil {
 				return daemonRequestError("backfill", err)

@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
 func pauseCmd() *cobra.Command {
@@ -30,19 +32,19 @@ func unpauseCmd() *cobra.Command {
 func setQueuePaused(ctx context.Context, paused bool) error {
 	// For a local daemon, carry the desired pause state into daemon startup so a
 	// cold-started or restarted daemon comes up with the flag already applied,
-	// before its workers can claim jobs. startDaemon passes it to the new
+	// before its workers can claim jobs. StartDaemon passes it to the new
 	// daemon, which persists it before workers start. Service recovery sends a
 	// pause to the old daemon before draining it. A healthy, current-version
 	// daemon is left running and picks up the state from the POST below instead.
-	if serverAddr == "" {
-		pendingStartPause = &paused
-		defer func() { pendingStartPause = nil }()
+	if lifecycle.ServerAddr == "" {
+		lifecycle.PendingStartPause = &paused
+		defer func() { lifecycle.PendingStartPause = nil }()
 	}
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return err
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 	api := ep.APIClient(0)
 	update := api.UnpauseQueue
 	if paused {
@@ -60,7 +62,3 @@ func setQueuePaused(ctx context.Context, paused bool) error {
 	}
 	return nil
 }
-
-// pendingStartPause carries queue-pause intent into the daemon run arguments.
-// Only the new daemon persists the flag, before workers can claim jobs.
-var pendingStartPause *bool

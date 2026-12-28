@@ -11,6 +11,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -71,7 +72,7 @@ Examples:
 				return cli.UsageError(cmd, fmt.Errorf("--job requires a job ID argument"))
 			}
 
-			if getDaemonEndpoint().IsRemote() {
+			if lifecycle.GetDaemonEndpoint().IsRemote() {
 				if !forceJobID {
 					return cli.UsageError(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
 				}
@@ -140,7 +141,7 @@ Examples:
 			}
 
 			// All local validation passed — now ensure daemon is running
-			if err := ensureDaemon(); err != nil {
+			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
@@ -163,12 +164,12 @@ Examples:
 				jobID = job.ID
 			}
 
-			ep := getDaemonEndpoint()
+			ep := lifecycle.GetDaemonEndpoint()
 			waitErr := waitForJob(cmd, ep, jobID, quiet, all)
 			if waitErr != nil {
 				// Map ErrJobNotFound to exit 1 with a user-facing message
 				// (waitForJob returns a plain error to stay compatible with reviewCmd)
-				if errors.Is(waitErr, ErrJobNotFound) {
+				if errors.Is(waitErr, lifecycle.ErrJobNotFound) {
 					if !quiet {
 						cmd.Printf("No job found for job %d\n", jobID)
 					}
@@ -247,7 +248,7 @@ func waitMultiple(
 	}
 
 	// Phase 2: Ensure daemon is running.
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
@@ -275,7 +276,7 @@ func waitMultiple(
 		jobIDs = append(jobIDs, job.ID)
 	}
 
-	ep := getDaemonEndpoint()
+	ep := lifecycle.GetDaemonEndpoint()
 
 	// Wait for all jobs concurrently.
 	// Always poll in quiet mode to avoid interleaved output from
@@ -309,7 +310,7 @@ func waitMultiple(
 		hasErr = true
 		if !quiet {
 			switch {
-			case errors.Is(r.err, ErrJobNotFound):
+			case errors.Is(r.err, lifecycle.ErrJobNotFound):
 				cmd.Printf("Job %d: no job found\n", r.jobID)
 			case isExitCode(r.err, 1):
 				cmd.Printf("Job %d: review has issues\n", r.jobID)

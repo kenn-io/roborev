@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"context"
@@ -15,20 +15,20 @@ import (
 
 var (
 	readServiceProcessFile = os.ReadFile
-	runSystemctl           = runUserSystemctl
+	RunSystemctl           = runUserSystemctl
 )
 
 // Explicit restart and update hand a unit-owned daemon back to systemd. A
 // detached copy would run outside the unit and die with the calling session.
-// cliExecutableInfo stats /proc/self/exe, which keeps naming the running
+// CLIExecutableInfo stats /proc/self/exe, which keeps naming the running
 // binary after an update replaces the installed file.
 //
 // A daemon below another unit's main process (a terminal server, an agent
 // harness) was started by hand or by a client, so restart and automatic
-// recovery leave it unmanaged, as takeOverUnmanagedDaemons does.
+// recovery leave it unmanaged, as TakeOverUnmanagedDaemons does.
 func init() {
-	restartThroughService = true
-	unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
+	RestartThroughService = true
+	UnitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
 }
 
 // runUserSystemctl runs a user-manager command bounded by ctx.
@@ -46,7 +46,7 @@ func runUserSystemctl(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func showUserService(ctx context.Context, unit string, properties string) (map[string]string, error) {
-	output, err := runSystemctl(ctx, "show", "--property="+properties, "--", unit)
+	output, err := RunSystemctl(ctx, "show", "--property="+properties, "--", unit)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func showUserService(ctx context.Context, unit string, properties string) (map[s
 	return values, nil
 }
 
-func userServiceMainPID(ctx context.Context, unit string) (int, error) {
+func UserServiceMainPID(ctx context.Context, unit string) (int, error) {
 	values, err := showUserService(ctx, unit, "MainPID")
 	if err != nil {
 		return 0, err
@@ -69,20 +69,20 @@ func userServiceMainPID(ctx context.Context, unit string) (int, error) {
 
 // userManagerAvailable reads a manager property; it never starts a unit.
 func userManagerAvailable(ctx context.Context) bool {
-	_, err := runSystemctl(ctx, "show", "--property=Version")
+	_, err := RunSystemctl(ctx, "show", "--property=Version")
 	return err == nil
 }
 
-// startUserService leaves a starting or running unit alone.
-func startUserService(ctx context.Context, unit string) error {
-	_, err := runSystemctl(ctx, "start", "--", unit)
+// StartUserService leaves a starting or running unit alone.
+func StartUserService(ctx context.Context, unit string) error {
+	_, err := RunSystemctl(ctx, "start", "--", unit)
 	return err
 }
 
 func serviceCgroup(pid int) (string, error) {
 	data, err := readServiceProcessFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 	if err != nil {
-		return "", &managedRecoveryError{"unknown", fmt.Errorf("cannot determine owner of daemon PID %d: %w", pid, err)}
+		return "", &ManagedRecoveryError{"unknown", fmt.Errorf("cannot determine owner of daemon PID %d: %w", pid, err)}
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.SplitN(line, ":", 3)
@@ -99,14 +99,14 @@ func serviceCgroup(pid int) (string, error) {
 	return "", nil
 }
 
-// lookupDaemonService returns the user service that started pid or its parent.
+// LookupDaemonService returns the user service that started pid or its parent.
 // A daemon that only shares the unit's cgroup is unmanaged.
-func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
+func LookupDaemonService(ctx context.Context, pid int) (*DaemonService, error) {
 	unit, err := serviceCgroup(pid)
 	if err != nil || unit == "" {
 		return nil, err
 	}
-	fail := func(err error) (*daemonService, error) { return nil, &managedRecoveryError{unit, err} }
+	fail := func(err error) (*DaemonService, error) { return nil, &ManagedRecoveryError{unit, err} }
 	values, err := showUserService(ctx, unit, "MainPID,Type,RemainAfterExit,Transient,ExecStart")
 	if err != nil {
 		return fail(err)
@@ -118,9 +118,9 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 	// Below the main process of a unit that is not roborev's, nothing about
 	// the unit can fail recovery: the daemon is unmanaged, and the returned
 	// service only lets serviceOwnsDaemon filter it out.
-	foreign := pid != mainPID && !unitRunsRoborev(unit)
-	notOwned := &daemonService{unit: unit, mainPID: mainPID}
-	failWalk := func(err error) (*daemonService, error) {
+	foreign := pid != mainPID && !UnitRunsRoborev(unit)
+	notOwned := &DaemonService{Unit: unit, MainPID: mainPID}
+	failWalk := func(err error) (*DaemonService, error) {
 		if foreign {
 			return notOwned, nil
 		}
@@ -156,15 +156,15 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 	if !ok || !complete || executable == "" {
 		return fail(errors.New("service ExecStart executable unavailable"))
 	}
-	return &daemonService{
-		unit: unit, executable: executable, mainPID: mainPID,
-		serviceType: values["Type"], remainAfterExit: values["RemainAfterExit"] == "yes", transient: values["Transient"] == "yes",
+	return &DaemonService{
+		Unit: unit, Executable: executable, MainPID: mainPID,
+		ServiceType: values["Type"], RemainAfterExit: values["RemainAfterExit"] == "yes", Transient: values["Transient"] == "yes",
 	}, nil
 }
 
 // takeoverUnitIsRoborev follows the shared unit rule used by restart and
 // recovery.
-func takeoverUnitIsRoborev(unit string) bool { return unitRunsRoborev(unit) }
+func takeoverUnitIsRoborev(unit string) bool { return UnitRunsRoborev(unit) }
 
 // takeoverOwnsDaemon reports whether a service owns the daemon at pid.
-func takeoverOwnsDaemon(s *daemonService, pid int) bool { return serviceOwnsDaemon(s, pid) }
+func takeoverOwnsDaemon(s *DaemonService, pid int) bool { return serviceOwnsDaemon(s, pid) }

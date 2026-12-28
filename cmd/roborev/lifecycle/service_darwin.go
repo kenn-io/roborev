@@ -1,4 +1,4 @@
-package main
+package lifecycle
 
 import (
 	"context"
@@ -12,20 +12,20 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 )
 
-var runLaunchctl = runUserLaunchctl
+var RunLaunchctl = runUserLaunchctl
 
 func init() {
-	restartThroughService = true
-	serviceDescription = "launchd job"
-	serviceRestartCommand = "launchctl kickstart -k"
-	serviceStartCommand = "launchctl kickstart"
+	RestartThroughService = true
+	ServiceDescription = "launchd job"
+	ServiceRestartCommand = "launchctl kickstart -k"
+	ServiceStartCommand = "launchctl kickstart"
 	// Preserve the running CLI's identity if its installed path is replaced.
 	path, err := os.Executable()
 	var info os.FileInfo
 	if err == nil {
 		info, err = os.Stat(path)
 	}
-	cliExecutableInfo = func() (os.FileInfo, error) { return info, err }
+	CLIExecutableInfo = func() (os.FileInfo, error) { return info, err }
 }
 
 func processAncestry(ctx context.Context, pid int) ([]int, error) {
@@ -48,8 +48,8 @@ func processAncestry(ctx context.Context, pid int) ([]int, error) {
 	return chain, nil
 }
 
-func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
-	return lookupLaunchdService(ctx, pid, launchdDeps{ancestors: processAncestry, run: runLaunchctl, uid: os.Getuid()})
+func LookupDaemonService(ctx context.Context, pid int) (*DaemonService, error) {
+	return lookupLaunchdService(ctx, pid, launchdDeps{ancestors: processAncestry, run: RunLaunchctl, uid: os.Getuid()})
 }
 
 func serviceCgroup(int) (string, error) { return "", errors.ErrUnsupported }
@@ -62,20 +62,20 @@ func runUserLaunchctl(ctx context.Context, args ...string) ([]byte, error) {
 	return output, nil
 }
 
-func userServiceMainPID(ctx context.Context, unit string) (int, error) {
-	output, err := runLaunchctl(ctx, "print", unit)
+func UserServiceMainPID(ctx context.Context, unit string) (int, error) {
+	output, err := RunLaunchctl(ctx, "print", unit)
 	if err != nil {
 		return 0, err
 	}
-	service, _, err := parseLaunchctlService(output)
+	service, _, err := ParseLaunchctlService(output)
 	if err != nil {
 		return 0, err
 	}
-	return service.mainPID, nil
+	return service.MainPID, nil
 }
 
-func startUserService(ctx context.Context, unit string) error {
-	_, err := runLaunchctl(ctx, "kickstart", unit)
+func StartUserService(ctx context.Context, unit string) error {
+	_, err := RunLaunchctl(ctx, "kickstart", unit)
 	return err
 }
 

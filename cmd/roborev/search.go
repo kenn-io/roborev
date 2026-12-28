@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -151,11 +152,11 @@ func searchRepo(cmd *cobra.Command, endpoint daemon.DaemonEndpoint, value string
 }
 
 func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
-	if err := ensureDaemon(); err != nil {
+	if err := lifecycle.EnsureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
-	endpoint := getDaemonEndpoint()
+	endpoint := lifecycle.GetDaemonEndpoint()
 	api, err := roborevclient.NewWithHTTPClient(
 		endpoint.BaseURL(), endpoint.HTTPClient(30*time.Second),
 	)

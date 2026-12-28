@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
+	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
@@ -37,7 +38,7 @@ func mcpInstallCmd() *cobra.Command {
 				}
 				opts.Executable = resolved.Path
 			}
-			opts.Server = serverAddr
+			opts.Server = lifecycle.ServerAddr
 			agents := skills.Agents()
 			if selected != "" && selected != "all" {
 				agents = []skills.Agent{skills.Agent(selected)}
