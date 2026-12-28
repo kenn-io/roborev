@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -50,9 +51,9 @@ func TestHandleEnqueueNeverReusesIsolatedSource(t *testing.T) {
 				WorktreePath: caller,
 			})
 			require.NoError(t, err)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			completed, err := db.GetJobByID(source.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, completed.Status)
@@ -81,10 +82,10 @@ func TestHandleEnqueueNeverReusesIsolatedSource(t *testing.T) {
 			fresh := enqueue()
 			assert.Empty(fresh.SessionID, "never inherit a session whose cwd was deleted")
 			assert.Nil(fresh.ResumeSourceJobUUID)
-			claimed, err = db.ClaimJob(testWorkerID)
+			claimed, err = db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.Equal(t, fresh.ID, claimed.ID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			calls := testAgent.Calls()[priorCalls:]
 			require.Len(t, calls, 2)
 			assert.Empty(calls[1].SessionID, "the follow-on agent must start fresh")

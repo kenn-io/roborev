@@ -122,7 +122,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	_, err = db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
-	server.workerPool.captureSetupFinished()
+	server.workerPool.CaptureSetupFinished()
 	require.NoError(t, server.Close())
 	restarted := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
@@ -130,7 +130,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	restarted.captureSetupFinishedTelemetry()
 	// Wall-clock wait: restart loads the marker from SQLite.
 	require.Eventually(t, restarted.setupFinishedClaimed.Load, time.Second, time.Millisecond)
-	restarted.workerPool.captureSetupFinished()
+	restarted.workerPool.CaptureSetupFinished()
 	assert.Equal(t, 1, claimAttempts())
 	assert.Equal(t, []string{"setup_finished"}, client.recordedEvents())
 }

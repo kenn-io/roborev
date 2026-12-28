@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/events"
 	ghpkg "go.kenn.io/roborev/internal/github"
@@ -50,9 +51,9 @@ func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, server.errorLog.Close())
 			server.errorLog = errorLog
-			h.Poller.errorLog = errorLog
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, readErr }
-			h.Poller.poll(t.Context())
+			h.Poller.ErrorLog = errorLog
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, readErr }
+			h.Poller.Poll(t.Context())
 			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			message := "polling failed for acme/api: list pull requests: " + category
 			assert.False(t, health.Healthy)
@@ -65,8 +66,8 @@ func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
 			assert.Contains(t, string(data), message)
 			assert.NotContains(t, string(data), "sensitive-provider-text")
 			assert.NotContains(t, string(data), "synthetic-token")
-			h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-			h.Poller.poll(t.Context())
+			h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+			h.Poller.Poll(t.Context())
 			health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 			assert.True(t, health.Healthy)
 			assert.True(t, health.Ready)
@@ -80,18 +81,18 @@ func TestCIHealthSafeDiscoveryDiagnosticsAndRecovery(t *testing.T) {
 		readErr := daemontest.DiscoveryHTTP503Error(t)
 		h, server := newCIHealthHarness(t)
 		h.Cfg.CI.Repos = []string{"acme/*"}
-		h.Poller.repoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return nil, readErr }
-		h.Poller.poll(t.Context())
+		h.Poller.RepoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return nil, readErr }
+		h.Poller.Poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert.False(t, health.Healthy)
 		assert.Contains(t, health.Components, storage.ComponentHealth{Name: "ci", Healthy: false, Message: "repository discovery failed: list organization repositories: HTTP 503"})
 		require.NotEmpty(t, health.RecentErrors)
 		assert.Contains(t, health.RecentErrors[0].Message, "list organization repositories: HTTP 503")
 		assert.NotContains(t, health.RecentErrors[0].Message, "sensitive-provider-text")
-		h.Poller.repoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return []string{"acme/api"}, nil }
-		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+		h.Poller.RepoResolver.ListReposFn = func(context.Context, string, string) ([]string, error) { return []string{"acme/api"}, nil }
+		h.Poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 		time.Sleep(15 * time.Minute)
-		h.Poller.poll(t.Context())
+		h.Poller.Poll(t.Context())
 		assert.True(t, decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet)).Healthy)
 	})
 }

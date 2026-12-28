@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -35,11 +36,11 @@ func readySuppliedSynthesis(t *testing.T, server *Server, synthesisAgent, instru
 		"synthesis": map[string]any{"agent": synthesisAgent, "instructions": instructions},
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	member, err := server.db.ClaimJob(testWorkerID)
+	member, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, member)
-	server.workerPool.processJob(testWorkerID, member)
-	job, err := server.db.ClaimJob(testWorkerID)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, member)
+	job, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.True(t, job.IsSynthesisJob())
@@ -50,7 +51,7 @@ func TestSuppliedSynthesisHistoryPreservesRetryOutput(t *testing.T) {
 	testenv.SetDataDir(t)
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	server.workerPool.retryBackoff = 0
+	server.workerPool.RetryBackoff = 0
 	calls := 0
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "history-retry", ReviewFn: func(_ context.Context, _, _, _ string, out io.Writer) (string, error) {
 		calls++
@@ -63,10 +64,10 @@ func TestSuppliedSynthesisHistoryPreservesRetryOutput(t *testing.T) {
 	}})
 	job := readySuppliedSynthesis(t, server, "history-retry", "Verify.", string(testutil.ReviewFixtureJSON("## Findings\n- [P1] Missing validation")))
 	for attempt := range 2 {
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		if attempt == 0 {
 			var err error
-			job, err = db.ClaimJob(testWorkerID)
+			job, err = db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, job)
 		}
@@ -104,7 +105,7 @@ func TestSuppliedSynthesisHistoryWriteFailureStopsExecution(t *testing.T) {
 			}
 			_, err := db.ExecContext(t.Context(), statement)
 			require.NoError(t, err)
-			server.workerPool.processJob(testWorkerID, job)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(storage.JobStatusFailed, stored.Status)
@@ -137,7 +138,7 @@ func TestSuppliedSynthesisHistoryKeepsCanceledOutput(t *testing.T) {
 	}})
 	job := readySuppliedSynthesis(t, server, "history-cancel", "Verify.", string(testutil.ReviewFixtureJSON("## Findings\n- [P1] Missing validation")))
 	done := make(chan struct{})
-	go func() { defer close(done); server.workerPool.processJob(testWorkerID, job) }()
+	go func() { defer close(done); server.workerPool.ProcessJob(jobtest.TestWorkerID, job) }()
 	t.Cleanup(func() { server.workerPool.CancelJob(job.ID); <-done })
 	<-entered
 	running, err := db.ListReviewInvocations(t.Context(), job.ID)
@@ -170,7 +171,7 @@ func TestSuppliedSynthesisWithoutAgentHasNoInvocation(t *testing.T) {
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
 			job := readySuppliedSynthesis(t, server, "history-no-call", tc.instructions, string(testutil.ReviewFixtureJSON(tc.member)))
-			server.workerPool.processJob(testWorkerID, job)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(storage.JobStatusDone, stored.Status)

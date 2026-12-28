@@ -14,6 +14,8 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
@@ -119,8 +121,8 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if early != nil {
 		return early, nil
 	}
-	descriptor.jobType = storage.JobTypeForEnqueue(descriptor.baseOpts())
-	descriptor.branch = git.InferBranchForCommit(ctx, checkoutRoot, descriptor.sessionSHA)
+	descriptor.JobType = storage.JobTypeForEnqueue(descriptor.BaseOpts())
+	descriptor.Branch = git.InferBranchForCommit(ctx, checkoutRoot, descriptor.SessionSHA)
 	cfg := s.configWatcher.Config().ForRepo(checkoutRoot)
 	run := uuid.New()
 	members := make([]storage.EnqueueOpts, len(req.Members))
@@ -160,15 +162,15 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if err != nil {
 		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis check: %v", err)), nil
 	}
-	var frozen suppliedReviewSnapshot
+	var frozen reviewplan.SuppliedReviewSnapshot
 	if err := json.Unmarshal([]byte(synthesis.PanelMemberConfigJSON), &frozen); err != nil {
 		return nil, err
 	}
 	synthesis.JobType, synthesis.Prompt, synthesis.PromptPrebuilt = storage.JobTypeSynthesis, "", false
 	synthesis.PanelRunUUID, synthesis.PanelRole, synthesis.PanelName = &run, storage.PanelRoleSynthesis, "supplied"
-	synthesis.PanelMemberConfigJSON, err = (synthesisJobConfig{
+	synthesis.PanelMemberConfigJSON, err = (reviewplan.SynthesisJobConfig{
 		Instructions: synth.Instructions, Check: check, HoldSynthesis: req.HoldSynthesis, Supplied: &frozen,
-	}).encode()
+	}).Encode()
 	if err != nil {
 		return nil, err
 	}
@@ -191,11 +193,11 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		ids[i] = job.ID
 	}
 	parent.RepoPath, parent.RepoName = repo.RootPath, repo.Name
-	s.logEnqueueSideEffects(parent, enqueueSideEffectInputs{repo: repo, gitRef: descriptor.gitRef, agentName: parent.Agent, reviewType: parent.ReviewType})
+	s.logEnqueueSideEffects(parent, enqueueSideEffectInputs{repo: repo, gitRef: descriptor.GitRef, agentName: parent.Agent, reviewType: parent.ReviewType})
 	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: run, MemberJobIDs: ids})
 }
 
-func (c *SuppliedPanelCheck) jobConfig() (*ciCheckConfig, error) {
+func (c *SuppliedPanelCheck) jobConfig() (*reviewplan.CiCheckConfig, error) {
 	if c == nil {
 		return nil, nil
 	}
@@ -203,7 +205,7 @@ func (c *SuppliedPanelCheck) jobConfig() (*ciCheckConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	check := &ciCheckConfig{Model: strings.TrimSpace(c.Model), Reasoning: reasoning, Rewrite: c.Rewrite}
+	check := &reviewplan.CiCheckConfig{Model: strings.TrimSpace(c.Model), Reasoning: reasoning, Rewrite: c.Rewrite}
 	if c.Rewrite && c.PullRequest != nil {
 		check.PullRequest = prompt.PullRequestBlock(prompt.PullRequest{Title: c.PullRequest.Title, Description: c.PullRequest.Description})
 	}
@@ -240,7 +242,7 @@ func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int
 	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: *receipt.PanelRunUUID, MemberJobIDs: ids})
 }
 
-func suppliedPanelJobOpts(descriptor targetDescriptor, req daemonapi.EnqueueRequest, cfg *config.Config) (storage.EnqueueOpts, error) {
+func suppliedPanelJobOpts(descriptor cipoll.TargetDescriptor, req daemonapi.EnqueueRequest, cfg *config.Config) (storage.EnqueueOpts, error) {
 	if strings.TrimSpace(req.Agent) == "" {
 		return storage.EnqueueOpts{}, fmt.Errorf("agent is required")
 	}
@@ -268,7 +270,7 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req daemonapi.EnqueueRequ
 	if err != nil {
 		return storage.EnqueueOpts{}, err
 	}
-	opts := descriptor.baseOpts()
+	opts := descriptor.BaseOpts()
 	opts.Agent, opts.Model, opts.Provider, opts.Reasoning = execution.Agent, execution.Model, strings.TrimSpace(req.Provider), reasoning
 	opts.RequestedModel, opts.RequestedProvider = strings.TrimSpace(req.Model), opts.Provider
 	opts.ReviewType, opts.Prompt, opts.PromptPrebuilt = req.ReviewType, req.ReviewPrompt, true

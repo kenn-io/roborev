@@ -182,8 +182,8 @@ func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
 			daemonapi.ShutdownCleanupRetryInterval = originalRetryInterval
 		})
 
-		server.workerPool.wg.Add(1)
-		close(server.workerPool.readyCh)
+		server.workerPool.Wg.Add(1)
+		close(server.workerPool.ReadyCh)
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- server.Stop() }()
 		synctest.Wait()
@@ -193,7 +193,7 @@ func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
 
 		_, err = server.db.ExecContext(t.Context(), `DROP TABLE daemon_state`)
 		require.NoError(t, err)
-		server.workerPool.wg.Done()
+		server.workerPool.Wg.Done()
 
 		stopErr := <-stopDone
 		require.ErrorContains(t, stopErr, "clear shutdown drain state")
@@ -230,8 +230,8 @@ func TestStopKeepsRuntimePublishedUntilWorkersFinish(t *testing.T) {
 			nil,
 		))
 
-		server.workerPool.wg.Add(1)
-		close(server.workerPool.readyCh)
+		server.workerPool.Wg.Add(1)
+		close(server.workerPool.ReadyCh)
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- server.Stop() }()
 
@@ -242,7 +242,7 @@ func TestStopKeepsRuntimePublishedUntilWorkersFinish(t *testing.T) {
 		assert.FileExists(t, daemonapi.RuntimePath())
 		assert.Empty(t, stopDone)
 
-		server.workerPool.wg.Done()
+		server.workerPool.Wg.Done()
 		stopErr := <-stopDone
 		require.NoError(t, stopErr)
 		assert.NoFileExists(t, daemonapi.RuntimePath())
@@ -258,8 +258,8 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 
-	server.workerPool.wg.Add(1)
-	close(server.workerPool.readyCh)
+	server.workerPool.Wg.Add(1)
+	close(server.workerPool.ReadyCh)
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- server.Stop() }()
 
@@ -275,7 +275,7 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 
-	server.workerPool.wg.Done()
+	server.workerPool.Wg.Done()
 	// Wait for graceful HTTP teardown too. net/http may wait for connections
 	// that have been accepted but have not sent request headers yet.
 	stopErr := <-stopDone

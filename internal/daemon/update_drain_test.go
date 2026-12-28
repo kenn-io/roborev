@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -95,7 +96,7 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 	require.NotNil(t, job)
 	checked := make(chan struct{})
 	release := make(chan struct{})
-	server.workerPool.classify = func(agentName, message string) agent.LimitClassification {
+	server.workerPool.Classify = func(agentName, message string) agent.LimitClassification {
 		close(checked)
 		<-release
 		return agent.LimitClassification{
@@ -105,11 +106,11 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 	transitionDone := make(chan struct{})
 	go func() {
 		defer close(transitionDone)
-		server.workerPool.failOrRetryAgentContext(
+		server.workerPool.FailOrRetryAgentContext(
 			t.Context(), "worker-update", job, "test", "provider error",
 		)
 	}()
-	require.True(t, waitForUpdateSignal(checked, time.Second))
+	require.True(t, jobtest.WaitForUpdateSignal(checked, time.Second))
 	type prepareResult struct {
 		status daemonapi.UpdateDrainStatus
 		err    error
@@ -121,13 +122,13 @@ func TestInterruptPreparationLinearizesWithRetryTransition(t *testing.T) {
 		)
 		prepared <- prepareResult{status: status, err: prepareErr}
 	}()
-	// Wall-clock wait: attemptTransitionsMu contention.
+	// Wall-clock wait: AttemptTransitionsMu contention.
 	assert.Never(t, func() bool {
 		return len(prepared) != 0
 	}, 20*time.Millisecond, time.Millisecond)
 
 	close(release)
-	require.True(t, waitForUpdateSignal(transitionDone, time.Second))
+	require.True(t, jobtest.WaitForUpdateSignal(transitionDone, time.Second))
 	result := <-prepared
 	require.NoError(t, result.err)
 	assert.Equal(t, 0, result.status.TargetedRunningJobs)
@@ -223,9 +224,9 @@ func TestReleaseClearsInterruptTargetsBeforeOpeningClaimGate(t *testing.T) {
 	}()
 	// Wall-clock wait: SQLite write lock contention.
 	cleared := assert.Eventually(t, func() bool {
-		server.workerPool.runningJobsMu.Lock()
-		defer server.workerPool.runningJobsMu.Unlock()
-		_, targeted := server.workerPool.updateInterruptTargets[targetID]
+		server.workerPool.RunningJobsMu.Lock()
+		defer server.workerPool.RunningJobsMu.Unlock()
+		_, targeted := server.workerPool.UpdateInterruptTargets[targetID]
 		return !targeted
 	}, 5*time.Second, 10*time.Millisecond)
 
@@ -292,7 +293,7 @@ func TestInterruptDrainRetriesFailedAttemptRequeue(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	assert.True(t, server.workerPool.handleUpdateInterruption(ctx, "worker-update", job))
+	assert.True(t, server.workerPool.HandleUpdateInterruption(ctx, "worker-update", job))
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusRunning, stored.Status)
@@ -389,7 +390,7 @@ func TestInterruptDrainWaitsUntilEveryTargetUnwinds(t *testing.T) {
 				claimed, err := db.ClaimJob("worker-update")
 				require.NoError(t, err)
 				require.Equal(t, job.ID, claimed.ID)
-				server.workerPool.activeWorkers.Store(1)
+				server.workerPool.ActiveWorkersValue.Store(1)
 				lease := prepareUpdateDrain(t, server, "owner-interrupt", "interrupt")
 
 				firstRelease := releaseUpdateDrain(t, server, lease.LeaseToken)
@@ -408,7 +409,7 @@ func TestInterruptDrainWaitsUntilEveryTargetUnwinds(t *testing.T) {
 					`, job.ID)
 					require.NoError(t, err)
 				} else {
-					setJobStatus(t, db, job.ID, terminal)
+					jobtest.SetJobStatus(t, db, job.ID, terminal)
 				}
 				// A terminal job still holds the drain until its worker unwinds.
 				time.Sleep(updateRecoveryRetryInterval)
@@ -417,7 +418,7 @@ func TestInterruptDrainWaitsUntilEveryTargetUnwinds(t *testing.T) {
 				require.NoError(t, err)
 				assert.True(t, draining)
 
-				server.workerPool.activeWorkers.Store(0)
+				server.workerPool.ActiveWorkersValue.Store(0)
 				// Advance the retry timer without imposing a wall-clock deadline
 				// on the database write, which can be slow on Windows runners.
 				time.Sleep(updateRecoveryRetryInterval)

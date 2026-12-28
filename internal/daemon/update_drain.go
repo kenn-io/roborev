@@ -92,8 +92,8 @@ func (c *updateDrainCoordinator) prepare(ownerID, policy string) (daemonapi.Upda
 	}
 
 	if policy == updatePolicyInterrupt {
-		s.workerPool.attemptTransitionsMu.Lock()
-		defer s.workerPool.attemptTransitionsMu.Unlock()
+		s.workerPool.AttemptTransitionsMu.Lock()
+		defer s.workerPool.AttemptTransitionsMu.Unlock()
 	}
 	if err := s.db.SetShutdownDraining(true); err != nil {
 		return daemonapi.UpdateDrainStatus{}, fmt.Errorf("block job claims for update: %w", err)
@@ -115,7 +115,7 @@ func (c *updateDrainCoordinator) prepare(ownerID, policy string) (daemonapi.Upda
 	}
 	s.updateDrain = lease
 	if policy == updatePolicyInterrupt {
-		s.workerPool.interruptJobsForUpdateLocked(ids)
+		s.workerPool.InterruptJobsForUpdateLocked(ids)
 	}
 	c.armExpiryLocked(lease, lease.expiresAt.Sub(c.now()))
 	return c.snapshotLocked(lease)

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -32,7 +33,7 @@ func TestHandleBatchJobs(t *testing.T) {
 	// Job 1: with review
 	job1, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
 	require.NoError(t, err)
-	setJobStatus(t, db, job1.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, job1.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job1.ID, "test", "p1", "o1"))
 
 	// Job 2: no review
@@ -823,7 +824,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			Label:   "compact-all-20240101-120000",
 		})
 		// Force to running so CompleteJob can transition it to done.
-		setJobStatus(t, db, compactJob.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, compactJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, compactJob.ID, "test", "consolidated findings", "FAIL: issues found")
 
 		w := serve(server, testutil.MakeJSONRequest(
@@ -848,7 +849,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			Branch: "feature/foo",
 			Agent:  "test",
 		})
-		setJobStatus(t, db, rangeJob.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, rangeJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "FAIL: issues found")
 
 		w := serve(server, testutil.MakeJSONRequest(
@@ -1156,7 +1157,7 @@ func TestHandleFixJobRebaseTargetsBranchTip(t *testing.T) {
 		Agent:    "test",
 	})
 	require.NoError(t, err)
-	setJobStatus(t, db, reviewJob.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, reviewJob.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(
 		db, reviewJob.ID, "test", "prompt", "FAIL: issues found",
 	))
@@ -1171,7 +1172,7 @@ func TestHandleFixJobRebaseTargetsBranchTip(t *testing.T) {
 		ParentJobID: reviewJob.ID,
 	})
 	require.NoError(t, err)
-	setJobStatus(t, db, staleFix.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, staleFix.ID, storage.JobStatusRunning)
 	require.NoError(t, db.CompleteFixJob(staleFix.ID, "test", "done",
 		"diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-test content\n+fixed\n",
 	))

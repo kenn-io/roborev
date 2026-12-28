@@ -26,7 +26,7 @@ func TestInterruptShutdownRequeuesRunningJobs(t *testing.T) {
 			require.NotNil(t, job)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			server.workerPool.registerRunningJob(job.ID, cancel, time.Time{}, nil)
+			server.workerPool.RegisterRunningJob(job.ID, cancel, time.Time{}, nil)
 			if tc.alreadyDraining {
 				require.NoError(t, server.beginShutdownDrain())
 			}
@@ -35,7 +35,7 @@ func TestInterruptShutdownRequeuesRunningJobs(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 			require.ErrorIs(t, ctx.Err(), context.Canceled)
-			assert.True(server.workerPool.stopped)
+			assert.True(server.workerPool.Stopped)
 			assert.True(server.shutdownDraining)
 			requested := false
 			select {
@@ -45,7 +45,7 @@ func TestInterruptShutdownRequeuesRunningJobs(t *testing.T) {
 			}
 			assert.True(requested)
 			// The canceled worker unwinds through the update-interruption path.
-			assert.True(server.workerPool.handleUpdateInterruption(ctx, "worker-interrupt", job))
+			assert.True(server.workerPool.HandleUpdateInterruption(ctx, "worker-interrupt", job))
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(storage.JobStatusQueued, stored.Status)
@@ -73,5 +73,5 @@ func TestInterruptShutdownGateFailureKeepsDaemonRunning(t *testing.T) {
 	response := postUpdateDrain(t, server, "/api/shutdown/interrupt", struct{}{})
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.False(t, server.shutdownDraining)
-	assert.False(t, server.workerPool.stopped)
+	assert.False(t, server.workerPool.Stopped)
 }

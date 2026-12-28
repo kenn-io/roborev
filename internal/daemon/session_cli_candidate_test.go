@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -70,7 +71,7 @@ func TestFindCompatibleReusableSessionUsesResolvedAgentCLI(t *testing.T) {
 		Agent: "gemini", Model: "gemini-3.1-pro-preview", Reasoning: "thorough",
 		ReviewType: config.ReviewTypeDefault,
 	}
-	sessionID, _, _ := findCompatibleReusableSession(
+	sessionID, _, _ := cipoll.FindCompatibleReusableSession(
 		t.Context(), db, repoRoot, sha, opts, nil, nil, cfg, nil, 0,
 	)
 	assert.Equal(t, "older-gemini-session", sessionID)
