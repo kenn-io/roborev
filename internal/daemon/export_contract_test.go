@@ -346,6 +346,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				Kind:       "defect",
 				Topic:      "security",
 				Confidence: 0.85,
+				Unlikely:   true,
 				Problem:    "Missing validation.",
 				Fix:        "Validate input.",
 				File:       "auth/login.go",
@@ -353,7 +354,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				EndLine:    12,
 				Location:   "auth/login.go:10-12",
 			},
-			{Severity: "low", Problem: "Clarify comment.", Fix: "Update comment wording."},
+			{Severity: "low", Nit: true, Problem: "Clarify comment.", Fix: "Update comment wording."},
 		},
 	}
 	synthDoc := structuredreview.Document{
@@ -645,6 +646,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2FindingKeys {
 					requireJSONKey(t, populated, key)
 				}
+				assert.True(assertJSONBool(t, populated, "unlikely"))
 				assert.Equal("high", assertJSONString(t, populated, "severity"))
 				assert.Equal("defect", assertJSONString(t, populated, "kind"))
 				assert.Equal("security", assertJSONString(t, populated, "topic"))
@@ -660,6 +662,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				for _, key := range exportReviewsV2FindingKeys {
 					requireJSONKey(t, nullable, key)
 				}
+				assert.True(assertJSONBool(t, nullable, "nit"))
 				assert.Equal("low", assertJSONString(t, nullable, "severity"))
 				assert.Equal("Clarify comment.", assertJSONString(t, nullable, "problem"))
 				assert.Equal("Update comment wording.", assertJSONString(t, nullable, "fix"))

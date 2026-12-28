@@ -77,6 +77,9 @@ func (b mcpBackend) ListJobs(ctx context.Context, q mcpserver.JobsQuery) (mcpser
 		Cursor:          q.Cursor,
 		PanelRun:        q.PanelRun,
 	}
+	if q.IncludePanelMembers {
+		input.IncludePanelMembers = "true"
+	}
 	if q.ID > 0 {
 		input.ID = q.ID
 	}

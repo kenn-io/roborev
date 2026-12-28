@@ -126,13 +126,12 @@ func TestExportReviewsCmdSendsUpdatedSinceOnEveryPage(t *testing.T) {
 }
 
 func TestExportReviewsCmdKeepsDocumentAsJSONObject(t *testing.T) {
-	// The daemon exports every document in version 3. One finding is from a
-	// reviewing agent; the other has no kind and no location, as goal reviews
-	// and converted historical reviews may.
+	// One finding is from a reviewing agent. The other has no kind or location,
+	// as in goal reviews and converted historical reviews.
 	const document = `{"schema_version":3,"summary":"Two problems.","verdict":"fail","findings":[` +
-		`{"severity":"high","kind":"defect","topic":"security","confidence":0.8,"problem":"The token is logged.","fix":"Redact the token.",` +
+		`{"severity":"high","kind":"defect","topic":"security","confidence":0.8,"unlikely":true,"problem":"The token is logged.","fix":"Redact the token.",` +
 		`"file":"auth/login.go","start_line":42,"end_line":42,"location":"auth/login.go:42"},` +
-		`{"severity":"low","kind":null,"topic":null,"confidence":null,"problem":"Typo in a comment.","fix":"Fix the spelling.",` +
+		`{"severity":"low","kind":null,"topic":null,"confidence":null,"nit":true,"problem":"Typo in a comment.","fix":"Fix the spelling.",` +
 		`"file":null,"start_line":null,"end_line":null,"location":null}]}`
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {

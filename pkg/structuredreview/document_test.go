@@ -94,9 +94,9 @@ func TestDecodeRejectsVersion3FieldsInOlderDocuments(t *testing.T) {
 
 func TestDecodeRejectsInvalidClassifications(t *testing.T) {
 	for _, tc := range []struct{ name, raw, want string }{
-		{"version 2 false", `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","location":null,"unlikely":false}]}`, "unlikely, which needs schema_version 4"},
-		{"version 3 false", `{"schema_version":3,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","unlikely":false}]}`, "unlikely, which needs schema_version 4"},
-		{"version 3 checked finding", `{"schema_version":3,"summary":"s","verdict":"fail","findings":[],"check":{"status":"completed","findings":[{"outcome":"kept","finding":{"severity":"low","problem":"p","fix":"f","unlikely":true},"verdicts":[]}]}}`, "unlikely, which needs schema_version 4"},
+		{"version 2 false", `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","location":null,"unlikely":false}]}`, "unlikely, which needs schema_version 3"},
+		{"version 3 null", `{"schema_version":3,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","unlikely":null}]}`, "invalid unlikely"},
+		{"version 3 checked finding", `{"schema_version":3,"summary":"s","verdict":"fail","findings":[],"check":{"status":"completed","findings":[{"outcome":"kept","finding":{"severity":"low","problem":"p","fix":"f","unlikely":"yes"},"verdicts":[]}]}}`, "invalid unlikely"},
 		{"version 4", `{"schema_version":4,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","unlikely":null}]}`, "invalid unlikely"},
 		{"version 4 string", `{"schema_version":4,"summary":"s","verdict":"fail","findings":[{"severity":"low","problem":"p","fix":"f","unlikely":"yes"}]}`, "invalid unlikely"},
 	} {
@@ -325,17 +325,13 @@ func TestNitVersionAndRoundTrip(t *testing.T) {
 	current, err := Decode(raw)
 	require.NoError(t, err)
 	assert.Equal(t, labels, current.Check.Findings[0].Labels)
-	old, err := doc.MarshalVersion3()
+	exported, err := doc.MarshalVersion3()
 	require.NoError(t, err)
-	assert.Contains(t, string(old), `"schema_version":3`)
-	assert.NotContains(t, string(old), `"nit"`)
-	assert.NotContains(t, string(old), `"unlikely"`)
-	decoded, err := Decode(old)
+	decoded, err := Decode(exported)
 	require.NoError(t, err)
-	require.Len(t, decoded.Findings, 1)
-	require.NotNil(t, decoded.Check)
-	require.Len(t, decoded.Check.Findings, 1)
-	assert.Equal(t, labels, decoded.Check.Findings[0].Labels)
+	assert.Equal(t, 3, decoded.SchemaVersion)
+	assert.Equal(t, current.Findings, decoded.Findings)
+	assert.Equal(t, current.Check, decoded.Check)
 }
 
 func TestFoldedMarkdown(t *testing.T) {

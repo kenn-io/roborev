@@ -1345,7 +1345,7 @@ const exportTestCheckedDocument = `{"schema_version":4,"summary":"1 finding.","v
 	`{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"unlikely":true,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]}],` +
 	`"check":{"status":"completed","findings":[` +
 	`{"outcome":"kept","finding":{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"unlikely":true,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]},"verdicts":[{"keep":true,"evidence":"go test ./save: FAIL"}]},` +
-	`{"outcome":"dropped","finding":{"severity":"medium","kind":"defect","topic":null,"confidence":0.6,"problem":"Build breaks.","fix":"Add the import.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[1]},"verdicts":[{"keep":false,"evidence":"go build ./...: ok","reason":"The import exists."}]}]}}`
+	`{"outcome":"dropped","finding":{"severity":"medium","kind":"defect","topic":null,"confidence":0.6,"nit":true,"problem":"Build breaks.","fix":"Add the import.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[1]},"verdicts":[{"keep":false,"evidence":"go build ./...: ok","reason":"The import exists."}]}]}}`
 
 func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	t.Parallel()
@@ -1364,8 +1364,7 @@ func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	require.NotNil(t, got.Check, "export keeps the checker record")
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)
-	wantV2 := strings.ReplaceAll(strings.Replace(exportTestCheckedDocument, `"schema_version":4`, `"schema_version":3`, 1), `"unlikely":true,`, "")
-	assert.JSONEq(wantV2, string(raw))
+	assert.JSONEq(strings.Replace(exportTestCheckedDocument, `"schema_version":4`, `"schema_version":3`, 1), string(raw))
 	assert.NotContains(derefString(page.Reviews[0].Content), "go build", "content stays the review Markdown")
 
 	var value any
@@ -1381,6 +1380,8 @@ func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	require.NotNil(t, check, "the generated client reads the checker record")
 	require.Len(t, check.Findings, 2)
 	dropped := check.Findings[1]
+	assert.Equal(new(true), check.Findings[0].Finding.Unlikely)
+	assert.Equal(new(true), dropped.Finding.Nit)
 	assert.Equal(structuredreview.CheckDropped, dropped.Outcome)
 	assert.Equal("Build breaks.", dropped.Finding.Problem)
 	require.Len(t, dropped.Verdicts, 1)

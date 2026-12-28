@@ -129,8 +129,8 @@ that require stability across upgrades should pass --schema-version explicitly.
 Within a schema version, changes are strictly additive: existing fields are
 never removed, renamed, or changed in type or nullability, and consumers should
 ignore unknown fields. Export schema_version 2 emits structured document objects
-in document version 3 without unlikely or nit (and version 0 for historical
-unstructured Markdown reviews).`),
+in document version 3 with optional nit and unlikely flags. Historical
+unstructured Markdown reviews use version 0.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
