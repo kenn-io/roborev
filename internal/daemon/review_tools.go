@@ -78,6 +78,13 @@ func reviewJobSettings(ctx context.Context, job *storage.ReviewJob, configRepoPa
 	return currentReviewSettings(*job, repoCfg, cfg)
 }
 
+// ReviewJobTools returns the tool policy a review job runs under, or nil when
+// it has none.
+func ReviewJobTools(ctx context.Context, job *storage.ReviewJob, configRepoPath string, cfg *config.Config) (*config.ReviewToolPolicy, error) {
+	settings, err := reviewJobSettings(ctx, job, configRepoPath, cfg)
+	return settings.Tools, err
+}
+
 // validateMemberTools checks that each strict member's agent and backup can
 // enforce its policy before any member job is enqueued.
 func validateMemberTools(members []config.ResolvedMember, repoCfg *config.RepoConfig, cfg *config.Config) error {

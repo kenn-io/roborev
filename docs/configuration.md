@@ -966,6 +966,8 @@ sources = ["read", "find"]
     fails before it starts. Strict policies cannot be combined with agentic
     mode. Only Claude Code supports strict policies; see
     [Strict Claude Code Reviews](/docs/agents/#strict-claude-code-reviews).
+- A rerun with another agent is refused, and the earlier review stays, if that
+    agent cannot enforce the policy.
 
 The operator sets up MCP access in `~/.roborev/config.toml`:
 
