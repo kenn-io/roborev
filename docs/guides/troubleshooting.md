@@ -38,12 +38,13 @@ zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
 `~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
 `~/.config/fish/config.fish`. The daemon runs your interactive login shell
 (`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
-unusable. On Windows, Check again also picks up folders added to your user
-`PATH`. Check again also applies the login shell's directory order, but keeps
-directories already in the daemon's `PATH` if the shell no longer lists them. To
-remove those directories, or when using only the CLI, run
-`roborev daemon restart` from a shell where the agent works. You can also set
-the agent's `*_cmd` config key to an absolute path.
+unusable. On Windows, command lookups and Check again refresh `PATH` from both
+user and system entries so newly installed Git, review agents, and hook tools
+work without restarting the daemon. Check again also applies the login shell's
+directory order, but keeps directories already in the daemon's `PATH` if the
+shell no longer lists them. To remove those directories, or when using only the
+CLI, run `roborev daemon restart` from a shell where the agent works. You can
+also set the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.
@@ -53,12 +54,21 @@ checks.
 If an installed review agent CLI is not signed in, roborev fails the review
 immediately (or moves to a configured backup agent) and prints the login command
 (`codex login`, `claude auth login`, `agy login`, or generic CLI guidance).
-`roborev doctor` marks the agent `sign-in needed`, and `roborev daemon status`
-degrades the `agents` health component when no usable backup can take over.
+Roborev also probes Codex, Claude Code (excluding `<model>@<base_url>` proxy
+routes), and Gemini (`agy`) sign-in before review during setup, in
+`roborev doctor` (marking affected agents, panel members, and synthesis agents
+`sign-in needed`), and in the browser UI (**Sign-in needed**).
+`roborev daemon status` degrades the `agents` health component when no usable
+backup can take over.
 
 Run the printed login command—or switch to another configured agent—and rerun
-the failed review. Rerunning an ordinary sign-in failure uses the repository's
-current agent (or backup).
+the failed review. In a local browser session, when Codex or Claude Code is
+signed out and the other is installed and usable (with no per-level review agent
+override pinning the signed-out agent), the setup step and sign-in-failed
+default or exhaustive commit, range, and dirty reviews offer a one-click switch
+that makes the other agent your default review agent, clears review model
+overrides, and rechecks or reruns. Rerunning an ordinary sign-in failure uses
+the repository's current agent (or backup).
 
 ## Missing or unstructured reviews after upgrade
 
@@ -123,15 +133,31 @@ HOOKS="$(git rev-parse --path-format=absolute --git-path hooks)"
 cat "$HOOKS/post-commit"
 ```
 
-A healthy hook contains a `roborev enqueue` call. You should see something like:
+A healthy hook calls `roborev post-commit` through the `ROBOREV` variable. You
+should see something like:
 
 ```bash
 #!/bin/sh
-# roborev post-commit hook - auto-reviews every commit
-roborev enqueue --quiet 2>/dev/null
+# roborev post-commit hook v6 - auto-reviews every commit
+ROBOREV="/usr/local/bin/roborev"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
+fi
+"$ROBOREV" post-commit
 ```
 
+If you already had a post-commit hook written as a shell script, roborev adds
+the same call to it inside a `_roborev_hook` function. roborev doesn't edit
+hooks in other languages, such as Python or Node.js; make those run
+`roborev post-commit` themselves.
+
 If the file is missing, run `roborev hook install` to create it.
+
+If that command warns that reviews may not run, a global or system
+`core.hooksPath` points Git to another directory. See
+[Git Hook Maintenance](/docs/guides/repository-management/#git-hook-maintenance)
+for when to ignore the warning and how to fix it.
 
 ### Check the daemon is running
 
@@ -205,8 +231,10 @@ the daemon log. The next successful poll clears the current failure and
 preserves error history; discovery continues to use previously known
 repositories when available.
 
-A failed lookup retries after 15 minutes, then 30, then hourly, so a token or
-access fix appears on the first poll after that window.
+A failed lookup retries with exponential backoff starting at the lesser of
+`repo_refresh_interval` and `15m` (default `5m`, then `10m`, `20m`, `40m`) up to
+`max(repo_refresh_interval, 1h)`, so a token or access fix appears on the first
+poll after that window.
 
 Check the operation and category before changing configuration. For HTTP 401 or
 403, check the CI credential and its repository permissions. For rate limits,
@@ -216,11 +244,12 @@ persistent failure stays unhealthy until that operation succeeds.
 
 ### Post-commit hook log
 
-roborev logs every post-commit hook invocation to `~/.roborev/post-commit.log`
-as JSONL. Each entry records a timestamp, the repository path, the outcome (`ok`
-or `error`), and a reason when the hook skips or fails. This is useful for
-diagnosing silent hook failures, especially in linked git worktrees where path
-resolution issues can prevent the hook from firing.
+Except during a rebase, roborev logs every post-commit hook invocation to
+`~/.roborev/post-commit.log` as JSONL. Each entry records a timestamp, the
+repository path, the outcome (`ok` or `error`), and a reason when the hook skips
+or fails. This is useful for diagnosing silent hook failures, especially in
+linked git worktrees where path resolution issues can prevent the hook from
+firing.
 
 When the hook cannot queue a commit, it also prints a warning after
 `git commit`, for example
@@ -249,18 +278,25 @@ Other tools (Husky, lefthook, pre-commit, overcommit) can overwrite or corrupt
 the post-commit hook. Symptoms include:
 
 - A stray `fi` with no matching `if`
-- Missing `roborev enqueue` line
+- No line that runs `roborev post-commit`, either directly or as
+    `"$ROBOREV" post-commit`
 - The hook file containing only another tool's boilerplate
 
-To diagnose, inspect the hook file and look for the `roborev enqueue` call. If
-it's missing or the file looks wrong, reinstall:
+To diagnose, inspect the hook file and look for either call. Hooks that roborev
+installs use `"$ROBOREV" post-commit`. A hook that calls `roborev post-commit`
+directly, such as one from a hook manager, also works and doesn't need
+reinstalling.
+
+If the call is missing or the file looks wrong, reinstall. This overwrites the
+`post-commit`, `post-rewrite`, and `pre-push` hooks, including commands other
+tools added to them, so save those commands first:
 
 ```bash
 roborev hook install --force
 ```
 
-If your repo uses a hook manager, you may need to add the `roborev enqueue` call
-to your hook manager's post-commit configuration instead. See
+If your repo uses a hook manager, you may need to add a `roborev post-commit`
+call to your hook manager's post-commit configuration instead. See
 [Review Hooks](/docs/guides/hooks/) for details on hook managers and
 `core.hooksPath`.
 
@@ -268,23 +304,26 @@ to your hook manager's post-commit configuration instead. See
 
 If the above steps don't resolve the issue, reset everything:
 
-**Replace just the hook** with a known-good version:
+**Replace just the hooks** with known-good versions:
 
 ```bash
 roborev hook install --force
 ```
 
-This overwrites the existing post-commit hook entirely.
+This overwrites the existing `post-commit`, `post-rewrite`, and `pre-push` hooks
+entirely, including commands other tools added to them.
 
-**Full reset:** re-initialize the repo, daemon, and hook from scratch:
+**Full reset:** replace the hooks, register the repo again, and restart the
+daemon:
 
 ```bash
-roborev init --force
+roborev hook install --force
+roborev init
+roborev daemon restart
 ```
 
-This is the "nuke it from orbit" option: it re-registers the repo with the
-daemon, reinstalls the hook, and restarts the daemon. Use this when you're not
-sure what's wrong and want a clean slate.
+Use this when you're not sure what's wrong and want a clean slate. Your config
+and stored reviews are kept.
 
 ## Automation works in Claude Code CLI but not Claude Desktop
 

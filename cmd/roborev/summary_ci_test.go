@@ -11,6 +11,11 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestFormatCICostPartialSpend(t *testing.T) {
+	cost := storage.CostAggregate{TotalUSD: 4, JobsTotal: 1}
+	assert.Equal(t, "$4.00 (0/1 eligible jobs priced)", formatCICost(cost))
+}
+
 func TestPrintSummary_CI(t *testing.T) {
 	ci := &storage.CISummary{
 		TotalPanels: 9, ActivePanels: 1, PostedPanels: 1, RetiredUnpostedPanels: 7, ClosedBeforePost: 1,

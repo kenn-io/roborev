@@ -209,3 +209,10 @@ func TestApplyAgentConfigOverridesCodexNoConfigLeavesAgentUnchanged(t *testing.T
 	require.True(t, ok)
 	assert.Empty(t, codex.ConfigOverrides)
 }
+
+func TestCommandOverrideExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	assert.Equal(t, home+"/bin/pi", commandOverrideForAgent("pi", &config.Config{PiCmd: " ~/bin/pi "}))
+}

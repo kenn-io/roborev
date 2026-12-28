@@ -332,8 +332,11 @@ func configureGitForTests(tmpDir string) {
 	// GIT_CONFIG_NOSYSTEM and read the system config. Git for Windows sets
 	// core.autocrlf=true there, which would rewrite LF fixtures as CRLF in
 	// checkouts those runners create. The global config overrides it.
+	//
+	// Temporary repositories need no upkeep, but Git starts another process for it
+	// after every fetch and commit.
 	globalConfig := filepath.Join(tmpDir, ".gitconfig")
-	_ = os.WriteFile(globalConfig, []byte("[core]\n\tautocrlf = false\n"), 0o644)
+	_ = os.WriteFile(globalConfig, []byte("[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o644)
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// Git runners strip GIT_* variables, so this file must also be the

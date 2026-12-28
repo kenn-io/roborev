@@ -20,7 +20,6 @@ func cloneAgent[T any](a *T, mut func(*T)) *T {
 type cliDriver struct {
 	name           string
 	defaultCommand string
-	ignoreModel    bool
 	commandLine    func(a *cliAgent, agentic, planning bool) string
 	review         func(ctx context.Context, a *cliAgent, repoPath, commitSHA, prompt string, output io.Writer) (string, error)
 }
@@ -57,7 +56,7 @@ func (a *cliAgent) WithAgentic(agentic bool) Agent {
 }
 
 func (a *cliAgent) WithModel(model string) Agent {
-	if model == "" || a.driver.ignoreModel {
+	if model == "" {
 		return a
 	}
 	return cloneAgent(a, func(c *cliAgent) { c.Model = model })
@@ -98,7 +97,7 @@ func (a *sessionCLIAgent) WithAgentic(agentic bool) Agent {
 }
 
 func (a *sessionCLIAgent) WithModel(model string) Agent {
-	if model == "" || a.driver.ignoreModel {
+	if model == "" {
 		return a
 	}
 	return cloneAgent(a, func(c *sessionCLIAgent) { c.Model = model })

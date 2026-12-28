@@ -173,7 +173,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	third := repo.CommitFile("a.txt", "c\n", "third")
 	response = postCommitEnqueue(t, server, repo, third)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Contains(response.Body.String(), "paused")
+	assert.Contains(response.Body.String(), "removed")
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
@@ -712,6 +712,21 @@ func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	assert.Empty(t, repos)
 }
 
+func TestWebRepositoriesAddPathPastedInQuotes(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "init")
+	out, err := addWebRepository(ctx, server, `  "`+repo.Path()+`"  `)
+	if runtime.GOOS != "windows" {
+		// Quotes are legal in file names here, so the path stays as typed.
+		assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+		return
+	}
+	require.NoError(t, err)
+	_, ok := listedWebRepository(out, repo.Path())
+	assert.True(t, ok)
+}
+
 func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script stub")
@@ -846,21 +861,19 @@ func reviewWebRepository(ctx context.Context, server *Server, path string) (*Web
 }
 
 func TestWebRepositoryReview(t *testing.T) {
-	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
+	for _, outcome := range []string{"queued", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
-			if outcome == "skipped" {
+			message := "change"
+			if outcome == "queued" {
+				message = "skipme: change"
 				repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 			}
 			if outcome == "enqueue error" {
 				server.agentHealth.wait()
 				server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
 				repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
-			}
-			message := "change"
-			if outcome == "skipped" {
-				message = "skipme: change"
 			}
 			sha := repo.CommitFile("a.txt", "a", message)
 			path := repo.Path()
@@ -898,14 +911,10 @@ func TestWebRepositoryReview(t *testing.T) {
 				require.ErrorContains(t, err, "no review agent available")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
-			case "queued":
+			default:
 				require.NoError(t, err)
 				assert.True(t, out.Body.Queued)
 				assert.Empty(t, out.Body.Reason)
-			default:
-				require.NoError(t, err)
-				assert.False(t, out.Body.Queued)
-				assert.NotEmpty(t, out.Body.Reason)
 			}
 			jobs, err := server.db.ListJobs("", "", 0, 0)
 			require.NoError(t, err)
@@ -1051,8 +1060,14 @@ func TestWebRepositoriesPostCommitHook(t *testing.T) {
 
 	active := testutil.NewGitRepo(t)
 	active.CommitFile("a.txt", "a\n", "init")
-	_, err := addWebRepository(ctx, server, active.Path())
+	shim, err := os.Executable()
 	require.NoError(t, err)
+	active.WriteNamedHook("post-commit", githook.GeneratePostCommitWithBinary(shim))
+	_, err = addWebRepository(ctx, server, active.Path())
+	require.NoError(t, err)
+	body, err := os.ReadFile(filepath.Join(active.Path(), ".git", "hooks", "post-commit"))
+	require.NoError(t, err)
+	assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
 
 	removed := testutil.NewGitRepo(t)
 	removed.CommitFile("a.txt", "a\n", "init")

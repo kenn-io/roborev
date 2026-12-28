@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  formatTokenCount,
   parseCostUsd,
   parseTokenUsage,
   tokenUsageDetail,
@@ -71,17 +70,6 @@ describe("parseCostUsd", () => {
   });
 });
 
-describe("formatTokenCount", () => {
-  it("abbreviates counts by magnitude", () => {
-    expect(formatTokenCount(0)).toBe("0");
-    expect(formatTokenCount(942)).toBe("942");
-    expect(formatTokenCount(2542)).toBe("2.5k");
-    expect(formatTokenCount(47248)).toBe("47k");
-    expect(formatTokenCount(231582)).toBe("232k");
-    expect(formatTokenCount(1_250_000)).toBe("1.3M");
-  });
-});
-
 describe("tokenUsageStats", () => {
   it("emits only the stats the blob reported", () => {
     const usage = parseTokenUsage(
@@ -89,9 +77,14 @@ describe("tokenUsageStats", () => {
     );
     expect(usage).not.toBeNull();
     expect(tokenUsageStats(usage!)).toEqual([
-      { label: "out", value: "2.5k" },
-      { label: "peak", value: "47k" },
+      { label: "out", value: "2.5K" },
+      { label: "peak", value: "47.2K" },
     ]);
+  });
+
+  it("writes a count that rounds up to a million as 1M", () => {
+    const usage = parseTokenUsage(JSON.stringify({ input_tokens: 999_999 }));
+    expect(tokenUsageStats(usage!)).toEqual([{ label: "in", value: "1M" }]);
   });
 });
 

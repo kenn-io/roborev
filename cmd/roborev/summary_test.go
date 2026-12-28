@@ -5,16 +5,19 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRepoLabels(t *testing.T) {
@@ -281,19 +284,18 @@ func TestSummaryFindingRequest(t *testing.T) {
 	parsedServerEndpoint = nil
 	t.Cleanup(func() { parsedServerEndpoint = old })
 	cmd := summaryCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--all", "--findings", "--by", "agent", "--min-samples", "2"})
-	require.NoError(t, cmd.Execute())
+	out, stderr := captureStdoutStderr(t, func() { require.NoError(t, cmd.Execute()) })
+	assert.Empty(t, stderr)
+	assert.Contains(t, out, "Overview")
 	query := <-queries
 	assert.Contains(t, query, "findings=true")
 	assert.Contains(t, query, "by=agent")
 	assert.Contains(t, query, "min_samples=2")
-	assert.Contains(t, out.String(), "Finding outcomes by agent")
+	assert.Contains(t, out, "Finding outcomes by agent")
 
 	cmd = summaryCmd()
-	out.Reset()
-	cmd.SetOut(&out)
+	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetArgs([]string{"--all", "--findings"})
 	require.NoError(t, cmd.Execute())
 	query = <-queries
@@ -415,4 +417,48 @@ func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
 	assert.NotContains(t, out.String(), "Refutes:")
 	assert.NotContains(t, out.String(), "False-positive")
 	assert.NotContains(t, out.String(), "Kata replies")
+}
+
+func TestPrintSummaryOverview(t *testing.T) {
+	cmd := summaryCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	printSummary(cmd, storage.Summary{
+		Overview: storage.OverviewStats{
+			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
+		},
+		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
+	})
+	assert.Contains(t, out.String(),
+		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")
+	assert.Contains(t, out.String(), "Approx: ~$0.25  (0/1 jobs fully priced)")
+}
+
+func TestReportCheckoutScope(t *testing.T) {
+	repo := newTestGitRepo(t)
+	t.Chdir(repo.Dir)
+	queries := make(chan url.Values, 1)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/repos/detail" {
+			testutil.RegisteredPath(repo.Dir, repo.Dir)(w, r)
+			return
+		}
+		queries <- r.URL.Query()
+		writeJSON(w, struct{}{})
+	}))
+	for _, report := range []func() *cobra.Command{summaryCmd, costCmd} {
+		for _, args := range [][]string{{}, {"--repo", repo.Dir}} {
+			cmd := report()
+			cmd.SetArgs(args)
+			cmd.SetOut(&bytes.Buffer{})
+			require.NoError(t, cmd.Execute())
+			q := <-queries
+			assert.NotEmpty(t, q.Get("repo"))
+			if len(args) == 0 {
+				assert.Equal(t, "true", q.Get("shared_history"))
+			} else {
+				assert.NotContains(t, q, "shared_history")
+			}
+		}
+	}
 }

@@ -59,6 +59,8 @@ components:
         job_id:
           format: int64
           type: integer
+        repo_path:
+          type: string
         sha:
           type: string
       required:
@@ -4045,6 +4047,9 @@ components:
         running:
           format: int64
           type: integer
+        skipped:
+          format: int64
+          type: integer
         total:
           format: int64
           type: integer
@@ -4055,6 +4060,7 @@ components:
         - done
         - failed
         - canceled
+        - skipped
         - applied
         - rebased
       type: object
@@ -4967,6 +4973,8 @@ components:
         identity:
           type: string
         name:
+          type: string
+        review_state:
           type: string
         root_path:
           type: string
@@ -5936,6 +5944,19 @@ components:
         finding:
           $ref: "#/components/schemas/StructuredReviewFinding"
           description: The finding as the checker received it, before any rewrite.
+        labels:
+          description: Independent classifications of a kept finding.
+          items:
+            properties:
+              label:
+                type: string
+              reason:
+                type: string
+            required:
+              - label
+              - reason
+            type: object
+          type: array
         outcome:
           description: kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it.
           type: string
@@ -6095,6 +6116,21 @@ components:
         - failures
         - cost
       type: object
+    SuppliedPanelCheck:
+      additionalProperties: false
+      properties:
+        model:
+          description: Codex model for the check and rewrite calls
+          type: string
+        pull_request:
+          $ref: "#/components/schemas/SuppliedPanelPullRequest"
+          description: Pull request text the rewrite may use as context
+        reasoning:
+          type: string
+        rewrite:
+          description: Restate the kept findings in plain words
+          type: boolean
+      type: object
     SuppliedPanelMember:
       additionalProperties: false
       properties:
@@ -6125,6 +6161,14 @@ components:
         - review_settings
         - agent
       type: object
+    SuppliedPanelPullRequest:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        title:
+          type: string
+      type: object
     SuppliedPanelSynthesis:
       additionalProperties: false
       properties:
@@ -6135,7 +6179,11 @@ components:
           type: string
         backup_model:
           type: string
+        check:
+          $ref: "#/components/schemas/SuppliedPanelCheck"
         instructions:
+          type: string
+        min_severity:
           type: string
         model:
           type: string
@@ -7087,6 +7135,13 @@ paths:
     get:
       operationId: list-branches
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Filter to branches in these repo paths
           explode: true
           in: query
@@ -7210,6 +7265,13 @@ paths:
     get:
       operationId: get-cost
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Repo root paths (repeatable)
           explode: true
           in: query
@@ -7615,12 +7677,12 @@ paths:
           schema:
             description: Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
             type: string
-        - description: Exact exported repo identifier filter
+        - description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
           explode: false
           in: query
           name: repo
           schema:
-            description: Exact exported repo identifier filter
+            description: Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
             type: string
         - description: Exact project display-name filter
           explode: false
@@ -8027,6 +8089,13 @@ paths:
     get:
       operationId: list-jobs
       parameters:
+        - description: With shared_history=true, include ranges ending at the commit only when it has no exact review
+          explode: false
+          in: query
+          name: range_fallback
+          schema:
+            description: With shared_history=true, include ranges ending at the commit only when it has no exact review
+            type: boolean
         - description: Include committed reviews from checkouts sharing the given local repository’s identity
           explode: false
           in: query
@@ -9085,6 +9154,13 @@ paths:
     get:
       operationId: get-review
       parameters:
+        - description: Include ranges ending at the commit only when it has no exact review
+          explode: false
+          in: query
+          name: range_fallback
+          schema:
+            description: Include ranges ending at the commit only when it has no exact review
+            type: boolean
         - description: Scope SHA lookup to the review history of this local repository path
           explode: false
           in: query
@@ -9402,6 +9478,13 @@ paths:
     get:
       operationId: get-summary
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Include finding outcomes
           explode: false
           in: query

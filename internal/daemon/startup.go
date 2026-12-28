@@ -37,6 +37,9 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 		if err := checkUnixSocketDirectory(endpoint); err != nil {
 			return nil, err
 		}
+		if err := checkUnixSocketPath(endpoint); err != nil {
+			return nil, err
+		}
 	}
 	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
 		if _, err := clientTLSConfig(cfg.DaemonTLS); err != nil {

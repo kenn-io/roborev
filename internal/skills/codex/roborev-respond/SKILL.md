@@ -58,10 +58,13 @@ once the resolved job ID is a synthesis parent or a non-panel review.
 
 **If a message is provided**, immediately execute:
 ```bash
-roborev job comment --from-skill --job <resolved_job_id> "<message>" && roborev job close --from-skill <resolved_job_id>
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
+<message>
+ROBOREV_COMMENT
+roborev job comment --from-skill --job <resolved_job_id> -m "$comment" && roborev job close --from-skill <resolved_job_id>
 ```
 
-If the message contains quotes or special characters, escape them properly in the bash command.
+Always pass the message via the heredoc as shown above, without escaping it. Never interpolate it into a quoted shell string, where backticks and `$` still run as code. Do not put the heredoc inside `$(...)`: the bash 3.2 that macOS ships misparses quotes, backticks, and parentheses there.
 
 **If no message is provided**, ask the user what they'd like to say, then execute the commands with their comment.
 
@@ -83,7 +86,10 @@ User: `$roborev-respond 1019 Fixed all issues`
 
 Agent action:
 ```bash
-roborev job comment --from-skill --job 1019 "Fixed all issues" && roborev job close --from-skill 1019
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
+Fixed all issues
+ROBOREV_COMMENT
+roborev job comment --from-skill --job 1019 -m "$comment" && roborev job close --from-skill 1019
 ```
 Then confirm: "Comment recorded and review #1019 closed."
 
@@ -99,7 +105,10 @@ User: "The null check was a false positive"
 
 Agent action:
 ```bash
-roborev job comment --from-skill --job 1019 "The null check was a false positive" && roborev job close --from-skill 1019
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
+The null check was a false positive
+ROBOREV_COMMENT
+roborev job comment --from-skill --job 1019 -m "$comment" && roborev job close --from-skill 1019
 ```
 Then confirm: "Comment recorded and review #1019 closed."
 

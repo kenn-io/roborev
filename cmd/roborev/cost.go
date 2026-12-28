@@ -41,26 +41,35 @@ Examples:
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
+			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 
 			ep := getDaemonEndpoint()
 
-			if !allRepos && repoPath == "" {
+			currentCheckout := !allRepos && repoPath == ""
+			if currentCheckout {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
 				}
 				repoPath = root
 			} else if repoPath != "" {
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
 				}
+				repoPath = root
 			}
 
 			params := generated.GetCostQuery{}
 			if repoPath != "" {
+				if currentCheckout {
+					params.SharedHistory = new(true)
+				}
 				params.Repo = []string{repoPath}
 			}
 			if branch != "" {
@@ -85,7 +94,7 @@ Examples:
 				return json.MarshalEncode(enc, cost)
 			}
 
-			cmd.Println(formatCostLine(cost))
+			fmt.Fprintln(cmd.OutOrStdout(), formatCostLine(cost))
 			return nil
 		},
 	}
@@ -109,6 +118,6 @@ func formatCostLine(c storage.CostAggregate) string {
 	if c.Complete {
 		return fmt.Sprintf("Approx cost: ~$%.2f", c.TotalUSD)
 	}
-	return fmt.Sprintf("Approx cost: ~$%.2f  (%d/%d jobs reported cost)",
+	return fmt.Sprintf("Approx cost: ~$%.2f  (%d/%d jobs fully priced)",
 		c.TotalUSD, c.JobsWithCost, c.JobsTotal)
 }

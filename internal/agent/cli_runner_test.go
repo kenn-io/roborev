@@ -29,6 +29,36 @@ func waitForStreamClose(t *testing.T, r io.Reader) {
 }
 
 func TestRunStreamingCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
+	cmdPath, finishedFile := commandWithHeldStdout(t)
+	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
+		Name:    "test",
+		Command: cmdPath,
+		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+			waitForStreamClose(t, r)
+			data, readErr := io.ReadAll(r)
+			return string(data), readErr
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, result.WaitErr)
+	require.NoError(t, result.ParseErr)
+	assert.Equal(t, "complete\n", result.Result)
+	assert.NoFileExists(t, finishedFile)
+}
+
+func TestRunBufferedCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
+	cmdPath, finishedFile := commandWithHeldStdout(t)
+	prev := subprocessWaitDelay
+	subprocessWaitDelay = streamingCLIWaitDelay
+	t.Cleanup(func() { subprocessWaitDelay = prev })
+	result := runBufferedCLI(t.Context(), bufferedCLISpec{Command: cmdPath})
+	require.NoError(t, result.RunErr)
+	assert.Equal(t, "complete\n", result.Stdout)
+	assert.NoFileExists(t, finishedFile)
+}
+
+func commandWithHeldStdout(t *testing.T) (string, string) {
+	t.Helper()
 	skipIfWindows(t)
 
 	dir := t.TempDir()
@@ -60,22 +90,7 @@ while [ ! -s %q ]; do sleep 0.01; done
 printf 'complete\n'
 exit 0
 `, pidFile, finishedFile, pidFile))
-	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
-		Name:    "test",
-		Command: cmdPath,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
-			waitForStreamClose(t, r)
-			data, readErr := io.ReadAll(r)
-			return string(data), readErr
-		},
-	})
-
-	require.NoError(t, err)
-	require.NoError(t, result.WaitErr)
-	require.NoError(t, result.ParseErr)
-	assert.Equal(t, "complete\n", result.Result)
-	assert.NoFileExists(t, finishedFile,
-		"runner waited for a descendant-held stdout pipe")
+	return cmdPath, finishedFile
 }
 
 // The parser reads only after the command has exited, so the runner must

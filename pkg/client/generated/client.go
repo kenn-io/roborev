@@ -761,10 +761,15 @@ func (c *Client) SetAgentHookSnooze(ctx context.Context, options *SetAgentHookSn
 // ListBranches List branches with job counts
 func (c *Client) ListBranches(ctx context.Context, options *ListBranchesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListBranchesResponse, error) {
 	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"shared_history": {Style: "form", Explode: &[]bool{false}[0]},
+	}
 	reqParams := runtime.RequestOptionsParameters{
-		RequestURL: c.apiClient.GetBaseURL() + "/api/branches",
-		Method:     "GET",
-		Options:    options,
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/branches",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
@@ -960,9 +965,10 @@ func (c *Client) GetCost(ctx context.Context, options *GetCostRequestOptions, re
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"branch":       {Style: "form", Explode: &[]bool{false}[0]},
-		"branch_empty": {Style: "form", Explode: &[]bool{false}[0]},
-		"since":        {Style: "form", Explode: &[]bool{false}[0]},
+		"branch":         {Style: "form", Explode: &[]bool{false}[0]},
+		"branch_empty":   {Style: "form", Explode: &[]bool{false}[0]},
+		"shared_history": {Style: "form", Explode: &[]bool{false}[0]},
+		"since":          {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/cost",
@@ -2263,6 +2269,7 @@ func (c *Client) ListJobs(ctx context.Context, options *ListJobsRequestOptions, 
 		"omit_prompt":           {Style: "form", Explode: &[]bool{false}[0]},
 		"omit_stats":            {Style: "form", Explode: &[]bool{false}[0]},
 		"panel_run":             {Style: "form", Explode: &[]bool{false}[0]},
+		"range_fallback":        {Style: "form", Explode: &[]bool{false}[0]},
 		"repo_prefix":           {Style: "form", Explode: &[]bool{false}[0]},
 		"search":                {Style: "form", Explode: &[]bool{false}[0]},
 		"shared_history":        {Style: "form", Explode: &[]bool{false}[0]},
@@ -4015,9 +4022,10 @@ func (c *Client) GetReview(ctx context.Context, options *GetReviewRequestOptions
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"job_id": {Style: "form", Explode: &[]bool{false}[0]},
-		"repo":   {Style: "form", Explode: &[]bool{false}[0]},
-		"sha":    {Style: "form", Explode: &[]bool{false}[0]},
+		"job_id":         {Style: "form", Explode: &[]bool{false}[0]},
+		"range_fallback": {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":           {Style: "form", Explode: &[]bool{false}[0]},
+		"sha":            {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/review",
@@ -4542,13 +4550,14 @@ func (c *Client) GetSummary(ctx context.Context, options *GetSummaryRequestOptio
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"all":         {Style: "form", Explode: &[]bool{false}[0]},
-		"branch":      {Style: "form", Explode: &[]bool{false}[0]},
-		"by":          {Style: "form", Explode: &[]bool{false}[0]},
-		"findings":    {Style: "form", Explode: &[]bool{false}[0]},
-		"min_samples": {Style: "form", Explode: &[]bool{false}[0]},
-		"repo":        {Style: "form", Explode: &[]bool{false}[0]},
-		"since":       {Style: "form", Explode: &[]bool{false}[0]},
+		"all":            {Style: "form", Explode: &[]bool{false}[0]},
+		"branch":         {Style: "form", Explode: &[]bool{false}[0]},
+		"by":             {Style: "form", Explode: &[]bool{false}[0]},
+		"findings":       {Style: "form", Explode: &[]bool{false}[0]},
+		"min_samples":    {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":           {Style: "form", Explode: &[]bool{false}[0]},
+		"shared_history": {Style: "form", Explode: &[]bool{false}[0]},
+		"since":          {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/summary",

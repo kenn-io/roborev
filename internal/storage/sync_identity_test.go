@@ -167,6 +167,7 @@ func TestExtractRepoNameFromIdentity(t *testing.T) {
 		// HTTPS format
 		{"https://github.com/org/repo.git", "repo"},
 		{"https://github.com/org/repo", "repo"},
+		{"https://github.com/example/slashed/", "slashed"},
 		{"https://gitlab.com/group/subgroup/project.git", "project"},
 
 		// Local format
@@ -176,6 +177,8 @@ func TestExtractRepoNameFromIdentity(t *testing.T) {
 		{`local://C:\work/repo`, "repo"},
 		{`local://C:\work\repo\`, "repo"},
 		{"local:///work/repo", "repo"},
+		{"/work/project/.", "project"},
+		{"/work/project/subdir/..", "project"},
 
 		// Edge cases
 		{"repo.git", "repo"},

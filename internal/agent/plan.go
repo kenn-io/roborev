@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -23,6 +24,9 @@ func effectiveAgentic(ctx context.Context, agentic bool) bool {
 	return !planningReadOnly(ctx) && (agentic || AllowUnsafeAgents())
 }
 
+// ErrPlanningAgent marks a failed invocation, distinct from an invalid plan.
+var ErrPlanningAgent = errors.New("planning agent")
+
 // RunPlan invokes an agent in a disposable worktree with read-only permissions.
 // Planning never resumes an implementation session or promotes file changes.
 func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string, output io.Writer, prepare func(repoPath, text string) (string, func(), error)) (string, error) {
@@ -39,6 +43,11 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 		return "", fmt.Errorf("create planning worktree: %w", err)
 	}
 	defer func() { _ = wt.Close(context.Background()) }()
+	// A planner must not commit. If it does, this keeps the post-commit hook
+	// from queueing a review of a commit that is about to disappear.
+	if err := gitpkg.MarkAgentWorktree(wt.Dir); err != nil {
+		return "", fmt.Errorf("mark planning worktree: %w", err)
+	}
 	if prepare != nil {
 		prepared, cleanup, prepareErr := prepare(wt.Dir, planningPrompt)
 		if cleanup != nil {
@@ -56,7 +65,7 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 	}
 	result, err := a.Review(ctx, wt.Dir, sha, planningPrompt, output)
 	if err != nil {
-		return "", fmt.Errorf("planning agent: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrPlanningAgent, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -65,11 +74,11 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 	if err != nil {
 		return "", fmt.Errorf("check planning revision: %w", err)
 	}
-	dirty, err := gitrepo.HasUncommittedChanges(ctx, wt.Dir)
+	dirty, err := gitpkg.GetDirtyFilesChangedCtx(ctx, wt.Dir)
 	if err != nil {
 		return "", fmt.Errorf("check planning changes: %w", err)
 	}
-	if dirty {
+	if len(dirty) > 0 {
 		return "", fmt.Errorf("planning agent left uncommitted changes in its worktree; refusing to implement")
 	}
 	if head != sha {

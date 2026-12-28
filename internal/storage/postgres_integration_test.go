@@ -4,6 +4,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -144,12 +146,13 @@ func (e *integrationEnv) setupNodeNoSync(name, repoIdentity, syncInterval string
 
 // validPgTables is the allowlist of tables that may be queried by test helpers.
 var validPgTables = map[string]bool{
-	"machines":    true,
-	"repos":       true,
-	"commits":     true,
-	"review_jobs": true,
-	"reviews":     true,
-	"responses":   true,
+	"machines":               true,
+	"repos":                  true,
+	"commits":                true,
+	"review_jobs":            true,
+	"reviews":                true,
+	"responses":              true,
+	"experiment_assignments": true,
 }
 
 // assertPgCount asserts the row count of a table in Postgres.
@@ -399,13 +402,13 @@ func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paral
 			env := newIntegrationEnv(t)
 			db := env.openDB("outage.db")
 			worker := NewSyncWorker(db, config.SyncConfig{PostgresURL: env.pgURL, MachineName: "outage-test"})
-			_, err := worker.connect(5 * time.Second)
+			_, err := worker.connect(t.Context(), 5*time.Second)
 			require.NoError(t, err)
 			t.Cleanup(worker.pgPool.Close)
 			worker.running = true
 			var reasons []string
 			worker.SetOnSyncFailed(func(reason string) { reasons = append(reasons, reason) })
-			pass := worker.doSync
+			pass := func() error { return worker.doSync(t.Context()) }
 			if mode == "sync now" {
 				pass = func() error { _, err := worker.SyncNow(); return err }
 			}
@@ -457,12 +460,12 @@ func TestIntegration_SyncOutageIgnoresUnsyncableReview(t *testing.T) { //nolint:
 	env := newIntegrationEnv(t)
 	db := env.openDB("unsyncable.db")
 	worker := NewSyncWorker(db, config.SyncConfig{PostgresURL: env.pgURL, MachineName: "unsyncable-test"})
-	_, err := worker.connect(5 * time.Second)
+	_, err := worker.connect(t.Context(), 5*time.Second)
 	require.NoError(t, err)
 	t.Cleanup(worker.pgPool.Close)
 	var reasons []string
 	worker.SetOnSyncFailed(func(reason string) { reasons = append(reasons, reason) })
-	require.NoError(t, worker.doSync())
+	require.NoError(t, worker.doSync(t.Context()))
 	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -476,7 +479,7 @@ func TestIntegration_SyncOutageIgnoresUnsyncableReview(t *testing.T) { //nolint:
 	// read as a dropped connection.
 	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, `{"summary":`, job.ID)
 	require.NoError(t, err)
-	require.ErrorIs(t, worker.doSync(), errSyncRowRejected)
+	require.ErrorIs(t, worker.doSync(t.Context()), errSyncRowRejected)
 	assert.Empty(t, reasons)
 }
 
@@ -502,7 +505,7 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 		if attempts == 1 {
 			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 		}
-		return worker.syncPass(timeout, &cur)
+		return worker.syncPass(t.Context(), timeout, &cur)
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
@@ -552,7 +555,7 @@ func TestIntegration_InitialSyncReplaysCommentsAfterDeadline(t *testing.T) { //n
 		if attempts == 1 {
 			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
 		}
-		return node.Worker.syncPass(timeout, &cur)
+		return node.Worker.syncPass(t.Context(), timeout, &cur)
 	}, func() error {
 		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER IF EXISTS slow_comment ON roborev.responses`)
 		return err
@@ -578,7 +581,7 @@ func TestIntegration_SyncStopsScanningAfterRemoteWriteFailure(t *testing.T) { //
 	env.rejectWrites("review_jobs", "TRUE", "42501", "write rejected", true)
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
-	_ = worker.doSync()
+	_ = worker.doSync(t.Context())
 	var attempts int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT last_value FROM roborev.rejected_job_writes`).Scan(&attempts))
 	// One batch attempt falls back to one attempt for each job in the batch.
@@ -618,7 +621,7 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 			}
 			worker := NewSyncWorker(db, config.SyncConfig{})
 			worker.pgPool = env.Pool
-			require.NoError(t, worker.doSync())
+			require.NoError(t, worker.doSync(t.Context()))
 			var remote, pending int
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
 			assert.Equal(t, 2, remote)
@@ -633,7 +636,7 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = 'https://example.com/bad.git' WHERE id = ?`, bad.ID)
 			}
 			require.NoError(t, err)
-			require.NoError(t, worker.doSync())
+			require.NoError(t, worker.doSync(t.Context()))
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
 			assert.Zero(t, pending)
 		})
@@ -659,7 +662,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 		if attempts > 1 {
 			cancel()
 		}
-		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		return worker.syncPass(t.Context(), 300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 	}, func() error {
 		probes++
 		return nil
@@ -1100,18 +1103,23 @@ func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt, SourceMachineID: machineID,
 	}
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), original))
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), original))
+	for range 2 {
+		stored, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{original})
+		require.NoError(t, err)
+		require.Equal(t, 1, stored)
+	}
 
 	conflicting := original
 	conflicting.ExperimentID = "model-v1"
 	conflicting.SubjectHash = "subject-b"
 	conflicting.EffectiveConfigHash = "config-b"
-	require.Error(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), conflicting))
+	stored, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{conflicting})
+	require.ErrorIs(t, err, errSyncRowRejected)
+	require.Zero(t, stored)
 
 	var experimentID, arm, subjectHash, effectiveConfigHash string
 	var assignmentCount int
-	err := env.Pool.pool.QueryRow(env.T.Context(), `
+	err = env.Pool.pool.QueryRow(env.T.Context(), `
 		SELECT experiment_id, arm, subject_hash, effective_config_hash, COUNT(*) OVER ()
 		FROM roborev.experiment_assignments
 		WHERE review_unit_kind = $1 AND review_unit_uuid = $2`,
@@ -1137,8 +1145,9 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	}
 	require.NoError(t, env.Pool.UpsertExperimentDefinition(env.T.Context(), definition))
 
+	var assignments []SyncableExperimentAssignment
 	for i := range 3 {
-		assignment := SyncableExperimentAssignment{
+		assignments = append(assignments, SyncableExperimentAssignment{
 			ReviewUnitKind:      ReviewUnitJob,
 			ReviewUnitUUID:      testUUID(fmt.Sprintf("job-unit-%d", i)),
 			ExperimentID:        definition.ExperimentID,
@@ -1147,9 +1156,10 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 			EffectiveConfigHash: fmt.Sprintf("config-%d", i),
 			EffectiveConfigJSON: `{"agent":"codex"}`,
 			AssignedAt:          assignedAt, SourceMachineID: sourceMachineID,
-		}
-		require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), assignment))
+		})
 	}
+	_, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), assignments)
+	require.NoError(t, err)
 
 	first, cursor, err := env.Pool.PullExperimentAssignments(
 		env.T.Context(), excludeMachineID, "", 2,
@@ -1172,7 +1182,8 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt.Add(-24 * time.Hour), SourceMachineID: sourceMachineID,
 	}
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), late))
+	_, err = env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{late})
+	require.NoError(t, err)
 
 	third, _, err := env.Pool.PullExperimentAssignments(
 		env.T.Context(), excludeMachineID, cursor, 2,
@@ -1557,7 +1568,7 @@ func TestIntegration_SyncNowTakesOverFromBackgroundPush(t *testing.T) { //nolint
 			env := newIntegrationEnv(t)
 			db := env.openDB("takeover.db")
 			worker := startSyncWorkerNoSync(t, db, env.pgURL, "takeover-test", "1h")
-			require.NoError(t, worker.doSync())
+			require.NoError(t, worker.doSync(t.Context()))
 			repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
 			require.NoError(t, err)
 			if tc.rejectWrite {
@@ -1582,7 +1593,7 @@ func TestIntegration_SyncNowTakesOverFromBackgroundPush(t *testing.T) { //nolint
 			var backgroundErr error
 			go func() {
 				defer close(background)
-				backgroundErr = worker.doSync()
+				backgroundErr = worker.doSync(t.Context())
 			}()
 			t.Cleanup(func() {
 				unblock.Do(func() { close(release) })
@@ -1594,7 +1605,7 @@ func TestIntegration_SyncNowTakesOverFromBackgroundPush(t *testing.T) { //nolint
 			var syncErr error
 			go func() {
 				defer close(done)
-				stats, syncErr = worker.SyncNowWithProgress(func(SyncProgress) bool { return false })
+				stats, syncErr = worker.SyncNowWithProgress(t.Context(), func(SyncProgress) bool { return false })
 			}()
 			t.Cleanup(func() {
 				unblock.Do(func() { close(release) })
@@ -1699,7 +1710,7 @@ func TestIntegration_SyncNowWithProgressAbort(t *testing.T) { //nolint:parallelt
 	// progressFn returns false on first call to simulate
 	// client disconnect; sync should abort early
 	calls := 0
-	stats, err := worker.SyncNowWithProgress(
+	stats, err := worker.SyncNowWithProgress(t.Context(),
 		func(SyncProgress) bool {
 			calls++
 			return false
@@ -1751,47 +1762,41 @@ func TestIntegration_TickerSync(t *testing.T) { //nolint:paralleltest // shares 
 	// Create a review on machine A AFTER both workers are
 	// connected and initial sync is skipped, so it can only
 	// propagate via ticker ticks.
-	createCompletedReview(
+	_, firstReview := createCompletedReview(
 		t, dbA, repoA.ID,
 		"tick1111", "Alice", "First ticker commit",
 		"prompt", "First ticker review",
 	)
 
-	// Wait for machine B to pull machine A's review via ticker
-	waitCondition(
-		t, 10*time.Second,
-		"Machine B pulls A's first review via ticker",
-		func() (bool, error) {
-			jobs, err := dbB.ListJobs("", "", 100, 0)
+	// Jobs and reviews sync separately, so seeing a job does not mean its
+	// review has arrived. Wait for the review and its content on machine B.
+	waitForReview := func(sha, output string) {
+		t.Helper()
+		waitCondition(t, 10*time.Second, "Machine B pulls A's review via ticker: "+sha, func() (bool, error) {
+			review, err := dbB.GetReviewByCommitSHA(sha)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
 			if err != nil {
 				return false, err
 			}
-			return len(jobs) >= 1, nil
-		},
-	)
+			return review.Output == output, nil
+		})
+	}
+	waitForReview("tick1111", firstReview.Output)
 
 	env.assertPgCount("review_jobs", 1)
 	env.assertPgCount("reviews", 1)
 
 	// Verify periodic behavior — create a second review and
 	// confirm it propagates in a later interval.
-	createCompletedReview(
+	_, secondReview := createCompletedReview(
 		t, dbA, repoA.ID,
 		"tick2222", "Alice", "Second ticker commit",
 		"prompt", "Second ticker review",
 	)
 
-	waitCondition(
-		t, 10*time.Second,
-		"Machine B pulls A's second review via ticker",
-		func() (bool, error) {
-			jobs, err := dbB.ListJobs("", "", 100, 0)
-			if err != nil {
-				return false, err
-			}
-			return len(jobs) >= 2, nil
-		},
-	)
+	waitForReview("tick2222", secondReview.Output)
 
 	env.assertPgCount("review_jobs", 2)
 	env.assertPgCount("reviews", 2)
@@ -1824,7 +1829,7 @@ func TestIntegration_AfterPullNotifiesAfterFreshBulkPull(t *testing.T) { //nolin
 	assert.Equal(t, 500, stats.PulledReviews)
 	assert.Equal(t, 1, pulls)
 	assert.Positive(t, writes, "committed transactions wake search during the pull")
-	require.NoError(t, target.doSync())
+	require.NoError(t, target.doSync(t.Context()))
 	assert.Equal(t, 1, pulls, "empty background pulls do not notify")
 	_, err = target.SyncNow()
 	require.NoError(t, err)
@@ -1832,7 +1837,7 @@ func TestIntegration_AfterPullNotifiesAfterFreshBulkPull(t *testing.T) { //nolin
 	createCompletedReview(t, source.DB, source.Repo.ID, fmt.Sprintf("%040x", 501), "Test", "Later review", "prompt", "No issues found.")
 	_, err = source.Worker.SyncNow()
 	require.NoError(t, err)
-	require.NoError(t, target.doSync())
+	require.NoError(t, target.doSync(t.Context()))
 	assert.Equal(t, 2, pulls, "background sync also notifies after releasing syncMu")
 }
 
@@ -1873,7 +1878,7 @@ func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:par
 				})
 			}
 			var pulled int
-			stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+			stats, err := target.Worker.SyncNowWithProgress(t.Context(), func(p SyncProgress) bool {
 				if p.Phase == "pull" {
 					pulled = p.TotalJobs
 				}
@@ -1960,7 +1965,7 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 					require.NoError(t, err)
 				}
 			}
-			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+			stats, err := node.Worker.SyncNowWithProgress(t.Context(), func(p SyncProgress) bool {
 				if tc.changed && p.Phase == "push" && p.BatchNum == 1 {
 					if tc.kind == "jobs" {
 						_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ?, synced_at = NULL WHERE id = ?`, `{"total_tokens":42}`, first)
@@ -2072,7 +2077,7 @@ func TestIntegration_SyncContinuesPastRefusedCommentBatches(t *testing.T) { //no
 			case "sync now":
 				_, err = node.Worker.SyncNow()
 			case "background":
-				err = node.Worker.doSync()
+				err = node.Worker.doSync(t.Context())
 			default:
 				err = node.Worker.FinalPush()
 			}

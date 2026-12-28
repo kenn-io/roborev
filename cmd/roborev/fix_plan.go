@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 )
 
@@ -31,10 +33,10 @@ func withAgentCallTimeout(ctx context.Context) (context.Context, context.CancelF
 // planFix validates and stores a read-only plan before any foreground edits.
 // When opts.classify reports a quota or session limit, the error is an
 // *agentLimitError.
-func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
-	planned, err := planFixAtRevision(ctx, cmd, repoPath, "HEAD", a, planningPrompt, implementationPrompt, jobIDs, opts, cfg)
+func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, tracker *fixSessionTracker, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
+	planned, err := planFixAtRevision(ctx, cmd, repoPath, "HEAD", tracker.base, planningPrompt, implementationPrompt, jobIDs, opts, cfg, func() agent.Agent { return tracker.failover(ctx, opts, cmd.ErrOrStderr()) })
 	if err != nil && opts.classify != nil {
-		cls := opts.classify(agent.CanonicalName(a.Name()), err.Error())
+		cls := opts.classify(agent.CanonicalName(tracker.base.Name()), err.Error())
 		if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
 			return "", &agentLimitError{Classification: cls}
 		}
@@ -42,17 +44,17 @@ func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, a agent.A
 	return planned, err
 }
 
-func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
+func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config, failover func() agent.Agent) (string, error) {
 	head, err := gitrepo.Resolve(ctx, repoPath, "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("resolve planning revision: %w", err)
 	}
 	branch := gitrepo.CurrentBranch(ctx, repoPath)
-	dirty, err := gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err := git.GetDirtyFilesChangedCtx(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}
-	if dirty {
+	if len(dirty) > 0 {
 		return "", &planningStateError{reason: "planned fixes require a clean working tree; commit or stash changes first"}
 	}
 	if !opts.quiet {
@@ -73,12 +75,20 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 	if err != nil {
 		return "", err
 	}
-	dirty, err = gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err = git.GetDirtyFilesChangedCtx(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}
-	if dirty || after != head || gitrepo.CurrentBranch(ctx, repoPath) != branch {
+	if len(dirty) > 0 || after != head || gitrepo.CurrentBranch(ctx, repoPath) != branch {
 		return "", &planningStateError{reason: "working tree or HEAD changed during planning; refusing to implement"}
+	}
+	if errors.Is(planErr, agent.ErrPlanningAgent) && failover != nil {
+		if backup := failover(); backup != nil {
+			if !opts.quiet {
+				reportAgentSwitch(cmd.OutOrStdout(), a.Name(), planErr, backup.Name())
+			}
+			return planFixAtRevision(ctx, cmd, repoPath, planningHead, backup, planningPrompt, implementationPrompt, jobIDs, opts, cfg, nil)
+		}
 	}
 	if planErr != nil {
 		return "", planErr
@@ -89,23 +99,23 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		}
 	}
 	if opts.planOnly || !opts.quiet {
-		cmd.Printf("\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), plan)
+		fmt.Fprintf(cmd.OutOrStdout(), "\nPlan for jobs %s:\n%s\n\n", formatJobIDs(jobIDs), sanitizeSearchExcerpt(plan))
 	}
 	implementationPrompt = prompt.WithFixPlan(implementationPrompt, plan)
 	return implementationPrompt, nil
 }
 
-func batchPlanningContext(ctx context.Context, repoPath string, entries []batchEntry) string {
+func batchPlanningContext(ctx context.Context, repoPath string, entries []prompt.FixBatchEntry) string {
 	var findings strings.Builder
 	for _, entry := range entries {
-		review := *entry.review
-		review.Job = entry.job
-		fmt.Fprintf(&findings, "## Job %d\n\n%s\n\n", entry.jobID, prompt.FixPlanReviewContext(ctx, repoPath, &review))
-		attempts, comments, plans := prompt.SplitResponses(entry.comments)
+		review := *entry.Review
+		review.Job = entry.Job
+		fmt.Fprintf(&findings, "## Job %d\n\n%s\n\n", entry.JobID, prompt.FixPlanReviewContext(ctx, repoPath, &review))
+		attempts, comments, plans := prompt.SplitResponses(entry.Comments)
 		findings.WriteString(prompt.FormatPlans(plans))
 		findings.WriteString(prompt.FormatToolAttempts(attempts))
 		findings.WriteString(prompt.FormatUserComments(comments))
-		findings.WriteString(prompt.FormatKataDiscussionSection(entry.kataDiscussion))
+		findings.WriteString(prompt.FormatKataDiscussionSection(entry.KataDiscussion))
 	}
 	return findings.String()
 }

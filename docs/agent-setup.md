@@ -63,22 +63,25 @@ roborev daemon status
 
 `roborev quickstart --json` reports whether the daemon is running, the git hook
 is installed, the repository is registered, a review agent is configured, and
-skills are installed. Summarize what is already done and skip those steps below.
-`roborev quickstart` without `--json` also prints a configuration playbook you
-can use in steps 5 and 7.
+skills are installed. A `disabled` post-commit hook is installed, but automatic
+reviews are off because the current branch is excluded or someone paused or
+removed the repository in the web UI; `details` says which. Summarize what is
+already done and skip those steps below. `roborev quickstart` without `--json`
+also prints a configuration playbook you can use in steps 5 and 7.
 
 ### Step 3: Install the git hooks
 
 The git hooks are the core of roborev. A post-commit hook queues a background
-review of every commit. A pre-push hook flushes any batched commits before a
-push. Neither hook blocks commits or pushes.
+review of every commit. A post-applypatch hook does the same for commits made by
+`git am`. A pre-push hook flushes any batched commits before a push. None of
+these hooks block commits or pushes.
 
 Explain to the user that `roborev init` will:
 
-- Install the post-commit and pre-push hooks. If the repository uses a hook
-    manager such as Husky through `core.hooksPath`, roborev installs into that
-    directory. For where roborev will and will not write hooks, see the "Git
-    Hook Maintenance" section of
+- Install the post-commit, post-applypatch, and pre-push hooks. If the
+    repository uses a hook manager such as Husky through `core.hooksPath`,
+    roborev installs into that directory. For where roborev will and will not
+    write hooks, see the "Git Hook Maintenance" section of
     <https://roborev.io/docs/guides/repository-management.md>.
 - Create `~/.roborev/config.toml` if it does not exist.
 - Add the snapshot directory (`.roborev/` by default) to `.gitignore`. This is a
@@ -96,7 +99,11 @@ Before running it, ask the user:
     pass `--no-daemon` so `init` only registers the repository.
 1. Is roborev installed through a version manager shim (mise, asdf, and
     similar)? If so, pass `--binary <shim path>` so the hooks keep working
-    after upgrades.
+    after upgrades. Pass it again each time you run `init`, which otherwise
+    picks a path itself. Daemon starts and `roborev update` keep the program
+    your hooks name while it can run, even an older roborev, unless it is
+    inside a mise or Homebrew version folder. After switching installs, remove
+    the old one or run `roborev init` with the new one.
 
 Then run, with the chosen flags:
 
@@ -184,7 +191,7 @@ user whether to install it. Do not install it by default.
 - `roborev agent hook install` adds a hook command to each detected coding
     agent's user-level config (for example, `~/.claude/settings.json` or the
     Codex hooks config). It supports Claude Code, Codex, Copilot CLI, Cursor,
-    Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode.
+    Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode.
 - The hook runs on shell tool calls and when the agent tries to stop. It counts
     turns, commits, and open failed reviews for the current repository.
 - By default, once four open failed reviews accumulate, the hook injects an
@@ -227,9 +234,9 @@ user whether to install it. Do not install it by default.
     config, not in this repository. It only acts in repositories registered with
     roborev, but it applies to every registered repository and every session of
     each hooked agent.
-- **Removal is manual.** There is no uninstall command. To remove the hook, edit
-    the agent's hook config and delete the installed `roborev agent-hook run`
-    entry. The installer writes this compatible spelling.
+- **Removal is a separate command.** Run
+    `roborev agent hook uninstall --agent <name>`, or `--agent all`. Skills and
+    MCP settings stay.
 - **Coverage is uneven.** Cursor receives the events but cannot display the
     instruction, so the hook has no visible effect there. Claude Desktop and
     other apps without harness hooks are not supported.

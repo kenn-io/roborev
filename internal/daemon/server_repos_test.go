@@ -28,17 +28,14 @@ func TestHandleResolveRepo(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("tracked repo returns repo metadata", func(t *testing.T) {
+		require.NoError(t, db.SetRepoReviewState(t.Context(), registeredRoot, storage.RepoReviewsPaused))
 		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve?path="+url.QueryEscape(repo.Root), nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response struct {
-			Tracked bool `json:"tracked"`
-			Repo    *struct {
-				RootPath string `json:"root_path"`
-				Identity string `json:"identity"`
-				Name     string `json:"name"`
-			} `json:"repo,omitempty"`
+			Tracked bool          `json:"tracked"`
+			Repo    *ResolvedRepo `json:"repo,omitempty"`
 		}
 		testutil.DecodeJSON(t, w, &response)
 
@@ -47,6 +44,7 @@ func TestHandleResolveRepo(t *testing.T) {
 		assert.Equal(t, stored.RootPath, response.Repo.RootPath)
 		assert.Equal(t, identity, response.Repo.Identity)
 		assert.Equal(t, stored.Name, response.Repo.Name)
+		assert.Equal(t, storage.RepoReviewsPaused, response.Repo.ReviewState)
 	})
 
 	t.Run("path inside tracked repo resolves to root", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -276,6 +277,29 @@ func TestRebuttalRejectsAssessmentAndCloseAfterReviewReplacement(t *testing.T) {
 	replacement, err = db.GetReviewByJobID(parent.ID)
 	require.NoError(t, err)
 	assert.True(t, replacement.Closed)
+}
+
+func TestRebuttalExplainsMissingReview(t *testing.T) {
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	_, err = db.FailJob(job.ID, "", "agent crashed")
+	require.NoError(t, err)
+	rebut := func(jobID int64) *httptest.ResponseRecorder {
+		return serveHuma(t, s, http.MethodPost, "/api/rebuttal",
+			fmt.Appendf(nil, `{"job_id":%d,"finding":"Missing guard.","comment":"The caller checks it.","commenter":"operator"}`, jobID))
+	}
+
+	failed := rebut(job.ID)
+	assert.Equal(t, http.StatusBadRequest, failed.Code)
+	assert.Contains(t, failed.Body.String(), "has no review to rebut: its status is failed")
+
+	missing := rebut(job.ID + 1)
+	assert.Equal(t, http.StatusNotFound, missing.Code)
+	assert.Contains(t, missing.Body.String(), "review job not found")
 }
 
 func TestRebuttalInvalidRequestDoesNotQueue(t *testing.T) {

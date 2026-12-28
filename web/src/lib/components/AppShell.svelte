@@ -296,4 +296,12 @@
     color: var(--text-secondary);
     cursor: pointer;
   }
+
+  /* On a narrow screen the toast would cover the review's action footer. */
+  @media (max-width: 640px) {
+    .action-error {
+      top: 16px;
+      bottom: auto;
+    }
+  }
 </style>

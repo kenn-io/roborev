@@ -20,7 +20,9 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/tokens"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -33,7 +35,7 @@ type cliHint struct {
 	Next    string `json:"next,omitempty"`
 }
 
-// openReviewHint suggests commenting on and closing an open failed review. A
+// openReviewHint suggests the next step for an open failed review. A
 // panel member's findings are closed through its run's synthesis parent, so
 // for a member the hint targets synthesis, and is omitted unless that parent
 // is an open failed review.
@@ -45,6 +47,9 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		if review.Closed {
 			return nil
 		}
+		if review.IncompletePanel() {
+			return rerunPanelHint(review.JobID, command)
+		}
 		return closeReviewHint(review.JobID,
 			fmt.Sprintf("review %d is open. After its findings are fixed or answered, record what changed and close it", review.JobID),
 			command)
@@ -53,9 +58,16 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		synthesis.Verdict == nil || *synthesis.Verdict != string(storage.VerdictFail) {
 		return nil
 	}
+	if synthesis.IncompletePanel() {
+		return rerunPanelHint(synthesis.ID, command)
+	}
 	return closeReviewHint(synthesis.ID,
 		fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", review.JobID, synthesis.ID, synthesis.ID),
 		command)
+}
+
+func rerunPanelHint(id int64, command string) *cliHint {
+	return &cliHint{Code: "review_open", Message: fmt.Sprintf("panel %d has no findings to fix", id), Next: fmt.Sprintf("press r on it in %s tui, then close the old panel after the rerun with %s close %d", command, command, id)}
 }
 
 func closeReviewHint(jobID int64, message, command string) *cliHint {
@@ -144,7 +156,8 @@ Job IDs are displayed in review notifications and the TUI.
 
 In a git repo, the argument is first tried as a git ref. A positive numeric
 argument is tried as a job ID if the ref cannot be resolved or has no review.
-When the ref has no review, a note on stderr reports the retry.
+When the ref has no review, a note on stderr reports the retry. With --json, a
+failed command leaves out the note so stderr holds only the JSON error.
 Use --job to force job ID.
 
 Examples:
@@ -171,8 +184,7 @@ Examples:
 			}
 			if len(args) == 0 && !ep.IsRemote() {
 				if _, err := gitrepo.Root(ctx, "."); err != nil {
-					return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")),
-						"change into a git repository, or use a job ID: roborev show --job 42")
+					return outsideRepositoryError("show")
 				}
 			}
 			if ep.IsRemote() {
@@ -199,9 +211,6 @@ Examples:
 			// review row yet) can fall back to the job's stored prompt for
 			// jobs without reviews. -1 means "not applicable" (SHA lookups).
 			jobIDForPromptFallback := int64(-1)
-			// skippedCommitSHA carries the commit of a SHA lookup, so a 404
-			// can report that the commit's latest review job was skipped.
-			var skippedCommitSHA string
 			var numericRefJobID int64
 			var numericRefArg string
 
@@ -215,12 +224,11 @@ Examples:
 				if rootErr != nil {
 					return fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")
 				}
-				if resolved, err := gitrepo.Resolve(ctx, root, sha); err == nil {
+				if resolved, err := git.ResolveCommitCtx(ctx, root, sha); err == nil {
 					sha = resolved
 				}
 				query.Set("sha", sha)
 				displayRef = gitrepo.ShortSHA(sha)
-				skippedCommitSHA = sha
 			} else {
 				arg := args[0]
 				var isJobID bool
@@ -231,7 +239,7 @@ Examples:
 				} else {
 					// Try to resolve as SHA first (handles numeric SHAs like "123456")
 					if root, err := gitrepo.Root(ctx, "."); err == nil {
-						if resolved, err := gitrepo.Resolve(ctx, root, arg); err == nil {
+						if resolved, err := git.ResolveCommitCtx(ctx, root, arg); err == nil {
 							resolvedSHA = resolved
 						}
 					}
@@ -255,8 +263,7 @@ Examples:
 						sha = resolvedSHA
 					}
 					query.Set("sha", sha)
-					displayRef = gitrepo.ShortSHA(sha)
-					skippedCommitSHA = sha
+					displayRef = git.ShortSHA(sha)
 					if id, err := strconv.ParseInt(arg, 10, 64); resolvedSHA != "" && err == nil && id > 0 {
 						numericRefJobID = id
 						numericRefArg = arg
@@ -264,6 +271,9 @@ Examples:
 				}
 			}
 
+			if query.Has("sha") {
+				query.Set("range_fallback", "true")
+			}
 			if query.Has("sha") && !ep.IsRemote() {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
@@ -277,19 +287,24 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
+			var job *storage.ReviewJob
 			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
-				resp.Body.Close()
-				// Say which lookup missed, so a reader of the job review (or of
-				// the job error below) knows the commit was tried first.
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
-				query.Del("sha")
-				query.Del("repo")
-				query.Set("job_id", numericRefArg)
-				displayRef = "job " + numericRefArg
-				jobIDForPromptFallback = numericRefJobID
-				resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
-				if err != nil {
-					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
+				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
+				if errors.Is(err, ErrJobNotFound) {
+					err = nil
+				} else {
+					resp.Body.Close()
+					query.Del("sha")
+					query.Del("range_fallback")
+					query.Del("repo")
+					query.Set("job_id", numericRefArg)
+					displayRef = "job " + numericRefArg
+					jobIDForPromptFallback = numericRefJobID
+					resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+					if err != nil {
+						return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
+					}
 				}
 			}
 			defer resp.Body.Close()
@@ -300,31 +315,30 @@ Examples:
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
 				if jobIDForPromptFallback < 0 {
-					// A commit whose latest review job was skipped has no
-					// review row because no agent ran. Report the skip.
-					if showPrompt || skippedCommitSHA == "" || !fetchSkippedCommitReview(ctx, skippedCommitSHA, &review) {
-						return fmt.Errorf("no review found for %s", displayRef)
+					if query.Has("repo") {
+						job, err = findJobForCommitMatching(ctx, query.Get("repo"), query.Get("sha"), isCommitReviewLookupJob)
 					}
+				} else if job == nil {
+					job, err = newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
+				}
+				switch {
+				case errors.Is(err, ErrJobNotFound):
+					return fmt.Errorf("job %d not found", jobIDForPromptFallback)
+				case err != nil:
+					return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
+				case job == nil:
+					return fmt.Errorf("no review found for %s", displayRef)
+				case showPrompt && jobHasStoredPrompt(job):
+					// Active, failed, and canceled jobs can have stored
+					// prompts without a review row.
+					review = storage.Review{JobID: job.ID, Agent: job.Agent, Prompt: job.Prompt, Job: job}
+				case !showPrompt && job.Status == storage.JobStatusSkipped:
+					// A skipped job has no review because no agent ran.
+					// Report the skip rather than a missing review.
+					review = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
 					skipped = true
-				} else {
-					job, err := newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
-					switch {
-					case errors.Is(err, ErrJobNotFound):
-						return fmt.Errorf("job %d not found", jobIDForPromptFallback)
-					case err != nil:
-						return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
-					case showPrompt && jobHasStoredPrompt(job):
-						// Active, failed, and canceled jobs can have stored
-						// prompts without a review row.
-						review = storage.Review{JobID: job.ID, Agent: job.Agent, Prompt: job.Prompt, Job: job}
-					case !showPrompt && job.Status == storage.JobStatusSkipped:
-						// A skipped job has no review because no agent ran.
-						// Report the skip rather than a missing review.
-						review = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
-						skipped = true
-					default:
-						return jobWithoutReviewError(job, command)
-					}
+				default:
+					return jobWithoutReviewError(job, command)
 				}
 			} else if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
@@ -393,6 +407,9 @@ Examples:
 
 			if skipped {
 				fmt.Printf("Job %d was skipped: %s\n", review.JobID, review.Job.SkipReason)
+				if line := reviewedRangeLine(review.Job); line != "" {
+					fmt.Println(line)
+				}
 				return nil
 			}
 
@@ -401,6 +418,9 @@ Examples:
 				fmt.Printf("Review for %s (by %s)\n", displayRef, review.Agent)
 			} else {
 				fmt.Printf("Review for %s (job %d, by %s)\n", displayRef, review.JobID, review.Agent)
+			}
+			if line := reviewedRangeLine(review.Job); line != "" {
+				fmt.Println(line)
 			}
 			if review.Job != nil {
 				if id := storage.RubricID(review.Job.ReviewType, review.Job.RubricSHA256); id != "" {
@@ -420,9 +440,9 @@ Examples:
 			}
 			fmt.Println(strings.Repeat("-", 60))
 			if showPrompt {
-				fmt.Println(review.Prompt)
+				fmt.Println(streamfmt.SanitizeBlock(review.Prompt))
 			} else {
-				fmt.Println(reviewText(&review, all, ep))
+				fmt.Println(streamfmt.SanitizeBlock(reviewText(&review, all, ep)))
 			}
 
 			// Fetch and display comments (including legacy commit-based)
@@ -435,7 +455,7 @@ Examples:
 				for _, r := range allComments {
 					ts := r.CreatedAt.Format("Jan 02 15:04")
 					fmt.Printf("\n[%s] %s:\n", ts, r.Responder)
-					fmt.Println(r.Response)
+					fmt.Println(streamfmt.SanitizeBlock(r.Response))
 				}
 			}
 
@@ -457,23 +477,13 @@ Examples:
 	return cmd
 }
 
-// fetchSkippedCommitReview populates out with the latest review job for sha in
-// the current repo when that job was skipped. The daemon's commit lookup picks
-// the same job and returns 404 because a skipped job has no review row.
-func fetchSkippedCommitReview(ctx context.Context, sha string, out *storage.Review) bool {
-	repoRoot, _ := gitrepo.MainRoot(ctx, ".")
-	if repoRoot == "" {
-		repoRoot, _ = gitrepo.Root(ctx, ".")
+// reviewedRangeLine names the commits a range review covers, so a result found
+// by one of them is not read as that commit's alone. It is empty otherwise.
+func reviewedRangeLine(job *storage.ReviewJob) string {
+	if job == nil || !job.IsReadableReview() || !git.IsRange(job.GitRef) {
+		return ""
 	}
-	if repoRoot == "" {
-		return false
-	}
-	job, err := findJobForCommitMatching(ctx, repoRoot, sha, isCommitReviewLookupJob)
-	if err != nil || job == nil || job.Status != storage.JobStatusSkipped {
-		return false
-	}
-	*out = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
-	return true
+	return "Range: " + git.ShortRef(job.GitRef)
 }
 
 // isCommitReviewLookupJob matches the jobs the daemon considers when it looks
@@ -529,7 +539,7 @@ func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 // with >=50 rows is not truncated (the synthesis row also counts toward the
 // default cap).
 func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, *storage.ReviewJob, error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), Limit: new(int64(0))}})
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -117,13 +117,7 @@ func (t AnalysisType) BuildPrompt(files map[string]string) (string, error) {
 	sb.WriteString("## Analysis Request\n\n")
 	fmt.Fprintf(&sb, "**Type:** %s\n", t.Name)
 	fmt.Fprintf(&sb, "**Description:** %s\n", t.Description)
-	displayNames := make([]string, len(fileNames))
-	for i, name := range fileNames {
-		displayNames[i] = name
-		if !utf8.ValidString(name) {
-			displayNames[i] = strconv.QuoteToASCII(name)
-		}
-	}
+	displayNames := displayPaths(fileNames)
 	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(displayNames, ", "))
 
 	// Write file contents in sorted order
@@ -171,13 +165,13 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	fmt.Fprintf(&sb, "**Type:** %s\n", t.Name)
 	fmt.Fprintf(&sb, "**Description:** %s\n", t.Description)
 	fmt.Fprintf(&sb, "**Repository:** %s\n", repoRoot)
-	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(filePaths, ", "))
+	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(displayPaths(filePaths), ", "))
 
 	// List file paths for the agent to read
 	sb.WriteString("## Files to Analyze\n\n")
 	sb.WriteString("The following files are too large to embed. Please read them directly:\n\n")
 	for _, path := range filePaths {
-		fmt.Fprintf(&sb, "- `%s`\n", path)
+		fmt.Fprintf(&sb, "- `%s`\n", displayPath(path))
 	}
 	sb.WriteString("\n")
 
@@ -188,6 +182,21 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	return sb.String(), nil
 }
 
+func displayPaths(fileNames []string) []string {
+	displayNames := make([]string, len(fileNames))
+	for i, name := range fileNames {
+		displayNames[i] = displayPath(name)
+	}
+	return displayNames
+}
+
+func displayPath(path string) string {
+	if !utf8.ValidString(path) {
+		return strconv.QuoteToASCII(path)
+	}
+	return path
+}
+
 // BuildOutputPrefix identifies the analyzed files in the output.
 func BuildOutputPrefix(analysisType string, filePaths []string) string {
 	sort.Strings(filePaths)
@@ -195,10 +204,7 @@ func BuildOutputPrefix(analysisType string, filePaths []string) string {
 	fmt.Fprintf(&sb, "## %s Analysis\n\n", analysisType)
 	sb.WriteString("**Files:**\n")
 	for _, path := range filePaths {
-		if !utf8.ValidString(path) {
-			path = strconv.QuoteToASCII(path)
-		}
-		fmt.Fprintf(&sb, "- %s\n", path)
+		fmt.Fprintf(&sb, "- %s\n", displayPath(path))
 	}
 	sb.WriteString("\n---\n\n")
 	return sb.String()
@@ -226,7 +232,8 @@ func Workflow(label string) string {
 func IsCodeFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	codeExts := map[string]bool{
-		".go": true, ".py": true, ".js": true, ".ts": true, ".tsx": true, ".jsx": true,
+		".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true,
+		".ts": true, ".tsx": true, ".jsx": true,
 		".rs": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cc": true,
 		".java": true, ".kt": true, ".scala": true, ".rb": true, ".php": true,
 		".swift": true, ".m": true, ".cs": true, ".fs": true, ".vb": true,

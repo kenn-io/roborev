@@ -16,7 +16,6 @@ func TestReviewInvocationsRemainUnfinishedAfterRestartAndCascadeWithJob(t *testi
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	db := &DB{DB: raw}
-	require.NoError(t, registerContentFunctions())
 	// Upgrade a real prior schema containing a queued job.
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:len(schemaMigrations)-1]))
 	t.Cleanup(func() { _ = db.Close() })

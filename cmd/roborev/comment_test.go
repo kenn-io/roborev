@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"uuid"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
@@ -30,6 +34,56 @@ func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
 			}
 			return
 		}
+	}
+}
+
+func TestCommentEditor(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "editor tools")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	path := filepath.Join(dir, "editor")
+	script := `#!/bin/sh
+if [ "$#" -eq 1 ]; then
+    echo plain > "$1"
+else
+    echo "$1" > "$2"
+fi
+`
+	if runtime.GOOS == "windows" {
+		path += ".cmd"
+		script = `@echo off
+if "%~2"=="" (
+    >"%~1" echo plain
+) else (
+    >"%~2" echo %~1
+)
+`
+	}
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	quoted := `"` + path + `"`
+	for _, tc := range []struct {
+		name, editor, visual, want string
+	}{
+		{"blank visual", quoted + " --wait", " \t ", "--wait"},
+		{"padded editor path", " " + path + " ", "", "plain"},
+		{"visual takes precedence", quoted + " --wait", " " + quoted + " --visual ", "--visual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EDITOR", tc.editor)
+			t.Setenv("VISUAL", tc.visual)
+			var body struct {
+				Comment string `json:"comment"`
+			}
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/comment" {
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					w.WriteHeader(http.StatusCreated)
+				}
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs([]string{"--job", "42"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tc.want, body.Comment)
+		})
 	}
 }
 
@@ -168,4 +222,121 @@ func TestCommentJobFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommentInvalidUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"positional", []string{"42", "fixed caf\xe9"}},
+		{"flag", []string{"42", "-m", "fixed caf\xe9"}},
+		{"editor", []string{"42"}},
+		{"ref", []string{"bad\xffref", "ok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "editor" {
+				if runtime.GOOS == "windows" {
+					t.Skip("requires a shell editor")
+				}
+				editor := filepath.Join(t.TempDir(), "editor")
+				require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'fixed caf\\351' > \"$1\"\n"), 0o755))
+				t.Setenv("EDITOR", editor)
+			}
+			var got map[string]any
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs(append(tc.args, "--commenter", "Ren\xe9"))
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			err := cmd.Execute()
+			if tc.name == "ref" {
+				require.ErrorContains(t, err, "encode comment request")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "fixed caf�", got["comment"])
+			assert.Equal(t, "Ren�", got["commenter"])
+		})
+	}
+}
+
+func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
+	chdir(t, testutil.InitTestRepo(t).Root)
+	old := serverAddr
+	serverAddr = "http://["
+	t.Cleanup(func() { serverAddr = old })
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"missing\xff", "ok"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
+}
+
+func TestCommentResolvesTag(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ref       string
+		annotated bool
+	}{
+		{"annotated", "v1", true},
+		{"invalid UTF-8", "bad\xff", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			sha := repo.CommitFile("file.txt", "content", "first")
+			if tc.annotated {
+				repo.Run("tag", "-a", tc.ref, "-m", "release")
+			} else {
+				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+					t.Skip("platform cannot create names with invalid UTF-8")
+				}
+				repo.Run("tag", tc.ref)
+			}
+			chdir(t, repo.Dir)
+
+			var body struct{ SHA string }
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/comment", r.URL.Path)
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				w.WriteHeader(http.StatusCreated)
+				assert.NoError(t, json.NewEncoder(w).Encode(storage.Response{ID: 1}))
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs([]string{tc.ref, "msg"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, sha, body.SHA)
+		})
+	}
+}
+
+func TestCommentCheckout(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	wantRoot := normalizeTestPath(t, repo.Root)
+	sha := repo.CommitFile("file", "content", "initial")
+	t.Cleanup(repo.Chdir())
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/comment" {
+			return
+		}
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, sha, body["sha"])
+		assert.Equal(t, wantRoot, body["repo_path"])
+		w.WriteHeader(http.StatusConflict)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"detail": "use roborev job comment --job <id>"}))
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"HEAD", "after"})
+	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
+
+	wt := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", wt, "HEAD")
+	repo.CommitFile("file", "updated", "advance main")
+	t.Chdir(wt)
+	cmd = commentCmd()
+	cmd.SetArgs([]string{"HEAD", "after"})
+	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
 }

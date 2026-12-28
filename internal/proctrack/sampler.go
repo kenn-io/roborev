@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,7 +29,16 @@ func (b *Breach) Error() string {
 func (b *Breach) Unwrap() error { return ErrMemoryBreach }
 
 // sampleInterval is a target cadence; a slow scan delays the next one.
-var sampleInterval = 2 * time.Second
+var sampleInterval atomic.Int64
+
+func init() { sampleInterval.Store(int64(2 * time.Second)) }
+
+// SetSampleIntervalForTest shortens the wait for a breach until restore runs. It
+// applies when sampling next starts.
+func SetSampleIntervalForTest(d time.Duration) (restore func()) {
+	old := sampleInterval.Swap(int64(d))
+	return func() { sampleInterval.Store(old) }
+}
 
 var sampling struct {
 	mu       sync.Mutex
@@ -58,7 +68,7 @@ func stopSampling(t *tracker) {
 // sampleLoop reads the process table once per interval for all limited
 // attempts, and exits when none remain.
 func sampleLoop() {
-	ticker := time.NewTicker(sampleInterval)
+	ticker := time.NewTicker(time.Duration(sampleInterval.Load()))
 	defer ticker.Stop()
 	var lastErr string
 	for range ticker.C {

@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestAgentHookInstallSupportsExplicitQwenProfile(t *testing.T) {
@@ -83,6 +84,27 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 	require.NoError(t, install())
 }
 
+func TestAgentHookInstallChangesBinary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	install := func(args ...string) string {
+		cmd := agentHookCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs(append([]string{"install", "--agent", "claude", "--config", path}, args...))
+		require.NoError(t, cmd.Execute())
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(body)
+	}
+	a := writeRoborev(t, t.TempDir(), "roborev-first", "")
+	b := writeRoborev(t, t.TempDir(), "roborev-second", "")
+	assert.Contains(t, install("--binary", a), "roborev-first")
+	second := install("--binary", b)
+	assert.Contains(t, second, "roborev-second")
+	assert.NotContains(t, second, "roborev-first")
+	assert.Equal(t, second, install("--binary", " "))
+	assert.Equal(t, second, install())
+}
+
 func TestAgentHookInstallBareBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -97,7 +119,7 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !tc.missing {
-				dir = writeFakeAgentBinary(t, tc.binary)
+				writeRoborev(t, dir, tc.binary, "")
 			}
 			t.Setenv("PATH", dir)
 			var binaryPath string
@@ -127,9 +149,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			body, err := os.ReadFile(path)
 			require.NoError(t, err)
 			if tc.binary != "roborev" {
-				expectedPath, err := json.Marshal(binaryPath)
-				require.NoError(t, err)
-				assert.Contains(t, string(body), string(expectedPath[1:len(expectedPath)-1]))
+				testutil.AssertQwenHookCommands(t, body, binaryPath,
+					"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook")
 				return
 			}
 			var config struct {
@@ -139,7 +160,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(body, &config))
 			assert := assert.New(t)
-			assert.Contains(string(body), `"roborev agent-hook run --agent qwen`)
+			testutil.AssertQwenHookCommands(t, body, "roborev",
+				"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook", "--mcp")
 			assert.Equal("roborev", config.MCPServers["roborev"].Command)
 			assert.NotContains(string(body), dir)
 		})
@@ -475,6 +497,22 @@ func TestRunAgentHookEncodesKitStopResponse(t *testing.T) {
 	assert.Contains(t, output["reason"], "roborev-fix skill is missing")
 }
 
+// usePiAgentDir selects dir through PI_CODING_AGENT_DIR, which counts for an
+// agent only when its executable is on PATH.
+func usePiAgentDir(executable string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		t.Helper()
+		t.Setenv("PI_CODING_AGENT_DIR", dir)
+		stubBin := t.TempDir()
+		stubName := executable
+		if runtime.GOOS == "windows" {
+			stubName += ".bat"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
+		t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+}
+
 func TestRunAgentHookReportsFixSkillStateInTriggeredReminder(t *testing.T) {
 	agents := []struct {
 		hookAgent  kitagenthook.Agent
@@ -491,18 +529,12 @@ func TestRunAgentHookReportsFixSkillStateInTriggeredReminder(t *testing.T) {
 		{
 			hookAgent: kitagenthook.AgentOmp, skillAgent: skills.AgentOmp,
 			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
-			useHome: func(t *testing.T, dir string) {
-				t.Setenv("PI_CODING_AGENT_DIR", dir)
-				// A directory set only by PI_CODING_AGENT_DIR is detected only
-				// with omp on PATH.
-				stubBin := t.TempDir()
-				stubName := "omp"
-				if runtime.GOOS == "windows" {
-					stubName += ".bat"
-				}
-				require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
-				t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			},
+			useHome:  usePiAgentDir("omp"),
+		},
+		{
+			hookAgent: kitagenthook.AgentPi, skillAgent: skills.AgentPi,
+			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
+			useHome:  usePiAgentDir("pi"),
 		},
 	}
 	states := []struct {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -13,7 +15,7 @@ import (
 
 func ghActionCmd() *cobra.Command {
 	var (
-		agentFlag      string
+		agentFlags     []string
 		outputPath     string
 		force          bool
 		includeDrafts  bool
@@ -38,6 +40,14 @@ Review types, reasoning level, severity filter, and other ` +
 After generating the workflow, add repository secrets ` +
 			`for your agent API keys.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectBlank(cmd, "agent", "output"); err != nil {
+				return err
+			}
+			// A list such as "," from two unset variables names no agent.
+			agentList := strings.Join(agentFlags, ",")
+			if cmd.Flags().Changed("agent") && len(splitTrimmed(agentList)) == 0 {
+				return validationErr(cmd, errors.New("invalid --agent: blank value"))
+			}
 			root, err := gitrepo.Root(cmd.Context(), ".")
 			if err != nil {
 				return fmt.Errorf(
@@ -46,7 +56,7 @@ After generating the workflow, add repository secrets ` +
 			}
 
 			cfg := resolveWorkflowConfig(
-				root, agentFlag, roborevVersion, includeDrafts)
+				root, agentList, roborevVersion, includeDrafts)
 
 			if outputPath == "" {
 				outputPath = filepath.Join(
@@ -97,10 +107,8 @@ After generating the workflow, add repository secrets ` +
 		},
 	}
 
-	cmd.Flags().StringVar(&agentFlag, "agent", "",
-		"agents to use, comma-separated "+
-			"(codex, claude-code, gemini, copilot, "+
-			"opencode, cursor, kilo, droid, pi, grok)")
+	cmd.Flags().StringArrayVar(&agentFlags, "agent", nil,
+		"agents to use (repeat or separate with commas): "+ghaction.AllowedAgentNames())
 	cmd.Flags().StringVar(&outputPath, "output", "",
 		"output path for workflow file "+
 			"(default: .github/workflows/roborev.yml)")

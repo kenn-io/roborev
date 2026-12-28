@@ -13,7 +13,7 @@ import (
 	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
-	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/fsname"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -158,7 +158,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
-	path := strings.TrimSpace(input.Body.Path)
+	path := fsname.UnquoteWindowsPath(strings.TrimSpace(input.Body.Path))
 	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -207,7 +207,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 // user presses again after a repair.
 func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot, button string) error {
 	action, retry := "add this checkout", fmt.Sprintf("press %s again", button)
-	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
+	checkoutHooks, err := trustedGit().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
@@ -230,7 +230,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		case errors.Is(err, githook.ErrHookNotExecutable):
 			return huma.Error409Conflict(fmt.Sprintf("%s. Repair this hook, then %s.", err, retry))
 		case errors.Is(err, githook.ErrNonShellHook):
-			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
+			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite, post-applypatch, or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
 		}
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
@@ -241,7 +241,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
-	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
+	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary, KeepWorking: true}); err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	return nil

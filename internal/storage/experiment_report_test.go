@@ -638,6 +638,18 @@ func TestExperimentReportCostliestUnitTies(t *testing.T) {
 	}
 }
 
+func TestExperimentReportRetainedAttemptCost(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "retained-attempt")
+	job := reportJob(t, db, repo.ID, "default", "default-subject", new(2.5))
+	reportJob(t, db, repo.ID, "experiment", "experiment-subject", new(1.0))
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET attempt_dropped=1 WHERE id=?", job.ID)
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{MinSubjects: 1})
+	require.NoError(t, err)
+	assert.Equal(t, new(2.5), reportMetric(t, r, "cost_per_review").Default.Value)
+}
+
 func TestExperimentReportPartialSessionCost(t *testing.T) {
 	t.Parallel()
 	for _, cost := range []float64{0, 2.5} {
@@ -692,6 +704,14 @@ func TestExperimentReportCheckedSynthesisAttribution(t *testing.T) {
 			reportFinish(t, db, synth.ID, "done", new(2.0), clean)
 			_, err = db.ExecContext(t.Context(), `UPDATE reviews SET agent=? WHERE job_id=?`, tc.executor, synth.ID)
 			require.NoError(t, err)
+			compare, known := synthesisExecutorEvidence(experimentReportJob{status: "done", reviewAgent: tc.executor, structured: clean, synthesisConfig: tc.config})
+			var copied bool
+			err = db.QueryRowContext(t.Context(), `
+				SELECT `+panelPassthroughExpr+`
+				FROM (SELECT id, job_type, ? AS panel_member_config_json FROM review_jobs WHERE id = ?) j
+				JOIN reviews rv ON rv.job_id = j.id`, tc.config, synth.ID).Scan(&copied)
+			require.NoError(t, err)
+			assert.Equal(t, known && !compare, copied)
 			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET agent=? WHERE id=?`, tc.storedAgent, synth.ID)
 			require.NoError(t, err)
 			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})

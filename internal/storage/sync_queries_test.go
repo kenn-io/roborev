@@ -19,7 +19,7 @@ func TestGetKnownJobUUIDs(t *testing.T) {
 	h := newSyncTestHelper(t)
 
 	t.Run("returns empty when no jobs exist", func(t *testing.T) {
-		uuids, err := h.db.GetKnownJobUUIDs()
+		uuids, err := h.db.GetKnownJobUUIDs(t.Context())
 		require.NoError(t, err, "GetKnownJobUUIDs failed: %v")
 
 		assert.Empty(t, uuids)
@@ -29,7 +29,7 @@ func TestGetKnownJobUUIDs(t *testing.T) {
 		job1 := h.createPendingJob("abc123")
 		job2 := h.createPendingJob("def456")
 
-		uuids, err := h.db.GetKnownJobUUIDs()
+		uuids, err := h.db.GetKnownJobUUIDs(t.Context())
 		require.NoError(t, err, "GetKnownJobUUIDs failed: %v")
 
 		assert.Equal(t, map[uuid.UUID]struct{}{*job1.UUID: {}, *job2.UUID: {}}, uuids)
@@ -487,7 +487,7 @@ func TestResetPathsClearSyncedAt(t *testing.T) {
 				return job.ID
 			},
 			reset: func(t *testing.T, db *DB, jobID int64) {
-				ok, err := db.FailoverJob(jobID, "worker-1", "backup", "")
+				ok, err := db.FailoverJobToTarget(t.Context(), jobID, "worker-1", "backup", "", "", "")
 				require.NoError(t, err)
 				require.True(t, ok)
 			},
@@ -858,6 +858,12 @@ func TestJobColumnsSyncRoundTrip(t *testing.T) {
 	assert.JSONEq(configJSON, got.PanelMemberConfigJSON)
 	assert.True(got.NonVoting)
 	assert.Equal(0, claimBlocked)
+
+	pulled.AttemptDropped = true
+	require.NoError(t, dst.db.UpsertPulledJob(pulled, dst.repo.ID, nil))
+	var dropped bool
+	require.NoError(t, dst.db.QueryRowContext(t.Context(), "SELECT attempt_dropped FROM review_jobs WHERE uuid = ?", s.UUID).Scan(&dropped))
+	assert.True(dropped)
 
 	pulled.SessionID = "replacement-session"
 	pulled.SessionCLI = "agy"

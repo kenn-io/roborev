@@ -86,6 +86,9 @@ func inRangeReviewViews(contexts []HistoricalReviewContext) []InRangeReviewTempl
 	views := make([]InRangeReviewTemplateContext, 0, len(contexts))
 	for _, ctx := range contexts {
 		if ctx.Review == nil {
+			if len(ctx.Responses) > 0 {
+				views = append(views, InRangeReviewTemplateContext{Commit: gitrepo.ShortSHA(ctx.SHA), Comments: reviewCommentViews(ctx.Responses)})
+			}
 			continue
 		}
 		verdictLabel := "unknown"

@@ -70,9 +70,8 @@ func stripKiroReview(raw string) (string, bool) {
 var kiroDriver = &cliDriver{
 	name:           "kiro",
 	defaultCommand: "kiro-cli",
-	ignoreModel:    true, // kiro-cli does not expose a --model CLI flag
 	commandLine: func(a *cliAgent, agentic, _ bool) string {
-		return a.Command + " " + strings.Join(kiroBuildArgs(agentic), " ") + " -- <prompt>"
+		return a.Command + " " + strings.Join(kiroBuildArgs(a, agentic), " ") + " -- <prompt>"
 	},
 	review: kiroReview,
 }
@@ -82,8 +81,11 @@ func NewKiroAgent(command string) *cliAgent {
 	return newCLIAgent(kiroDriver, command)
 }
 
-func kiroBuildArgs(agenticMode bool) []string {
+func kiroBuildArgs(a *cliAgent, agenticMode bool) []string {
 	args := []string{"chat", "--no-interactive"}
+	if a.Model != "" {
+		args = append(args, "--model", a.Model)
+	}
 	if agenticMode {
 		args = append(args, "--trust-all-tools")
 	}
@@ -103,7 +105,7 @@ func kiroReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, ou
 	// kiro-cli chat --no-interactive [--trust-all-tools] <prompt>
 	// The prompt is passed as a positional argument
 	// (kiro-cli does not support stdin).
-	args := append(kiroBuildArgs(agenticMode), "--", prompt)
+	args := append(kiroBuildArgs(a, agenticMode), "--", prompt)
 
 	// kiro-cli emits ANSI terminal escape codes that are not
 	// suitable for streaming. Capture and return stripped text.

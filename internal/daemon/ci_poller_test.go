@@ -30,6 +30,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
@@ -82,6 +84,15 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	cfg.CI.SynthesisAgent = "test"
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
+	// Most tests never make this folder a Git repository. An empty .git folder
+	// and a known answer spare them the Git processes that would only fail.
+	require.NoError(t, os.Mkdir(filepath.Join(repoPath, ".git"), 0o755))
+	p.rememberSettingsFn = func(ctx context.Context) context.Context {
+		if _, err := os.Stat(filepath.Join(repoPath, ".git", "HEAD")); err != nil {
+			return config.AssumeNoDefaultBranch(ctx, repo.RootPath)
+		}
+		return config.RememberDefaultBranchConfigs(ctx)
+	}
 	// Default to assuming PR is open so tests don't shell out to `gh pr view`.
 	// Tests that need specific isPROpen behavior can override this.
 	p.isPROpenFn = func(string, int) bool { return true }
@@ -408,16 +419,16 @@ func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string)
 }
 
 func TestGitHubTokenForRepo(t *testing.T) {
-	appTokens := func(tokens map[int64]string) *GitHubAppTokenProvider {
-		p := &GitHubAppTokenProvider{tokens: map[int64]*cachedToken{}}
+	appTokens := func(tokens map[int64]string) *cicheck.GitHubAppTokenProvider {
+		p := &cicheck.GitHubAppTokenProvider{Tokens: map[int64]*cicheck.CachedToken{}}
 		for id, token := range tokens {
-			p.tokens[id] = &cachedToken{token: token, expires: time.Now().Add(time.Hour)}
+			p.Tokens[id] = &cicheck.CachedToken{Token: token, Expires: time.Now().Add(time.Hour)}
 		}
 		return p
 	}
 	for _, tc := range []struct {
 		name          string
-		provider      *GitHubAppTokenProvider
+		provider      *cicheck.GitHubAppTokenProvider
 		installation  int64
 		installations map[string]int64
 		env           map[string]string
@@ -588,10 +599,10 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	provider := &GitHubAppTokenProvider{
-		baseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_enterprise_token", expires: time.Now().Add(1 * time.Hour)},
+	provider := &cicheck.GitHubAppTokenProvider{
+		BaseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
+		Tokens: map[int64]*cicheck.CachedToken{
+			111111: {Token: "ghs_enterprise_token", Expires: time.Now().Add(1 * time.Hour)},
 		},
 	}
 	cfg := config.DefaultConfig()
@@ -599,7 +610,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	p := &CIPoller{
 		tokenProvider: provider,
 		cfgGetter:     NewStaticConfig(cfg),
-		githubAPIURL:  provider.baseURL,
+		githubAPIURL:  provider.BaseURL,
 	}
 
 	prs, err := p.listOpenPRs(t.Context(), "acme/api")
@@ -612,7 +623,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 }
 
 func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
-	_, pemData := testKey(t)
+	_, pemData := daemontest.RSAKey(t)
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
@@ -635,11 +646,11 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
-	cfg.CI.GitHubAppID = testAppID
+	cfg.CI.GitHubAppID = daemontest.AppID
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
-	require.NoError(t, p.loadTokenProvider(cfg))
+	require.NoError(t, p.connectGitHub(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -670,7 +681,7 @@ func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	require.True(t, utf8.ValidString(comment), "truncated panel comment is not valid UTF-8")
 	assert.Contains(t, comment, "...(truncated)", "expected truncation suffix")
@@ -687,7 +698,7 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 		},
 	}
 
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")
@@ -4469,56 +4480,17 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	assert.Equal("feature/retry", synth.Branch)
 }
 
-func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.SkipLabels = []string{"skip-review"}
-	statuses := h.CaptureCommitStatuses()
-	skippedChecks := h.CaptureSkippedChecks()
-
-	const headSHA = "labeleddeferred01"
-	const prNum = 133
-	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt(
-		"acme/api", prNum, headSHA, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.True(t, created)
-	require.NoError(t, h.DB.DeferReviewAttempt(
-		"acme/api", prNum, headSHA, "transient", "provider unavailable",
-		testUUIDPtr("old-run"), now.Add(-time.Minute), false))
-
-	h.Poller.prPostTargetFn = func(
-		context.Context, string, int,
-	) (panelPostTarget, error) {
-		return panelPostTarget{
-			Open: true, HeadSHA: headSHA, BaseRefName: "main",
-			Labels: []string{"Skip-Review"},
-		}, nil
-	}
-	require.NoError(t, h.Poller.retryDueReviewAttempts(
-		t.Context(), "acme/api", nil, h.Cfg))
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
-	require.NoError(t, err)
-	assert.Nil(t, attempt)
-	assert.False(t, h.hasPanel(t, "acme/api", prNum, headSHA))
-	assert.Equal(t, []capturedStatus{{
-		Repo: "acme/api", SHA: headSHA, State: "success",
-		Desc: "Review skipped: label Skip-Review",
-	}}, *statuses)
-	assert.Equal(t, []capturedSkippedCheck{{
-		Repo: "acme/api", SHA: headSHA,
-		Summary: "Review skipped: label Skip-Review",
-	}}, *skippedChecks)
-}
-
-// TestRetryDueReviewAttemptAppliesPRFilters checks that a deferred retry whose
-// PR is fetched directly still sees the author association and head branch.
 func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		target   panelPostTarget
 		wantSkip string // expected skip description; empty means retried
 	}{
+		{
+			name:     "configured label skipped",
+			target:   panelPostTarget{AuthorAssociation: "MEMBER", Labels: []string{"Skip-Review"}},
+			wantSkip: "Review skipped: label Skip-Review",
+		},
 		{
 			name:   "member retried",
 			target: panelPostTarget{AuthorLogin: "bob", AuthorAssociation: "MEMBER", HeadRefName: "feature/retry"},
@@ -4536,12 +4508,10 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
-			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 			h.Cfg.CI.AllowedAuthorAssociations = []string{"MEMBER"}
 			h.Cfg.CI.ExcludeBranches = []string{"renovate/*"}
-			h.Cfg.CI.ReviewTypes = []string{"security"}
-			h.Cfg.CI.Agents = []string{"codex"}
-			h.stubProcessPRGit()
+			h.Cfg.CI.SkipLabels = []string{"skip-review"}
 			statuses := h.CaptureCommitStatuses()
 			skippedChecks := h.CaptureSkippedChecks()
 
@@ -4721,12 +4691,15 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	p.buildReviewPromptFn = func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error) {
 		return "prebuilt prompt", nil
 	}
+	frozenCommand, err := os.Executable()
+	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.ACP = config.ACPAgentConfigs{
 		"owl":    {Command: "global-owl"},
 		"unused": {Command: "global-unused"},
 	}
 	repoCfg := &config.RepoConfig{ACP: config.ACPAgentConfigs{
+		"extra": {Command: frozenCommand},
 		"goose": {Command: "default-branch-goose", Args: []string{"acp"}},
 	}}
 
@@ -4737,11 +4710,13 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		ghRepo:  "acme/widgets",
 		gitRef:  "base..head",
 		members: []config.ResolvedMember{{
-			Name: "reviewer", Agent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Name:      "reviewer", Agent: "acp.goose",
 			BackupAgent: "acp.owl", BackupModel: "owl-backup-model",
 		}},
 		synth: config.SynthesisSpec{
-			Agent: "acp.owl", BackupAgent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Agent:     "acp.owl", BackupAgent: "acp.goose",
 			Instructions: "Label each finding.",
 		},
 	})
@@ -4757,6 +4732,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(memberOpts[0].PanelMemberConfigJSON), &memberSnapshot))
 	assert.Equal(t, "default-branch-goose", memberSnapshot.ACP["goose"].Command)
 	assert.Equal(t, "global-owl", memberSnapshot.ACP["owl"].Command)
+	assert.Equal(t, frozenCommand, memberSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, memberSnapshot.ACP, "unused")
 
 	var synthSnapshot struct {
@@ -4765,6 +4741,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(synthOpts.PanelMemberConfigJSON), &synthSnapshot))
 	assert.Equal(t, "global-owl", synthSnapshot.ACP["owl"].Command)
 	assert.Equal(t, "default-branch-goose", synthSnapshot.ACP["goose"].Command)
+	assert.Equal(t, frozenCommand, synthSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, synthSnapshot.ACP, "unused")
 	assert.Equal(t, "acp.owl", synthOpts.Agent)
 	assert.Equal(t, "acp.goose", synthOpts.BackupAgent)
@@ -4774,6 +4751,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCI,
 		PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON,
 	}
+	assert.Equal(t, []config.FallbackTarget{{Agent: "acp.extra"}}, jobFallbacks(synthJob).Fallbacks)
 	instructions, err := synthesisInstructions(synthJob)
 	require.NoError(t, err)
 	assert.Equal(t, "Label each finding.", instructions)
@@ -4781,6 +4759,25 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, snapshotted)
 	assert.Equal(t, "global-owl", acpRepoCfg.ACP["owl"].Command)
+
+	for _, opts := range []storage.EnqueueOpts{memberOpts[0], synthOpts} {
+		tc := newWorkerTestContext(t, 1)
+		opts.RepoID, opts.ClaimBlocked = tc.Repo.ID, false
+		job, err := tc.DB.EnqueueJob(opts)
+		require.NoError(t, err)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		tc.Pool.failoverOrFailNonRetryableAgentLocked(testWorkerID, claimed, claimed.Agent, "unavailable")
+		next, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "acp.extra", next.Agent)
+		configured, err := resolveReviewJobAgent(next, config.DefaultConfig())
+		require.NoError(t, err)
+		acp, ok := configured.(*agent.ACPAgent)
+		require.True(t, ok)
+		assert.Equal(t, frozenCommand, acp.CommandName())
+	}
 }
 
 func TestBuildPanelOptsRejectsACPReferencesMissingFromDefaultBranch(t *testing.T) {
@@ -4983,6 +4980,14 @@ func TestFormatPanelReviewerStatusLabelsNoVerdict(t *testing.T) {
 		Status: string(storage.JobStatusFailed),
 		Error:  review.QuotaErrorPrefix + "exhausted",
 	}))
+	assert.Equal("too large", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status: string(storage.JobStatusFailed),
+		Error:  review.TooLargeErrorPrefix + "too big",
+	}))
+	assert.Equal("split", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status:     string(storage.JobStatusSkipped),
+		SkipReason: splitReviewReason,
+	}))
 }
 
 func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
@@ -4995,4 +5000,134 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 	for _, comment := range comments {
 		assert.Contains(t, context, comment.Body)
 	}
+}
+
+func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	synctest.Test(t, func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(db, cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+		p.repoResolver.canonicalRepoFn = nil
+		var requests []string
+		p.prListHTTP.Transport = handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.URL.Host+r.URL.Path)
+			assert.NoError(t, json.NewEncoder(w).Encode([]any{}))
+		})}
+		server.SetCIPoller(p)
+
+		writeTestFile(t, path, `[ci]
+enabled = true
+github_api_url = "https://github.example.com/api/v3"
+repos = ["acme/api"]
+`)
+		require.NoError(t, server.configWatcher.reloadConfig())
+		synctest.Wait()
+		require.Equal(t, []string{"github.example.com/api/v3/repos/acme/api/pulls"}, requests)
+	})
+}
+
+// Workers authenticate git through the poller even when it never starts.
+func TestCIPollerNeverStartedUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = false
+	cfg.CI.GitHubAPIURL = "https://github.example.com/api/v3"
+	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+
+	env := strings.Join(p.gitEnvForRepo("acme/api"), "\n")
+
+	assert.Contains(t, env, "=http.https://github.example.com/.extraheader")
+}
+
+type configGetterFunc func() *config.Config
+
+func (f configGetterFunc) Config() *config.Config { return f() }
+
+func TestCIPollerDisabledBeforeFirstPollDoesNotPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		disabled := *h.Cfg
+		disabled.CI.Enabled = false
+		p := h.Poller
+		p.repoResolver.canonicalRepoFn = nil
+		// Only Start sees CI on: it goes off before the poll loop first looks.
+		var reads atomic.Int32
+		p.cfgGetter = configGetterFunc(func() *config.Config {
+			if reads.Add(1) == 1 {
+				return h.Cfg
+			}
+			return &disabled
+		})
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+
+		require.NoError(t, p.Start())
+		defer p.Stop()
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		assert.Zero(t, polls)
+	})
+}
+
+func TestCIPollerReloadEnabled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := h.Poller
+		p.broadcaster = server.Broadcaster()
+		comments := h.CaptureComments()
+		p.cfgGetter = server.ConfigWatcher()
+		p.repoResolver.canonicalRepoFn = nil
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+		server.SetCIPoller(p)
+		reload := func(enabled bool) {
+			writeTestFile(t, path, fmt.Sprintf(`[ci]
+enabled = %t
+repos = ["acme/api"]
+poll_interval = "30s"
+`, enabled))
+			require.NoError(t, server.configWatcher.reloadConfig())
+			synctest.Wait()
+		}
+
+		reload(true)
+		require.Equal(t, 1, polls)
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "headrec111", "base..headrec111",
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding R"}})
+		reload(false)
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		for _, component := range health.Components {
+			assert.NotEqual(t, "ci", component.Name)
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding R.")
+		server.Broadcaster().Broadcast(ciEvent(synth.ID, "review.completed"))
+		synctest.Wait()
+		assert.Len(t, *comments, 1)
+		assert.True(t, h.panelPostedAt(t, panel.ID))
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 1, polls)
+		reload(true)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, polls)
+	})
 }

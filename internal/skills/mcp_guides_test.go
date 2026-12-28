@@ -50,17 +50,15 @@ func TestMCPGuidesAreIndependent(t *testing.T) {
 	require.NoError(t, err)
 	// Copy the baseline so a shared backing array cannot change it too.
 	expected := slices.Clone(guides)
-	property := func(indexSeed uint64, text string) bool {
-		index := int(indexSeed % uint64(len(expected)))
+	for index := range expected {
 		guides, err := MCPGuides()
 		require.NoError(t, err)
-		guides[index].Name, guides[index].Title = text, text
-		guides[index].Summary, guides[index].Markdown = text, text
+		guides[index].Name, guides[index].Title = "changed", "changed"
+		guides[index].Summary, guides[index].Markdown = "changed", "changed"
 		actual, err := MCPGuides()
 		require.NoError(t, err)
-		return assert.Equal(t, expected, actual)
+		require.Equal(t, expected, actual, "changing guide %d", index)
 	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
 }
 
 func TestMCPGuidesIgnoreInstalledContent(t *testing.T) {

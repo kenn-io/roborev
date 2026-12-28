@@ -77,14 +77,14 @@ func TestListParsesEnvelope(t *testing.T) {
 	assert.Equal(t, "myproj#abc4", issues[0].QualifiedID)
 	assert.Equal(t, "B1", issues[0].Body)
 	assert.Equal(t, []string{"x"}, issues[0].Labels)
-	assert.Equal(t, []string{"list", "--json", "--status", "open"}, *args)
+	assert.Equal(t, []string{"list", "--json", "--status", "open", "--limit", "0"}, *args)
 }
 
 func TestListDefaultsStatusOpen(t *testing.T) {
 	c, args := stubClient(`{"issues":[]}`, nil)
 	_, err := c.List(t.Context(), ListOpts{})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"list", "--json", "--status", "open"}, *args)
+	assert.Equal(t, []string{"list", "--json", "--status", "open", "--limit", "0"}, *args)
 }
 
 func TestShowParsesEnvelope(t *testing.T) {

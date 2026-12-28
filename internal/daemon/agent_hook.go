@@ -81,8 +81,14 @@ func resolveTrackedRepo(
 		Identity: repo.Identity,
 		Name:     repo.Name,
 	}
+	// Snooze writes use Git's checkout root, including its resolved symlinks.
+	// Use the same key for requests from subdirectories or path aliases.
+	worktreePath := path
+	if root, err := gitrepo.Root(ctx, path); err == nil {
+		worktreePath = root
+	}
 	snooze, err := db.ActiveAgentHookSnooze(
-		repo.RootPath, path, branch, time.Now(),
+		repo.RootPath, worktreePath, branch, time.Now(),
 	)
 	if err != nil {
 		return agenthook.TrackedRepoResolution{}, fmt.Errorf("lookup agent hook snooze: %w", err)
@@ -132,7 +138,7 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 	ctx context.Context, repoRoot, branch string,
 ) ([]storage.ReviewJob, bool) {
 	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, string(storage.JobStatusDone),
-		storage.WithoutPrompt(), storage.WithOpenFailedReviews())
+		storage.WithoutPrompt(), storage.WithOpenFailedReviews(), storage.WithFindingCounts())
 	if err != nil {
 		// The agent-hook contract reports this as ok=false and every
 		// reminder goes quiet, so the database error must stay visible.
@@ -149,7 +155,7 @@ func (s daemonAgentHookSource) ListJobsForCommits(
 	ctx context.Context, repoRoot, branch string, shas []string, observed []int64,
 ) ([]storage.ReviewJob, bool) {
 	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, "",
-		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt())
+		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt(), storage.WithFindingCounts())
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError("agent-hook", fmt.Sprintf(

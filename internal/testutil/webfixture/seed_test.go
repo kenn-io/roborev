@@ -76,7 +76,7 @@ func TestSeedCreatesRepresentativeDatabase(t *testing.T) {
 		roots = append(roots, root)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal([]string{"/workspace/project-alpha", "/workspace/project-beta"}, roots)
+	assert.Equal([]string{"/workspace/project-alpha", filepath.Join(filepath.Dir(path), "project-beta")}, roots)
 }
 
 func TestSeedRejectsExistingData(t *testing.T) {

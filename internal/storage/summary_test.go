@@ -38,15 +38,18 @@ func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
 		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", output))
 	}
 	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	skipped := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
+	setJobStatus(t, db, skipped.ID, JobStatusSkipped)
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, 4, s.Overview.Total)
+	assert.Equal(t, 5, s.Overview.Total)
 	assert.Equal(t, 3, s.Overview.Done)
 	assert.Equal(t, 1, s.Overview.Queued)
+	assert.Equal(t, 1, s.Overview.Skipped)
 
 	assert.Equal(t, 3, s.Verdicts.Total)
 	assert.Equal(t, 2, s.Verdicts.Passed)
@@ -567,4 +570,32 @@ func TestCategorizeError(t *testing.T) {
 			assert.Equal(t, tt.want, categorizeError(tt.err))
 		})
 	}
+}
+
+func TestGetSummary_PanelVerdict(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/test-repo")
+	synth, members := enqueuePanelRun(t, db, repo.ID, "trio", 3)
+	require.NoError(t, db.CancelJob(members[2].ID))
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, members[0].ID, "test", "p", "No issues found."))
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, members[1].ID, "test", "p", "- High — Bug"))
+	require.NoError(t, db.MarkReviewClosedByJobID(members[1].ID, true))
+	setStatus(t, db, synth.ID, JobStatusRunning)
+	require.NoError(t, completeReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
+	require.NoError(t, db.MarkReviewClosedByJobID(synth.ID, true))
+
+	s, err := db.GetSummary(SummaryOptions{AllRepos: true, Since: time.Now().Add(-time.Hour)})
+	require.NoError(t, err)
+	assert.Equal(t, OverviewStats{Total: 4, Done: 3, Canceled: 1}, s.Overview)
+	assert.Equal(t, VerdictStats{Total: 1, Failed: 1, Addressed: 1, ResolutionRate: 1}, s.Verdicts)
+	require.Len(t, s.Agents, 1)
+	assert.Equal(t, 1, s.Agents[0].Passed)
+	require.Len(t, s.Repos, 1)
+	assert.Equal(t, 4, s.Repos[0].Total)
+	assert.Equal(t, 0, s.Repos[0].Passed)
+	assert.Equal(t, 1, s.Repos[0].Failed)
+	assert.Equal(t, 1, s.Repos[0].Addressed)
 }

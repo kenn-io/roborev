@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-15
+last_edited: 2026-12-22
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -28,7 +28,8 @@ Run `roborev agent setup --mcp` to connect Claude Code and Codex with MCP, or
 
 `roborev mcp install` configures agents whose user configuration directories
 exist. Skills, Agent Hooks, and MCP installation support Claude Code, Codex,
-Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, and Qwen.
+Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Pi, Qwen, and
+ZCode.
 
 ```bash
 roborev mcp install
@@ -86,13 +87,15 @@ configuration or its managing tool, then run setup again with the same options.
 | Gemini | `~/.gemini/settings.json` |
 | Hermes | `~/.hermes/config.yaml` |
 | omp | `~/.omp/agent/mcp.json` |
+| Pi | `~/.pi/agent/mcp.json` |
 | Qwen | `~/.qwen/settings.json` |
+| ZCode | `~/.zcode/cli/config.json` |
 
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and
 `HERMES_HOME` overrides are honored. Gemini uses `$GEMINI_CLI_HOME/.gemini/`
 when `GEMINI_CLI_HOME` is set. With `CLAUDE_CONFIG_DIR`, Claude's file is
 `.claude.json` inside that directory. omp follows `OMP_PROFILE`, `PI_PROFILE`,
-`PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`.
+`PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`. Pi follows `PI_CODING_AGENT_DIR`.
 
 ## Opt into MCP skills and hooks
 
@@ -214,16 +217,20 @@ catalog. Budget increases require an explicit reviewed edit.
 | `roborev_skills` | List bundled how-to guides, or read one by its exact `name` |
 | `roborev_add_comment` | Add a comment with `job_id`, `commenter`, and `comment` |
 | `roborev_close_review` | Close an existing review by `job_id` |
-| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled |
+| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled. `worktree_path` can be any directory in the checkout |
 | `roborev_complete_fix` | Complete the exact `fix_session_id` UUID supplied by Agent Hook |
 | `roborev_status` | Daemon version, queue counts, and worker usage |
 | `roborev_list_repos` | Tracked repositories with job counts; returns the `root_path` used by other tools |
 | `roborev_list_branches` | Branches with job counts for one repository |
 | `roborev_list_jobs` | Review jobs (metadata only) filtered by repository, branch, status, job type, or closed state, with cursor paging |
-| `roborev_get_review` | Full review output, verdict, and finding counts for a job id or commit SHA |
+| `roborev_get_review` | Full review or analysis output, verdict, and finding counts for a job id, or the latest review of a commit SHA |
 | `roborev_list_comments` | Developer responses attached to a review |
 | `roborev_get_job_output` | The last lines of the agent's streamed output for a job, at most 2,000, with the size of the daemon's retained snapshot |
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
+
+For `roborev_list_jobs`, `repo_path` can point anywhere inside a registered
+checkout or linked worktree; unknown paths return `not_found`. Relative paths
+return `invalid_argument`; omit `repo_path` to list every repository.
 
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
@@ -233,8 +240,8 @@ member. A skipped job has no review and no verdict; its job row carries
 `skip_reason`, such as every changed file being excluded.
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
-`failed`, `canceled`, or `skipped` with a note while review fields are absent.
-`web_url` appears only when the daemon has a browser listener; an unknown
+`failed`, `canceled`, or `skipped` with a note when a job has no output.
+`web_url` appears only when the daemon has a browser listener. An unknown
 `job_id` returns `not_found`.
 
 Every tool declares its read-only, destructive, idempotent, and open-world

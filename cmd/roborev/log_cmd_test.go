@@ -232,7 +232,7 @@ func TestRenderJobLogUsesPersistedLogIdentityAfterCanceledFailover(t *testing.T)
 		0o600,
 	))
 	require.NoError(t, daemon.RecordJobLogAgent(job.ID, "codex"))
-	failedOver, err := db.FailoverJob(job.ID, "worker-1", "grok", "")
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
 	require.NoError(t, db.CancelJob(job.ID))
@@ -348,4 +348,17 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 		command.SilenceUsage = true
 		require.ErrorIs(t, command.Execute(), context.DeadlineExceeded)
 	})
+}
+
+func TestLogCmd_MissingRaw(t *testing.T) {
+	setupIsolatedDataDir(t)
+	logTestAPI(t, nil)
+	cmd := logCmd()
+	cmd.SetArgs([]string{"--raw", "99999"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "no log file stored for job 99999")
+	assert.Contains(t, err.Error(), "not have been written yet")
+	assert.Contains(t, err.Error(), "job log clean")
+	assert.Contains(t, err.Error(), "job_log_retention_days")
+	assert.NotContains(t, err.Error(), "--raw")
 }

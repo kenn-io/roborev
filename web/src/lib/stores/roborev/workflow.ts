@@ -115,6 +115,13 @@ export function roborevMutationFailureMessage(
   if (failure instanceof RoborevMutationOutcomeUnknown) {
     return `Could not confirm whether the ${failure.operation} was applied. Matching actions remain blocked until Roborev authority is available.`;
   }
+  if (
+    failure instanceof RoborevMutationError &&
+    failure.cause instanceof RoborevHTTPError
+  ) {
+    const detail = failure.cause.detail?.trim();
+    if (detail) return `${fallback}: ${detail}`;
+  }
   return fallback;
 }
 

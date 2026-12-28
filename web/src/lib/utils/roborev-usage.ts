@@ -1,6 +1,8 @@
 // Parses a roborev job's token_usage JSON blob into the fields the UI shows.
 // The blob is a serialized session usage payload; it is never rendered raw.
 
+import { formatTokenCount } from "@kenn-io/kit-ui/utils/format";
+
 export interface JobTokenUsage {
   inputTokens: number | null;
   cachedInputTokens: number | null;
@@ -45,14 +47,6 @@ export function parseTokenUsage(
 // Returns null when the job has no reported cost.
 export function parseCostUsd(tokenUsage: string | undefined): number | null {
   return parseTokenUsage(tokenUsage)?.costUsd ?? null;
-}
-
-export function formatTokenCount(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (abs >= 10_000) return `${Math.round(value / 1000)}k`;
-  if (abs >= 1000) return `${(value / 1000).toFixed(1)}k`;
-  return `${value}`;
 }
 
 // Compact footer stats: short labels with abbreviated counts.

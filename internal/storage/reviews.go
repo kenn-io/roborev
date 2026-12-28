@@ -36,7 +36,7 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	diffContentExpr := findingCountsDiffContentExpr(includeFindingCounts)
 	err := db.QueryRow(`
 		SELECT `+reviewSelectColumns+`,
-		       `+jobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
+		       `+resultJobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		JOIN repos r ON r.id = j.repo_id
@@ -72,8 +72,38 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	return &r, nil
 }
 
+// Resolve exact jobs through the git_ref index first. The single-row guard
+// drives the CROSS JOIN so SQLite skips the range scan on an exact hit.
+func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any) {
+	filter, args := "1=1", []any(nil)
+	if ids != nil {
+		filter, args = repoIDFilter(ids)
+	}
+	args = append(args, ref)
+	if !rangeFallback {
+		return filter + " AND j.git_ref = ? AND " + latestRefReviewSQL, args
+	}
+	return `j.id IN (
+		WITH exact AS (
+			SELECT j.id FROM review_jobs j INDEXED BY idx_review_jobs_git_ref
+			WHERE ` + filter + ` AND j.git_ref = ? AND ` + latestRefReviewSQL + `
+		)
+		SELECT id FROM exact
+		UNION ALL
+		SELECT j.id FROM (SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM exact))
+		CROSS JOIN review_jobs j
+		WHERE ` + filter + ` AND j.job_type IN ('range','synthesis')
+		  AND COALESCE(j.panel_role, '') != 'member'
+		  AND substr(j.git_ref, instr(j.git_ref, '..')) = '..' || ?` + notAutoDesignSQL + `
+	)`, append(args, args...)
+}
+
 const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
 		  AND COALESCE(j.panel_role, '') != 'member'`
+
+const notAutoDesignSQL = ` AND COALESCE(j.source, '') != 'auto_design'`
+
+const latestRefReviewSQL = refReviewSQL + notAutoDesignSQL
 
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest
@@ -94,18 +124,20 @@ func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
 // ReviewByRef selects the latest canonical job within the requested history.
 // A nil scope preserves global lookup for callers without a checkout.
 func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review, error) {
-	filter, args := "1=1", []any(nil)
-	if ids != nil {
-		filter, args = repoIDFilter(ids)
-	}
+	return db.LookupReviewByRef(ctx, sha, ids, false)
+}
+
+// LookupReviewByRef optionally falls back to a range ending at sha.
+func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, rangeFallback bool) (*Review, error) {
+	target, args := reviewTargetSQL(sha, ids, rangeFallback)
 	var jobID int64
 	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE `+filter+` AND j.git_ref = ? AND `+refReviewSQL+`
+		WHERE `+target+`
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
-	`, append(args, sha)...).Scan(&jobID)
+	`, args...).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +152,8 @@ func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []i
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
-		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY rv.created_at ASC
+		  AND `+refReviewSQL+`
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   decodeRoborevNdjson,
   executeRoborevRequest,
+  loadRoborevJobOutput,
   parseLogLinePayload,
   retryIdempotentRead,
   roborevEventStream,
@@ -114,22 +115,37 @@ describe("native Roborev client", () => {
     expect(request.headers.get("X-Roborev-Web-Session")).toBe("tab");
   });
 
-  test("prefixes API requests exactly once", async () => {
+  test("prefixes API requests, events, and logs exactly once", async () => {
     const meta = document.createElement("meta");
     meta.name = "roborev-base-path";
-    meta.content = "/roborev-ci";
+    meta.content = "/reviews";
     document.head.append(meta);
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ version: "dev" }), { status: 200 }),
-    );
-    await roborevFetch("/api/status", {
-      roborevTransport: { baseUrl: "/roborev-ci/", fetch: fetchMock },
-    });
+    const paths: string[] = [];
+    const fetch: Fetch = async (input) => {
+      const url = new URL((input as Request).url);
+      paths.push(url.pathname + url.search);
+      return new Response(
+        url.searchParams.has("stream")
+          ? '{"type":"complete","status":"done"}\n'
+          : "{}",
+      );
+    };
 
-    const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo | URL]>;
-    const request = calls[0]![0] as unknown as Request;
-    expect(new URL(request.url).pathname).toBe("/roborev-ci/api/status");
+    await roborevFetch("/api/status", {
+      roborevTransport: { baseUrl: "/reviews/", fetch },
+    });
+    const events = roborevEventStream("/", { fetch });
+    await events.next();
+    await events.return(undefined);
+    await loadRoborevJobOutput("/reviews/", 7, { fetch });
+    await collectAsync(roborevJobOutputStream("/reviews/", 7, { fetch }));
+
+    expect(paths).toEqual([
+      "/reviews/api/status",
+      "/reviews/api/stream/events",
+      "/reviews/api/job/output?job_id=7",
+      "/reviews/api/job/output?job_id=7&stream=1",
+    ]);
   });
 
   test("encodes repeatable query filters as repeated keys", () => {

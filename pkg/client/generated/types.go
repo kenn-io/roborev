@@ -57,6 +57,7 @@ type AddCommentRequest struct {
 	Commenter          string     `json:"commenter" validate:"required"`
 	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
 	JobID              *int64     `json:"job_id,omitempty"`
+	RepoPath           *string    `json:"repo_path,omitempty"`
 	Sha                *string    `json:"sha,omitempty"`
 }
 
@@ -3766,6 +3767,7 @@ type OverviewStats struct {
 	Queued   int64 `json:"queued"`
 	Rebased  int64 `json:"rebased"`
 	Running  int64 `json:"running"`
+	Skipped  int64 `json:"skipped"`
 	Total    int64 `json:"total"`
 }
 
@@ -4416,6 +4418,7 @@ type ResolvedRepo struct {
 	AgentHookSnoozedUntil *time.Time `json:"agent_hook_snoozed_until,omitempty"`
 	Identity              string     `json:"identity" validate:"required"`
 	Name                  string     `json:"name" validate:"required"`
+	ReviewState           *string    `json:"review_state,omitempty"`
 	RootPath              string     `json:"root_path" validate:"required"`
 }
 
@@ -5260,6 +5263,9 @@ type StructuredReviewCheckedFinding struct {
 	// Finding One finding in a structured review document.
 	Finding StructuredReviewFinding `json:"finding"`
 
+	// Labels Independent classifications of a kept finding.
+	Labels *StructuredReviewCheckedFinding_Labels `json:"labels,omitempty"`
+
 	// Outcome kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it.
 	Outcome string `json:"outcome" validate:"required"`
 
@@ -5272,6 +5278,13 @@ func (s StructuredReviewCheckedFinding) Validate() error {
 	if v, ok := any(s.Finding).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Finding", err)
+		}
+	}
+	if s.Labels != nil {
+		if v, ok := any(s.Labels).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Labels", err)
+			}
 		}
 	}
 	if err := typesValidator.Var(s.Outcome, "required"); err != nil {
@@ -5291,6 +5304,36 @@ func (s StructuredReviewCheckedFinding) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+// StructuredReviewCheckedFinding_Labels Independent classifications of a kept finding.
+type StructuredReviewCheckedFinding_Labels []StructuredReviewCheckedFinding_Labels_Item
+
+func (s StructuredReviewCheckedFinding_Labels) Validate() error {
+	if s == nil {
+		return nil
+	}
+	var errors runtime.ValidationErrors
+	for i, item := range s {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type StructuredReviewCheckedFinding_Labels_Item struct {
+	Label  string `json:"label" validate:"required"`
+	Reason string `json:"reason" validate:"required"`
+}
+
+func (s StructuredReviewCheckedFinding_Labels_Item) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
 // StructuredReviewDocument The canonical JSON review document. The Go package go.kenn.io/roborev/pkg/structuredreview decodes and renders it.
@@ -5472,6 +5515,31 @@ func (s Summary) Validate() error {
 	return errors
 }
 
+type SuppliedPanelCheck struct {
+	// Model Codex model for the check and rewrite calls
+	Model       *string                   `json:"model,omitempty"`
+	PullRequest *SuppliedPanelPullRequest `json:"pull_request,omitempty"`
+	Reasoning   *string                   `json:"reasoning,omitempty"`
+
+	// Rewrite Restate the kept findings in plain words
+	Rewrite *bool `json:"rewrite,omitempty"`
+}
+
+func (s SuppliedPanelCheck) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.PullRequest != nil {
+		if v, ok := any(s.PullRequest).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PullRequest", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type SuppliedPanelMember struct {
 	Agent          string                 `json:"agent" validate:"required,min=1"`
 	MinSeverity    *string                `json:"min_severity,omitempty"`
@@ -5506,21 +5574,35 @@ func (s SuppliedPanelMember) Validate() error {
 	return errors
 }
 
+type SuppliedPanelPullRequest struct {
+	Description *string `json:"description,omitempty"`
+	Title       *string `json:"title,omitempty"`
+}
+
 type SuppliedPanelSynthesis struct {
-	Agent        string            `json:"agent" validate:"required,min=1"`
-	BackupAgent  *string           `json:"backup_agent,omitempty"`
-	BackupModel  *string           `json:"backup_model,omitempty"`
-	Instructions *string           `json:"instructions,omitempty"`
-	Model        *string           `json:"model,omitempty"`
-	Provider     *string           `json:"provider,omitempty"`
-	Reasoning    *string           `json:"reasoning,omitempty"`
-	Tools        *ReviewToolPolicy `json:"tools,omitempty"`
+	Agent        string              `json:"agent" validate:"required,min=1"`
+	BackupAgent  *string             `json:"backup_agent,omitempty"`
+	BackupModel  *string             `json:"backup_model,omitempty"`
+	Check        *SuppliedPanelCheck `json:"check,omitempty"`
+	Instructions *string             `json:"instructions,omitempty"`
+	MinSeverity  *string             `json:"min_severity,omitempty"`
+	Model        *string             `json:"model,omitempty"`
+	Provider     *string             `json:"provider,omitempty"`
+	Reasoning    *string             `json:"reasoning,omitempty"`
+	Tools        *ReviewToolPolicy   `json:"tools,omitempty"`
 }
 
 func (s SuppliedPanelSynthesis) Validate() error {
 	var errors runtime.ValidationErrors
 	if err := typesValidator.Var(s.Agent, "required,min=1"); err != nil {
 		errors = errors.Append("Agent", err)
+	}
+	if s.Check != nil {
+		if v, ok := any(s.Check).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Check", err)
+			}
+		}
 	}
 	if s.Tools != nil {
 		if v, ok := any(s.Tools).(runtime.Validator); ok {

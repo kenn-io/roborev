@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -439,9 +440,9 @@ func TestInitNoDaemon(t *testing.T) {
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Not reviewing yet: the review agent (codex) can't run.",
-				"Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name: "Review Config Cannot Run",
@@ -451,9 +452,9 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				`Not reviewing yet: panel team: panel member "security": agent "codex": no agents available`,
-				"Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name:          "Connection Error",
@@ -488,6 +489,15 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Setup incomplete"},
 		},
 		{
+			name:          "Python post-applypatch",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/usr/bin/env python3\nprint('hello')\n"), 0o755))
+			},
+			expectContains: []string{"Ready! Automatic review is enabled for git commit."},
+		},
+		{
 			name:          "Installs PostRewrite Hook On Upgrade",
 			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
@@ -511,13 +521,66 @@ func TestInitNoDaemon(t *testing.T) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
 					filepath.Join(repo.HooksDir, "post-commit"),
-					[]byte("#!/usr/bin/env python3\nprint('hello')\n"),
+					[]byte("#!/usr/bin/env python3\n# TODO: run roborev post-commit\nprint('hello')\n"),
 					0o755,
 				)
 			},
 			expectContains: []string{
 				"non-shell interpreter",
-				"Ready!",
+				"roborev hook install --force",
+				"your post-commit hook isn't a shell script",
+				"Make the hook run 'roborev post-commit'",
+			},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				hook := checkPostCommitHook(t.Context(), repo.Root, true)
+				assert.Empty(t, hook.FixCommand)
+				assert.Contains(t, hook.Details, "roborev post-commit")
+				repo.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
+				output := captureStdout(t, func() {
+					require.NoError(t, runInit("--no-daemon"))
+				})
+				assert.NotContains(t, output, "Warning:")
+				assert.Contains(t, output, "Ready!")
+				env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+				check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+				assert.Equal(t, doctorOK, check.Status, check.Details)
+			},
+			expectNot: []string{"Ready!", "chmod"},
+		},
+		{
+			name:          "Warns On Non-Executable Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Unix executable bit")
+				}
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-commit"), []byte("#!/bin/sh\n"), 0o644))
+			},
+			expectContains: []string{"Git can't run your post-commit hook", "chmod +rx"},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				check := checkPostCommitHook(t.Context(), repo.Root, true)
+				assert.Equal(t, statusMissing, check.Status)
+				assert.Contains(t, check.FixCommand, "chmod +rx")
+			},
+			expectNot: []string{"Ready!"},
+		},
+		{
+			name:          "Warns On Non-Executable Companion Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Unix executable bit")
+				}
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-applypatch"), []byte("#!/bin/sh\n"), 0o644))
+			},
+			expectContains: []string{"Git can't run your post-applypatch hook", "chmod +rx"},
+			expectNot:      []string{"Ready!"},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				info, err := os.Stat(filepath.Join(repo.HooksDir, "post-applypatch"))
+				require.NoError(t, err)
+				assert.Zero(t, info.Mode().Perm()&0o111)
 			},
 		},
 		{
@@ -597,6 +660,25 @@ func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 
 	assert.Contains(t, output, "Daemon not running (use 'roborev daemon start' or systemctl)")
 	assert.NotContains(t, output, "failed to register repo")
+}
+
+func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
+	repo := initNoDaemonSetup(t)
+	setupMockServer(t, okHandler)
+	path := filepath.Join(repo.Root, ".roborev.toml")
+	const original = "agent = 'opencode'\nreview_agent = 'codex'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	output := captureStdout(t, func() {
+		require.NoError(t, runInit("--no-daemon", "--agent", "opencode"))
+	})
+
+	assert.Contains(t, output, ".roborev.toml already exists, so --agent didn't change it")
+	assert.Contains(t, output, "To set this repo's default agent, set agent = 'opencode' in .roborev.toml, above any [section]")
+	assert.Contains(t, output, "Workflow settings in .roborev.toml, like review_agent, override that default")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
 }
 
 func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
@@ -827,5 +909,119 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 		_, err := os.Stat(filepath.Join(customHooks, name))
 		assert.ErrorIs(t, err, fs.ErrNotExist,
 			"%s should be removed from shared hooks dir", name)
+	}
+}
+
+func setupIgnoredHooks(t *testing.T) (*testutil.TestRepo, string) {
+	t.Helper()
+	repo := initNoDaemonSetup(t)
+	cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	global := t.TempDir()
+	repo.RunGit("config", "--file", cfg, "core.hooksPath", global)
+	return repo, global
+}
+
+func TestInitIgnoredHooks(t *testing.T) {
+	_, global := setupIgnoredHooks(t)
+	setupMockServer(t, okHandler)
+	run := func() string {
+		return captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	}
+	output := run()
+	assert.Contains(t, output, global)
+	assert.Contains(t, output, "Reviews may not run: Git")
+	assert.NotContains(t, output, "Ready!")
+	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
+	})
+	output = run()
+	assert.Contains(t, output, "Not reviewing yet: no review agent")
+}
+
+func TestInstallIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	run := func(args []string, wantErr error) {
+		t.Helper()
+		output := captureStdout(t, func() {
+			cmd := installHookCmd()
+			cmd.SetArgs(args)
+			require.ErrorIs(t, cmd.Execute(), wantErr)
+		})
+		assert.Contains(t, output, "Reviews may not run")
+		assert.Contains(t, output, global)
+	}
+	run([]string{}, nil)
+	run([]string{"repair"}, nil)
+	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\n")
+	run([]string{}, githook.ErrNonShellHook)
+}
+
+func TestQuickstartIgnoredNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	path := filepath.Join(repo.HooksDir, "post-commit")
+	require.NoError(t, os.Chmod(path, 0o644))
+	check := checkPostCommitHook(t.Context(), repo.Root, true)
+	assert.Contains(t, check.FixCommand, path)
+	assert.NotContains(t, check.FixCommand, global)
+	assert.Contains(t, check.Details, "config --local core.hooksPath")
+	assert.Contains(t, check.Details, global)
+}
+
+func TestDoctorIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Equal(t, "Git uses another hooks directory; reviews may not run", check.Summary)
+	assert.Contains(t, strings.Join(check.Details, "\n"), global)
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-commit"), 0o644))
+		check = findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+		assert.Contains(t, check.Fix, "chmod +rx")
+		assert.Contains(t, strings.Join(check.Details, "\n"), "config --local core.hooksPath")
+	}
+}
+
+func setupHuskyHooks(t *testing.T) (*testutil.TestRepo, string) {
+	t.Helper()
+	repo := initNoDaemonSetup(t)
+	dir := filepath.Join(repo.Root, ".husky", "_")
+	repo.Run("config", "core.hooksPath", dir)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	for _, name := range githook.HookNames {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n. \"${0%/*}/h\"\n"), 0o644))
+	}
+	return repo, dir
+}
+
+func TestHuskyPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo, dir := setupHuskyHooks(t)
+	setupMockServer(t, okHandler)
+	output := captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	path := filepath.Join(dir, "post-commit")
+	assert.Contains(t, output, path)
+	assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, path)
+}
+
+func TestHuskyUninstall(t *testing.T) {
+	_, dir := setupHuskyHooks(t)
+	for _, hooks := range []string{filepath.Dir(dir), dir} {
+		require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{}))
+	}
+	require.NoError(t, uninstallHookCmd().Execute())
+	for _, name := range githook.HookNames {
+		assert.NoFileExists(t, filepath.Join(filepath.Dir(dir), name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "/h\"")
+		assert.NotContains(t, string(data), "roborev")
 	}
 }

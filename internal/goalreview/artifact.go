@@ -276,7 +276,7 @@ func openArtifactParent(root, rel string) (*os.Root, string, error) {
 }
 
 var (
-	taskHeading  = regexp.MustCompile(`^#{1,6}\s+Task\s+(\d+)\b`)
+	taskHeading  = regexp.MustCompile(`^#{1,6}\s+Task\s+(\d+(?:\.\d+)*)\b`)
 	specHeader   = regexp.MustCompile(`^(?:\*\*Spec:\*\*|Spec:)\s*(.*?)\s*$`)
 	markdownLink = regexp.MustCompile(`^\[[^\]]*\]\(([^\s)]+)\)$`)
 )

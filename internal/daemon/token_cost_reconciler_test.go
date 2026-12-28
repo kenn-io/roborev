@@ -403,7 +403,12 @@ func startQuietTokenCostReconciler(t *testing.T, pool *WorkerPool) {
 	// scans; SQLite retry sleeps on macOS let synctest.Wait return early.
 	pool.numWorkers = 0
 	pool.tokenUsageLogScanInterval = 24 * time.Hour
-	pool.Start()
+	// Start would also poll the job queue every two seconds, for days of fake time.
+	pool.startOnce.Do(func() {
+		pool.wg.Add(1)
+		go pool.runTokenCostReconciler()
+		close(pool.readyCh)
+	})
 }
 
 func TestTokenCostReconcilerBackoffSurvivesRestart(t *testing.T) {

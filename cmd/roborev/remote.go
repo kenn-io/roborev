@@ -12,13 +12,6 @@ import (
 // Remote access is a separate read surface. Refuse foreground agent flows and
 // lifecycle commands before they can interpret remote paths as local work.
 func validateRemoteCommandFor(cmd *cobra.Command) error {
-	if parent := cmd.Parent(); parent != nil && parent.Name() == "completion" && parent.Parent() == cmd.Root() {
-		return validateRemoteCommand("completion")
-	}
-	return validateRemoteCommand(cmd.Name())
-}
-
-func validateRemoteCommand(name string) error {
 	if serverAddr == "" {
 		return nil
 	}
@@ -29,8 +22,12 @@ func validateRemoteCommand(name string) error {
 	if !ep.IsRemote() {
 		return nil
 	}
-	switch name {
-	case "list", "show", "wait", "stream", "help", "completion", "version":
+	if parent := cmd.Parent(); parent != nil && parent.CommandPath() == "roborev completion" {
+		return nil
+	}
+	// Grouped job commands share their stable paths with the hidden top-level commands.
+	switch stableCommandPath(cmd) {
+	case "roborev list", "roborev show", "roborev wait", "roborev stream", "roborev help", "roborev completion", "roborev version":
 		return nil
 	}
 	return errors.New("remote HTTPS supports job list, job show --job, job wait and job stream; other commands require a local daemon")

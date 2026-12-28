@@ -193,7 +193,7 @@ trigger_paths = ["migrations/**"]
 
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", autoDesignPanel)
-	repo.CommitFile("base.txt", "base", "base")
+	base := repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
 	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
@@ -211,6 +211,11 @@ trigger_paths = ["migrations/**"]
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"default panel enqueue should preserve auto-design follow-up coverage")
 	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	ref := base + ".." + sha
+	enqueuePanelViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test"})
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE git_ref=? AND source='auto_design' AND job_type='range' AND status='queued'`, ref).Scan(&count))
+	assert.Equal(1, count)
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {
@@ -416,6 +421,25 @@ synthesis_agent = "test"
 		members, err := db.GetPanelMembers(resp.PanelRunUUID)
 		require.NoError(t, err)
 		assert.Len(members, 2, "default_panel fg has two members")
+	})
+
+	t.Run("explicit review type skips default_panel", func(t *testing.T) {
+		assert := assert.New(t)
+		server, _, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", twoPanels)
+		repo.CommitFile("a.txt", "a", "add a")
+		req := EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test", ReviewType: "design"}
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		var job storage.ReviewJob
+		testutil.DecodeJSON(t, w, &job)
+		assert.Equal("design", job.ReviewType)
+		assert.Empty(job.PanelName)
+
+		req.Panel = "hook"
+		assert.Equal("hook", enqueuePanelViaHTTP(t, server, req).PanelName, "an explicit panel still wins")
 	})
 
 	t.Run("post_commit uses hook_review_panel", func(t *testing.T) {

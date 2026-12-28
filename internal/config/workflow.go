@@ -163,6 +163,18 @@ var severityAbove = map[string]string{
 // from "agent couldn't fix it."
 const SeverityThresholdMarker = "SEVERITY_THRESHOLD_MET"
 
+const (
+	NoChangesMarker      = "NO_CHANGES_MADE"
+	NoChangesInstruction = "If you edited no files and made no commit, end your report with " + NoChangesMarker + " on its own line. If a severity filter tells you to output a marker, output only that marker instead.\n"
+)
+
+// ReportsNoChanges recognizes a final no-change line or a standalone severity verdict.
+func ReportsNoChanges(report string) bool {
+	report = strings.TrimSpace(report)
+	line := StripTimestampPrefix(report[strings.LastIndexByte(report, '\n')+1:])
+	return strings.Trim(line, " \t\r`*_.-") == NoChangesMarker || IsMarkerOnlyOutput(report)
+}
+
 // timestampPrefix matches a bracketed time or date-time at the start of a
 // line, after optional indentation and an optional list marker, e.g.
 // "[2026-10-08 07:53am] ", "- [2026-10-08T14:53:00Z] ", "[07:53] ".
@@ -573,6 +585,30 @@ func ResolveAgentForWorkflowFromConfig(
 	return "codex"
 }
 
+// HasExplicitReviewAgent reports whether the review agent was configured
+// rather than supplied by the built-in default.
+func HasExplicitReviewAgent(repoRoot string, global *Config) bool {
+	global = global.ForRepo(repoRoot)
+	if repoCfg, err := LoadRepoConfig(repoRoot); err == nil {
+		reasoning := ""
+		if resolved, resolveErr := ResolveReviewReasoningFromConfig("", repoCfg, global); resolveErr == nil {
+			reasoning = resolved
+		}
+		if repoCfg != nil && strings.TrimSpace(repoCfg.Agent) != "" {
+			return true
+		}
+		if HasWorkflowAgentOverrideFromConfig(repoCfg, global, "review", reasoning) {
+			return true
+		}
+	}
+	if raw, err := LoadRawGlobal(); err == nil {
+		if v, ok := raw["default_agent"].(string); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // HasWorkflowAgentOverrideFromConfig reports whether repo/global config has a
 // workflow-specific primary agent override for the given workflow and reasoning
 // level. It intentionally excludes generic repo agent and global default_agent
@@ -620,7 +656,7 @@ func HasWorkflowAgentOverrideFromConfig(
 			return true
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, true,
 				) != ""
@@ -701,7 +737,7 @@ func ResolveWorkflowModelFromConfig(
 			return s
 		}
 		if allowAnalyzeFallback {
-			if globalCustomDefined {
+			if globalCustomDefined && !repoCustomDefined {
 				return customReviewTypeField(
 					globalCfg.Review.Types, workflow, false,
 				)
@@ -722,6 +758,9 @@ func resolveBackupWorkflowValue(
 	workflow string,
 	isAgent, includeGlobalDefault bool,
 ) string {
+	if workflowAllowsAnalyzeFallback(workflow + "_backup") {
+		workflow = "review"
+	}
 	if value, ok := experimentWorkflowBackupValue(repoCfg, workflow, isAgent); ok {
 		return value
 	}
@@ -860,7 +899,7 @@ func getWorkflowValue(repo *RepoConfig, global *Config, workflow, level string, 
 		if s := globalWorkflowField(global, workflow, "", isAgent); s != "" {
 			return s
 		}
-		if allowAnalyzeFallback {
+		if allowAnalyzeFallback && !repoCustomDefined {
 			if s := customReviewTypeField(global.Review.Types, workflow, isAgent); s != "" {
 				return s
 			}

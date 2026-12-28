@@ -121,42 +121,6 @@ func newFastRunContext(t *testing.T, repoDir string) RunContext {
 	}
 }
 
-func TestSummarizeAgentOutput(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{
-			name:     "extracts first 10 lines",
-			input:    "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12",
-			expected: "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10",
-		},
-		{
-			name:     "handles empty input",
-			input:    "",
-			expected: "Automated fix",
-		},
-		{
-			name:     "handles whitespace only",
-			input:    "   \n\n  \n",
-			expected: "Automated fix",
-		},
-		{
-			name:     "skips empty lines",
-			input:    "\n\nFirst line\n\nSecond line\n\n",
-			expected: "First line\nSecond line",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := summarizeAgentOutput(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestRunRefineSurfacesResponseErrors(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
@@ -395,6 +359,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 		ID:       1,
 		GitRef:   commitSHA,
 		Agent:    "test",
+		JobType:  storage.JobTypeReview,
 		Status:   storage.JobStatusRunning, // Starts as pending
 		RepoPath: repoDir,
 	}
@@ -536,33 +501,12 @@ func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
 	binDir := filepath.Join(tmpDir, "bin")
 	require.NoError(t, os.MkdirAll(binDir, 0o755))
 
-	fakeSource := filepath.Join(tmpDir, "fake_roborev.go")
 	argsPath := filepath.Join(tmpDir, "args.txt")
-	require.NoError(t, os.WriteFile(fakeSource, []byte(`package main
-
-import (
-	"fmt"
-	"os"
-	"strings"
-)
-
-func main() {
-	argsPath := os.Getenv("ROBOREV_FAKE_ARGS")
-	if argsPath == "" {
-		os.Exit(2)
-	}
-	if err := os.WriteFile(argsPath, []byte(strings.Join(os.Args[1:], "\n")), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-`), 0o644))
-
 	newBinary := updatedRoborevBinary(binDir)
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", newBinary, fakeSource)
-	build.Env = os.Environ()
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build fake roborev: %s", out)
+	writeRoborev(t, binDir, filepath.Base(newBinary), "")
+	newBinary, err := filepath.EvalSymlinks(newBinary)
+	require.NoError(t, err)
+	// TestMain writes its path and arguments to this file instead of running roborev.
 	t.Setenv("ROBOREV_FAKE_ARGS", argsPath)
 
 	require.NoError(t, repairHooksAfterUpdateResult(t.Context(), binDir, nil))
@@ -570,6 +514,7 @@ func main() {
 	gotBytes, err := os.ReadFile(argsPath)
 	require.NoError(t, err)
 	assert.Equal(t, strings.Join([]string{
+		newBinary,
 		"install-hook",
 		"repair",
 		"--registered",
@@ -588,7 +533,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Helper()
 	origGet := getAnyRunningDaemon
 	origList := listAllRuntimes
-	origPIDAlive := isPIDAliveForUpdate
+	origStale := runtimeStale
 	origStop := stopDaemonForUpdate
 	origStart := startUpdatedDaemon
 	origWait := updateRestartWaitTimeout
@@ -596,7 +541,7 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	t.Cleanup(func() {
 		getAnyRunningDaemon = origGet
 		listAllRuntimes = origList
-		isPIDAliveForUpdate = origPIDAlive
+		runtimeStale = origStale
 		stopDaemonForUpdate = origStop
 		startUpdatedDaemon = origStart
 		updateRestartWaitTimeout = origWait
@@ -609,8 +554,9 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return nil, nil
 	}
-	isPIDAliveForUpdate = func(int) bool {
-		return false
+	// Default: the previous daemon, PID 100, has exited.
+	runtimeStale = func(info *daemon.RuntimeInfo) bool {
+		return info.PID == 100
 	}
 
 	s := &restartStubs{}
@@ -618,30 +564,11 @@ func stubRestartVars(t *testing.T) *restartStubs {
 		s.stopCalls++
 		return nil
 	}
-	startUpdatedDaemon = func(string) error {
+	startUpdatedDaemon = func(string) (daemonLaunch, error) {
 		s.startCalls++
-		return nil
+		return daemonLaunch{}, nil
 	}
 	return s
-}
-
-func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
-	stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 100, Address: "127.0.0.1:7373"}}, nil
-	}
-	// PID is dead; runtime entry is stale.
-	isPIDAliveForUpdate = func(int) bool {
-		return false
-	}
-
-	newPID, err := waitForDaemonExitContext(t.Context(), 100)
-	require.NoError(t, err)
-	assert.Equal(t, 0, newPID)
 }
 
 func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
@@ -654,36 +581,16 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 			return nil, nil
 		}
-		isPIDAliveForUpdate = func(pid int) bool {
-			return pid == 100
+		runtimeStale = func(info *daemon.RuntimeInfo) bool {
+			return info.PID != 100
 		}
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
 		defer cancel()
-		newPID, err := waitForDaemonExitContext(ctx, 100)
+		newPID, err := waitForDaemonExitContext(ctx, &daemon.RuntimeInfo{PID: 100})
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Equal(t, 0, newPID)
 	})
-}
-
-func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
-	stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return nil, nil
-	}
-	// Simulate PID reuse: old daemon runtime is gone and PID now belongs
-	// to a non-daemon process, so daemon liveness should not block exit.
-	isPIDAliveForUpdate = func(pid int) bool {
-		return false
-	}
-
-	newPID, err := waitForDaemonExitContext(t.Context(), 100)
-	require.NoError(t, err)
-	assert.Equal(t, 0, newPID)
 }
 
 func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *testing.T) {
@@ -694,16 +601,51 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 	}
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
 		return []*daemon.RuntimeInfo{
+			// The previous daemon's record is still listed.
+			{PID: 100, Address: "127.0.0.1:7373"},
 			{PID: 200, Address: "127.0.0.1:7373"},
 		}, nil
 	}
-	isPIDAliveForUpdate = func(pid int) bool {
-		return pid == 200
+	runtimeStale = func(info *daemon.RuntimeInfo) bool {
+		return info.PID != 200
 	}
 
-	newPID, err := waitForDaemonExitContext(t.Context(), 100)
+	newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
 	require.NoError(t, err, "expected exit when previous pid is gone")
 	assert.Equal(t, 200, newPID)
+}
+
+// A probe answers with the previous daemon's PID.
+func TestWaitForDaemonExitAcceptsOnlyLiveAnswerWithPreviousPID(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answerStale bool
+		want        int
+	}{
+		{name: "the previous daemon's last answer", answerStale: true, want: 0},
+		{name: "a replacement reusing the PID", want: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRestartVars(t)
+
+			answer := &daemon.RuntimeInfo{PID: 100}
+			probes := 0
+			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+				probes++
+				if probes == 1 {
+					return answer, nil
+				}
+				return nil, os.ErrNotExist
+			}
+			runtimeStale = func(info *daemon.RuntimeInfo) bool {
+				return info != answer || tc.answerStale
+			}
+
+			newPID, err := waitForDaemonExitContext(t.Context(), &daemon.RuntimeInfo{PID: 100})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, newPID)
+		})
+	}
 }
 
 func TestReplacementRuntimePID(t *testing.T) {
@@ -714,9 +656,9 @@ func TestReplacementRuntimePID(t *testing.T) {
 		want     int
 	}{
 		{
-			name: "lowest live PID other than the previous one",
+			name: "lowest live PID",
 			runtimes: []*daemon.RuntimeInfo{
-				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
+				{PID: 150}, {PID: 300}, {PID: 200},
 			},
 			want: 200,
 		},
@@ -732,11 +674,11 @@ func TestReplacementRuntimePID(t *testing.T) {
 				return tc.runtimes, tc.listErr
 			}
 			// 150 is a stale runtime file whose process is gone.
-			isPIDAliveForUpdate = func(pid int) bool {
-				return pid == 100 || pid == 200 || pid == 300
+			runtimeStale = func(info *daemon.RuntimeInfo) bool {
+				return info.PID == 150
 			}
 
-			assert.Equal(t, tc.want, replacementRuntimePID(100))
+			assert.Equal(t, tc.want, replacementRuntimePID())
 		})
 	}
 }

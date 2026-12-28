@@ -261,35 +261,40 @@ func (m model) handleCtrlSetFilter(
 func (m model) handleCtrlClearFilter(
 	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
-	var params struct {
-		Repo   bool `json:"repo"`
-		Branch bool `json:"branch"`
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return m, controlResponse{
-			Error: "invalid params: " + err.Error(),
-		}, nil
+	var params map[string]any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return m, controlResponse{Error: "invalid params: " + err.Error()}, nil
+		}
 	}
 
+	for _, key := range []string{"repo", "branch"} {
+		if _, ok := params[key].(bool); !ok && params[key] != nil {
+			return m, controlResponse{Error: "invalid params: " + key + " must be a boolean"}, nil
+		}
+	}
+	clearRepo := len(params) == 0 || params["repo"] == true
+	clearBranch := len(params) == 0 || params["branch"] == true
+
 	// Validate all lock constraints before mutating any state.
-	if params.Repo && m.lockedRepoFilter {
+	if clearRepo && m.lockedRepoFilter {
 		return m, controlResponse{
 			Error: "repo filter is locked via --repo flag",
 		}, nil
 	}
-	if params.Branch && m.lockedBranchFilter {
+	if clearBranch && m.lockedBranchFilter {
 		return m, controlResponse{
 			Error: "branch filter is locked via --branch flag",
 		}, nil
 	}
 
-	if params.Repo {
+	if clearRepo {
 		m.autoRepoFilter = false
 		m.activeRepoFilter = nil
 		m.removeFilterFromStack(filterTypeRepo)
 	}
 
-	if params.Branch {
+	if clearBranch {
 		m.activeBranchFilter = ""
 		m.removeFilterFromStack(filterTypeBranch)
 	}

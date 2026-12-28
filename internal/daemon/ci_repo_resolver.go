@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -16,12 +17,18 @@ import (
 	"go.kenn.io/roborev/internal/review"
 )
 
-// repoRefreshInterval is the fixed interval between wildcard repo
-// re-discovery calls to the GitHub API.
-const repoRefreshInterval = time.Hour
+// Maximum initial retry delay when refreshInterval is longer than 15m.
+const repoRetryMaxBase = 15 * time.Minute
 
-// Retry failed discovery sooner than the normal hourly refresh.
-const repoRetryInterval = 15 * time.Minute
+// Default maximum backoff for repeated discovery failures.
+const repoRetryCap = time.Hour
+
+func repoRetrySchedule(refreshInterval time.Duration) review.RetrySchedule {
+	return review.RetrySchedule{
+		Base: min(refreshInterval, repoRetryMaxBase),
+		Cap:  max(refreshInterval, repoRetryCap),
+	}
+}
 
 type lookupUnit struct {
 	val      []string
@@ -40,6 +47,10 @@ type RepoResolver struct {
 	mu       sync.Mutex
 	units    map[string]*lookupUnit
 	cacheKey string // derived from pattern+exclusion lists+max_repos+installations for invalidation
+
+	httpClientsMu     sync.Mutex
+	httpClients       map[string]*http.Client
+	httpClientFactory func() *http.Client // test seam; nil uses ghpkg.NewConditionalHTTPClient
 
 	// baseURL is the raw GitHub API base URL for Enterprise support.
 	// Empty means public GitHub. Used when building the API client
@@ -61,7 +72,8 @@ type RepoResolver struct {
 type githubTokenFn func(owner string) string
 
 // Resolve returns the list of concrete "owner/repo" entries to poll.
-// Successful lookups refresh hourly; failures retry with backoff.
+// Successful lookups refresh on ci.ResolvedRepoRefreshInterval(); failures
+// retry with exponential backoff.
 // A discovery failure returns available repositories along with an error, so
 // polling can continue without reporting the incomplete discovery as healthy.
 func (r *RepoResolver) Resolve(ctx context.Context, ci *config.CIConfig, tokenFn githubTokenFn) ([]string, error) {
@@ -71,12 +83,38 @@ func (r *RepoResolver) Resolve(ctx context.Context, ci *config.CIConfig, tokenFn
 	if r.units == nil || r.cacheKey != key {
 		r.units = make(map[string]*lookupUnit)
 		r.cacheKey = key
+		r.resetHTTPClients()
 	}
 	repos, degraded, err := r.expand(ctx, ci, tokenFn)
 	if degraded {
 		err = errors.Join(errRepoDiscoveryIncomplete, err)
 	}
 	return repos, err
+}
+
+func (r *RepoResolver) httpClientForOwner(owner string) *http.Client {
+	key := strings.ToLower(strings.TrimSpace(owner))
+	r.httpClientsMu.Lock()
+	defer r.httpClientsMu.Unlock()
+	if r.httpClients == nil {
+		r.httpClients = make(map[string]*http.Client)
+	}
+	if client, ok := r.httpClients[key]; ok {
+		return client
+	}
+	factory := r.httpClientFactory
+	if factory == nil {
+		factory = ghpkg.NewConditionalHTTPClient
+	}
+	client := factory()
+	r.httpClients[key] = client
+	return client
+}
+
+func (r *RepoResolver) resetHTTPClients() {
+	r.httpClientsMu.Lock()
+	r.httpClients = nil
+	r.httpClientsMu.Unlock()
 }
 
 // buildCacheKey invalidates all lookups when discovery config changes.
@@ -93,12 +131,12 @@ func (r *RepoResolver) buildCacheKey(ci *config.CIConfig) string {
 
 // lookup keeps the last successful value available while a refresh fails.
 // The caller holds mu. Token resolution happens only when a lookup is due.
-func (r *RepoResolver) lookup(ctx context.Context, key, owner string, tokenFn githubTokenFn, fetch func(context.Context, string) ([]string, error)) ([]string, error) {
+func (r *RepoResolver) lookup(ctx context.Context, key, owner string, refreshInterval time.Duration, tokenFn githubTokenFn, fetch func(context.Context, string) ([]string, error)) ([]string, error) {
 	unit := r.units[key]
 	if unit != nil {
-		ttl := repoRefreshInterval
+		ttl := refreshInterval
 		if unit.err != nil {
-			ttl = (review.RetrySchedule{Base: repoRetryInterval, Cap: repoRefreshInterval}).NextDelay(unit.failures)
+			ttl = repoRetrySchedule(refreshInterval).NextDelay(unit.failures)
 		}
 		if time.Since(unit.at) < ttl {
 			return unit.val, unit.err
@@ -135,6 +173,7 @@ func (r *RepoResolver) expand(ctx context.Context, ci *config.CIConfig, tokenFn 
 	var exact []string
 	var degraded bool
 	var discoveryErrors []error
+	refreshInterval := ci.ResolvedRepoRefreshInterval()
 	// owner → list of full patterns like "owner/pattern"
 	wildcardsByOwner := make(map[string][]string)
 	exclusionPatterns := validExclusionPatterns(ci.ExcludeRepos)
@@ -164,7 +203,7 @@ func (r *RepoResolver) expand(ctx context.Context, ci *config.CIConfig, tokenFn 
 		canonical := e
 		if r.canonicalRepoFn != nil {
 			owner, _, _ := strings.Cut(e, "/")
-			values, canonicalErr := r.lookup(ctx, "exact:"+strings.ToLower(e), owner, tokenFn, func(ctx context.Context, token string) ([]string, error) {
+			values, canonicalErr := r.lookup(ctx, "exact:"+strings.ToLower(e), owner, refreshInterval, tokenFn, func(ctx context.Context, token string) ([]string, error) {
 				canonical, err := r.canonicalizeExactRepo(ctx, e, token)
 				if err != nil {
 					if ctx.Err() == nil {
@@ -199,7 +238,7 @@ func (r *RepoResolver) expand(ctx context.Context, ci *config.CIConfig, tokenFn 
 			return nil, false, ctx.Err()
 		}
 
-		repos, err := r.lookup(ctx, "owner:"+strings.ToLower(owner), owner, tokenFn, func(ctx context.Context, token string) ([]string, error) {
+		repos, err := r.lookup(ctx, "owner:"+strings.ToLower(owner), owner, refreshInterval, tokenFn, func(ctx context.Context, token string) ([]string, error) {
 			repos, err := r.callListRepos(ctx, owner, token)
 			if err != nil && ctx.Err() == nil {
 				log.Printf("CI repo resolver: failed to list repos for %q: %v (using last known repos)", owner, err)
@@ -274,7 +313,7 @@ func (r *RepoResolver) callListRepos(ctx context.Context, owner, token string) (
 	if r.listReposFn != nil {
 		return r.listReposFn(ctx, owner, token)
 	}
-	return ghListRepos(ctx, owner, token, r.baseURL)
+	return ghListRepos(ctx, owner, token, r.baseURL, r.httpClientForOwner(owner))
 }
 
 func (r *RepoResolver) canonicalizeExactRepo(ctx context.Context, ghRepo, token string) (string, error) {
@@ -289,24 +328,32 @@ func (r *RepoResolver) canonicalizeExactRepo(ctx context.Context, ghRepo, token 
 	return canonical, nil
 }
 
-func ghListRepos(ctx context.Context, owner, token, rawBaseURL string) ([]string, error) {
+func ghListRepos(ctx context.Context, owner, token, rawBaseURL string, httpClient *http.Client) ([]string, error) {
 	apiBaseURL, err := ghpkg.GitHubAPIBaseURL(rawBaseURL)
 	if err != nil {
 		return nil, err
 	}
-	client, err := ghpkg.NewClient(token, ghpkg.WithBaseURL(apiBaseURL))
+	opts := []ghpkg.ClientOption{ghpkg.WithBaseURL(apiBaseURL)}
+	if httpClient != nil {
+		opts = append(opts, ghpkg.WithHTTPClient(httpClient))
+	}
+	client, err := ghpkg.NewClient(token, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return client.ListOwnerRepos(ctx, owner, 1000)
 }
 
-func ghCanonicalRepo(ctx context.Context, ghRepo, token, rawBaseURL string) (string, error) {
+func ghCanonicalRepo(ctx context.Context, ghRepo, token, rawBaseURL string, httpClient *http.Client) (string, error) {
 	apiBaseURL, err := ghpkg.GitHubAPIBaseURL(rawBaseURL)
 	if err != nil {
 		return "", err
 	}
-	client, err := ghpkg.NewClient(token, ghpkg.WithBaseURL(apiBaseURL))
+	opts := []ghpkg.ClientOption{ghpkg.WithBaseURL(apiBaseURL)}
+	if httpClient != nil {
+		opts = append(opts, ghpkg.WithHTTPClient(httpClient))
+	}
+	client, err := ghpkg.NewClient(token, opts...)
 	if err != nil {
 		return "", err
 	}

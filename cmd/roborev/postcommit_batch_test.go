@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 func TestAcquirePostCommitBatchLockWaitsForHolder(t *testing.T) {
@@ -575,6 +577,79 @@ func TestPlanPostCommitBatchAdoptsOrphanedOnChainCheckpoint(t *testing.T) {
 	require.True(t, exists)
 	assert.NotContains(state.Branches, "deleted-branch")
 	assert.Equal(base, state.Branches["feature"].Checkpoint)
+}
+
+func TestPlanPostCommitBatchPrunesSquashMergedBranch(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("merge", "--squash", "topic")
+	repo.Run("commit", "-m", "squash topic")
+	repo.Run("branch", "-D", "topic")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
+	assert.NotContains(t, state.Branches, "topic")
+	assert.Contains(t, state.Branches, "target")
+}
+
+func TestPlanPostCommitBatchKeepsTipInDetachedWorktree(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("worktree", "add", "--detach", t.TempDir(), tip)
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("branch", "-D", "topic")
+	repo.CommitFile("other.txt", "other", "other")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
+	assert.Equal(t, postCommitBatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
+}
+
+func TestPlanPostCommitBatchKeepsTipHeldThroughMerge(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("merge", "--no-ff", "-m", "merge topic", "topic")
+	repo.Run("branch", "-d", "topic")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
+	assert.Equal(t, postCommitBatchEntry{Checkpoint: base, Tip: tip}, state.Branches["topic"])
+}
+
+func TestPlanPostCommitBatchPrunesGarbageCollectedTip(t *testing.T) {
+	repo := newTestGitRepo(t)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("topic")
+	tip := repo.CommitFile("one.txt", "one", "one")
+	require.Equal(t, 1, planPostCommitBatch(t.Context(), repo.Dir, 3, false).Pending)
+
+	repo.Run("checkout", "-b", "target", base)
+	repo.Run("branch", "-D", "topic")
+	repo.Run("reflog", "expire", "--expire=now", "--all")
+	repo.Run("prune", "--expire=now")
+	_, err := git.ResolveSHACtx(t.Context(), repo.Dir, tip+"^{commit}")
+	require.Error(t, err)
+
+	repo.CommitFile("two.txt", "two", "two")
+	planPostCommitBatch(t.Context(), repo.Dir, 3, false)
+
+	state := loadBatchState(t, repo.Dir)
+	assert.NotContains(t, state.Branches, "topic")
+	assert.Contains(t, state.Branches, "target")
 }
 
 func TestPlanPostCommitBatchKeepsOffChainOrphanForItsOwnHistory(t *testing.T) {

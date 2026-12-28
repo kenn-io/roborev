@@ -360,6 +360,61 @@ func TestExportCIMetricsCursorPagination(t *testing.T) {
 	assert.NotEqual(t, first.Panels[0].HeadSHA, second.Panels[0].HeadSHA)
 }
 
+func TestExportCIMetricsPagesTiedPanelsWithTheirOwnRecords(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	jobs, experiments := map[string][]uuid.UUID{}, map[string][]string{}
+	for i, panel := range []struct{ sha, posted, experiment string }{
+		{"sha-a", "2026-07-01 10:00:00", "exp-a"},
+		{"sha-b", "2026-07-01T10:00:00Z", "exp-b"},
+		{"sha-c", "2026-07-01T12:00:00.5+02:00", ""},
+		{"sha-d", "2026-07-01 09:59:59", "exp-d"},
+	} {
+		seeded := seedPostedPanel(t, db, 10+i, panel.sha, PanelOutcomeReviewPosted)
+		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = ? WHERE id = ?`, panel.posted, seeded.ID)
+		require.NoError(t, err)
+		experiments[panel.sha] = []string{}
+		if panel.experiment != "" {
+			assignExperiment(t, db, ReviewUnitPanel, seeded.PanelRunUUID, panel.experiment)
+			experiments[panel.sha] = []string{panel.experiment}
+		}
+		members, err := db.GetPanelMembers(seeded.PanelRunUUID)
+		require.NoError(t, err)
+		require.NotEmpty(t, members)
+		for _, member := range members {
+			jobs[panel.sha] = append(jobs[panel.sha], *member.UUID)
+		}
+	}
+
+	// Each page must release its connection before it reads anything else.
+	db.SetMaxOpenConns(1)
+	for _, limit := range []int{1, 2} {
+		var shas []string
+		opts := ExportCIMetricsOptions{Limit: limit}
+		for {
+			page, err := db.ExportCIMetrics(opts)
+			require.NoError(t, err)
+			require.Len(t, page.Panels, limit)
+			for _, panel := range page.Panels {
+				shas = append(shas, panel.HeadSHA)
+				assert.Equal(t, experiments[panel.HeadSHA], experimentIDs(panel.Experiments), panel.HeadSHA)
+				var memberIDs []uuid.UUID
+				for _, job := range panel.Jobs {
+					if job.Role == PanelRoleMember {
+						memberIDs = append(memberIDs, job.JobUUID)
+					}
+				}
+				assert.Equal(t, jobs[panel.HeadSHA], memberIDs, panel.HeadSHA)
+			}
+			if !page.Truncated {
+				break
+			}
+			opts.Cursor = *page.NextCursor
+		}
+		assert.Equal(t, []string{"sha-d", "sha-a", "sha-b", "sha-c"}, shas)
+	}
+}
+
 func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

@@ -5,6 +5,131 @@ description: Release history for roborev
 
 All notable changes to roborev, grouped by minor release.
 
+## Unreleased
+
+**Upgrade notes**
+
+- `ROBOREV_AUTH_KEY` is now an active daemon authentication source alongside
+    `auth_key_file` and `ROBOREV_AUTH_KEY_FILE`. Unset `ROBOREV_AUTH_KEY` if you
+    export it only for `curl` and do not intend to enable daemon authentication,
+    and do not set both `ROBOREV_AUTH_KEY` and `ROBOREV_AUTH_KEY_FILE` when no
+    config key is set. Older releases ignore `auth_key_file`, so restore an
+    inline `auth_key` before rolling back. On macOS and Linux, root-owned daemon
+    auth key files must also deny group and other access. See
+    [Daemon authentication](/docs/configuration/#daemon-authentication).
+- Installing or updating bundled skills (`roborev agent skills install`,
+    `roborev agent skills update`, `roborev agent setup`,
+    `roborev agent hook install`, and `roborev update`) now keeps installed
+    skills that differ from the release, and hook setup now preserves hooks
+    managed by another tool by default. Pass `--replace` to
+    `roborev agent skills install` or `update` to overwrite kept skills, or to
+    `roborev agent hook install --agent <profile>` (one explicit Kit profile,
+    not Grok or ZCode) or `roborev agent setup` to take over foreign hooks after
+    stopping the other manager. See
+    [Agent Skills](/docs/guides/agent-skills/#updating-skills) and
+    [Hook registration flags](/docs/commands/#hook-registration-flags).
+- `roborev export reviews`, `export ci-metrics`, and `export ci-costs` now exit
+    `1` when given an explicit empty `--cursor` (such as from an empty
+    checkpoint file) instead of exporting the full history; omit `--cursor`
+    until a checkpoint exists. `roborev export reviews` also now exports
+    `commit_sha` for single-commit panel reviews instead of `null`; run one full
+    export without `--cursor` or `--updated-since` after upgrading to backfill
+    previously exported rows. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- A trailing slash in `exclude_patterns` (such as `build/`) now matches
+    directories only instead of also excluding files with the same name (such as
+    `bin/build`). Because Git treats a submodule as a single entry, exclude a
+    submodule with its literal path from the repository root (`vendor/dep/`) or
+    a parent directory (`vendor/`), not a bare directory name. See
+    [Exclude Patterns](/docs/configuration/#exclude-patterns).
+
+**New features**
+
+- Multiple local clones sharing a repository identity (`.roborev-id`, or
+    equivalent `origin` HTTPS, `ssh://`, or `git@host:owner/repo.git` URLs) now
+    share committed review history across local `job list`, `job show`,
+    `job wait`, `refine`, prompt history, Agent Hook, and
+    `job search --repo <identity|name>` (pass `--repo <path>` to narrow to one
+    checkout; uncommitted reviews stay checkout-local). In the browser UI,
+    **Settings > Repositories** groups checkouts by repository identity, adds a
+    search filter, and applies **Pause reviews** and **Remove** across all
+    checkouts sharing that origin, including future clones (rolling back to an
+    older daemon can re-enable automatic reviews). See
+    [Multiple Clones](/docs/guides/repository-management/#multiple-clones) and
+    [Repositories](/docs/web-ui/#repositories).
+- Load the daemon shared key from `auth_key_file`, `ROBOREV_AUTH_KEY`, or
+    `ROBOREV_AUTH_KEY_FILE` (environment variables are stripped from agent
+    processes and hooks run by agents). Serve the browser UI on a non-loopback
+    `web.listen` address behind a reverse proxy in another container by setting
+    exact HTTP or HTTPS origins in `web.allowed_origins` with a browser token or
+    daemon auth key (incompatible with `web.auth_mode = "proxy"`; every session
+    on a non-loopback listener gets remote permissions, even from loopback; use
+    plain HTTP only on a trusted network). See
+    [Daemon authentication](/docs/configuration/#daemon-authentication) and
+    [Proxy in Another Container](/docs/web-ui/#proxy-in-another-container).
+- Inspect coding-agent hook registrations and readiness with
+    `roborev agent hook check` (exits nonzero unless every hook is `ok` or
+    `registered`) and remove only roborev's hook registrations with
+    `roborev agent hook uninstall --agent <profile|all>` (supports `--dry-run`;
+    preserves unrelated hooks, MCP settings, skills, and trust). See
+    [Check and remove registrations](/docs/agent-hook/#check-and-remove-registrations).
+- Run foreground Codex fixes across turns until goal completion with
+    `roborev fix --goal` (requires Codex CLI with App Server Goal support;
+    incompatible with `--list` and `--plan-only`), and start fixes in an
+    existing agent session with `roborev fix --resume-session <id>` (pass
+    `--agent` if it differs from your configured fix agent; stops with an error
+    if the session cannot resume; incompatible with `--list` and `--plan-only`).
+    See [Fixing Reviews](/docs/commands/#fixing-reviews).
+- Record a comment and close the review in one command with
+    `roborev job comment <job-id> "<message>" --close` without requiring
+    `--rebuttal` (requires a numeric job ID; aborts without commenting or
+    closing if a rerun replaces the review while editing). See
+    [Commenting on Reviews](/docs/commands/#commenting-on-reviews).
+- In the browser UI, **Settings > Agents** now provides a **Default model**
+    picker for Reviews, Fixes, Analysis, and the backup agent (using the
+    installed Codex client catalog when available, plus configured models and
+    completed jobs, while still accepting custom model IDs). In a local browser
+    session, when Codex or Claude Code is signed out and the other is installed
+    and usable (with no per-level review agent override pinning the signed-out
+    agent), the Reviews setup step and sign-in-failed default or exhaustive
+    commit, range, and dirty reviews offer a one-click switch to the other
+    agent. See [Settings](/docs/web-ui/#settings) and
+    [Review agent not signed in](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- CI poller panel members that report `unable_to_review` on a file-delivered
+    prompt now split the diff by file across two members (recursively if needed)
+    and synthesize all parts into one PR comment instead of retrying the same
+    prompt (single-file failures fall back to the backup agent, then fail as
+    `too large`; local reviews and `roborev ci review` do not split). Configure
+    wildcard repository discovery refresh with `[ci] repo_refresh_interval`
+    (default `5m`, down from `1h`, minimum `30s`), revalidating unchanged lists
+    with conditional `If-None-Match` (`304 Not Modified`) requests. See
+    [Pull requests too large to read](/docs/integrations/github/#pull-requests-too-large-to-read)
+    and
+    [Wildcard Repository Patterns](/docs/integrations/github/#wildcard-repository-patterns).
+- MCP `roborev_get_review` now returns `review_state` (`pending`, `not_queued`,
+    `failed`, `canceled`, or `skipped`) instead of a `not_found` error when a
+    review is still running or ended without output (an unknown `job_id` still
+    returns `not_found`). See [MCP Server](/docs/integrations/mcp/#tools).
+
+**Bug fixes**
+
+- `roborev update` and generated GitHub Actions workflows now download release
+    archives and `SHA256SUMS` directly from `kenn-io/roborev` instead of relying
+    on GitHub redirects from `roborev-dev/roborev`.
+- Semantic search indexing no longer stalls behind a review whose chunks exceed
+    the 30-second pass deadline: a pass that finishes no reviews retries that
+    single review alone without the 30-second pass limit (each embedding request
+    still honors `timeout_seconds`), allowing replacement generations to
+    activate. See [Review History Search](/docs/search/).
+- Signed-out Claude Code (excluding `<model>@<base_url>` proxy routes) and
+    Gemini (`agy`) agents are now detected before review during setup, in
+    `roborev doctor` (including panel members and synthesis agents), and in the
+    browser UI footer (**Sign-in needed**). See
+    [Review agent not signed in](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- On Windows, the daemon now discovers Git, review agents, and hook tools added
+    to user or system `PATH` after startup without restarting. See
+    [Start with roborev doctor](/docs/guides/troubleshooting/#start-with-roborev-doctor).
+
 ## 0.79.0
 
 <small>2026-12-14</small>
@@ -245,13 +370,13 @@ server, and compare experiment arms with `roborev report experiment`.
 
 **Upgrade notes**
 
-- Back up the database before upgrading. This release adds four SQLite
-    migrations (schema versions 22 through 25). Releases 0.72.0 through 0.77.x
+- Back up the database before upgrading. This release adds five SQLite
+    migrations (schema versions 22 through 26). Releases 0.72.0 through 0.77.x
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Stop the daemon with
     `roborev daemon stop` and back up its data directory (`~/.roborev` or
-    `$ROBOREV_DATA_DIR`) first; to roll back, restore that backup before running
-    an older release.
+    `$ROBOREV_DATA_DIR`) plus any custom `--db` path first; to roll back,
+    restore that backup before running an older release.
 - Upgrade every machine that shares a PostgreSQL mirror before restarting any of
     them. This release advances the mirror schema from version 25 to 27 (adding
     repository identity sources and custom rubric digests), which older releases
@@ -436,6 +561,13 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 
 **Upgrade notes**
 
+- Back up the database before upgrading. This release adds one SQLite migration
+    (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the
+    upgraded database, and releases before 0.72.0 do not check the schema
+    version and may try to use it. Stop the daemon with `roborev daemon stop`
+    and back up its data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus
+    any custom `--db` path first; to roll back, restore that backup before
+    running an older release.
 - Upgrade `agy` to 1.1.8 or later if you run Gemini reviews through Antigravity
     (1.1.10 or later when configuring a model). Every review type on `agy` now
     uses `--json-schema`, so older `agy` versions fail with an upgrade message.
@@ -576,13 +708,13 @@ posting them.
 
 **Upgrade notes**
 
-- Back up the database before you upgrade. This release adds five SQLite
-    migrations (schema versions 15 through 19). Releases 0.72.0 through 0.75.x
+- Back up the database before you upgrade. This release adds six SQLite
+    migrations (schema versions 15 through 20). Releases 0.72.0 through 0.75.x
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Before the upgrade, stop the
     daemon with `roborev daemon stop` and back up its data directory
-    (`~/.roborev` or `$ROBOREV_DATA_DIR`). To roll back, restore that backup
-    before running an older version.
+    (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus any custom `--db` path. To roll
+    back, restore that backup before running an older version.
 - Upgrade every machine that shares a PostgreSQL mirror before restarting any of
     them. This release advances the mirror schema from version 24 to 25, which
     older releases refuse. If a CI host on the mirror runs the findings checker,

@@ -18,7 +18,6 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	s, err := h.db.newPullSession(t.Context())
 	require.NoError(t, err)
 	defer s.close()
-	s.budget = time.Hour
 	var notifications int
 	s.notify = func() { notifications++ }
 	now := time.Now().UTC()
@@ -43,58 +42,49 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM commits WHERE sha = ?`, job.CommitSHA).Scan(&count))
 	assert.Equal(t, 1, count, "rows in the same transaction reuse their parents")
 
-	_, err = h.db.ExecContext(t.Context(), `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN NEW.git_ref = 'fail' BEGIN SELECT RAISE(ABORT, 'injected row failure'); END`)
-	require.NoError(t, err)
-	job.UUID = testUUID("rollback-first")
-	job.RepoIdentity = "https://example.com/rollback.git"
-	job.CommitSHA = "def456"
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
-	second = job
-	second.UUID = testUUID("rollback-second")
-	second.GitRef = "fail"
-	require.ErrorContains(t, worker.pullJob(t.Context(), s, second), "injected row failure")
-	assert.Equal(t, 1, notifications)
-	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE identity = ?`, job.RepoIdentity).Scan(&count))
-	assert.Zero(t, count)
-	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM commits WHERE sha = ?`, job.CommitSHA).Scan(&count))
-	assert.Zero(t, count)
-	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE uuid IN (?, ?)`, job.UUID, second.UUID).Scan(&count))
-	assert.Zero(t, count)
+	t.Run("failed row rolls back the pending batch", func(t *testing.T) {
+		_, err := h.db.ExecContext(t.Context(), `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN NEW.git_ref = 'fail' BEGIN SELECT RAISE(ABORT, 'injected row failure'); END`)
+		require.NoError(t, err)
+		job.UUID = testUUID("rollback-first")
+		job.RepoIdentity = "https://example.com/rollback.git"
+		job.CommitSHA = "def456"
+		require.NoError(t, worker.pullJob(t.Context(), s, job))
+		second := job
+		second.UUID = testUUID("rollback-second")
+		second.RepoIdentity = "https://example.com/failed.git"
+		second.CommitSHA = "failed"
+		second.GitRef = "fail"
+		require.ErrorContains(t, worker.pullJob(t.Context(), s, second), "injected row failure")
+		assert.Equal(t, 1, notifications)
+		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE identity = ?`, second.RepoIdentity).Scan(&count))
+		assert.Zero(t, count)
+		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM commits WHERE sha = ?`, second.CommitSHA).Scan(&count))
+		assert.Zero(t, count)
+		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&count))
+		assert.Zero(t, count)
+	})
 }
 
-func TestPullSessionYieldsToQueuedWriter(t *testing.T) {
+func TestPagedPullCommitsOnceWithWaitingWriter(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		h := newSyncTestHelper(t)
-		s, err := h.db.newPullSession(t.Context())
+		db := openTestDB(t)
+		s, err := db.newPullSession(t.Context())
 		require.NoError(t, err)
 		defer s.close()
-		_, err = h.db.ExecContext(t.Context(), `CREATE TABLE pull_order (id INTEGER PRIMARY KEY, writer TEXT)`)
-		require.NoError(t, err)
 		require.NoError(t, s.begin(t.Context(), false))
-		_, err = s.exec(t.Context(), `INSERT INTO pull_order (writer) VALUES (?)`, "pull-first")
-		require.NoError(t, err)
-		require.NoError(t, s.finishRow(t.Context(), true, nil))
-		var count int
-		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM pull_order`).Scan(&count))
-		assert.Zero(t, count, "the row stays uncommitted before the budget expires")
+		require.NoError(t, s.finishRow(true, nil))
+		require.True(t, s.active, "keep an uncontended page together")
+		require.NoError(t, s.begin(t.Context(), false))
 		done := make(chan error, 1)
 		go func() {
-			_, err := h.db.ExecContext(t.Context(), `INSERT INTO pull_order (writer) VALUES ('user')`)
-			done <- err
+			done <- db.SetSyncState("foreground", "value")
 		}()
 		synctest.Wait()
-		time.Sleep(pullTxBudget)
-		require.NoError(t, s.finishRow(t.Context(), true, nil))
-		require.NoError(t, s.begin(t.Context(), false))
-		_, err = s.exec(t.Context(), `INSERT INTO pull_order (writer) VALUES (?)`, "pull-second")
-		require.NoError(t, err)
-		time.Sleep(pullTxBudget)
-		require.NoError(t, s.finishRow(t.Context(), true, nil))
+		require.NoError(t, s.finishRow(true, nil))
+		require.True(t, s.active, "a waiting writer must not split the page")
+		require.NoError(t, s.commit(t.Context()))
 		require.NoError(t, <-done)
-		var order string
-		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT group_concat(writer, ',') FROM (SELECT writer FROM pull_order ORDER BY id)`).Scan(&order))
-		assert.Equal(t, "pull-first,user,pull-second", order)
 	})
 }
 
@@ -172,7 +162,6 @@ func newNotifyingPullSession(t *testing.T, w *SyncWorker) *pullSession {
 	s, err := w.db.newPullSession(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(s.close)
-	s.budget = 0
 	s.notify = w.notifyAfterPullWrite
 	return s
 }
@@ -247,6 +236,7 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 		SourceMachineID: testUUID("remote-identity-peer"),
 	}
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	require.NoError(t, s.commit(t.Context()))
 	var oldRepo, oldCommit int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&oldRepo, &oldCommit))
 	checkout, err := h.db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project.git", "remote")
@@ -256,17 +246,20 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	_, err = h.db.ExecContext(t.Context(), `UPDATE repos SET identity_source = '' WHERE id = ?`, oldRepo)
 	require.NoError(t, err)
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	require.NoError(t, s.commit(t.Context()))
 	ids, err := h.db.HistoryRepoIDs(t.Context(), *checkout)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{oldRepo, checkout.ID}, ids)
 	job.UpdatedAt = now.Add(time.Minute)
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	require.NoError(t, s.commit(t.Context()))
 	var repoID, commitID int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, oldCommit, commitID)
 	assert.Equal(t, oldRepo, repoID)
 	job.UUID = testUUID("remote-identity-new-job")
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	require.NoError(t, s.commit(t.Context()))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, checkout.ID, repoID)
 }
@@ -298,6 +291,7 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
 		CreatedAt: now, UpdatedAt: now,
 	}))
+	require.NoError(t, s.commit(ctx))
 	var owner int64
 	require.NoError(t, h.db.QueryRowContext(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&owner))
 	require.NotContains(t, clones, owner)
@@ -377,6 +371,7 @@ func TestPullKeepsConflictingPlaceholderSourcesSeparate(t *testing.T) {
 					JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
 				}))
 			}
+			require.NoError(t, s.commit(ctx))
 			local, err := h.db.GetRepoByIdentityCaseInsensitive(identity)
 			require.NoError(t, err)
 			assert.Nil(t, local)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"go.kenn.io/kit/search/textmatch"
 	"modernc.org/sqlite"
 )
 
@@ -43,18 +44,19 @@ func newContentEncoder() (*zstd.Encoder, error) {
 	return enc, nil
 }
 
-// registerContentFunctions makes the content and job sort SQL functions
-// available to every connection the sqlite driver opens
-// afterwards. VolatileArgs makes the driver pass TEXT arguments with their
+// RegisterSQLFunctions makes roborev's SQL functions (content encoding, job
+// sorting, and search folding) available to every connection the sqlite driver
+// opens afterwards. VolatileArgs makes the driver pass TEXT arguments with their
 // full length; without it, text is copied as a C string and a prompt is cut at
 // its first NUL byte. No function keeps its argument after returning, which
 // the flag requires.
-var registerContentFunctions = sync.OnceValue(func() error {
+var RegisterSQLFunctions = sync.OnceValue(func() error {
 	for name, scalar := range map[string]func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error){
 		"zstd_compress":                 sqlZstdCompress,
 		"zstd_decompress":               sqlZstdDecompress,
 		"roborev_parse_verdict":         sqlParseVerdict,
 		"roborev_v26_normalize_finding": sqlV26NormalizeFinding,
+		"roborev_fold":                  sqlFold,
 	} {
 		impl := &sqlite.FunctionImpl{NArgs: 1, Deterministic: true, VolatileArgs: true, Scalar: scalar}
 		if err := sqlite.RegisterFunction(name, impl); err != nil {
@@ -63,6 +65,20 @@ var registerContentFunctions = sync.OnceValue(func() error {
 	}
 	return nil
 })
+
+// sqlFold returns text in the form searches compare. NULL stays NULL.
+func sqlFold(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	switch v := args[0].(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return textmatch.Fold(v), nil
+	case []byte:
+		return textmatch.Fold(string(v)), nil
+	default:
+		return nil, fmt.Errorf("roborev_fold: unsupported argument type %T", v)
+	}
+}
 
 func sqlZstdCompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	var text []byte

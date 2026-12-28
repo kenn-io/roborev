@@ -62,31 +62,15 @@ to the current branch. Use = syntax for explicit values:
 				return fmt.Errorf("remote TUI is unavailable; use list and show --job")
 			}
 
-			if cmd.Flags().Changed("repo") {
-				resolved, err := resolveRepoFlag(cmd.Context(), repoFilter)
-				if err != nil {
-					return fmt.Errorf("--repo: %w", err)
-				}
-				repoFilter = resolved
-			}
-			if cmd.Flags().Changed("branch") {
-				branchRepo := "."
-				if repoFilter != "" {
-					branchRepo = repoFilter
-				}
-				resolved, err := resolveBranchFlag(
-					cmd.Context(), branchFilter, branchRepo,
-				)
-				if err != nil {
-					return fmt.Errorf("--branch: %w", err)
-				}
-				branchFilter = resolved
+			repo, branch, err := resolveTUIFilters(cmd, repoFilter, branchFilter)
+			if err != nil {
+				return err
 			}
 
 			return tui.Run(cmd.Context(), tui.Config{
 				Endpoint:      ep,
-				RepoFilter:    repoFilter,
-				BranchFilter:  branchFilter,
+				RepoFilter:    repo,
+				BranchFilter:  branch,
 				ControlSocket: controlSocket,
 				NoQuit:        noQuit,
 			})
@@ -117,4 +101,23 @@ to the current branch. Use = syntax for explicit values:
 	)
 
 	return cmd
+}
+
+func resolveTUIFilters(cmd *cobra.Command, repoFilter, branchFilter string) (string, string, error) {
+	flags := cmd.Flags()
+	var repo, branch string
+	var err error
+	if flags.Changed("repo") {
+		repo, err = resolveRepoFlag(cmd.Context(), repoFilter)
+		if err != nil {
+			return "", "", fmt.Errorf("--repo: %w", err)
+		}
+	}
+	if flags.Changed("branch") {
+		branch, err = resolveBranchFlag(cmd.Context(), branchFilter, repoFilter)
+		if err != nil {
+			return "", "", fmt.Errorf("--branch: %w", err)
+		}
+	}
+	return repo, branch, nil
 }

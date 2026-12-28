@@ -9,15 +9,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
+
+func validateReportSince(cmd *cobra.Command, since string) error {
+	if since == "" && !cmd.Flags().Changed("since") {
+		return nil
+	}
+	if _, err := daemon.ParseReportDuration(since); err != nil {
+		return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
+	}
+	return nil
+}
 
 func summaryCmd() *cobra.Command {
 	var (
@@ -33,6 +44,7 @@ func summaryCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "summary",
+		Args:  reportNoArgs,
 		Short: "Show aggregate review statistics",
 		Long: `Show aggregate review statistics from existing data.
 
@@ -49,15 +61,18 @@ Examples:
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
-				return fmt.Errorf("--by and --min-samples require --findings")
+				return usageErr(cmd, fmt.Errorf("--by and --min-samples require --findings"))
 			}
 			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
-				return err
+				return validationErr(cmd, err)
 			}
 			if minSamples < 1 {
-				return fmt.Errorf("--min-samples must be a positive integer")
+				return validationErr(cmd, fmt.Errorf("--min-samples must be a positive integer"))
 			}
 			ctx := cmd.Context()
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
+			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
@@ -65,16 +80,19 @@ Examples:
 			ep := getDaemonEndpoint()
 
 			// Auto-resolve repo from cwd when not specified (unless --all)
-			if !allRepos && repoPath == "" {
+			currentCheckout := !allRepos && repoPath == ""
+			if currentCheckout {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
 				}
 				repoPath = root
 			} else if repoPath != "" {
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
 				}
+				repoPath = root
 			}
 
 			params := generated.GetSummaryQuery{}
@@ -86,6 +104,9 @@ Examples:
 				params.MinSamples = new(int64(minSamples))
 			}
 			if repoPath != "" {
+				if currentCheckout {
+					params.SharedHistory = new(true)
+				}
 				params.Repo = new(repoPath)
 			}
 			if branch != "" {
@@ -113,6 +134,8 @@ Examples:
 				return json.MarshalEncode(enc, summary)
 			}
 
+			// Cobra defaults Print methods to stderr. Use the same stream as the tables.
+			cmd.SetOut(cmd.OutOrStdout())
 			printSummary(cmd, summary)
 			return nil
 		},
@@ -151,8 +174,8 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	// Overview
 	cmd.Println("Overview")
 	o := s.Overview
-	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Queued: %d | Running: %d\n",
-		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Queued, o.Running)
+	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Skipped: %d | Queued: %d | Running: %d\n",
+		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Skipped, o.Queued, o.Running)
 	if o.Applied > 0 || o.Rebased > 0 {
 		cmd.Printf("  Fix patches: %d applied, %d rebased\n", o.Applied, o.Rebased)
 	}
@@ -174,7 +197,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	// Agent breakdown
 	if len(s.Agents) > 0 {
 		cmd.Println("Agent Breakdown")
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := texttable.NewWriter(cmd.OutOrStdout())
 		fmt.Fprintf(w, "  Agent\tJobs\tPass\tFail\tErrors\tPass Rate\tMedian\n")
 		for _, a := range s.Agents {
 			passRate := "-"
@@ -223,7 +246,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	if len(s.Repos) > 0 {
 		cmd.Println("Repos")
 		labels := repoLabels(s.Repos)
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := texttable.NewWriter(cmd.OutOrStdout())
 		fmt.Fprintf(w, "  Repo\tJobs\tPass\tFail\tAddressed\n")
 		for i, r := range s.Repos {
 			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\n",
@@ -252,7 +275,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		if s.Cost.Complete {
 			cmd.Printf("  Approx: ~$%.2f\n", s.Cost.TotalUSD)
 		} else {
-			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs reported cost)\n",
+			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs fully priced)\n",
 				s.Cost.TotalUSD, s.Cost.JobsWithCost, s.Cost.JobsTotal)
 		}
 		cmd.Println()
@@ -313,7 +336,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 
 func formatCICost(cost storage.CostAggregate) string {
 	amount := "unavailable"
-	if cost.JobsWithCost > 0 {
+	if cost.HasUsableSpend() {
 		amount = fmt.Sprintf("$%.2f", cost.TotalUSD)
 	}
 	return fmt.Sprintf("%s (%d/%d eligible jobs priced)", amount, cost.JobsWithCost, cost.JobsTotal)
@@ -536,7 +559,7 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 			break
 		}
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := texttable.NewWriter(cmd.OutOrStdout())
 	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled")
 	if showRefuteReasons {
 		fmt.Fprint(w, "\tFalse-positive\tSpurious\tRisk-accepted\tUnspecified")
@@ -634,7 +657,7 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 			break
 		}
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	w := texttable.NewWriter(cmd.OutOrStdout())
 	if showRepo {
 		fmt.Fprint(w, "  Repo\tPanel\tMember\tRuns\tAttributed\tStructured\tSkipped\tRaised\tCited\tAgreed\tSolo")
 	} else {
@@ -675,4 +698,15 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 	_ = w.Flush()
 	cmd.Println("  Cited/Agreed count synthesis citations (volume, not confirmed outcomes); multi-member findings count under each citing member.")
 	cmd.Println()
+}
+
+func reportNoArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return &exitError{
+		code: 2, kind: "usage",
+		cause: fmt.Errorf("%s takes no positional arguments", cmd.CommandPath()),
+		hint:  "use --repo <path> to select a repository",
+	}
 }

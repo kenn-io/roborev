@@ -64,6 +64,14 @@ roborev review --branch=feature-xyz --base develop
 Note: use `--branch=name` (with `=`), not `--branch name`. The space-separated
 form treats `name` as a positional commit argument.
 
+If a local branch and a tag are both named `release`, `--branch=release` reviews
+the branch. You can also pass `--branch=refs/heads/release`; both reviews appear
+under `release` in your history.
+
+If you have a branch or tag named `dirty`, `roborev review dirty` reviews the
+commit it points to. To review uncommitted changes, use
+`roborev review --dirty`.
+
 ### How It Works
 
 1. roborev detects the merge-base between the target branch and the base branch
@@ -109,7 +117,8 @@ roborev review --branch --panel branch_final
 ```
 
 If your config sets `[review] default_panel`, manual daemon reviews use it
-automatically. Use `--panel none` to force a normal single-agent review:
+automatically unless you ask for a review type with `--type`. Use `--panel none`
+to force a normal single-agent review:
 
 ```bash
 roborev review --branch --panel none
@@ -312,7 +321,11 @@ Every review agent must return the review JSON model. Agents with native JSON
 support use it; other agents receive the model in their prompt. Custom review
 types keep their existing native-schema agent requirement. Roborev validates the
 returned JSON and derives the result from finding severities. An agent that
-cannot review the change reports `unable_to_review` or an error.
+cannot review the change reports `unable_to_review` or an error. When the prompt
+was too large to pass inline, an `unable_to_review` result is not retried with
+the same agent; the CI poller
+[splits large pull requests](../integrations/github.md#pull-requests-too-large-to-read)
+instead.
 
 Set a default per repo in `.roborev.toml` or globally in
 `~/.roborev/config.toml`:
@@ -495,6 +508,9 @@ Exit codes: 0 for PASS, 1 for FAIL or no job found.
 A positional argument is resolved as a git ref first (so numeric SHAs like
 `123456` are handled correctly), then as a numeric job ID. Use `--sha` or
 `--job` to disambiguate when needed.
+
+If a commit has no review of its own, `job wait` uses the newest review of a
+range ending at that commit.
 
 ### Agent Review-Fix Loops
 

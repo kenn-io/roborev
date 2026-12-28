@@ -25,7 +25,7 @@ const searchFeedSelect = `
 	       COALESCE(NULLIF(j.review_type, ''), 'default'),
 	       COALESCE(j.panel_role, ''),
 	       COALESCE(CAST(NULLIF(j.panel_run_uuid, '') AS TEXT), ''),
-	       j.agent,
+	       ` + resultAgentExpr + `,
 	       COALESCE(rv.closed, 0),
 	       j.finished_at,
 	       rv.output,

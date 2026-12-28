@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -206,6 +208,20 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 	assert.Equal(t, repo.Dir, receivedRepo, "repo: want main repo path")
 }
 
+func TestCompactDryRunStdout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("a.txt", "a", "initial")
+	chdir(t, repo.Dir)
+	newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}})
+	}).Build()
+
+	out := runForStdout(t, compactCmd(), "--dry-run", "--all-branches")
+
+	assert.Contains(t, out, "Would verify and consolidate up to 1 open reviews\n")
+	assert.Contains(t, out, "Run without --dry-run to execute.\n")
+}
+
 func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	t.Run("eligible limit and lineage", func(t *testing.T) {
 		repo := newTestGitRepo(t)
@@ -230,6 +246,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		var requests [][]int64
 		var projections []string
 		_ = newMockDaemonBuilder(t).
+			WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"responses": []storage.Response{}})
+			}).
 			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 				projection := r.URL.Query().Get("include_findings")
 				projections = append(projections, projection)
@@ -311,8 +330,15 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		id := uuid.New()
 		verdict := "F"
 		jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}}
+		comments := []storage.Response{
+			{ID: 1, Responder: "alice", Response: "do not change this, intentional"},
+			{ID: 2, Responder: "roborev-fix", Response: "No changes made."},
+		}
 		var enqueued []daemon.EnqueueRequest
-		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "1", r.URL.Query().Get("job_id"))
+			writeJSON(w, map[string]any{"responses": comments})
+		}).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
@@ -339,6 +365,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, manifest.Sources, 1)
 		assert.Equal(t, int64(1), manifest.Sources[0].JobID)
+		assert.Equal(t, []review.CompactComment{{Author: "alice", Text: "do not change this, intentional"}}, manifest.Sources[0].Comments)
 		repo.Run("checkout", "--detach")
 		enqueued = nil
 		require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test"}))
@@ -347,12 +374,89 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	})
 }
 
-func TestCompactWaitAndPartialEnqueue(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		failEnqueue bool
-		wait        bool
+func TestCompactExcludedTarget(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.SetHeadBranch("main")
+	repo.CommitFile(".roborev.toml", `excluded_branches = ["main", "topic"]`, "exclude targets")
+	chdir(t, repo.Dir)
+	verdict := "F"
+	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+		{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict},
+		{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "topic", Verdict: &verdict},
+	}).Build()
+	for _, opts := range []compactOptions{{dryRun: true}, {branch: "topic"}, {}, {branch: "topic", dryRun: true}} {
+		cmd := &cobra.Command{}
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		require.NoError(t, runCompact(cmd, opts))
+		if opts.branch == "" {
+			assert.Contains(t, output.String(), `Skipping job 1: branch "main" is excluded`)
+		} else {
+			assert.Contains(t, output.String(), `Skipping job 2: branch "topic" is excluded`)
+		}
+	}
+}
+
+func TestCompactCommentsNeedsTheCommitLookup(t *testing.T) {
+	commitID := int64(7)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tt := range []struct {
+		name     string
+		job      storage.ReviewJob
+		status   int
+		wantErr  bool
+		wantText []string
 	}{
+		{"commit comments", storage.ReviewJob{JobType: storage.JobTypeReview, CommitID: &commitID, GitRef: sha}, http.StatusOK, false, []string{"on the job", "on the commit"}},
+		{"commit lookup fails", storage.ReviewJob{JobType: storage.JobTypeReview, CommitID: &commitID, GitRef: sha}, http.StatusInternalServerError, true, nil},
+		{"SHA lookup fails", storage.ReviewJob{JobType: storage.JobTypeReview, GitRef: sha}, http.StatusInternalServerError, true, nil},
+		{"unknown SHA", storage.ReviewJob{JobType: storage.JobTypeReview, GitRef: sha}, http.StatusNotFound, false, []string{"on the job"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = newMockDaemonBuilder(t).WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("job_id") {
+					writeJSON(w, map[string]any{"responses": []storage.Response{{ID: 1, Responder: "alice", Response: "on the job"}}})
+					return
+				}
+				w.WriteHeader(tt.status)
+				if tt.status == http.StatusOK {
+					writeJSON(w, map[string]any{"responses": []storage.Response{{ID: 2, Responder: "bob", Response: "on the commit"}}})
+				} else {
+					writeJSON(w, map[string]any{"detail": "synthetic failure"})
+				}
+			}).Build()
+
+			comments, err := compactComments(t.Context(), jobReview{jobID: 3, job: &tt.job})
+
+			if tt.wantErr {
+				require.ErrorContains(t, err, "comments on its commit")
+				return
+			}
+			require.NoError(t, err)
+			var texts []string
+			for _, c := range comments {
+				texts = append(texts, c.Text)
+			}
+			assert.Equal(t, tt.wantText, texts)
+		})
+	}
+}
+
+func TestCompactWaitAndPartialEnqueue(t *testing.T) {
+	oldInterval := pollStartInterval
+	pollStartInterval = time.Millisecond
+	t.Cleanup(func() { pollStartInterval = oldInterval })
+	for _, tc := range []struct {
+		name         string
+		failEnqueue  bool
+		excluded     string
+		unusable     bool
+		wantBranches []string
+		wait         bool
+	}{
+		{name: "excluded branch does not count toward limit", excluded: `["alpha"]`, wantBranches: []string{"beta"}},
+		{name: "unusable eligible review", excluded: `["alpha"]`, unusable: true},
+		{name: "all branches excluded", excluded: `["alpha", "beta"]`},
 		{name: "wait after job failure", wait: true},
 		{name: "quiet partial enqueue", failEnqueue: true},
 		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
@@ -363,13 +467,17 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			chdir(t, repo.Dir)
 			verdict := "F"
 			jobs := []storage.ReviewJob{
-				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "alpha", Verdict: &verdict},
+				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "refs/heads/alpha", Verdict: &verdict},
 				{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "beta", Verdict: &verdict},
 			}
+			var fetched []int64
 			var enqueued []string
 			var observed []string
 			var completed []string
 			_ = newMockDaemonBuilder(t).
+				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
+					writeJSON(w, map[string]any{"responses": []storage.Response{}})
+				}).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					id := r.URL.Query().Get("id")
 					if id == "" {
@@ -392,8 +500,13 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 						JobIDs []int64 `json:"job_ids"`
 					}
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					fetched = append(fetched, req.JobIDs...)
 					results := map[int64]storage.JobWithReview{}
 					for _, n := range req.JobIDs {
+						if tc.unusable && n == 2 {
+							results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{}}
+							continue
+						}
 						id := uuid.New()
 						results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
 					}
@@ -416,6 +529,31 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				}).Build()
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
+			if tc.excluded != "" {
+				repo.CommitFile(".roborev.toml", "excluded_branches = "+tc.excluded, "exclude branches")
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				if len(tc.wantBranches) > 0 {
+					require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, dryRun: true}))
+					assert.Contains(t, output.String(), "up to 1 open reviews")
+					output.Reset()
+				}
+				err := runCompact(cmd, compactOptions{allBranches: true, limit: 1, agentName: "test"})
+				if tc.unusable {
+					require.ErrorContains(t, err, "no source reviews could be compacted")
+				} else {
+					require.NoError(t, err)
+				}
+				if tc.unusable || len(tc.wantBranches) > 0 {
+					assert.Equal(t, []int64{2}, fetched)
+				} else {
+					assert.Empty(t, fetched)
+				}
+				assert.NotContains(t, output.String(), "No open jobs found")
+				assert.Equal(t, tc.wantBranches, enqueued)
+				assert.Contains(t, output.String(), `branch "alpha" is excluded`)
+				return
+			}
 			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
 			require.Error(t, err)
 			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
@@ -435,4 +573,18 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompactWaitTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := pollStartInterval
+		pollStartInterval = 5 * time.Second
+		defer func() { pollStartInterval = old }()
+		oldAddr := serverAddr
+		serverAddr = "127.0.0.1:9999"
+		defer func() { serverAddr = oldAddr }()
+		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
+		require.ErrorContains(t, err, "the job was not canceled")
+		assert.ErrorContains(t, err, "roborev --server '127.0.0.1:9999' job wait --job 42")
+	})
 }

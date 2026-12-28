@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -49,6 +50,19 @@ func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
 func TestRepairRepoHooks(t *testing.T) {
 	t.Parallel()
 
+	t.Run("replaces a versioned mise binary", func(t *testing.T) {
+		t.Parallel()
+		repo := testutil.NewTestRepo(t)
+		dir := filepath.Join(t.TempDir(), "mise", "installs", "tool", "1")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		oldBinary := writeExecutableFile(t, filepath.Join(dir, "roborev"))
+		current := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
+		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
+		_, err := RepairRepoHooks(t.Context(), repo.Root, current, true)
+		require.NoError(t, err)
+		assert.Equal(t, current, installedWorkingBinary(repo.HookPath))
+	})
+
 	t.Run("rewrites managed hooks to new binary", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
@@ -57,7 +71,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		repo.WriteNamedHook(hookPostRewrite, GeneratePostRewriteWithBinary(oldBinary))
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary)
+		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary, false)
 		require.NoError(t, err)
 		assert.True(t, found)
 
@@ -77,7 +91,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		custom := "#!/bin/sh\necho custom\n"
 		repo.WriteHook(custom)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 
@@ -90,7 +104,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), repo.Root, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.NoFileExists(t, repo.GetHookPath(hookPostCommit))
@@ -100,7 +114,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		testutil.NonGitDir(t, dir)
-		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")), false)
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
@@ -114,7 +128,7 @@ func TestRepairRepoHooks(t *testing.T) {
 		custom := "#!/bin/sh\necho custom rewrite\n"
 		repo.WriteNamedHook(hookPostRewrite, custom)
 
-		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary)
+		found, err := RepairRepoHooks(t.Context(), repo.Root, newBinary, false)
 		require.NoError(t, err)
 		assert.True(t, found)
 
@@ -137,6 +151,8 @@ func TestHookBinaryStale(t *testing.T) {
 		oldBinary := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		newBinary := filepath.Join(t.TempDir(), "roborev")
+		assert.False(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
+		require.NoError(t, os.Remove(oldBinary))
 		assert.True(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
 	})
 
@@ -243,4 +259,71 @@ func TestHooksInsideGitDir(t *testing.T) {
 		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)
 	})
+}
+
+func TestIgnoredHooksWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, script string
+		linked, warn        bool
+	}{
+		{"local absolute", "local", "", false, false},
+		{"tracked relative", "local", "", true, false},
+		{"global relative", "global", "", true, true},
+		{"global invokes roborev", "global", "roborev post-commit", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+			repo := testutil.NewTestRepoWithCommit(t)
+			root := repo.Root
+			path := t.TempDir()
+			if tc.linked {
+				path = ".githooks"
+				repo.WriteFile(".githooks/post-commit", "#!/bin/sh\nexit 0\n")
+				repo.RunGit("add", ".githooks")
+				repo.RunGit("commit", "-m", "Track hook")
+				root = filepath.Join(t.TempDir(), "linked")
+				repo.RunGit("worktree", "add", "--detach", root)
+			}
+			installed := repo.HooksDir
+			switch tc.scope {
+			case "local":
+				repo.RunGit("config", "--local", "core.hooksPath", path)
+				installed = path
+				if tc.linked {
+					installed = filepath.Join(root, path)
+				}
+			case "global":
+				repo.RunGit("config", "--file", cfg, "core.hooksPath", path)
+				assert.Empty(t, IgnoredHooksWarning(t.Context(), root))
+				if tc.script != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "post-commit"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
+				}
+			}
+			require.NoError(t, os.MkdirAll(installed, 0o755))
+			hook := filepath.Join(installed, "post-commit")
+			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nroborev review HEAD\n"), 0o755))
+			require.NoError(t, os.Chmod(hook, 0o755))
+			warning := IgnoredHooksWarning(t.Context(), root)
+			if tc.warn {
+				// Git resolves symlinks in the hooks directory, but -C keeps the supplied root.
+				installed, err := filepath.EvalSymlinks(installed)
+				require.NoError(t, err)
+				assert.Contains(t, warning, "Reviews may not run")
+				assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(root), regexp.QuoteMeta(installed)), warning)
+			} else {
+				assert.Empty(t, warning)
+			}
+		})
+	}
+}
+
+func TestHooksPathCommand(t *testing.T) {
+	assert.Equal(t, `git -C "C:\my repo" config --local core.hooksPath "C:\my repo\hooks"`,
+		hooksPathCommand("windows", `C:\my repo`, `C:\my repo\hooks`))
+	assert.Equal(t, `& 'git' '-C' 'C:\$repo' 'config' '--local' 'core.hooksPath' 'C:\hooks'`,
+		hooksPathCommand("windows", `C:\$repo`, `C:\hooks`))
+	assert.Equal(t, "& 'git' '-C' 'C:\\repo' 'config' '--local' 'core.hooksPath' 'C:\\a`b'",
+		hooksPathCommand("windows", `C:\repo`, "C:\\a`b"))
+	assert.Equal(t, `git -C '/src/$repo' config --local core.hooksPath '/src/$repo/hooks'`,
+		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }

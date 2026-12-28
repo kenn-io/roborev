@@ -13,11 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -212,7 +215,8 @@ func (u Usage) CostComplete() bool {
 
 func formatCount(n int64) string {
 	switch {
-	case n >= 1_000_000:
+	// 999,950 and up would print as "1000.0k".
+	case n >= 999_950:
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	case n >= 1_000:
 		return fmt.Sprintf("%.1fk", float64(n)/1_000)
@@ -501,8 +505,8 @@ func fetchForSessionHTTP(
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		detail := strings.TrimSpace(string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048+utf8.UTFMax))
+		detail := strings.TrimSpace(textcut.PrefixBytes(string(body), 2048))
 		if providerOutageStatus(resp.StatusCode) {
 			return nil, fmt.Errorf("%w: usage endpoint HTTP %s: %s", ErrUsageProviderOutage, resp.Status, detail)
 		}
@@ -529,6 +533,12 @@ func foundSessionUsage(payload SessionUsagePayload) (*Usage, error) {
 	return usage, err
 }
 
+// ValidateEndpoint checks the usage URL without making a request.
+func ValidateEndpoint(endpoint string) error {
+	_, err := expandEndpoint(endpoint, "example")
+	return err
+}
+
 func expandEndpoint(template, sessionID string) (string, error) {
 	const placeholder = "{session_id}"
 	if !strings.Contains(template, placeholder) {
@@ -537,10 +547,31 @@ func expandEndpoint(template, sessionID string) (string, error) {
 	endpoint := strings.ReplaceAll(
 		template, placeholder, url.PathEscape(sessionID),
 	)
-	if _, err := url.ParseRequestURI(endpoint); err != nil {
+	if err := checkRequestURL(endpoint); err != nil {
 		return "", fmt.Errorf("usage endpoint URL: %w", err)
 	}
 	return endpoint, nil
+}
+
+// checkRequestURL reports whether an HTTP client can send a request to rawURL.
+func checkRequestURL(rawURL string) error {
+	u, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("must be an http or https URL with a host, got %q", rawURL)
+	}
+	return checkRequestPort(u.Port())
+}
+
+func checkRequestPort(port string) error {
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return fmt.Errorf("invalid port %q: %w", port, err)
+		}
+	}
+	return nil
 }
 
 // UsageFromSessionPayload validates an AgentsView session-usage payload

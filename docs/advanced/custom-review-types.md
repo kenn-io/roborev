@@ -172,6 +172,11 @@ The wrapper can render them with Go's `index` function:
 {{ index .Includes "policy" }}
 ```
 
+If the template uses a name that is not in `includes`, such as a misspelled one,
+the review fails and `roborev config validate` reports the error. For global
+types with repo-relative files, run it inside the repository; elsewhere it
+passes.
+
 ## Template values
 
 Templates use Go's `text/template` syntax and receive these values:

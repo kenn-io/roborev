@@ -330,9 +330,8 @@ function jobOutputUrl(
 }
 
 function streamingFetch(fetchImpl?: Fetch): Fetch {
-  return authenticatedFetch((input, init) =>
-    (fetchImpl ?? globalThis.fetch)(input, init),
-  );
+  const send = authenticatedFetch(fetchImpl);
+  return (input, init) => send(new Request(input, init));
 }
 
 export function linkAbortController(signal?: AbortSignal): {

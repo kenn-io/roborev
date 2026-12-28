@@ -101,6 +101,9 @@ type CIConfig struct {
 	CheckLogDir    string `toml:"check_log_dir"`
 	CheckModel     string `toml:"check_model"`
 	CheckReasoning string `toml:"check_reasoning"`
+	Label          bool   `toml:"label"`
+	LabelModel     string `toml:"label_model"`
+	LabelReasoning string `toml:"label_reasoning"`
 	Rewrite        bool   `toml:"rewrite"`
 
 	// Enabled enables the CI poller
@@ -108,6 +111,11 @@ type CIConfig struct {
 
 	// PollInterval is how often to poll for PRs (e.g., "5m", "10m"). Default: 5m
 	PollInterval string `toml:"poll_interval"`
+
+	// RepoRefreshInterval is how often wildcard repository discovery and
+	// exact-repo canonicalization re-query GitHub (e.g., "5m", "15m").
+	// Default: "5m" (minimum "30s").
+	RepoRefreshInterval string `toml:"repo_refresh_interval"`
 
 	// Repos is the list of GitHub repos to poll in "owner/repo" format.
 	// Supports glob patterns (e.g., "myorg/*", "myorg/api-*") using path.Match syntax.
@@ -238,6 +246,11 @@ type CIConfig struct {
 	// timeout are canceled. Default: "15m". Set to "0" to disable.
 	BatchTimeout string `toml:"batch_timeout"`
 
+	// CompleteMergedReviews allows in-flight CI panel runs and due review
+	// attempts to finish and post their review comment even after the PR
+	// merges. Closed unmerged PRs are still canceled. Default: false.
+	CompleteMergedReviews bool `toml:"complete_merged_reviews"`
+
 	// GitHub App authentication (optional — comments appear as bot instead of personal account)
 	GitHubAppConfig
 }
@@ -325,7 +338,7 @@ func ResolveCIReviewMatrix(
 			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
 		}
 	}
-	return canonicalizeMatrix(matrix)
+	return CanonicalizeMatrix(matrix)
 }
 
 // ResolveCIMatrixMemberReasoning returns the reasoning level the CI poller
@@ -360,9 +373,9 @@ func matrixFromFlatOverrides(repoCfg *RepoConfig, globalCfg *Config) []AgentRevi
 	return matrix
 }
 
-// canonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
+// CanonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
 // and removes entries that collapse to the same (agent, type) pair.
-func canonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
+func CanonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
 	seen := make(map[string]bool, len(matrix))
 	canonical := matrix[:0]
 	for _, m := range matrix {
@@ -651,10 +664,30 @@ func (c *CIConfig) ResolvedMaxRepos() int {
 	return 100
 }
 
+const (
+	defaultRepoRefreshInterval = 5 * time.Minute
+	minRepoRefreshInterval     = 30 * time.Second
+)
+
+// ResolvedRepoRefreshInterval returns how often wildcard repository discovery
+// and exact-repo canonicalization re-query GitHub. Defaults to 5m if empty,
+// unparseable, or below the 30s minimum.
+func (c *CIConfig) ResolvedRepoRefreshInterval() time.Duration {
+	if c == nil || c.RepoRefreshInterval == "" {
+		return defaultRepoRefreshInterval
+	}
+	d, err := time.ParseDuration(c.RepoRefreshInterval)
+	if err != nil || d < minRepoRefreshInterval {
+		return defaultRepoRefreshInterval
+	}
+	return d
+}
+
 // RepoCIConfig holds per-repo CI overrides (used by the CI poller for this repo).
 // These override the global [ci] settings when reviewing this specific repo.
 type RepoCIConfig struct {
 	Check   *bool `toml:"check" comment:"Check CI findings before posting."`
+	Label   *bool `toml:"label" comment:"Label checked CI findings for folding."`
 	Rewrite *bool `toml:"rewrite" comment:"Rewrite checked CI findings in plain words."`
 
 	// ReviewDefaultBranch can turn off default-branch commit reviews for this repo.
@@ -936,8 +969,8 @@ func ResolveCIWorkflowAgents(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) []string {
-	if explicit != "" {
-		return splitTrimmedCSV(explicit)
+	if agents := splitTrimmedCSV(explicit); len(agents) > 0 {
+		return agents
 	}
 	var repoCIAgents []string
 	var repoAgent []string
@@ -985,6 +1018,13 @@ func ResolveCIRewrite(repoCfg *RepoConfig, globalCfg *Config) bool {
 	return resolveCIBool(false, repoCfg, globalCfg,
 		func(c *RepoCIConfig) *bool { return c.Rewrite },
 		func(c *CIConfig) *bool { return &c.Rewrite })
+}
+
+// ResolveCILabel lets the repository override the global label switch.
+func ResolveCILabel(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Label },
+		func(c *CIConfig) *bool { return &c.Label })
 }
 
 // ResolveCICommentMaxFindings resolves the display cap. A repository zero

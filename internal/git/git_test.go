@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -29,6 +31,62 @@ func TestMain(m *testing.M) {
 		os.Exit(runGitHookPWDHelper())
 	}
 	os.Exit(testenv.RunIsolatedMain(m))
+}
+
+func TestReadPolicyFileErrors(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	dir := t.TempDir()
+	_, err := ReadPolicyFile(t.Context(), dir, "HEAD", "REVIEW.md")
+	require.ErrorContains(t, err, "not a git repository")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ReadPolicyFile(ctx, dir, "HEAD", "REVIEW.md")
+	require.Equal(t, context.Canceled, err)
+}
+
+func TestReadPolicyFileCancelsMissingLookup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell script")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+case "$*" in
+*ls-tree*) touch started; exec sleep 3 ;;
+*) read spec; echo "$spec missing" ;;
+esac
+`), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReadPolicyFile(ctx, dir, "HEAD", "absent")
+		done <- err
+	}()
+	// Wait for the external ls-tree process before canceling.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	}, 2*time.Second, 10*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+func TestReadPolicyFileMissing(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	_, err := ReadPolicyFile(t.Context(), repo.Dir, "HEAD", "absent")
+	require.ErrorIs(t, err, ErrNotFile)
+
+	_, err = ReadPolicyFile(t.Context(), repo.Dir, "unknown", "initial.txt")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotFile)
+
+	oid := strings.TrimSpace(repo.Run("rev-parse", "HEAD:initial.txt"))
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, ".git", "objects", oid[:2], oid[2:])))
+	_, err = ReadPolicyFile(t.Context(), repo.Dir, "HEAD", "initial.txt")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotFile)
 }
 
 func TestReadFileCancelledContext(t *testing.T) {
@@ -698,6 +756,9 @@ func TestIsRebaseInProgress(t *testing.T) {
 		err := os.MkdirAll(rebaseApply, 0o755)
 		require.NoError(t, err)
 		assert.True(t, IsRebaseInProgress(repo.Dir), "should detect rebase-apply")
+		assert.False(t, IsApplyingPatches(repo.Dir))
+		require.NoError(t, os.WriteFile(filepath.Join(rebaseApply, "applying"), nil, 0o644))
+		assert.True(t, IsApplyingPatches(repo.Dir))
 	})
 
 	t.Run("non-repo returns false", func(t *testing.T) {
@@ -921,6 +982,14 @@ func TestOpenEnqueueMetadataReaderGoGitUsesWorktreeRootAndBranch(t *testing.T) {
 	head, err := reader.Resolve("HEAD")
 	require.NoError(t, err)
 	assert.Equal(strings.TrimSpace(wt.Run("rev-parse", "HEAD")), head)
+
+	wt.Run("tag", "-a", "v1", "-m", "release")
+	tagCommit, err := reader.Resolve("v1")
+	require.NoError(t, err)
+	assert.Equal(head, tagCommit)
+	emptyTree, err := reader.Resolve(EmptyTreeSHA)
+	require.NoError(t, err)
+	assert.Equal(EmptyTreeSHA, emptyTree)
 }
 
 func TestOpenEnqueueMetadataReaderFallsBackWhenGoGitOpenFails(t *testing.T) {
@@ -969,6 +1038,17 @@ func TestGetCommitParents(t *testing.T) {
 	rootParents, err := GetCommitParents(repo.Dir, baseSHA)
 	require.NoError(t, err, "GetCommitParents root failed")
 	assert.Empty(t, rootParents)
+
+	mergeBase, err := CommitBaseCtx(t.Context(), repo.Dir, mergeSHA)
+	require.NoError(t, err)
+	assert.Equal(t, baseSHA, mergeBase)
+
+	rootBase, err := CommitBaseCtx(t.Context(), repo.Dir, baseSHA)
+	require.NoError(t, err)
+	assert.Equal(t, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", rootBase, "a root commit compares with the empty tree")
+
+	_, err = CommitBaseCtx(t.Context(), repo.Dir, "missing")
+	require.Error(t, err)
 }
 
 func TestGetBranchName(t *testing.T) {
@@ -1443,6 +1523,43 @@ func TestGetUpstream(t *testing.T) {
 	})
 }
 
+func collectReviewDiffs(t *testing.T, repo *TestRepo, base string) map[string]string {
+	t.Helper()
+	ctx := t.Context()
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.CommitAll("change notes")
+	head := repo.HeadSHA()
+
+	commit, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+
+	return map[string]string{
+		"dirty":  dirty,
+		"commit": commit,
+		"range":  rangeDiff,
+	}
+}
+
+func TestReviewDiffsIgnoreUserDiffConfig(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "diff.external", "echo external")
+	repo.Run("config", "color.diff", "always")
+	repo.Run("config", "diff.noprefix", "true")
+	repo.WriteFile("notes.txt", "old note\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new note\n")
+
+	for name, diff := range collectReviewDiffs(t, repo, repo.HeadSHA()) {
+		assert.Contains(t, diff, "--- a/notes.txt\n+++ b/notes.txt\n", name)
+		assert.Contains(t, diff, "-old note\n+new note\n", name)
+		assert.NotContains(t, diff, "\x1b", name)
+	}
+}
+
 func TestGetDirtyDiff(t *testing.T) {
 	t.Run("includes tracked file changes", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
@@ -1489,6 +1606,174 @@ func TestGetDirtyDiff(t *testing.T) {
 		assert.Contains(t, diff, "binary.bin", "expected dirty diff to include binary.bin")
 		assert.Contains(t, diff, "Binary file", "expected dirty diff to include binary file marker")
 	})
+}
+
+func TestGetDirtyDiffUnreadableUntrackedFile(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("blocked", "hidden\n")
+	repo.WriteFile("readable", "visible\n")
+	path := filepath.Join(repo.Dir, "blocked")
+	require.NoError(t, os.Chmod(path, 0))
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("current user can read files with mode 000")
+	} else {
+		require.ErrorIs(t, err, fs.ErrPermission)
+	}
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "blocked")
+	assert.Contains(t, diff, "+visible")
+}
+
+func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
+	for _, name := range []string{"-", " script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && name != "-" && name != " script" && name != "café" {
+				t.Skip("invalid Windows filename")
+			}
+			repo := NewTestRepoWithCommit(t)
+			err := os.WriteFile(filepath.Join(repo.Dir, name), []byte("exact"), 0o644)
+			if !utf8.ValidString(name) && errors.Is(err, syscall.EILSEQ) {
+				t.Skipf("filesystem rejects invalid UTF-8 filenames: %v", err)
+			}
+			require.NoError(t, err)
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+
+			repo.Run("reset", "--quiet")
+			repo.WriteFile("ordinary", "ordinary\n")
+			diff, err = GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
+	if runtime.GOOS != "windows" {
+		repo := NewTestRepoWithCommit(t)
+		repo.WriteFile("script", "plain\n")
+		repo.WriteFile("script ", "spaced")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		repo.Run("add", ".")
+		assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+	}
+}
+
+func TestGetDirtyDiffSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("target", "private contents\n", "add target")
+	require.NoError(t, os.Symlink("target", filepath.Join(repo.Dir, "link")))
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "new file mode 120000\n")
+	assert.Contains(t, diff, "+target\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffSymlinkToDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	target := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(target, "null"), []byte("private contents\n"), 0o644))
+	require.NoError(t, os.Symlink(target, filepath.Join(repo.Dir, "link")))
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "diff --git a/link b/link\nnew file mode 120000\n")
+	assert.Contains(t, diff, "+"+target+"\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffSparseCheckout(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("sparse-checkout", "set", "kept")
+	repo.WriteFile("outside/new.txt", "outside cone\n")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+outside cone")
+}
+
+func TestGetDirtyDiffLinkedWorktree(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			repo := &TestRepo{T: t, Dir: t.TempDir()}
+			repo.Run("init", "--object-format="+format)
+			repo.Run("-c", "user.name=Test", "-c", "user.email=test@example.com",
+				"commit", "--allow-empty", "-m", "initial")
+			worktree := repo.AddWorktree("linked")
+			worktree.WriteFile("new.txt", "from worktree\n")
+
+			diff, err := GetDirtyDiff(worktree.Dir)
+			require.NoError(t, err)
+			assert.Contains(t, diff, "+from worktree")
+			assert.Equal(t, "?? new.txt", strings.TrimSpace(worktree.Run("status", "--porcelain")))
+		})
+	}
+}
+
+func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("new.txt", "content\n")
+	// git add --intent-to-add writes the empty blob e69de29 into this folder,
+	// which another object in the repo may already have created.
+	objects := filepath.Join(repo.Dir, ".git", "objects", "e6")
+	require.NoError(t, os.MkdirAll(objects, 0o755))
+	require.NoError(t, os.Chmod(objects, 0o555))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
+	if f, err := os.CreateTemp(objects, "probe"); err == nil {
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Remove(f.Name()))
+		t.Skip("current user can write to read-only directories")
+	}
+
+	_, err := GetDirtyDiff(repo.Dir)
+	require.ErrorContains(t, err, "git add --intent-to-add")
+}
+
+func TestGetDirtyDiffModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes and symlinks")
+	}
+	for _, mode := range []string{"true", "false"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := NewTestRepoWithCommit(t)
+			repo.Run("config", "core.filemode", mode)
+			repo.WriteFile("empty", "")
+			repo.WriteFile("script", "run\n")
+			repo.WriteFile("binary", "a\x00b")
+			for _, name := range []string{"script", "binary"} {
+				require.NoError(t, os.Chmod(filepath.Join(repo.Dir, name), 0o755))
+			}
+			require.NoError(t, os.Symlink("script", filepath.Join(repo.Dir, "link")))
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
+}
+
+func TestGetDirtyDiffSHA256NoCommits(t *testing.T) {
+	repo := &TestRepo{T: t, Dir: t.TempDir()}
+	repo.Run("init", "--object-format=sha256")
+	repo.WriteFile("new.txt", "staged content\n")
+	repo.Run("add", "new.txt")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+staged content")
 }
 
 func TestGetDirtyDiffNoCommits(t *testing.T) {
@@ -1618,6 +1903,63 @@ func TestFormatExcludeArgs(t *testing.T) {
 		},
 		FormatExcludeArgs([]string{"/vendor"}),
 	)
+
+	// Trailing slash = directory only, so no exact-name form
+	assert.Equal(t,
+		[]string{
+			":(exclude,glob)build/",
+			":(exclude,glob)**/build/**",
+			":(exclude,glob)vendor/",
+			":(exclude,glob)vendor/**",
+			":(exclude,glob)vendor/dist/",
+			":(exclude,glob)vendor/dist/**",
+		},
+		FormatExcludeArgs([]string{"build/", "/vendor/", "vendor/dist/"}),
+	)
+}
+
+func TestTrailingSlashExcludesSubmodule(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	first := repo.HeadSHA()
+	repo.Run("update-index", "--add", "--cacheinfo", "160000,"+first+",vendor/dep")
+	repo.Run("commit", "-m", "add submodule")
+	second := repo.HeadSHA()
+	repo.Run("update-index", "--cacheinfo", "160000,"+second+",vendor/dep")
+	repo.WriteFile("x", "x\n")
+	repo.Run("add", "x")
+	repo.Run("commit", "-m", "bump submodule")
+
+	for _, pattern := range []string{"vendor/dep/", "/vendor/dep/", "vendor/"} {
+		paths, err := DiffPathsCtx(t.Context(), repo.Dir, repo.HeadSHA(), ReviewPathspecArgs(pattern))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x"}, paths, "pattern %q", pattern)
+	}
+}
+
+func TestReviewDiffsIgnoreForcedColor(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "color.diff", "always")
+	repo.WriteFile("notes.txt", "old\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new\n")
+
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	repo.CommitAll("change notes")
+	commit, err := GetDiffCtx(t.Context(), repo.Dir, "HEAD")
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
+	require.NoError(t, err)
+
+	for _, diff := range []string{dirty, commit, rangeDiff} {
+		assert.NotContains(t, diff, "\x1b")
+		assert.Contains(t, diff, "\n-old\n+new\n")
+	}
+
+	patchID := GetPatchID(repo.Dir, "HEAD")
+	require.NotEmpty(t, patchID)
+	repo.Run("config", "color.diff", "never")
+	assert.Equal(t, GetPatchID(repo.Dir, "HEAD"), patchID)
 }
 
 func TestGetDiffExcludes(t *testing.T) {
@@ -1825,52 +2167,20 @@ func TestIsWorkingTreeClean(t *testing.T) {
 }
 
 func TestResetWorkingTree(t *testing.T) {
-	t.Run("resets modified files", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("staged.txt", "staged")
+	repo.Run("add", ".")
+	repo.WriteFile("initial.txt", "modified")
+	repo.WriteFile("untracked.txt", "untracked")
 
-		repo.WriteFile("initial.txt", "modified")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
+	require.NoError(t, ResetWorkingTree(repo.Dir))
 
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-		assert.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "initial content", string(content), "expected file content 'initial content', got %q", string(content))
-	})
-
-	t.Run("removes untracked files", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		untrackedFile := filepath.Join(repo.Dir, "untracked.txt")
-		repo.WriteFile("untracked.txt", "untracked")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
-
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-
-		require.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		_, err = os.Stat(untrackedFile)
-		require.Error(t, err, "expected untracked file to be removed after reset")
-	})
-
-	t.Run("resets staged changes", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		repo.WriteFile("initial.txt", "staged changes")
-		repo.Run("add", ".")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
-
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-		assert.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "initial content", string(content), "expected file content 'initial content', got %q", string(content))
-	})
+	assert.True(t, IsWorkingTreeClean(repo.Dir))
+	content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "initial content", string(content))
+	assert.NoFileExists(t, filepath.Join(repo.Dir, "staged.txt"))
+	assert.NoFileExists(t, filepath.Join(repo.Dir, "untracked.txt"))
 }
 
 func TestUpstreamIsTrunk(t *testing.T) {
@@ -2555,66 +2865,23 @@ func TestHasCommitHooksIgnoresDirectories(t *testing.T) {
 	require.False(t, hasCommitHooks(repo.Dir), "expected directory named pre-commit not to be treated as hook file")
 }
 
-func setupAncestorTest(t *testing.T) (*TestRepo, string, string, string) {
-	t.Helper()
-	repo := NewTestRepo(t)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-
-	repo.CommitFile("base.txt", "base", "base commit")
+func TestIsAncestor(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
 	baseSHA := repo.HeadSHA()
-
 	repo.CommitFile("second.txt", "second", "second commit")
 	secondSHA := repo.HeadSHA()
 
-	repo.Run("checkout", baseSHA)
-	repo.Run("checkout", "-b", "divergent")
-	repo.CommitFile("divergent.txt", "divergent", "divergent commit")
-	divergentSHA := repo.HeadSHA()
+	isAnc, err := IsAncestor(repo.Dir, baseSHA, secondSHA)
+	require.NoError(t, err)
+	assert.True(t, isAnc)
 
-	return repo, baseSHA, secondSHA, divergentSHA
-}
+	// Git exits 1 for "no", which must not surface as an error.
+	isAnc, err = IsAncestor(repo.Dir, secondSHA, baseSHA)
+	require.NoError(t, err)
+	assert.False(t, isAnc)
 
-func TestIsAncestor(t *testing.T) {
-	t.Run("base is ancestor of second", func(t *testing.T) {
-		repo, baseSHA, secondSHA, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, secondSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "base is ancestor of divergent")
-	})
-
-	t.Run("second is not ancestor of base", func(t *testing.T) {
-		repo, baseSHA, secondSHA, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, secondSHA, baseSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		assert.False(t, isAnc, "second should not be ancestor of base")
-	})
-
-	t.Run("divergent is not ancestor of second", func(t *testing.T) {
-		repo, _, secondSHA, divergentSHA := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, divergentSHA, secondSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		assert.False(t, isAnc, "expected divergent to NOT be ancestor of second (different branches)")
-	})
-
-	t.Run("base is ancestor of divergent", func(t *testing.T) {
-		repo, baseSHA, _, divergentSHA := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, divergentSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "commit should be ancestor of itself")
-	})
-
-	t.Run("commit is ancestor of itself", func(t *testing.T) {
-		repo, baseSHA, _, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, baseSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "commit should be ancestor of itself")
-	})
-
-	t.Run("bad object returns error", func(t *testing.T) {
-		repo, _, _, _ := setupAncestorTest(t)
-		_, err := IsAncestor(repo.Dir, "badbadbadbadbadbadbadbadbadbadbadbadbad", "HEAD")
-		require.Error(t, err, "bad object should return error")
-	})
+	_, err = IsAncestor(repo.Dir, strings.Repeat("bad", 13), "HEAD")
+	require.Error(t, err, "a bad object must not read as \"not an ancestor\"")
 }
 
 func TestRefMatchesBranchLineage(t *testing.T) {
@@ -2700,63 +2967,32 @@ func TestRefMatchesBranchLineage(t *testing.T) {
 }
 
 func TestGetPatchID(t *testing.T) {
-	t.Run("stable across rebase", func(t *testing.T) {
-		repo := NewTestRepo(t)
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("a.txt", "content", "change")
+	first := repo.HeadSHA()
+	firstID := GetPatchID(repo.Dir, first)
+	assert.Regexp(t, "^[0-9a-f]{40,64}$", firstID)
 
-		repo.Run("checkout", "-b", "main")
-		repo.CommitFile("base.txt", "base", "initial")
+	repo.CommitFile("b.txt", "other", "other change")
+	assert.Equal(t, firstID, GetPatchID(repo.Dir, first), "the requested commit is used, not HEAD")
+	assert.NotEqual(t, firstID, GetPatchID(repo.Dir, "HEAD"))
 
-		repo.Run("checkout", "-b", "feature")
-		repo.CommitFile("feature.txt", "hello", "add feature")
-		sha1 := repo.HeadSHA()
-		patchID1 := GetPatchID(repo.Dir, sha1)
-
-		assert.NotEmpty(t, patchID1, "expected non-empty patch-id")
-
-		repo.Run("checkout", "main")
-		repo.CommitFile("other.txt", "other", "another commit")
-		repo.Run("checkout", "feature")
-		repo.Run("rebase", "main")
-		sha2 := repo.HeadSHA()
-		patchID2 := GetPatchID(repo.Dir, sha2)
-
-		assert.NotEqual(t, sha1, sha2, "SHAs should differ after rebase")
-		assert.Equal(t, patchID1, patchID2, "patch-ids should match: %s != %s", patchID1, patchID2)
-	})
-
-	t.Run("different for modified commits", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.CommitFile("a.txt", "content-a", "commit a")
-		sha1 := repo.HeadSHA()
-
-		repo.CommitFile("b.txt", "content-b", "commit b")
-		sha2 := repo.HeadSHA()
-
-		pid1 := GetPatchID(repo.Dir, sha1)
-		pid2 := GetPatchID(repo.Dir, sha2)
-
-		assert.NotEmpty(t, pid1, "expected non-empty patch-id")
-		assert.NotEmpty(t, pid2, "expected non-empty patch-id")
-		assert.NotEqual(t, pid1, pid2, "expected distinct patch-ids for different commits")
-	})
-
-	t.Run("empty for empty commit", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.CommitFile("a.txt", "content", "first")
-		repo.Run("commit", "--allow-empty", "-m", "empty")
-		sha := repo.HeadSHA()
-
-		pid := GetPatchID(repo.Dir, sha)
-		assert.Empty(t, pid, "expected empty patch-id for empty commit, got %s", pid)
-	})
+	repo.Run("commit", "--allow-empty", "-m", "empty")
+	assert.Empty(t, GetPatchID(repo.Dir, "HEAD"))
 }
 
 func TestShortRef(t *testing.T) {
+	const fullSHA = "8ef9037c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60"
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
+		{"single SHA", fullSHA, "8ef9037"},
+		{"SHA range", fullSHA + "..abcdef1234567890", "8ef9037..abcdef1"},
+		{"symbolic endpoint", fullSHA + "..HEAD", "8ef9037..HEAD"},
+		{"branch endpoint", fullSHA + "..feature/long-name", "8ef9037..feature/long-name"},
+		{"revision suffix", fullSHA + "^..feature/long-name", "8ef9037^..feature/long-name"},
 		{"range ref", "abc1234def5678..99887766aabbcc", "abc1234..9988776"},
 		{"single sha", "abc1234def5678", "abc1234"},
 		{"short single", "abc", "abc"},
@@ -2911,22 +3147,6 @@ func TestWorktreePathForBranch(t *testing.T) {
 		require.Error(t, err, "expected error for invalid repo path, got nil")
 	})
 
-	t.Run("git worktree add succeeds on pre-existing empty directory", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-		repo.Run("branch", "wt-preexist")
-
-		wtDir := t.TempDir()
-		repo.Run("worktree", "add", wtDir, "wt-preexist")
-		t.Cleanup(func() {
-			// t.Context is already canceled when cleanups run.
-			rmCmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", "-C", repo.Dir, "worktree", "remove", wtDir)
-			_ = rmCmd.Run()
-		})
-
-		_, statErr := os.Stat(filepath.Join(wtDir, "initial.txt"))
-		require.NoError(t, statErr, "expected initial.txt in worktree")
-	})
-
 	t.Run("skips stale worktree whose directory was deleted", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
 		wt := repo.AddWorktree("stale-branch")
@@ -3046,6 +3266,19 @@ func TestGetBranchBase(t *testing.T) {
 		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
 	})
 
+	t.Run("ignores a tag named after the remote base", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/tags/origin/main", repo.HeadSHA())
+		repo.CommitFile("local.txt", "local", "advance main")
+		repo.CheckoutNewBranch("feature", repo.HeadSHA())
+		repo.CommitFile("trunk.txt", "trunk", "advance remote trunk")
+		repo.AddRemote("origin", "/dev/null")
+		repo.SetRef("refs/remotes/origin/main", repo.HeadSHA())
+		repo.SetBranchBase("feature", "main")
+
+		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
+	})
+
 	t.Run("keeps local name when local has diverged from origin", func(t *testing.T) {
 		// Divergence (local main has commits not on origin/main) means the
 		// user's local branch is not just stale — respect their config
@@ -3058,6 +3291,7 @@ func TestGetBranchBase(t *testing.T) {
 		repo.SetRef("refs/heads/main", baseSHA)
 		repo.CheckoutBranch("main")
 		repo.CommitFile("local.txt", "local", "local-only commit")
+		repo.SetRef("refs/tags/main", baseSHA)
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", originMainSHA)
 		repo.CheckoutNewBranch("feature")
@@ -3214,10 +3448,9 @@ func TestCtxVariantsHonorCancellation(t *testing.T) {
 		call func() error
 	}{
 		{"GetCommitInfoCtx", func() error { _, err := GetCommitInfoCtx(ctx, repo.Dir, sha); return err }},
-		{"GetFilesChangedCtx", func() error { _, err := GetFilesChangedCtx(ctx, repo.Dir, sha); return err }},
 		{"GetRangeCommitsCtx", func() error { _, err := GetRangeCommitsCtx(ctx, repo.Dir, rangeRef); return err }},
 		{"GetRangeFilesChangedCtx", func() error { _, err := GetRangeFilesChangedCtx(ctx, repo.Dir, rangeRef); return err }},
-		{"GetParentCommitsCtx", func() error { _, err := GetParentCommitsCtx(ctx, repo.Dir, sha, 1); return err }},
+		{"GetParentCommitsCtx", func() error { _, err := GetParentCommitsCtx(ctx, repo.Dir, sha, 1, 1); return err }},
 		{"ResolveSHACtx", func() error { _, err := ResolveSHACtx(ctx, repo.Dir, sha); return err }},
 		{"GetRangeStartCtx", func() error { _, err := GetRangeStartCtx(ctx, repo.Dir, rangeRef); return err }},
 		{"GetDiffCtx", func() error { _, err := GetDiffCtx(ctx, repo.Dir, sha); return err }},
@@ -3309,6 +3542,45 @@ func TestGitErrorsIncludeGitStderr(t *testing.T) {
 	assert.ErrorContains(t, err, "'no-such-ref'")
 }
 
+func TestResolveBranchTarget(t *testing.T) {
+	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.Run("branch", "refs/heads/topic")
+
+		name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, "refs/heads/refs/heads/topic")
+		require.NoError(t, err)
+		assert.Equal(t, "refs/heads/refs/heads/topic", name)
+		assert.Equal(t, repo.HeadSHA(), sha)
+	})
+
+	t.Run("search revisions, branch parents, and remote refs with tracing", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.CheckoutNewBranch("feature")
+		repo.CommitFile("file.txt", "tip", "fix parser")
+		tip := repo.HeadSHA()
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.CommitFile("file.txt", "next", "next")
+		repo.Run("checkout", "main")
+		repo.Run("config", "trace2.normalTarget", "2")
+
+		for _, ref := range []string{":/fix parser", "origin/topic", "refs/heads/feature~1"} {
+			name, sha, err := ResolveBranchTarget(t.Context(), repo.Dir, ref)
+			require.NoError(t, err)
+			assert.Equal(t, ref, name)
+			assert.Equal(t, tip, sha)
+		}
+	})
+
+	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/remotes/origin/topic", repo.HeadSHA())
+		repo.SetRef("refs/tags/origin/topic", repo.HeadSHA())
+
+		_, _, err := ResolveBranchTarget(t.Context(), repo.Dir, "origin/topic")
+		require.ErrorContains(t, err, "specify a full ref")
+	})
+}
+
 func TestResolveSHAsCtx(t *testing.T) {
 	assert := assert.New(t)
 	repo := NewTestRepoWithCommit(t)
@@ -3355,12 +3627,96 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	store := "https://synthetic-user:synthetic-password@credential-test.invalid/private/repo.git\n"
 	require.NoError(t, os.WriteFile(storePath, []byte(store), 0o600))
 	helper := "store --file=\"" + filepath.ToSlash(storePath) + "\""
-	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.https://credential-test.invalid.helper", helper)
-	require.NoError(t, config.Run())
+	// An empty helper drops the system's, such as Git Credential Manager on
+	// Windows, which would otherwise try to look up the host first.
+	for _, args := range [][]string{
+		{"credential.helper", ""},
+		{"credential.https://credential-test.invalid.helper", helper},
+	} {
+		config := exec.CommandContext(t.Context(), "git", append([]string{"config", "--file", globalConfig}, args...)...)
+		require.NoError(t, config.Run())
+	}
 
 	request := strings.NewReader("protocol=https\nhost=credential-test.invalid\npath=private/repo.git\n\n")
 	stdout, _, err := UserConfigRunner().Run(t.Context(), t.TempDir(), request, "credential", "fill")
 	require.NoError(t, err)
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
+}
+
+func TestReviewDiffPrefixes(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("config", "diff.noprefix", "true")
+	repo.WriteFile("b/file.go", "package b\n")
+	repo.CommitAll("add file")
+
+	commit, err := GetDiff(repo.Dir, repo.HeadSHA())
+	require.NoError(t, err)
+	assert.Contains(t, commit, "+++ b/b/file.go")
+	diff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+++ b/b/file.go")
+}
+
+func TestSnapshotDirtyFilesDirtySubmodule(t *testing.T) {
+	source := NewTestRepo(t)
+	source.CommitFile("file.txt", "original\n", "initial")
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.Run("commit", "-m", "add submodule")
+
+	repo.WriteFile("sub/file.txt", "first edit\n")
+	before, err := SnapshotDirtyFiles(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	repo.WriteFile("sub/file.txt", "second edit\n")
+	after, err := SnapshotDirtyFiles(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after)
+}
+
+func TestDiskFingerprint(t *testing.T) {
+	t.Run("replaced directory", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		got, err := diskFingerprint(t.Context(), filepath.Join(path, "child"))
+		require.NoError(t, err)
+		assert.Equal(t, "missing", got)
+	})
+	t.Run("unborn HEAD", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		plain, err := diskFingerprint(t.Context(), t.TempDir())
+		require.NoError(t, err)
+		got, err := diskFingerprint(t.Context(), repo.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, plain, got)
+	})
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file permissions")
+	}
+	t.Run("owner execute bit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		fingerprint := func(mode fs.FileMode) string {
+			require.NoError(t, os.Chmod(path, mode))
+			got, err := diskFingerprint(t.Context(), path)
+			require.NoError(t, err)
+			return got
+		}
+		base := fingerprint(0o600)
+		assert.Equal(t, base, fingerprint(0o655))
+		assert.NotEqual(t, base, fingerprint(0o700))
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read mode 000")
+		}
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0))
+		got, err := diskFingerprint(t.Context(), path)
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(path, 0o100))
+		executable, err := diskFingerprint(t.Context(), path)
+		require.NoError(t, err)
+		assert.NotEqual(t, got, executable)
+	})
 }

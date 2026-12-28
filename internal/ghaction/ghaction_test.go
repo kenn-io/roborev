@@ -105,7 +105,6 @@ func TestGenerate(t *testing.T) {
 				"Install agents",
 				"Run review",
 				"roborev ci review",
-				"--ref",
 				"--comment",
 				"--gh-repo",
 				"--pr",
@@ -415,7 +414,6 @@ func TestGenerate_DraftPolicy(t *testing.T) {
 roborev ci review \
   --agent "codex" \
   --synthesis-agent "codex" \
-  --ref "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
   --comment \
   --gh-repo "${{ github.repository }}" \
   --pr "${{ github.event.pull_request.number }}"

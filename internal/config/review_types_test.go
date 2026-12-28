@@ -231,9 +231,15 @@ func TestCustomReviewTypeWorkflowOverrides(t *testing.T) {
 	repoCfg.Review.Types["thermonuclear"] = ReviewTypeSpec{
 		Template: "repo.tmpl",
 	}
-	assert.True(t, HasWorkflowAgentOverrideFromConfig(
-		repoCfg, globalCfg, "thermonuclear", "thorough",
-	))
+	globalCfg.DefaultAgent = "default-agent"
+	globalCfg.DefaultModel = "default-model"
+	assert.False(t, HasWorkflowAgentOverrideFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Empty(t, ResolveWorkflowModelFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Equal(t, "default-agent", ResolveAgentForWorkflowFromConfig("", repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Equal(t, "default-model", ResolveModelForWorkflowFromConfig("", repoCfg, globalCfg, "thermonuclear", "thorough"))
+
+	delete(repoCfg.Review.Types, "thermonuclear")
+	assert.True(t, HasWorkflowAgentOverrideFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
 	assert.Equal(t, "global-model", ResolveWorkflowModelFromConfig(
 		repoCfg, globalCfg, "thermonuclear", "thorough",
 	))

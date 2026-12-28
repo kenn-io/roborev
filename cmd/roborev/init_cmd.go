@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -22,6 +25,7 @@ func initCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
+		Args:  cobra.NoArgs,
 		Short: "Initialize roborev in current repository",
 		Long: `Initialize roborev with a single command:
   - Creates ~/.roborev/ global config directory
@@ -71,6 +75,10 @@ func initCmd() *cobra.Command {
 						return fmt.Errorf("create repo config: %w", err)
 					}
 					fmt.Printf("  Created %s\n", repoConfigPath)
+				} else if err == nil {
+					fmt.Println("  .roborev.toml already exists, so --agent didn't change it")
+					fmt.Printf("  To set this repo's default agent, set agent = '%s' in .roborev.toml, above any [section]\n", agent)
+					fmt.Println("  Workflow settings in .roborev.toml, like review_agent, override that default")
 				}
 			}
 
@@ -83,7 +91,7 @@ func initCmd() *cobra.Command {
 			if err := gitrepo.EnsureAbsoluteHooksPath(ctx, root); err != nil {
 				return fmt.Errorf("normalize hooks path: %w", err)
 			}
-			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			hooksDir, err := githook.HooksDir(ctx, root)
 			if err != nil {
 				return fmt.Errorf("get hooks path: %w", err)
 			}
@@ -106,48 +114,48 @@ func initCmd() *cobra.Command {
 				fmt.Printf("  Warning: %v\n", err)
 			}
 
+			warning := githook.IgnoredHooksWarning(ctx, root)
+			if warning != "" {
+				fmt.Println("  " + strings.ReplaceAll(warning, "\n", "\n  "))
+			}
+
 			// 6. Start daemon (or just register if --no-daemon)
-			var initIncomplete bool
 			var registered daemon.RegisterRepoResponse
-			if noDaemon {
-				// Try to register with an already-running daemon, but don't start one
-				if registered, err = registerRepo(root); err != nil {
-					initIncomplete = true
-					if isTransportError(err) || errors.Is(err, ErrDaemonNotRunning) {
-						fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
-					} else {
-						fmt.Printf("  Warning: failed to register repo: %v\n", err)
-					}
-				} else {
-					fmt.Println("  Repo registered with running daemon")
+			if !noDaemon {
+				if err = ensureDaemon(); err == nil {
+					fmt.Println("  Daemon is running")
 				}
-			} else if err := ensureDaemon(); err != nil {
-				initIncomplete = true
-				fmt.Printf("  Warning: %v\n", err)
-				fmt.Println("  Run 'roborev daemon start' to start manually")
-			} else {
-				fmt.Println("  Daemon is running")
-				if registered, err = registerRepo(root); err != nil {
-					initIncomplete = true
-					fmt.Printf("  Warning: failed to register repo: %v\n", err)
+			}
+			if err == nil {
+				registered, err = registerRepo(root)
+				if err != nil {
+					err = fmt.Errorf("failed to register repo: %w", err)
+				} else if noDaemon {
+					fmt.Println("  Repo registered with running daemon")
 				} else {
 					fmt.Println("  Repo registered")
 				}
 			}
 
+			if err != nil {
+				printInitWarning(err, noDaemon)
+			}
+
 			// 7. Success message
 			fmt.Println()
-			if initIncomplete {
+			if err != nil {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
-				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
+				fmt.Println("Fix the problem above, then run the same 'roborev init' command again.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
-				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")
+				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if registered.ReviewAgentProblem != "" {
 				fmt.Printf("Not reviewing yet: %s\n", registered.ReviewAgentProblem)
-				fmt.Println("Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.")
+				fmt.Println("Run 'roborev doctor' to see why.")
+			} else if warning != "" {
+				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
 			} else {
-				fmt.Println("Ready! Every commit will now be automatically reviewed.")
+				printInitHookStatus(ctx, root)
 			}
 			fmt.Println()
 			fmt.Println("Commands:")
@@ -168,6 +176,34 @@ func initCmd() *cobra.Command {
 	cmd.AddCommand(ghActionCmd())
 
 	return cmd
+}
+
+func printInitHookStatus(ctx context.Context, root string) {
+	ready := true
+	for _, name := range githook.HookNames {
+		if githook.HookActive(ctx, root, name) {
+			continue
+		}
+		if githook.NotInstalled(ctx, root, name) {
+			if name == "post-commit" {
+				ready = false
+				fmt.Println("Not reviewing yet: your post-commit hook isn't a shell script, so roborev couldn't add itself.")
+				fmt.Println("Make the hook run 'roborev post-commit'.")
+			}
+			continue
+		}
+		ready = false
+		if name == "post-commit" {
+			fmt.Print("Not reviewing yet: ")
+		}
+		fmt.Printf("Git can't run your %s hook.\n", name)
+		if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
+			fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, name))
+		}
+	}
+	if ready {
+		fmt.Println("Ready! Automatic review is enabled for git commit.")
+	}
 }
 
 func ensureSnapshotDirIgnored(root string) error {
@@ -195,4 +231,17 @@ func ensureSnapshotDirIgnored(root string) error {
 		return nil
 	}
 	return git.AppendIgnorePatternFile(filepath.Join(root, ".gitignore"), pattern)
+}
+
+func printInitWarning(err error, noDaemon bool) {
+	if errors.Is(err, daemon.ErrClientConfig) {
+		err = withHint(err, clientConfigHint())
+	} else if noDaemon && (isTransportError(err) || errors.Is(err, ErrDaemonNotRunning)) {
+		fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
+		return
+	}
+	fmt.Printf("  Warning: %v\n", err)
+	if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
+		fmt.Printf("  Hint: %s\n", exit.hint)
+	}
 }

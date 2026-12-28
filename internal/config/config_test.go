@@ -135,6 +135,13 @@ func TestReviewContextCountFromRepoFile(t *testing.T) {
 	}
 }
 
+func TestWriteGlobalFileValidationPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	err := writeGlobalFile(path, []byte("default_agent = ["), true)
+	require.ErrorContains(t, err, path)
+	assert.NotContains(t, err.Error(), ".roborev-config-")
+}
+
 func TestSaveAndLoadGlobal(t *testing.T) {
 	testenv.SetDataDir(t)
 
@@ -143,7 +150,7 @@ func TestSaveAndLoadGlobal(t *testing.T) {
 	cfg.MaxWorkers = 8
 	cfg.TUI.FilterBranch = new(true)
 	cfg.MouseEnabled = false
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 
 	loaded, err := LoadGlobal()
 	require.NoError(t, err)
@@ -242,10 +249,13 @@ func TestLoadGlobalConfigWithFixGuidelines(t *testing.T) {
 // Both repository loaders reject settings that only apply globally.
 func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 	for key, contents := range map[string]string{
-		"fix_guidelines":     `fix_guidelines = "Repo policy"`,
-		"ci.check_log_dir":   "[ci]\ncheck_log_dir = \"/logs\"\n",
-		"ci.check_model":     "[ci]\ncheck_model = \"high\"\n",
-		"ci.check_reasoning": "[ci]\ncheck_reasoning = \"high\"\n",
+		"fix_guidelines":             `fix_guidelines = "Repo policy"`,
+		"ci.check_log_dir":           "[ci]\ncheck_log_dir = \"/logs\"\n",
+		"ci.check_model":             "[ci]\ncheck_model = \"high\"\n",
+		"ci.label_model":             "[ci]\nlabel_model = \"high\"\n",
+		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
+		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
+		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -404,7 +414,7 @@ func TestSaveRepoConfigWorktreePreservesInheritedExplicitFixCommitClears(t *test
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
 	repoCfg.DisplayName = "worktree"
-	err = SaveRepoConfigToWithExplicitKeys(filepath.Join(wt, ".roborev.toml"), repoCfg, "display_name")
+	err = SaveRepoConfigTo(filepath.Join(wt, ".roborev.toml"), repoCfg)
 	require.NoError(t, err)
 
 	rawLocal, err := LoadRawTOML(filepath.Join(wt, ".roborev.toml"))
@@ -1902,8 +1912,7 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 		{"each workflow has own backup", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "review", "claude"},
 		{"each workflow has own backup - refine", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "refine", "codex"},
 
-		// Unknown workflow returns empty
-		{"unknown workflow", M{"review_backup_agent": "test"}, nil, "unknown", ""},
+		{"unknown workflow", M{"review_backup_agent": "test"}, nil, "unknown", "test"},
 
 		// No reasoning level support for backup agents
 		{"no level variants recognized", M{"review_backup_agent_fast": "claude"}, nil, "review", ""},
@@ -1957,8 +1966,7 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 		{"each workflow has own backup model", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "review", "gpt-4"},
 		{"each workflow has own backup model - refine", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "refine", "claude-3"},
 
-		// Unknown workflow returns empty
-		{"unknown workflow", M{"review_backup_model": "gpt-4"}, nil, "unknown", ""},
+		{"unknown workflow", M{"review_backup_model": "gpt-4"}, nil, "unknown", "gpt-4"},
 
 		// Default/generic backup model fallback
 		{"global default_backup_model", nil, &Config{DefaultBackupModel: "gpt-4"}, "review", "gpt-4"},
@@ -2034,6 +2042,33 @@ func TestResolvedMaxRepos(t *testing.T) {
 			assert.Equal(t, tt.want, got, "ResolvedMaxRepos() = %d, want %d", got, tt.want)
 		})
 	}
+}
+
+func TestResolvedRepoRefreshInterval(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"default when empty", "", 5 * time.Minute},
+		{"minimum allowed", "30s", 30 * time.Second},
+		{"custom minutes", "2m", 2 * time.Minute},
+		{"custom hours", "1h", time.Hour},
+		{"below minimum falls back to default", "29s", 5 * time.Minute},
+		{"zero falls back to default", "0", 5 * time.Minute},
+		{"negative falls back to default", "-5m", 5 * time.Minute},
+		{"invalid falls back to default", "not-a-duration", 5 * time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{RepoRefreshInterval: tt.value}
+			assert.Equal(t, tt.want, ci.ResolvedRepoRefreshInterval())
+		})
+	}
+
+	var nilCI *CIConfig
+	assert.Equal(t, 5*time.Minute, nilCI.ResolvedRepoRefreshInterval())
 }
 
 func TestLoadGlobalDecodesCIConfig(t *testing.T) {
@@ -2270,6 +2305,7 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 		{name: "refine severity", key: "refine_min_severity", set: func(cfg *Config) { cfg.RefineMinSeverity = "urgent" }},
 		{name: "fix severity", key: "fix_min_severity", set: func(cfg *Config) { cfg.FixMinSeverity = "urgent" }},
 		{name: "ci check reasoning", key: "ci.check_reasoning", set: func(cfg *Config) { cfg.CI.CheckReasoning = "invalid" }},
+		{name: "ci label reasoning", key: "ci.label_reasoning", set: func(cfg *Config) { cfg.CI.LabelReasoning = "invalid" }},
 		{name: "ci severity", key: "ci.min_severity", set: func(cfg *Config) { cfg.CI.MinSeverity = "urgent" }},
 	}
 
@@ -2511,7 +2547,7 @@ func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 
 	cfg := &Config{HideClosedByDefault: true}
 	cfg.Advanced.TasksEnabled = true
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 	loaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.True(t, loaded.HideClosedByDefault)
@@ -2519,7 +2555,7 @@ func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 
 	loaded.HideClosedByDefault = false
 	loaded.Advanced.TasksEnabled = false
-	require.NoError(t, SaveGlobal(loaded))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), loaded))
 	reloaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.False(t, reloaded.HideClosedByDefault)
@@ -2534,7 +2570,7 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 	cfg.HideClosedByDefault = true
 	cfg.MouseEnabled = false
 	cfg.Advanced.TasksEnabled = true
-	require.NoError(t, SaveGlobal(cfg))
+	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 
 	data, err := os.ReadFile(GlobalConfigPath())
 	require.NoError(t, err)
@@ -2600,9 +2636,9 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		assert.True(t, IsConfigParseError(err))
 	})
 
-	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
+	t.Run("returns an error for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		require.NoError(t, err)
+		require.Error(t, err)
 		assert.Nil(t, cfg)
 	})
 
@@ -3171,7 +3207,7 @@ func TestResolveFixCommitMetadataInheritsGlobalAfterUnrelatedRepoSave(t *testing
 	globalCfg := DefaultConfig()
 	globalCfg.FixCommitAuthor = "Global User <global@example.com>"
 	globalCfg.FixCommitCoAuthoredBy = []string{"Global Bot <bot@example.com>"}
-	err := SaveGlobal(globalCfg)
+	err := SaveGlobalTo(GlobalConfigPath(), globalCfg)
 	require.NoError(t, err)
 
 	err = SaveRepoConfigTo(filepath.Join(repoPath, ".roborev.toml"), &RepoConfig{
@@ -4002,4 +4038,25 @@ func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestLoadRepoConfigAllowsUnknownReviewModeAndHook(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`post_commit_review = "brnach"
+[[hooks]]
+type = "webhok"`), 0o600))
+	cfg, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	assert.Equal(t, "brnach", cfg.PostCommitReview)
+}
+
+func TestReportsNoChanges(t *testing.T) {
+	for _, report := range []string{
+		SeverityThresholdMarker, "No edits.\nNO_CHANGES_MADE",
+		"[07:53] NO_CHANGES_MADE", "- NO_CHANGES_MADE", "**NO_CHANGES_MADE**", "`NO_CHANGES_MADE`.",
+	} {
+		assert.True(t, ReportsNoChanges(report), report)
+	}
+	assert.False(t, ReportsNoChanges("NO_CHANGES_MADE\nActually committed."))
 }

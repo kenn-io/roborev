@@ -86,9 +86,18 @@ func configureHTTP2HealthCheck(transport *http.Transport) {
 
 // NewConditionalHTTPClient revalidates unchanged GETs with quota-free 304 responses.
 func NewConditionalHTTPClient() *http.Client {
+	return NewConditionalHTTPClientWithTransport(DefaultHTTPTransport())
+}
+
+// NewConditionalHTTPClientWithTransport revalidates unchanged GETs with
+// quota-free 304 responses over the supplied RoundTripper.
+func NewConditionalHTTPClientWithTransport(parent http.RoundTripper) *http.Client {
+	if parent == nil {
+		parent = DefaultHTTPTransport()
+	}
 	return &http.Client{
 		Timeout:   defaultHTTPTimeout,
-		Transport: ghtransport.NewTransport(memory.NewStorage(), DefaultHTTPTransport()),
+		Transport: ghtransport.NewTransport(memory.NewStorage(), parent),
 	}
 }
 

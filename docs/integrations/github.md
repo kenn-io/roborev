@@ -472,6 +472,30 @@ Without GitHub credentials, status checks are skipped. Status write failures,
 including missing permissions, are logged and do not reopen finalized panels. PR
 comments are still posted when a reviewer produces usable output.
 
+### Pull requests too large to read
+
+Each member reviews the whole pull request in one prompt. When that prompt is
+too large to pass inline, the reviewer gets it as a file and must read it in
+full. If the reviewer reports that it could not, roborev does not retry the same
+prompt. It replaces the member with two members that each get the same prompt
+with half of the changed files in the diff, and a note saying the other files
+are reviewed separately. A part that is still too large splits again. Every
+file's diff goes to exactly one part, so the whole change is still reviewed with
+the same instructions, pull request description, and discussion, and synthesis
+combines the parts into one PR comment. The PR comment lists the replaced member
+as `split`.
+
+A part with a single file cannot be split further. If its reviewer still cannot
+read it, the member fails over to its backup agent, then fails as `too large`.
+When every failing member failed this way, the commit status says so instead of
+reporting a generic job failure. If no member produced a review, the poller does
+not retry the run, because the same change would fail the same way.
+
+Above the verdict, the PR comment names each file that was too large for a
+reviewer to read. If roborev cannot determine the file names, the comment says
+that part of the change was too large to read. roborev posts this comment even
+when `comment_when_clean = false`.
+
 !!! note
 
     Status checks are posted per commit, not per member job. The status reflects
@@ -509,6 +533,11 @@ A repo can turn these reviews off in its `.roborev.toml`:
 [ci]
 review_default_branch = false
 ```
+
+To fix what these reviews find, pull the reviewed commits and run `roborev fix`
+on the default branch. To fix and review again until the reviews pass, run
+`roborev refine --since <commit>^`, where `<commit>` is the oldest reviewed
+commit to fix. Pull request reviews still need `roborev fix <job-id>`.
 
 Expect this behavior:
 
@@ -617,7 +646,9 @@ Patterns use Go's `path.Match` syntax (`*` matches any sequence of characters,
 `?` matches a single character, `[...]` matches character classes). Matching is
 case-insensitive.
 
-Wildcard expansion calls the GitHub API and caches results for one hour. For an
+Wildcard expansion calls the GitHub API and caches results for
+`repo_refresh_interval` (default `5m`, minimum `30s`), revalidating unchanged
+responses with conditional `If-None-Match` (`304 Not Modified`) requests. For an
 organization, it lists every repository the token can reach. For a personal
 account, it lists the public repositories plus the private ones the token can
 reach: with a GitHub App, the repositories the app is installed on; with a user
@@ -627,12 +658,14 @@ API omits the pull-request setting. If you enable pull requests later, the next
 discovery refresh includes the repo again. Explicit (non-wildcard) repos always
 take priority when `max_repos` is reached.
 
-Failed repository lookups retry on the first poll after 15 minutes, then after
-30 minutes, and then hourly. Other lookups keep their hourly cache, and the
-poller keeps polling known repositories while discovery is incomplete. Config
-edits, including GitHub App installations, force fresh discovery on the next
-poll. Token or access fixes take effect on the first poll after the failed
-lookup's retry window.
+Failed repository lookups retry with exponential backoff starting at the lesser
+of `repo_refresh_interval` and `15m` (default `5m`, then `10m`, `20m`, `40m`) up
+to at least one hour (`max(repo_refresh_interval, 1h)`). Healthy lookups keep
+their normal refresh cache, and the poller keeps polling known repositories
+while discovery is incomplete. Config edits to `repos`, `exclude_repos`,
+`max_repos`, or GitHub App installations force fresh discovery on the next poll.
+Token or access fixes take effect on the first poll after the failed lookup's
+retry window.
 
 Exclusion patterns in `exclude_repos` apply to both exact entries and
 wildcard-expanded entries.
@@ -864,6 +897,11 @@ panels use their own `synthesis_agent`, `synthesis_model`,
 `synthesis_instructions` fields under `[review.panels.<name>]`. The implicit
 matrix has no synthesis instructions setting; use a named panel for that.
 
+`roborev ci review` tries the global `synthesis_backup_agent` after any
+synthesis failure and posts the raw reviews only if the backup fails too. The
+backup runs with its own default model, not `synthesis_model`. A `kiro` backup
+is ignored because Kiro can't run in `ci review`.
+
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
@@ -1068,6 +1106,54 @@ finding was kept or dropped, with the checker's evidence and reason. Sync,
 does not. See the [review document format](/docs/commands/#exporting-reviews).
 The job log also records each verdict.
 
+## Labeling checked findings
+
+Reviewers rarely mark their own findings as nits or unlikely. Set
+`[ci] label = true` alongside `check = true` to have a separate Codex run decide
+which checked findings the PR comment folds:
+
+```toml
+[ci]
+check = true
+label = true
+label_model = "gpt-6.1-sol"
+label_reasoning = "high"
+```
+
+Labeling is off by default. A repository can override `label` in its
+`.roborev.toml` on the default branch, but only global config can set the model
+and reasoning. Enabling labeling alone leaves checking disabled.
+
+After checking and before any rewrite, one additional Codex call reads the code
+in a fresh clone of the committed PR head, in the same kind of sandbox as the
+checker. It gives each kept finding a label and a reason:
+
+| Label | Meaning | In the comment |
+|-------|---------|----------------|
+| `real` | Normal use reaches the problem, and it is worth fixing before merging | Main list |
+| `nit` | True, but it can safely wait | Folded as a nit |
+| `unlikely` | True, but normal use does not reach it | Folded as unlikely |
+| `wrong` | The code disproves it, or the PR did not cause it | Folded as unlikely |
+
+The label replaces the reviewers' `nit` and `unlikely` marks. High, Critical,
+and security findings are labeled but never fold, and `comment_show_all = true`
+still shows everything inline. Labels never remove a finding or change the
+verdict.
+
+A finding with no label or more than one keeps the reviewers' marks. If the
+labeling run fails, every finding keeps them and the checked review continues to
+the rewrite or the comment.
+
+The stored `check` record holds each label and reason beside the checker's
+verdicts, and the job log records them too. See the
+[review document format](/docs/commands/#exporting-reviews).
+
+Before enabling labeling, upgrade every roborev installation that reads these
+reviews, such as other machines syncing through PostgreSQL, and any Go module
+that decodes them with `structuredreview.Decode`. Older versions cannot read a
+labeled review. An older installation syncing through PostgreSQL stops receiving
+reviews and comments at the first one until you upgrade it.
+
 ## Rewriting checked findings
 
 Set `[ci] rewrite = true` alongside `check = true` to post checked findings in
@@ -1175,13 +1261,39 @@ degraded raw-member fallback. Genuine synthesis failures still fall back to the
 available member output because retrying the same broken synthesis setup is
 unlikely to help.
 
-Deferred retries are rechecked before they run. roborev retries only if the PR
-is still open and still points at the same HEAD SHA. Closed PRs, stale heads,
-and repo identity mismatches are retired without posting comments. If a new push
-arrives while an older panel is active, the older active panel is canceled and
-superseded by the new HEAD. Retry runs preserve the PR's configured agents and
-review panel; daemon cooldown state can skip an agent during execution, but it
-does not rewrite the retry's configured review plan.
+Deferred retries are rechecked before they run. By default, roborev retries only
+if the PR is still open and still points at the same HEAD SHA. Closed PRs, stale
+heads, and repo identity mismatches are retired without posting comments. To
+keep retrying after a merge, see
+[Reviews of merged PRs](#reviews-of-merged-prs). If a new push arrives while an
+older panel is active, the older active panel is canceled and superseded by the
+new HEAD. Retry runs preserve the PR's configured agents and review panel;
+daemon cooldown state can skip an agent during execution, but it does not
+rewrite the retry's configured review plan.
+
+## Reviews of merged PRs
+
+By default, merging a PR cancels its unfinished reviews and drops its scheduled
+retries, so no comment is posted. To let them finish and comment on the merged
+PR, set this in `~/.roborev/config.toml`:
+
+```toml
+[ci]
+complete_merged_reviews = true   # default: false
+```
+
+With this set:
+
+- Reviews and retries left unfinished at the merge stay on the commit they
+    started with, even if a later push was merged too. While the PR is open, new
+    pushes supersede older reviews as usual.
+- If the PR changed target branch, newly queued reviews and retries leave out
+    changes already on the new target.
+
+Closing a PR without merging still cancels its reviews and retries. A push that
+roborev had not picked up when the PR merged, or that was waiting out
+`throttle_interval`, is not reviewed. A push that the poller saw while the PR
+was open can still be reviewed if the PR merges before queueing finishes.
 
 ## Per-Repo Overrides
 
@@ -1232,6 +1344,7 @@ set, it takes priority over the matrix fields for that repo.
 | `upsert_comments` | bool | global `upsert_comments` | Override global comment upsert setting for this repo |
 | `include_costs` | bool | global `include_costs` | Include token cost estimates in PR comment footers for this repo |
 | `check` | bool | global `check` | Try synthesized findings before posting and keep those that hold up |
+| `label` | bool | global `label` | Label checked findings to decide which ones fold; requires `check` |
 | `rewrite` | bool | global `rewrite` | Rewrite checked findings in plain words; requires `check` |
 | `review_default_branch` | bool | `true` when on globally | Set `false` to skip default-branch reviews for this repo. It cannot turn them on when the global option is off. |
 
@@ -1243,6 +1356,7 @@ set, it takes priority over the matrix fields for that repo.
 |--------|------|---------|-------------|
 | `enabled` | bool | `false` | Enable the CI poller |
 | `poll_interval` | string | `"5m"` | How often to check for PRs (minimum 30s, invalid values default to 5m) |
+| `repo_refresh_interval` | string | `"5m"` | How often wildcard discovery and exact-repo canonicalization re-query GitHub using conditional ETags (minimum 30s, invalid values default to 5m) |
 | `repos` | array | `[]` | GitHub repos to poll in `"owner/repo"` format. Supports glob patterns (e.g. `"myorg/*"`, `"myorg/api-*"`). |
 | `exclude_repos` | array | `[]` | Glob patterns to exclude from the resolved repo list |
 | `skip_labels` | array | `[]` | GitHub PR labels that skip CI reviews (case-insensitive) |
@@ -1266,10 +1380,13 @@ set, it takes priority over the matrix fields for that repo.
 | `synthesis_backup_agent` | string | | Backup agent for implicit matrix synthesis when the primary fails |
 | `synthesis_model` | string | | Model override for implicit matrix synthesis |
 | `check` | bool | `false` | Try synthesized findings before posting |
+| `label` | bool | `false` | Label checked findings to decide which ones fold; requires `check`. See [Labeling checked findings](#labeling-checked-findings). |
 | `rewrite` | bool | `false` | Rewrite checked findings in plain words; requires `check` |
 | `check_log_dir` | string | | Absolute directory for sandboxed Codex session logs. Global only |
 | `check_model` | string | | Model override for the checker. Global only |
 | `check_reasoning` | string | `"standard"` | Reasoning level for the checker. Global only |
+| `label_model` | string | | Model override for the labeling run. Global only |
+| `label_reasoning` | string | `"standard"` | Reasoning level for the labeling run. Global only |
 | `comment_min_confidence` | float | unset | Minimum recorded synthesis confidence in GitHub daemon comments. Finite `0`–`1`. Unset disables filtering. |
 | `comment_max_findings` | int | `0` | Maximum structured findings in synthesized GitHub daemon comments; `0` is unlimited |
 | `comment_show_all` | bool | `false` | Show all findings inline in CI comments |
@@ -1278,6 +1395,7 @@ set, it takes priority over the matrix fields for that repo.
 | `include_costs` | bool | `false` | Include token cost estimates in PR comment footers |
 | `discord_webhook_url` | string | | Discord webhook URL for best-effort CI job failure notifications |
 | `batch_timeout` | string | `"15m"` | Maximum time to wait for panel members before posting available results. Set `"0"` to disable. |
+| `complete_merged_reviews` | bool | `false` | Let queued and running reviews and scheduled retries finish and post after the PR merges. Global only. See [Reviews of merged PRs](#reviews-of-merged-prs). |
 
 Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
 uses `job-<id>` as the default label. Session logs are in the `sessions/`
@@ -1350,8 +1468,8 @@ singular `github_app_installation_id`, make sure it's set. Owner names are
 matched case-insensitively, so `wesm` and `Wesm` are equivalent.
 
 **No log output at all for CI** Check that `[ci] enabled = true` is in
-`~/.roborev/config.toml`. CI config is hot-reloaded; starting or stopping the
-poller may still require normal daemon lifecycle if CI was never running.
+`~/.roborev/config.toml`. The daemon starts or stops polling when this setting
+changes, without a restart. See [Hot-Reload](/docs/configuration/#hot-reload).
 
 **Reviews enqueue but never complete** Check `roborev daemon status` to see if
 jobs are queued/running. The agent may be failing -- check the daemon logs for
@@ -1615,7 +1733,10 @@ monitor agent availability.
 
 The CI poller described above runs inside the roborev daemon as a background
 service. For teams that prefer a stateless, daemon-free approach,
-`roborev ci review` runs reviews directly inside a GitHub Actions workflow.
+`roborev ci review` runs reviews directly inside a GitHub Actions workflow. If a
+required reviewer fails, `ci review` exits with a nonzero status. It still posts
+a comment if another reviewer produced a review; otherwise the failure appears
+only in the CI log.
 
 ### When to Use Each Approach
 
@@ -1674,6 +1795,20 @@ Each eligible run:
 1. Downloads the pinned roborev binary and verifies its SHA256 checksum
 1. Runs `roborev ci review --comment` with the configured agents
 1. Posts a PR comment only when an agent produced substantive review output
+
+The review covers the commits from the point where the PR branched off its base
+branch (the merge base) to the PR head. Commits that land on the base branch
+later do not appear in the review. Finding the merge base needs full history, so
+keep `fetch-depth: 0` on the checkout step. Without enough history, `ci review`
+exits with an error.
+
+Workflows generated by older releases pass a `--ref` that starts at the tip of
+the base branch, so a PR that is behind can appear to delete newer base branch
+changes. To fix this, upgrade roborev to a release newer than 0.80.0, then
+regenerate them with `roborev init gh-action --force` and the flags you
+originally used, except an older `--roborev-version` pin. Omit that flag to
+install the latest release, or set it to one newer than 0.80.0. Keeping the old
+pin installs a version that still starts at the base branch tip.
 
 In GitHub Actions, `ci review` reads `GITHUB_REPOSITORY`, `GITHUB_REF`, and
 `GITHUB_EVENT_PATH` automatically, so no flags are needed beyond `--comment`. An
@@ -1761,6 +1896,11 @@ min_severity = "medium"
 | `review_types` | array | `["security"]` | Review types to run |
 | `reasoning` | string | `"thorough"` | Reasoning level |
 | `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings remain in stored reviews but are hidden in PR comments |
+
+Generated workflows pass `--agent`, so only the agents they name run. Each runs
+its types from `[ci.reviews]`, or every type in the table if it has none there.
+See [`roborev ci review`](/docs/commands/#ci-review) for how the flags combine
+with the config.
 
 ### Manual Workflow Setup
 

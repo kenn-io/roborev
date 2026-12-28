@@ -69,6 +69,9 @@ func droidReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, o
 		StreamStderr: true,
 	})
 	if res.RunErr != nil {
+		if output != nil {
+			_, _ = io.WriteString(output, res.Stdout)
+		}
 		if res.CtxErr != nil {
 			return "", res.CtxErr
 		}

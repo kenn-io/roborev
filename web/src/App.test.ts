@@ -80,18 +80,22 @@ function applicationResponse(input: RequestInfo | URL): Response {
 
 function renderAuthenticatedApp(
   path: string,
-  respond: (url: URL) => Response | Promise<Response> | undefined,
+  respond: (
+    url: URL,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => Response | Promise<Response> | undefined,
 ): void {
   history.replaceState(null, "", path);
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
         input instanceof Request ? input.url : input,
         location.origin,
       );
       return Promise.resolve(
-        respond(url) ??
+        respond(url, input, init) ??
           (url.pathname === "/api/ui/session/bootstrap"
             ? response(200, credentials)
             : applicationResponse(input)),
@@ -1035,4 +1039,221 @@ describe("App", () => {
     expect(enter.defaultPrevented).toBe(false);
     expect(location.pathname).toBe("/reviews");
   });
+
+  async function showQueue(
+    jobs: Array<typeof job>,
+    members: Array<typeof job> = [],
+  ): Promise<{ actions: string[]; row: (id: number) => HTMLElement }> {
+    const actions: string[] = [];
+    renderAuthenticatedApp("/reviews", (url, input, init) => {
+      if (url.pathname === "/api/jobs") {
+        const id = url.searchParams.get("id");
+        const rows = url.searchParams.has("panel_run") ? members : jobs;
+        return response(200, {
+          jobs: rows.filter((each) => id === null || each.id === Number(id)),
+          has_more: false,
+          stats: { queued: jobs.length, done: 0, closed: 0, open: 1 },
+        });
+      }
+      if (url.pathname === "/api/ui/review-projection") {
+        return response(200, { responses: [] });
+      }
+      if (
+        url.pathname !== "/api/job/cancel" &&
+        url.pathname !== "/api/job/rerun"
+      )
+        return;
+      const body =
+        input instanceof Request
+          ? input.clone().json()
+          : Promise.resolve(JSON.parse(String(init?.body)));
+      return body.then(
+        ({ job_id, request_id }: { job_id: number; request_id?: string }) => {
+          const action = url.pathname.split("/").at(-1);
+          actions.push(`${action} ${job_id}`);
+          return response(
+            200,
+            action === "rerun"
+              ? { success: true, job_id, request_id }
+              : { success: true },
+          );
+        },
+      );
+    });
+    const row = (id: number) =>
+      screen.getByRole("button", { name: new RegExp(`^${id} `) });
+    await screen.findByRole("button", { name: new RegExp(`^${jobs[0]!.id} `) });
+    return { actions, row };
+  }
+
+  test("opens the row j moved to, not the row last clicked, on Enter", async () => {
+    const { row } = await showQueue([job, { ...job, id: 18 }]);
+
+    row(17).focus();
+    await fireEvent.click(row(17));
+    expect(location.pathname).toBe("/reviews/17");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    await tick();
+    await fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+
+    expect(location.pathname).toBe("/reviews/18");
+  });
+
+  const queue = [
+    job,
+    { ...job, id: 18, status: "done" },
+    { ...job, id: 19 },
+    { ...job, id: 20 },
+    { ...job, id: 21 },
+  ];
+
+  async function press(key: string): Promise<void> {
+    await fireEvent.keyDown(document.activeElement!, { key });
+    await tick();
+  }
+
+  test("cancels and reruns the highlighted row with no review open", async () => {
+    const { actions, row } = await showQueue(queue);
+
+    await press("j");
+    expect(row(17)).toHaveFocus();
+    await press("x");
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 17"]));
+    await press("j");
+    await press("r");
+
+    await vi.waitFor(() => expect(actions).toEqual(["cancel 17", "rerun 18"]));
+
+    // Tab focus moves the target, not only j.
+    row(19).focus();
+    await tick();
+    await press("x");
+    await vi.waitFor(() => expect(actions.at(-1)).toBe("cancel 19"));
+
+    // An open review wins over the highlighted row.
+    await fireEvent.click(row(20));
+    row(20).focus();
+    await press("j");
+    expect(row(21)).toHaveFocus();
+    await press("x");
+    await vi.waitFor(() =>
+      expect(actions).toEqual([
+        "cancel 17",
+        "rerun 18",
+        "cancel 19",
+        "cancel 20",
+      ]),
+    );
+  });
+
+  test("keeps focus on a row the reload moves, and takes it from nothing else", async () => {
+    const jobs = queue.map((each) =>
+      each.id === 21 ? { ...each, status: "done" } : each,
+    );
+    const { row } = await showQueue(jobs);
+    const expectFirst = (id: number) =>
+      vi.waitFor(() =>
+        expect(document.querySelector(".job-row")).toBe(row(id)),
+      );
+
+    for (let i = 0; i < jobs.length; i++) await press("j");
+    // The daemon lists a rerun job first.
+    jobs.unshift(jobs.pop()!);
+    await press("r");
+    await expectFirst(21);
+    await vi.waitFor(() => expect(row(21)).toHaveFocus());
+
+    const sort = within(screen.getAllByRole("columnheader")[0]).getByRole(
+      "button",
+    );
+    sort.focus();
+    jobs.reverse();
+    await fireEvent.click(sort);
+    await expectFirst(20);
+    await tick();
+    expect(sort).toHaveFocus();
+  });
+
+  test("moves focus to the panel row when Left Arrow removes a focused member", async () => {
+    const run = { panel_run_uuid: "run-1" };
+    const panel = {
+      ...job,
+      ...run,
+      panel_role: "synthesis",
+      panel_summary: { members_total: 1 },
+    };
+    const member = { ...job, ...run, id: 18, panel_role: "member" };
+    const { row } = await showQueue([panel], [member]);
+
+    await press("j");
+    await press("ArrowRight");
+    await screen.findByRole("button", { name: /^18 / });
+    await press("j");
+    expect(row(18)).toHaveFocus();
+    await press("ArrowLeft");
+
+    await vi.waitFor(() => expect(row(17)).toHaveFocus());
+    expect(row(17)).toHaveClass("highlighted");
+  });
+
+  test.each([
+    ["status", "Filter reviews by status", ".kit-filter-dropdown__panel"],
+    ["repository", "Filter by repository", ".repo-picker .dropdown"],
+  ])(
+    "ignores queue keys while the %s filter dropdown is open",
+    async (_name, title, panel) => {
+      const running = { ...job, status: "running" };
+      const { actions, row } = await showQueue([
+        running,
+        { ...running, id: 18 },
+        { ...job, id: 19, status: "done" },
+      ]);
+      await press("j");
+      await press("j");
+      const trigger = screen.getByTitle(title);
+      trigger.focus();
+      await fireEvent.click(trigger);
+      const option = document.querySelector<HTMLElement>(`${panel} button`)!;
+      option.focus();
+
+      async function expectIgnored(target: HTMLElement): Promise<void> {
+        for (const key of ["j", "k", "x"]) {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          });
+          target.dispatchEvent(event);
+          await tick();
+          expect(event.defaultPrevented, key).toBe(false);
+          expect(target, key).toHaveFocus();
+          expect(row(18), key).toHaveClass("highlighted");
+        }
+      }
+
+      await expectIgnored(option);
+      trigger.focus();
+      await expectIgnored(trigger);
+      // A click on a heading or blank space in the menu leaves focus on the page.
+      trigger.blur();
+      await expectIgnored(document.body);
+
+      // Tabbing onto a row leaves the dropdown open, and the keys work there.
+      // Nothing was sent before that.
+      row(18).focus();
+      expect(document.querySelector(panel)).not.toBeNull();
+      await press("j");
+      expect(row(19)).toHaveFocus();
+      await press("k");
+      expect(row(18)).toHaveFocus();
+      await press("x");
+      await vi.waitFor(() => expect(actions).toEqual(["cancel 18"]));
+      await press("j");
+      await press("r");
+      await vi.waitFor(() =>
+        expect(actions).toEqual(["cancel 18", "rerun 19"]),
+      );
+    },
+  );
 });

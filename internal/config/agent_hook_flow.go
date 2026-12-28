@@ -55,3 +55,14 @@ func AgentHookActsOnFirstFailedReview(repoPath string) bool {
 	flow, err := LoadAgentHookReviewFlow(context.Background(), repoPath)
 	return err == nil && flow.ActOnFirstFailedReview
 }
+
+// RefineNeedsRangeReview reports whether a pending fix might have a range review.
+func RefineNeedsRangeReview(ctx context.Context, repoPath string) bool {
+	flow, err := LoadAgentHookReviewFlow(ctx, repoPath)
+	if err == nil && flow.ActOnFirstFailedReview {
+		return true
+	}
+	period, err := postCommitQuietPeriod(repoPath)
+	size, _ := postCommitBatchSize(repoPath)
+	return err != nil || period > 0 || size >= 2 || ResolvePostCommitReview(repoPath) == "branch"
+}

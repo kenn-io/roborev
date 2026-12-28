@@ -274,6 +274,7 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
+		Source:   storage.JobSourcePostCommit,
 		Agent:    "test",
 	}))
 

@@ -12,7 +12,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
-	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -88,10 +87,11 @@ func getTestClassifierVerdict() (bool, string, bool) {
 func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, job *storage.ReviewJob) {
 	cfg := wp.cfgGetter.Config()
 
-	timeout := config.ResolveClassifierTimeout(job.RepoPath, cfg)
+	configPath := resolveEffectiveRepoPath(workerID, job)
+	timeout := config.ResolveClassifierTimeout(configPath, cfg)
 	classifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	maxBytes := config.ResolveClassifierMaxPromptSize(job.RepoPath, cfg)
+	maxBytes := config.ResolveClassifierMaxPromptSize(configPath, cfg)
 	jobLog := newJobLogWriter(job.ID)
 	closeJobLog := func() {
 		if jobLog == nil {
@@ -110,12 +110,9 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return
 	}
 
-	in := autotype.Input{
-		RepoPath:     job.RepoPath,
-		GitRef:       job.GitRef,
-		Diff:         resolveClassifyDiff(ctx, workerID, job),
-		Message:      classifierCommitMessage(ctx, job.RepoPath, job.GitRef, job.CommitSubject),
-		ChangedFiles: changedFilesForJob(job),
+	in, inputErr := autoDesignInput(ctx, job)
+	if inputErr != nil {
+		log.Printf("[%s] classify job %d: incomplete inputs: %v", workerID, job.ID, inputErr)
 	}
 
 	storedAgent := strings.TrimSpace(job.Agent)
@@ -126,7 +123,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 	if jobHasExplicitAgent {
 		primary = storedAgent
 	} else {
-		primary, err = config.ResolveClassifyAgent("", job.RepoPath, cfg)
+		primary, err = config.ResolveClassifyAgent("", configPath, cfg)
 		if err != nil {
 			log.Printf("[%s] classifier config error for job %d: %v", workerID, job.ID, err)
 			closeJobLog()
@@ -134,8 +131,8 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			return
 		}
 	}
-	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(job.RepoPath, cfg)
-	backup, backupErr := config.ResolveBackupClassifyAgent(job.RepoPath, cfg)
+	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(configPath, cfg)
+	backup, backupErr := config.ResolveBackupClassifyAgent(configPath, cfg)
 	if backupErr != nil {
 		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
 		backup = ""
@@ -161,12 +158,12 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			resolvedName := agent.CanonicalName(selectedName)
 			switch {
 			case backup != "" && resolvedName == agent.CanonicalName(backup):
-				model = config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+				model = config.ResolveBackupClassifyModel(configPath, cfg)
 			case resolvedName != agent.CanonicalName(primary):
 				model = ""
 			}
 		}
-		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", job.RepoPath, cfg))
+		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", configPath, cfg))
 		configured := ag.WithReasoning(level)
 		if model != "" {
 			configured = configured.WithModel(model)
@@ -189,7 +186,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return yes, reason, selectedName, err
 	}
 
-	primaryModel := config.ResolveClassifyModel("", job.RepoPath, cfg)
+	primaryModel := config.ResolveClassifyModel("", configPath, cfg)
 	if jobHasExplicitAgent {
 		primaryModel = strings.TrimSpace(job.Model)
 	}
@@ -203,7 +200,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
-		backupModel := config.ResolveBackupClassifyModel(job.RepoPath, cfg)
+		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
 		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
 			workerID, primary, primaryModel, err, backup, backupModel)
 		yes, reason, _, err = tryAgent(backup, backupModel)
@@ -246,7 +243,7 @@ func (wp *WorkerPool) applyClassifyVerdictLocked(
 ) {
 	autoDesignMetrics.RecordClassifier(yes, false)
 	if yes {
-		designAgent, designModel := wp.resolveDesignFollowUp(job.RepoPath)
+		designAgent, designModel := wp.resolveDesignFollowUp(resolveEffectiveRepoPath(workerID, job))
 		if err := markJobLogForAppend(job.ID); err != nil {
 			log.Printf("[%s] Preserve classifier log for job %d: %v", workerID, job.ID, err)
 			discardJobLogAppendMarker(job.ID)
@@ -363,31 +360,6 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 	wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
 }
 
-// resolveClassifyDiff returns the diff to feed to the classifier. When
-// the row's DiffContent is empty AND we have a commit-backed git_ref
-// (not "dirty"), fetch the diff via git. Auto-design classify rows are
-// enqueued without diff_content (the dispatcher defers the lookup), so
-// without this fallback the classifier would see an empty diff and a
-// misleading "~0 line changes" stat. A git failure is logged and the
-// classifier proceeds with an empty diff so the worker can still
-// decide via subject/file-list heuristics.
-func resolveClassifyDiff(ctx context.Context, workerID string, job *storage.ReviewJob) string {
-	diff := derefString(job.DiffContent)
-	if diff != "" {
-		return diff
-	}
-	if job.GitRef == "" || job.GitRef == "dirty" || job.RepoPath == "" {
-		return ""
-	}
-	fetched, err := gitpkg.GetDiffCtx(ctx, job.RepoPath, job.GitRef)
-	if err != nil {
-		log.Printf("[%s] classify job %d: git.GetDiff(%s) failed: %v",
-			workerID, job.ID, job.GitRef, err)
-		return ""
-	}
-	return fetched
-}
-
 // classifierCommitMessage returns "subject\n\nbody" for the classifier prompt.
 // Falls back to the provided subject if git is unreachable.
 func classifierCommitMessage(ctx context.Context, repoPath, ref, fallbackSubject string) string {
@@ -399,20 +371,6 @@ func classifierCommitMessage(ctx context.Context, repoPath, ref, fallbackSubject
 		return info.Subject
 	}
 	return info.Subject + "\n\n" + info.Body
-}
-
-// changedFilesForJob returns the changed file paths for the job's commit.
-// Returns nil for non-single-commit jobs (range/dirty/etc.) since the heuristic
-// path-based rules don't apply uniformly.
-func changedFilesForJob(job *storage.ReviewJob) []string {
-	if job.CommitID == nil || job.GitRef == "" || job.GitRef == "dirty" {
-		return nil
-	}
-	files, err := gitpkg.GetFilesChanged(job.RepoPath, job.GitRef)
-	if err != nil {
-		return nil
-	}
-	return files
 }
 
 func derefString(p *string) string {

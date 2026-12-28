@@ -19,6 +19,8 @@ import (
 type CommentConfig struct {
 	MinSeverity string
 	ShowAll     bool
+	// RequiredReviewerFailed prevents a clean verdict after an incomplete review.
+	RequiredReviewerFailed bool
 	// MinConfidence filters stated structured confidence; zero disables it.
 	MinConfidence float64
 	// MaxFindings limits structured findings; zero leaves them unlimited.
@@ -30,17 +32,18 @@ type CommentConfig struct {
 // PreparedComment is a publication-only copy of a review. Its fields are private
 // so formatting receives only findings selected by PrepareComment.
 type PreparedComment struct {
-	minSeverity         string
-	passed              bool
-	confidenceFiltered  bool
-	legacy              bool
-	structured          bool
-	verbatim            *string
-	findings            []commentFinding
-	nits                []commentFinding
-	unlikely            []commentFinding
-	omitted             int
-	fullReviewReference string
+	requiredReviewerFailed bool
+	minSeverity            string
+	noFixesNeeded          bool
+	filteredByPolicy       bool
+	legacy                 bool
+	structured             bool
+	verbatim               *string
+	findings               []commentFinding
+	nits                   []commentFinding
+	unlikely               []commentFinding
+	omitted                int
+	fullReviewReference    string
 }
 
 type commentFinding struct {
@@ -55,6 +58,7 @@ type commentFinding struct {
 // supplied publication policy. It never changes the review or its findings.
 func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 	comment := PreparedComment{minSeverity: strings.ToLower(strings.TrimSpace(cfg.MinSeverity)), fullReviewReference: cfg.FullReviewReference}
+	comment.requiredReviewerFailed = cfg.RequiredReviewerFailed
 	threshold := config.SeverityRank(comment.minSeverity)
 	doc := r.Structured
 	if doc == nil && len(r.StructuredOutput) > 0 {
@@ -72,11 +76,13 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 		if effective == "" {
 			effective = r.MinSeverity
 		}
-		comment.passed = !doc.UnableToReview() && doc.Passed(effective)
 		if cfg.ShowAll {
 			comment.minSeverity, threshold, cfg.MinConfidence, cfg.MaxFindings = "", 0, 0, 0
 		}
 		comment.structured = true
+		if doc.UnableToReview() {
+			comment.requiredReviewerFailed = true
+		}
 		findings := slices.Clone(doc.Findings)
 		shouldFold := func(finding StructuredFinding) bool {
 			nit, unlikely := finding.Folds()
@@ -92,30 +98,33 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			return config.SeverityRank(b.Severity) - config.SeverityRank(a.Severity)
 		})
 		selected := 0
+		// Reuse the sorted copy to evaluate only findings shown inline.
+		visible := findings[:0]
 		for _, finding := range findings {
 			if finding.Severity != "" && config.SeverityRank(finding.Severity) < threshold {
 				continue
 			}
 			// Stored findings carry kind and confidence together.
 			if finding.Kind != "" && finding.Confidence < cfg.MinConfidence {
-				comment.confidenceFiltered = true
+				comment.filteredByPolicy = true
 				continue
 			}
-			nit, unlikely := finding.Folds()
-			fold := shouldFold(finding)
 			if selected++; cfg.MaxFindings > 0 && selected > cfg.MaxFindings {
 				comment.omitted++
 				continue
 			}
 			item := commentFinding{severity: finding.Severity, problem: finding.Problem, fix: finding.Fix, location: finding.Location}
-			if fold && nit {
+			nit, unlikely := finding.Folds()
+			if !cfg.ShowAll && nit {
 				comment.nits = append(comment.nits, item)
-			} else if fold && unlikely {
+			} else if !cfg.ShowAll && unlikely {
 				comment.unlikely = append(comment.unlikely, item)
 			} else {
+				visible = append(visible, finding)
 				comment.findings = append(comment.findings, item)
 			}
 		}
+		comment.noFixesNeeded = StructuredReview{Findings: visible}.Passed(effective)
 	} else {
 		// Publication supplies the current header; a stored wrapper is content
 		// to ingest, not permission to bypass the display filter.
@@ -150,6 +159,17 @@ func (comment PreparedComment) IsClean() bool {
 	return !comment.legacy && comment.verbatim == nil && len(comment.findings) == 0
 }
 
+// WithoutFoldedFindings returns the visible portion for a silent comment update.
+func (comment PreparedComment) WithoutFoldedFindings() PreparedComment {
+	if len(comment.nits)+len(comment.unlikely) > 0 {
+		comment.filteredByPolicy = true
+	}
+	comment.nits = nil
+	comment.unlikely = nil
+	comment.omitted = 0
+	return comment
+}
+
 // CommentFold records the start of a generated fold.
 type CommentFold struct {
 	Start               int
@@ -164,13 +184,18 @@ func (f *CommentFold) Shift(prefix int) *CommentFold {
 	return &CommentFold{Start: f.Start + prefix, FullReviewReference: f.FullReviewReference}
 }
 
+const failedReviewerVerdict = "**Verdict:** Review incomplete; a required reviewer failed."
+
 // FormatCommentWithFold also returns the start of the generated fold.
 func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 	if comment.verbatim != nil {
 		return *comment.verbatim, nil
 	}
 	if len(comment.findings) == 0 && len(comment.nits)+len(comment.unlikely) == 0 {
-		if comment.confidenceFiltered {
+		if comment.requiredReviewerFailed {
+			return failedReviewerVerdict + "\n", nil
+		}
+		if comment.filteredByPolicy {
 			return "**Verdict:** No findings match the comment filters.\n", nil
 		}
 		if comment.minSeverity != "" && comment.minSeverity != "low" {
@@ -186,12 +211,17 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	if comment.passed {
-		out.WriteString("**Verdict:** No fixes needed before merge.")
-	} else {
-		out.WriteString("**Verdict:** Changes require fixes before merge.")
-	}
 	folded := len(comment.nits) + len(comment.unlikely)
+	switch {
+	case !comment.noFixesNeeded:
+		out.WriteString("**Verdict:** Changes require fixes before merge.")
+	case comment.requiredReviewerFailed:
+		out.WriteString(failedReviewerVerdict)
+	case comment.filteredByPolicy || folded > 0 || comment.omitted > 0:
+		out.WriteString("**Verdict:** No shown findings require fixes.")
+	default:
+		out.WriteString("**Verdict:** No fixes needed before merge.")
+	}
 	shownNoun, foldedNoun := "findings", "findings"
 	if len(comment.findings) == 1 {
 		shownNoun = "finding"

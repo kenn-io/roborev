@@ -175,8 +175,11 @@ func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets not supported on Windows")
 	}
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
+	// Keep the socket in a private folder and its path short enough for macOS.
+	socketDir, err := os.MkdirTemp("/tmp", "rr-proxy-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	sockPath := filepath.Join(socketDir, "d.sock")
 
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
 	require.NoError(t, err)

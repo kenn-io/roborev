@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/agent"
 )
@@ -12,6 +15,8 @@ var errStartFixSession = errors.New("could not start fix in the requested sessio
 
 // fixSessionTracker selects the session for each implementation call.
 type fixSessionTracker struct {
+	workflow          agent.WorkflowConfig
+	firstFailure      error
 	enabled           bool        // --resume or --resume-session passed
 	base              agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
 	last              string      // supplied session ID or latest non-empty captured ID
@@ -20,6 +25,13 @@ type fixSessionTracker struct {
 	warnedUnresumable bool        // emit "agent X cannot resume session" only once
 	quiet             bool        // suppress warnings under --quiet
 	out               io.Writer   // where to write the unsupported-agent warning
+}
+
+// Keep the first recoverable failure across discovery queries.
+func (t *fixSessionTracker) recordFailure(err error) {
+	if t.firstFailure == nil {
+		t.firstFailure = err
+	}
 }
 
 // NextAgent selects an agent for the next implementation call in dir. The
@@ -101,10 +113,7 @@ func (t *fixSessionTracker) ResetAfterError(err error) error {
 
 // shortSessionID returns the first 12 characters of id for log lines.
 func shortSessionID(id string) string {
-	if len(id) <= 12 {
-		return id
-	}
-	return id[:12]
+	return textcut.PrefixRunes(id, 12)
 }
 
 // ensureBaseAgent lazily resolves the fix agent and stores it on the
@@ -115,13 +124,28 @@ func ensureBaseAgent(repoRoot string, opts fixOptions, tracker *fixSessionTracke
 	if tracker.base != nil {
 		return nil
 	}
-	base, err := resolveFixAgent(repoRoot, opts)
+	workflow, err := resolveFixWorkflow(repoRoot, opts)
+	if err == nil {
+		tracker.workflow = workflow
+		tracker.base, err = buildFixAgent(workflow, opts)
+	}
 	if err != nil {
 		if tracker.initial {
 			return fmt.Errorf("%w: %w", errStartFixSession, err)
 		}
 		return err
 	}
-	tracker.base = base
 	return nil
+}
+
+func (t *fixSessionTracker) failover(ctx context.Context, opts fixOptions, stderr io.Writer) agent.Agent {
+	if opts.resumeSession != "" || opts.goal {
+		return nil
+	}
+	backup := foregroundBackup(ctx, stderr, t.workflow, t.base.Name())
+	if backup == nil {
+		return nil
+	}
+	t.base, t.last = backup.WithAgentic(true), ""
+	return t.base
 }

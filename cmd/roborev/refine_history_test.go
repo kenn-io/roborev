@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +41,6 @@ type refineHistoryDaemon struct {
 	pendingFixReviewRef               string
 	pendingFixReviewJobID             int64
 	pendingFixJobType                 string
-	pendingFixReviewMissed            bool
 	jobReviewFetches                  map[int64]int
 	rangeBase                         string
 	branchName                        string
@@ -49,6 +50,17 @@ type refineHistoryDaemon struct {
 	failReview                        int64
 	unreachableReview                 bool
 	allowBranchReview                 bool
+}
+
+func openRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
+	var open []storage.ReviewJob
+	for key, review := range reviews {
+		if job := jobFor(key, review.JobID); job.Status == storage.JobStatusDone && !review.Closed {
+			open = append(open, job)
+		}
+	}
+	slices.SortFunc(open, func(a, b storage.ReviewJob) int { return cmp.Compare(b.ID, a.ID) })
+	return open
 }
 
 func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
@@ -123,13 +135,16 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			}
 			ref := r.URL.Query().Get("git_ref")
 			status := r.URL.Query().Get("status")
-			if d.completePendingFixReviewOnLookup && d.pendingFixReviewMissed && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
+			if ref == "" && status == "done" {
+				writeJobs(w, openRefineJobs(d.reviews, func(id, _ int64) storage.ReviewJob { return jobs[id] }))
+				return
+			}
+			if d.completePendingFixReviewOnLookup && d.pendingFixReviewJobID > 0 && ref == d.pendingFixReviewRef && status == "" {
 				job := jobs[d.pendingFixReviewJobID]
 				job.Status = storage.JobStatusDone
 				jobs[job.ID] = job
 				d.completePendingFixReviewOnLookup = false
 				d.completedPendingFixReviewOnLookup = true
-				d.pendingFixReviewMissed = false
 				writeJobs(w, []storage.ReviewJob{job})
 				return
 			}
@@ -190,9 +205,6 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 			}
 			if id == 0 {
 				sha := r.URL.Query().Get("sha")
-				if sha == d.pendingFixReviewRef && sha != "" && d.pendingFixReviewJobID > 0 && jobs[d.pendingFixReviewJobID].Status != storage.JobStatusDone {
-					d.pendingFixReviewMissed = true
-				}
 				if hiddenID := hidden[sha]; hiddenID > 0 {
 					if jobs[hiddenID].Status == storage.JobStatusDone && jobs[hiddenID].GitRef == sha {
 						id = hiddenID
@@ -367,6 +379,91 @@ func TestRefineHistoryWithoutPlan(t *testing.T) {
 	a.Empty(repo.Run("status", "--porcelain"))
 }
 
+func TestRefineAppliesCommittedFix(t *testing.T) {
+	for _, mode := range []string{"detached", "branch", "amend"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+			d := newRefineHistoryDaemon(t, initial)
+			const fixed = "package source\n// Fixed cancellation\n"
+			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-committed-fix-test",
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte(fixed), 0o600))
+					if mode == "branch" {
+						repo.Run("-C", path, "checkout", "-b", "agent-fix")
+					}
+					args := []string{"-C", path, "commit", "-am", "Fix cancellation"}
+					if mode == "amend" {
+						args = append(args, "--amend")
+					}
+					repo.Run(args...)
+					return "Fixed cancellation", nil
+				},
+			})
+			require.ErrorContains(t, err, "max iterations")
+			assert.Equal(t, strings.TrimSpace(fixed), repo.Run("show", "HEAD:next.go"))
+			assert.True(t, d.reviews[7].Closed)
+			require.Len(t, d.posted[7], 1)
+			assert.Contains(t, d.posted[7][0].Response, "Created commit")
+		})
+	}
+}
+
+func TestRefineIgnoresExistingCheckout(t *testing.T) {
+	for _, mode := range []string{"older", "ahead", "branch"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+			target := base
+			if mode != "older" {
+				repo.Run("checkout", "-b", "existing")
+				target = repo.CommitFile("other.txt", "unrelated", "Other work")
+				repo.Run("checkout", "-")
+				if mode == "branch" {
+					target = "existing"
+				}
+			}
+			d := newRefineHistoryDaemon(t, initial)
+			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-older-checkout-test",
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					repo.Run("-C", path, "checkout", target)
+					return "Inspected existing revision", nil
+				},
+			})
+			require.ErrorContains(t, err, "max iterations")
+			assert.Equal(t, initial, repo.HeadSHA())
+			assert.Empty(t, repo.Run("status", "--porcelain"))
+			assert.False(t, d.reviews[7].Closed)
+			require.Len(t, d.posted[7], 1)
+			assert.Contains(t, d.posted[7][0].Response, "No changes made")
+		})
+	}
+}
+
+func TestRefineKeepsCommittedIgnoredFile(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	newRefineHistoryDaemon(t, initial)
+	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+		NameStr: "refine-ignored-file-test",
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("*.out\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "expected.out"), []byte("fixed\n"), 0o600))
+			repo.Run("-C", path, "add", "-f", ".gitignore", "expected.out")
+			repo.Run("-C", path, "commit", "-m", "Add expected output")
+			return "Added expected output", nil
+		},
+	})
+	require.ErrorContains(t, err, "max iterations")
+	assert.Equal(t, "*.out", repo.Run("show", "HEAD:.gitignore"))
+	assert.Equal(t, "fixed", repo.Run("show", "HEAD:expected.out"))
+}
+
 func TestRefineNoChangePreservesOutput(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()
@@ -493,4 +590,25 @@ func TestResolvePendingDoneReviewRetries(t *testing.T) {
 	assert.Equal(t, "Review complete", review.Output)
 	assert.EqualValues(t, 7, job.ID)
 	assert.EqualValues(t, 7, client.waitedJobID)
+}
+
+func TestIncompletePanelRefine(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	d.allowBranchReview = true
+	markIncompletePanel(d.reviews[7])
+	d.onReview = func(r *storage.Review) {
+		d.allowBranchReview = false
+		markIncompletePanel(r)
+	}
+	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{NameStr: "refine-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		t.Error("unexpected fix")
+		return "", nil
+	}})
+	require.ErrorContains(t, err, "To rerun the panel, press r")
+	assert.Equal(t, 1, d.enqueues)
+	assert.Empty(t, d.posted)
+	assert.False(t, d.reviews[7].Closed)
 }

@@ -52,12 +52,12 @@ func TestEnsureDaemonDoesNotAdoptUnpublishedDefaultDaemon(t *testing.T) {
 				probes++
 				return &daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version}, nil
 			}
-			cleanupZombieDaemons = func(ep daemon.DaemonEndpoint) int { events = append(events, "cleanup:"+ep.Address); return 1 }
+			cleanupZombieDaemons = func() int { events = append(events, "cleanup"); return 1 }
 			startDaemonForEnsure = func() error { starts++; events = append(events, "start"); return nil }
 			require.NoError(t, ensureDaemon())
 			assert.Zero(t, probes)
 			assert.Equal(t, 1, starts)
-			assert.Equal(t, []string{"cleanup:127.0.0.1:1", "start"}, events)
+			assert.Equal(t, []string{"cleanup", "start"}, events)
 		})
 	}
 }
@@ -72,7 +72,7 @@ func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 		return nil, os.ErrNotExist
 	}
 	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	cleanupZombieDaemons = func() int { cleanups++; return 0 }
 	findDaemonService = func(context.Context, int) (*daemonService, error) { services++; return nil, nil }
 	require.ErrorIs(t, ensureDaemon(), discoveryErr)
 	assert.Zero(t, starts)
@@ -115,7 +115,7 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 				return service, nil
 			}
 			var mutations []string
-			cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { mutations = append(mutations, "cleanup"); return 0 }
+			cleanupZombieDaemons = func() int { mutations = append(mutations, "cleanup"); return 0 }
 			startDaemonForEnsure = func() error { mutations = append(mutations, "detached start"); return nil }
 			drainManagedDaemon = func(*daemon.RuntimeInfo) error { mutations = append(mutations, "drain"); return nil }
 			startDaemonService = func(context.Context, string) error { mutations = append(mutations, "service start"); return nil }
@@ -134,9 +134,47 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 	}
 }
 
-func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
+func setupBadGlobalConfig(t *testing.T, body string) string {
+	t.Helper()
 	isolateDaemonSelection(t)
-	getAnyRunningDaemon = daemon.GetAnyRunningDaemon
+	path := config.GlobalConfigPath()
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	startDaemonForEnsure = func() error { return errors.New("unexpected daemon start") }
+	return path
+}
+
+func TestInitBadGlobalConfigHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		args       []string
+	}{
+		{"default", "[broken", []string{}},
+		{"no daemon", "[broken", []string{"--no-daemon"}},
+		{"missing key", fmt.Sprintf("auth_key_file = %q", filepath.Join(t.TempDir(), "missing")), []string{"--no-daemon"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initNoDaemonSetup(t)
+			path := setupBadGlobalConfig(t, tc.body)
+			output := captureStdout(t, func() {
+				require.NoError(t, runInit(tc.args...))
+			})
+			assert.Contains(t, output, "Hint: fix "+path)
+			assert.Contains(t, output, "Fix the problem above, then run the same 'roborev init' command again.")
+			assert.NotContains(t, output, "roborev daemon start")
+		})
+	}
+}
+
+func TestEnsureDaemonBadGlobalConfigHint(t *testing.T) {
+	path := setupBadGlobalConfig(t, "[broken")
+	err := ensureDaemon()
+	require.ErrorIs(t, err, daemon.ErrClientConfig)
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, "fix "+path+", or the auth key, TLS file, or environment variable named in the error, and try again", exit.hint)
+}
+
+func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.pem")
 	configBody := fmt.Sprintf(
 		"[daemon_tls]\n"+
@@ -145,13 +183,13 @@ func TestEnsureDaemonPropagatesDiscoveryTLSConfigError(t *testing.T) {
 			"client_key_file = %q\n",
 		missing, missing, missing,
 	)
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(configBody), 0o600))
+	setupBadGlobalConfig(t, configBody)
 	endpoint := daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
 	require.NoError(t, daemon.WriteRuntime(endpoint, nil, version.Version, nil))
 
 	var starts, cleanups int
 	startDaemonForEnsure = func() error { starts++; return nil }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { cleanups++; return 0 }
+	cleanupZombieDaemons = func() int { cleanups++; return 0 }
 
 	_, resolveErr := resolveDaemonEndpoint()
 	require.ErrorIs(t, resolveErr, daemon.ErrClientConfig)

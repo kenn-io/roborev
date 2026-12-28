@@ -323,6 +323,47 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 	assert.Equal(t, "pi", updated.Agent)
 }
 
+func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
+	t.Helper()
+	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
+	require.NoError(t, err)
+	return testutil.CreateCompletedReview(t, db, repoID, "abc123", "test", "FAIL: issues found").ID
+}
+
+func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *storage.DB) int64
+	}{
+		{"synced repository", completedSyncedJob},
+		{"deleted directory", func(t *testing.T, db *storage.DB) int64 {
+			path := t.TempDir()
+			repo, err := db.GetOrCreateRepo(path)
+			require.NoError(t, err)
+			job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
+			require.NoError(t, os.Remove(path))
+			return job.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			id := tc.setup(t, db)
+			before, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
+			assertHandlerStatus(t, w, http.StatusBadRequest)
+			assert.Contains(t, w.Body.String(), noLocalCheckout)
+			job, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, job.Status)
+			review, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Output, review.Output)
+		})
+	}
+}
+
 func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)
@@ -692,12 +733,12 @@ func TestResolveRerunClassifierModelUsesClassifierConfig(t *testing.T) {
 		Agent: selectedAgent, JobType: storage.JobTypeClassify,
 		ReviewType: "design", Reasoning: "fast", RepoPath: repoPath,
 	}
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 
 	job.RequestedModel = "requested-model"
-	opts, err = resolveRerunOpts(job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 }
@@ -736,7 +777,7 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	// Pair review_model with the job's agent so the configured model applies.
 	cfg := config.DefaultConfig()
 	cfg.ReviewAgent = "test"
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, "worktree-model", opts.Model)
 	assert.Empty(t, opts.Provider)
@@ -804,7 +845,7 @@ func TestResolveRerunModelProviderRejectsInvalidSettings(t *testing.T) {
 				job.RequestedModel, job.RequestedProvider = "requested-model", "anthropic"
 			}
 
-			opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, "")
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -833,7 +874,7 @@ func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.
 			cfg := config.DefaultConfig()
 			cfg.ReviewBackupAgent = tc.configBackup
 
-			opts, err := resolveRerunOpts(job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -1058,6 +1099,44 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 	})
 }
 
+func TestHandleCloseReview_ReopenDuringAutoClose(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	job := createTestJob(t, db, dir, "abc123", "test")
+	_, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+	_, events := server.broadcaster.Subscribe("")
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{JobID: job.ID})
+
+	// Pause completion between the auto-close write and its broadcasts.
+	pool := server.workerPool
+	mu := &pool.attemptTransitionsMu
+	mu.RLock()
+	done := make(chan int, 1)
+	go func() { done <- serve(server, req).Code }()
+	// Wait until the handler queues for the write lock or finishes early.
+	assert.Eventually(t, func() bool {
+		if !mu.TryRLock() {
+			return true
+		}
+		mu.RUnlock()
+		return len(done) != 0
+	}, time.Second, time.Millisecond)
+	pool.broadcastReviewCompletion(job, Event{Type: "review.completed", JobID: job.ID}, true)
+	mu.RUnlock()
+
+	require.Equal(t, http.StatusOK, <-done)
+	for _, want := range []string{"review.completed", "review.closed", "review.reopened"} {
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Type)
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {
 	reviewJob := func(t *testing.T, db *storage.DB, dir string) *storage.ReviewJob {
 		return createTestJob(t, db, dir, "abc123", "test")
@@ -1187,16 +1266,16 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	job := &storage.ReviewJob{Agent: original, Model: "old-model", Provider: "old-provider", RequestedModel: "old-model", AnalysisType: "refactor", RepoPath: repoPath}
 	cfg := config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.AnalyzeModel, cfg.AnalyzeReasoning = "no-such-agent", "new-model", "low"
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
 	require.NoError(t, err)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(job, config.DefaultConfig(), nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Empty(t, opts.Model)
@@ -1205,18 +1284,18 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = original, "preferred-model"
 	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = selected, "backup-model"
 	job.Agent, job.Model, job.BudgetOriginalAgent = selected, "backup-model", original
-	opts, err = resolveRerunOpts(job, cfg, nil, "")
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
-	opts, err = resolveRerunOpts(job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = selected, "selected-analysis-model"
 	job.BudgetOriginalAgent = ""
 	job.Agent, job.Model, job.Provider = original, "old-model", "old-provider"
-	opts, err = resolveRerunOpts(job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Equal(t, "selected-analysis-model", opts.Model)
@@ -1226,7 +1305,7 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg = config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.ReviewAgent = selected, selected
 	cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {ReviewModel: "project-model"}}
-	opts, err = resolveRerunOpts(job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
 	require.NoError(t, err)
 	assert.Equal(t, "project-model", opts.Model)
 }
@@ -1300,11 +1379,106 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
 			job := tt.job
 			job.Agent, job.RepoPath = stored, repoPath
-			opts, err := resolveRerunOpts(&job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), &job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.Equal(tt.wantAgent, opts.Agent)
 			assert.Equal(tt.wantModel, opts.Model)
 			assert.Equal(tt.wantProvider, opts.Provider)
 		})
 	}
+}
+
+func TestHandleAddCommentSecondCheckout(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	for _, name := range []string{"original", "twin"} {
+		job := createTestJob(t, db, filepath.Join(dir, name), "abc123", "test")
+		require.NoError(t, db.SetRepoIdentity(job.RepoID, "https://example.invalid/team/repo.git"))
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+	}
+	_, events := server.broadcaster.Subscribe("")
+	post := func(path string) *httptest.ResponseRecorder {
+		return serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": "abc123", "repo_path": path, "commenter": "reviewer", "comment": "After",
+		}))
+	}
+	path := filepath.Join(dir, "original")
+	w := post(path)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Len(t, events, 1)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(dir, "twin")), (<-events).Repo)
+	shown, err := server.humaGetReview(t.Context(), &GetReviewInput{JobID: -1, SHA: "abc123", Repo: path})
+	require.NoError(t, err)
+	comments, err := db.GetCommentsForJob(shown.Body.JobID)
+	require.NoError(t, err)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "After", comments[0].Response)
+	w = post("")
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "job comment --job")
+	w = post(filepath.Join(dir, "unknown"))
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Empty(t, events)
+}
+
+func TestHandleAddCommentRefFallback(t *testing.T) {
+	for _, state := range []string{"queued", "legacy", "dirty"} {
+		t.Run(state, func(t *testing.T) {
+			server, db, dir := newTestServer(t)
+			path := filepath.Join(dir, "original")
+			job := createTestJob(t, db, path, "abc123", "test")
+			twin := createTestJob(t, db, filepath.Join(dir, "twin"), "abc123", "test")
+			ref := "abc123"
+			switch state {
+			case "legacy":
+				_, err := db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, uuid, migration_error) VALUES (?, 'test', 'old', datetime('now'), 0, '00000000-0000-4000-8000-000000000001', 'AI conversion required')`, job.ID)
+				require.NoError(t, err)
+			case "dirty":
+				ref = "dirty"
+				for _, j := range []*storage.ReviewJob{job, twin} {
+					require.NoError(t, db.SetRepoIdentity(j.RepoID, "https://example.invalid/team/repo.git"))
+					_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET git_ref = 'dirty' WHERE id = ?", j.ID)
+					require.NoError(t, err)
+					_, err = db.ClaimJob("worker")
+					require.NoError(t, err)
+					require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "test", "prompt", "output"))
+				}
+			}
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+				"sha": ref, "repo_path": path, "commenter": "reviewer", "comment": "After",
+			}))
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			var comment storage.Response
+			testutil.DecodeJSON(t, w, &comment)
+			if state == "dirty" {
+				assert.Equal(t, &job.ID, comment.JobID)
+			} else {
+				assert.Equal(t, job.CommitID, comment.CommitID)
+			}
+		})
+	}
+}
+
+func TestHandleAddCommentRefErrors(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	path := filepath.Join(dir, "original")
+	createTestJob(t, db, path, "abc123", "test")
+	createTestJob(t, db, filepath.Join(dir, "fork"), "def456", "test")
+	_, events := server.broadcaster.Subscribe("")
+	post := func(sha string) *httptest.ResponseRecorder {
+		return serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": sha, "repo_path": path, "commenter": "reviewer", "comment": "After",
+		}))
+	}
+	w := post("def456")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	_, err := db.ExecContext(t.Context(), "ALTER TABLE reviews RENAME TO unavailable_reviews")
+	require.NoError(t, err)
+	w = post("abc123")
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "look up review")
+	assert.Empty(t, events)
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,7 +109,7 @@ func TestAutoInstallHooks(t *testing.T) {
 					initial := map[string]string{"pre-push": "#!/bin/sh\nprintf '%s\\n' \"custom hook\"\n"}
 					switch state {
 					case "outdated":
-						for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+						for _, name := range githook.HookNames {
 							initial[name] = "#!/bin/sh\n# roborev " + name + " hook v0\necho custom\n"
 						}
 					case "companions":
@@ -132,7 +133,7 @@ func TestAutoInstallHooks(t *testing.T) {
 						autoInstallHooks(t.Context(), root)
 					}
 					assert := assert.New(t)
-					for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+					for _, name := range githook.HookNames {
 						content, err := os.ReadFile(filepath.Join(hooksDir, name))
 						if inside && state != "uninstalled" {
 							require.NoError(t, err)
@@ -152,6 +153,18 @@ func TestAutoInstallHooks(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAutomaticHookUpgradeKeepsShim(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	shim := filepath.Join(t.TempDir(), "shim")
+	require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\n"), 0o755))
+	repo.WriteHook(strings.Replace(githook.GeneratePostCommitWithBinary(shim), githook.PostCommitVersionMarker, "post-commit hook v0", 1))
+	autoInstallHooks(t.Context(), repo.Root)
+	body, err := os.ReadFile(repo.HookPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), githook.PostCommitVersionMarker)
+	assert.Contains(t, string(body), fmt.Sprintf("ROBOREV=%q", shim))
 }
 
 func TestRepairHooksGitDirOnly(t *testing.T) {

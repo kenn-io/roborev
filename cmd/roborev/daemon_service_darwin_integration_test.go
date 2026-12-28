@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 )
@@ -73,7 +74,7 @@ func TestLaunchctlCLIRecoveryIntegration(t *testing.T) {
 				// Allow launchd's default 20-second ExitTimeOut plus time to reap them.
 				check.Eventually(func() bool {
 					for _, info := range runtimes {
-						if daemon.ProcessExists(info.PID) {
+						if kitdaemon.ProcessAlive(info.PID) {
 							return false
 						}
 					}

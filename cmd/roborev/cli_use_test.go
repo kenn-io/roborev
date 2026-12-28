@@ -314,7 +314,7 @@ func stubStartupSeams(t *testing.T) *startupSeamCounts {
 		counts.probe.Add(1)
 		return nil, errors.New("connection refused")
 	}
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int {
+	cleanupZombieDaemons = func() int {
 		counts.cleanup.Add(1)
 		return 0
 	}
@@ -655,9 +655,11 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 		epA, err := daemon.ParseEndpoint(mdA.Server.URL)
 		require.NoError(t, err)
 
-		origEnsure := statusEnsureDaemon
-		t.Cleanup(func() { statusEnsureDaemon = origEnsure })
-		statusEnsureDaemon = func() error {
+		root := newRootCmd()
+		list, _, err := root.Find([]string{"job", "list"})
+		require.NoError(t, err)
+		runList := list.RunE
+		list.RunE = func(cmd *cobra.Command, args []string) error {
 			if _, err := daemon.ProbeDaemonPing(epA, 2*time.Second); err != nil {
 				return err
 			}
@@ -666,11 +668,12 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 				return err
 			}
 			_ = resp.Body.Close()
-			return nil
+			return runList(cmd, args)
 		}
-
-		run := runCLI(t, "status", "--server", mdB.Server.URL)
-		require.NoError(t, run.err)
+		root.SetArgs([]string{"job", "list", "--server", mdB.Server.URL})
+		root.SetOut(io.Discard)
+		require.NoError(t, root.Execute())
+		waitCLIUse()
 		assert.Equal([]string{"GET /api/ping", "POST /api/shutdown"}, recA.businessPaths())
 		assert.Empty(recA.telemetryPosts())
 		// Activity reporting crosses the test-server socket.
@@ -835,9 +838,9 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 				require.Nil(t, cmd.Context())
 				require.NoError(t, showReview(cmd, ep, 1, false, false))
 			})
-			assert.Empty(t, stdout)
-			assert.Contains(t, stderr, "Consolidated findings")
-			if stdoutTerminal {
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "Consolidated findings")
+			if !stdoutTerminal {
 				drainCLIReports()
 				assert.Empty(t, rec.telemetryPosts())
 			} else {

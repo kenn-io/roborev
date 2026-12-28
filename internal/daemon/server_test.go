@@ -384,6 +384,9 @@ func TestAwaitServeExitOnUnreadyStartupWaitsForServeExit(t *testing.T) {
 
 func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 	testenv.SetDataDir(t)
+	oldTimeout := serverReadyTimeout
+	serverReadyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { serverReadyTimeout = oldTimeout })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -501,7 +504,6 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	}
 	testenv.SetDataDir(t)
 	setShortRuntimeDir(t)
-	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	rec := kitdaemon.RuntimeRecord{
 		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
 	}
@@ -517,7 +519,9 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
-	require.ErrorContains(t, server.Start(ctx), "daemon process still running")
+	err = server.Start(ctx)
+	require.ErrorContains(t, err, "daemon process still running")
+	require.ErrorContains(t, err, path)
 	assert.FileExists(t, path)
 }
 
@@ -571,7 +575,7 @@ func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 	setShortRuntimeDir(t)
 
 	origListen := listenAuxiliaryEndpointForServer
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
 		return nil, nil, errors.New("synthetic auxiliary bind failure")
 	}
 	t.Cleanup(func() { listenAuxiliaryEndpointForServer = origListen })
@@ -613,7 +617,7 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 
 	origListen := listenAuxiliaryEndpointForServer
 	auxiliaryCalls := 0
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
 		auxiliaryCalls++
 		return nil, nil, nil
 	}
@@ -751,6 +755,11 @@ func TestParseDuration(t *testing.T) {
 		{"7d", 7 * 24 * time.Hour, false},
 		{"24h", 24 * time.Hour, false},
 		{"2w", 14 * 24 * time.Hour, false},
+		{"106751d", 106751 * 24 * time.Hour, false},
+		{"106752d", 0, true},
+		{"999999d", 0, true},
+		{"2562048h", 0, true},
+		{"15251w", 0, true},
 		{"1d", 24 * time.Hour, false},
 		// Error cases
 		{"", 0, true},
@@ -762,19 +771,19 @@ func TestParseDuration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			got, err := parseDuration(tt.input)
+			got, err := ParseReportDuration(tt.input)
 			if tt.err {
 				if err == nil {
-					t.Errorf("parseDuration(%q) expected error, got %v", tt.input, got)
+					t.Errorf("ParseReportDuration(%q) expected error, got %v", tt.input, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Errorf("parseDuration(%q) unexpected error: %v", tt.input, err)
+				t.Errorf("ParseReportDuration(%q) unexpected error: %v", tt.input, err)
 				return
 			}
 			if got != tt.want {
-				t.Errorf("parseDuration(%q) = %v, want %v", tt.input, got, tt.want)
+				t.Errorf("ParseReportDuration(%q) = %v, want %v", tt.input, got, tt.want)
 			}
 		})
 	}

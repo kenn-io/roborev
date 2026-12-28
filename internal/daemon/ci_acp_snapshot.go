@@ -22,10 +22,13 @@ type ciACPExecutionConfig struct {
 func snapshotACPExecutionConfig(
 	repoCfg *config.RepoConfig,
 	cfg *config.Config,
-	names ...string,
+	fallbacks []config.FallbackTarget, names ...string,
 ) (config.ACPAgentConfigs, error) {
 	effective := config.ResolveACPAgentConfigsFromConfig(repoCfg, cfg)
 	var snapshot config.ACPAgentConfigs
+	for _, target := range fallbacks {
+		names = append(names, target.Agent)
+	}
 	for _, name := range names {
 		canonicalName := strings.TrimSpace(name)
 		configName := agent.ACPConfigName(canonicalName)
@@ -76,7 +79,7 @@ func resolveConfiguredJobAgent(
 		)
 	}
 	return agent.GetPreferredOrBackupWithConfig(
-		job.RepoPath, job.Agent, cfg, backups...,
+		GoalReviewConfigRepoPath(job), job.Agent, cfg, backups...,
 	)
 }
 

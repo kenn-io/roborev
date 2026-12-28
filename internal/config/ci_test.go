@@ -91,6 +91,12 @@ func TestResolveCIWorkflowAgents(t *testing.T) {
 			want:      []string{"codex", "gemini"},
 		},
 		{
+			name:      "flag without agent names uses repo config",
+			agentFlag: ",",
+			repoCfg:   &RepoConfig{Agent: "gemini"},
+			want:      []string{"gemini"},
+		},
+		{
 			name:    "repo ci agents override repo agent",
 			repoCfg: &RepoConfig{Agent: "claude-code", CI: RepoCIConfig{Agents: []string{"gemini"}}},
 			want:    []string{"gemini"},

@@ -76,6 +76,11 @@ func TestNormalizeClaudeOutput(t *testing.T) {
 			input:    `{"type":"system","subtype":"init","session_id":"abc"}`,
 			wantText: "[Session: abc...]",
 		},
+		{
+			name:     "SystemInitKeepsCharacterAtTheCut",
+			input:    `{"type":"system","subtype":"init","session_id":"abcdefg📄rest"}`,
+			wantText: "[Session: abcdefg📄...]",
+		},
 		{name: "InvalidJSON", input: "not json at all", wantText: "not json at all"},
 		{
 			name:    "EmptyAssistant",

@@ -2,13 +2,16 @@ package searchindex
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch/textmatchtest"
 	"go.kenn.io/kit/vector"
+	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/storage"
@@ -19,22 +22,34 @@ func TestLiteralQueryQuotesSegmentsAndCountsSearchableWords(t *testing.T) {
 		match string
 		words int
 	}{
-		"foo/bar.go:42":        {`"foo/bar.go:42"`, 1},
-		"retry-safe":           {`"retry-safe"`, 1},
-		`say "hello"`:          {`"say" """hello"""`, 2},
-		"OR NEAR NOT":          {`"OR" "NEAR" "NOT"`, 3},
-		"foo ---":              {`"foo" "---"`, 1},
-		"  alpha\t beta\n ":    {`"alpha" "beta"`, 2},
-		"--- / ::: ":           {"", 0},
-		"\t\n ":                {"", 0},
-		"界/面.go:42 retry-safe": {`"界/面.go:42" "retry-safe"`, 2},
-		"界 ٢":                  {`"界" "٢"`, 2},
+		"foo/bar.go:42":     {`"foo/bar.go:42"`, 1},
+		"retry-safe":        {`"retry-safe"`, 1},
+		`say "hello"`:       {`"say" """hello"""`, 2},
+		"OR NEAR NOT":       {`"OR" "NEAR" "NOT"`, 3},
+		"foo ---":           {`"foo" "---"`, 1},
+		"  alpha\t beta\n ": {`"alpha" "beta"`, 2},
+		"--- / ::: ":        {"", 0},
+		"\t\n ":             {"", 0},
 	}
 	for input, want := range tests {
 		t.Run(fmt.Sprintf("%q", input), func(t *testing.T) {
-			assert.Equal(t, want.match, literalFTSQuery(input))
+			match, words := splitQuery(input)
+			assert.Equal(t, want.match, match)
+			assert.Empty(t, words)
 			assert.Equal(t, want.words, LiteralWordCount(input))
 		})
+	}
+	for input, want := range map[string]struct {
+		match string
+		words []string
+	}{
+		"界/面.go:42 retry-safe": {"", []string{"界/面.go:42", "retry-safe"}},
+		"超时，重试":                {"", []string{"超时", "重试"}},
+	} {
+		match, words := splitQuery(input)
+		assert.Equal(t, want.match, match)
+		assert.Equal(t, want.words, words)
+		assert.Equal(t, 2, LiteralWordCount(input))
 	}
 }
 
@@ -74,6 +89,21 @@ func TestSearchLexicalTreatsPathsHyphensQuotesAndKeywordsLiterally(t *testing.T)
 		hits, err := flatten(index.SearchLexical(ctx, query, SearchFilters{}, 20))
 		require.NoError(t, err)
 		assert.Empty(t, hits)
+	}
+}
+
+func TestSearchRangeSHAPrefixes(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	source := queryTestDocument(1, "range", "ordinary review", queryDocOptions{}).Source
+	source.CommitSHA = ""
+	source.GitRef = strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{searchdoc.Render(source)}, nil)
+	require.NoError(t, err)
+	for _, prefix := range []string{"aaaaaaa", "BBBBBBBBBB"} {
+		hits, err := flatten(index.SearchLexical(t.Context(), prefix, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		assert.Contains(t, hits[0].MatchedIn(), MatchIdentifier)
 	}
 }
 
@@ -363,7 +393,7 @@ func TestSearchLexicalReturnsEveryGroupMemberPastTheWindow(t *testing.T) {
 	require.Len(t, groups[0].Members, 2)
 	assert.Equal(t, docs[0].DocKey, groups[0].Members[0].DocKey)
 	assert.Equal(t, docs[1].DocKey, groups[0].Members[1].DocKey)
-	assert.Contains(t, groups[0].Members[1].Excerpt, "\ue000needle\ue001")
+	assert.Contains(t, groups[0].Members[1].Excerpt, "weak needle filler")
 }
 
 func TestSearchLexicalWidensWhenOnePanelFillsTheWindow(t *testing.T) {
@@ -450,5 +480,101 @@ func TestSearchLexicalReturnsProseAfterIdentifierGroupsWhenLimitAllows(t *testin
 	assert.Equal(t, docs[1].Content, groups[1].Members[0].Excerpt)
 	assert.Equal(t, docs[2].DocKey, groups[1].Members[1].DocKey)
 	assert.True(t, groups[1].Members[1].Lexical)
-	assert.Contains(t, groups[1].Members[1].Excerpt, "\ue000main\ue001")
+	assert.Contains(t, groups[1].Members[1].Excerpt, "main in prose")
+}
+
+func TestSearchLexicalUnspacedWords(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	finished := func(hour int) time.Time { return time.Date(2026, 9, 15, hour, 0, 0, 0, time.UTC) }
+	docs := []searchdoc.Document{
+		queryTestDocument(1, "timeout", "retry 处理请求超时后重试", queryDocOptions{finished: finished(3)}),
+		queryTestDocument(2, "name", "李小龙", queryDocOptions{finished: finished(2)}),
+		queryTestDocument(3, "api", "重试前检查API超时", queryDocOptions{finished: finished(1)}),
+		queryTestDocument(4, "branch", "retry", queryDocOptions{branch: "修复-login", finished: finished(6)}),
+		queryTestDocument(5, "exact", "ordinary", queryDocOptions{branch: "修复", finished: finished(4)}),
+		queryTestDocument(6, "text", "需要修复问题", queryDocOptions{finished: finished(5)}),
+		queryTestDocument(7, "apart", "龙 龙", queryDocOptions{finished: finished(7)}),
+	}
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+	for query, ids := range map[string][]int{
+		"超时": {1, 3}, "小龙": {2}, "龙小": {}, "龙-龙": {},
+		"retry 超时": {1}, "超时，重试": {1, 3}, "api超时": {3}, "API 超时": {3}, "修复": {5, 4, 6},
+	} {
+		t.Run(query, func(t *testing.T) {
+			hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+			require.NoError(t, err)
+			require.Len(t, hits, len(ids))
+			for i, id := range ids {
+				assert.Equal(t, docs[id-1].DocKey, hits[i].DocKey)
+			}
+			if query == "修复" {
+				assert.True(t, hits[0].Identifier)
+			}
+		})
+	}
+}
+
+func TestSearchLexicalUnspacedUnicodeAndLongQueries(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "mixed", "retry MÜLLER東京 ａｐｉ超时 需要重试", queryDocOptions{})
+	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	for _, query := range []string{"ＡＰＩ超时", "retry muller東京 重试", strings.Repeat("超 ", 1000)} {
+		hits, err := flatten(index.SearchLexical(t.Context(), query, SearchFilters{}, 10))
+		require.NoError(t, err)
+		require.Len(t, hits, 1, query)
+		assert.Equal(t, doc.DocKey, hits[0].DocKey)
+	}
+}
+
+func TestSearchLexicalUnspacedPanelPastWindow(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	var docs []searchdoc.Document
+	for i, group := range []string{"panel", "a", "b", "c", "panel", "closed"} {
+		finished := time.Date(2026, 9, 15, i, 0, 0, 0, time.UTC)
+		docs = append(docs, queryTestDocument(int64(6-i), group, "处理请求超时", queryDocOptions{closed: group == "closed", finished: finished}))
+	}
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+	hits, err := flatten(index.SearchLexical(t.Context(), "超时", SearchFilters{State: StateOpen}, 1))
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.Equal(t, docs[4].DocKey, hits[0].DocKey)
+	assert.Equal(t, docs[0].DocKey, hits[1].DocKey)
+}
+
+func TestSearchLexicalMatchesLettersHoweverTyped(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	var docs []searchdoc.Document
+	keys := map[string]string{}
+	for _, example := range textmatchtest.Examples() {
+		if _, ok := keys[example.Text]; ok {
+			continue
+		}
+		id := int64(len(docs) + 1)
+		doc := queryTestDocument(id, fmt.Sprintf("example-%d", id), example.Text, queryDocOptions{})
+		docs = append(docs, doc)
+		keys[example.Text] = doc.DocKey
+	}
+	_, err := index.RefreshMirrorPage(ctx, docs, nil)
+	require.NoError(t, err)
+
+	// Review search matches whole words in languages that put spaces between
+	// words, so a letter inside one is not found.
+	partOfWord := map[string]string{
+		norm.NFC.String("s"): norm.NFC.String("Maß"),
+		norm.NFC.String("й"): norm.NFC.String("Зайка"),
+	}
+	for _, example := range textmatchtest.Examples() {
+		want := example.Match
+		if text, ok := partOfWord[norm.NFC.String(example.Query)]; ok && text == norm.NFC.String(example.Text) {
+			want = false
+		}
+		hits, err := flatten(index.SearchLexical(ctx, example.Query, SearchFilters{}, len(docs)))
+		require.NoError(t, err)
+		found := slices.ContainsFunc(hits, func(hit legMember) bool { return hit.DocKey == keys[example.Text] })
+		assert.Equal(t, want, found, "query %+q in %+q", example.Query, example.Text)
+	}
 }

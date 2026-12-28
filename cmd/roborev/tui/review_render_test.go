@@ -631,3 +631,10 @@ func TestAcceptedReviewStartsFolded(t *testing.T) {
 	assert.Contains(t, m.reviewContentString(&other), "1 nit hidden")
 	assert.Equal(t, "expand", m.foldHint())
 }
+
+func TestPatchDisplayControls(t *testing.T) {
+	t.Parallel()
+	m := initTestModel(withDimensions(120, 30))
+	m.patchText = "+exe.\u202epng"
+	assert.Contains(t, m.renderPatchView(), "+exe.png")
+}

@@ -293,17 +293,13 @@ type createEnvelope struct {
 	Reused bool `json:"reused"`
 }
 
-// List returns issues filtered by status (default "open").
+// List returns all issues filtered by status (default "open").
 func (c *CLIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	status := opts.Status
 	if status == "" {
 		status = "open"
 	}
-	args := []string{"list", "--json", "--status", status}
-	if opts.Unlimited {
-		args = append(args, "--limit", "0")
-	}
-	out, err := c.run(ctx, c, args, nil)
+	out, err := c.run(ctx, c, []string{"list", "--json", "--status", status, "--limit", "0"}, nil)
 	if err != nil {
 		return nil, err
 	}

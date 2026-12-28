@@ -345,8 +345,8 @@ func requireUpdatedDaemonVersion(observed, expected string) error {
 	return nil
 }
 
-func waitForLegacyDaemonExit(ctx context.Context, previousPID int) error {
-	for !previousPIDExited(previousPID) {
+func waitForLegacyDaemonExit(ctx context.Context, previous *daemon.RuntimeInfo) error {
+	for !previousPIDExited(previous) {
 		timer := time.NewTimer(updateRestartPollInterval)
 		select {
 		case <-ctx.Done():
@@ -368,7 +368,7 @@ func restartAndVerifyUpdatedDaemon(
 	if previous == nil {
 		return nil
 	}
-	replacementPID, err := waitForDaemonExitContext(ctx, previous.PID)
+	replacementPID, err := waitForDaemonExitContext(ctx, previous)
 	if err != nil {
 		return err
 	}
@@ -376,12 +376,7 @@ func restartAndVerifyUpdatedDaemon(
 	if owner != nil {
 		info, err = startServiceReplacement(ctx, owner)
 	} else {
-		if replacementPID == 0 {
-			if err := startUpdatedDaemon(binDir); err != nil {
-				return fmt.Errorf("start updated daemon: %w", err)
-			}
-		}
-		info, err = waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+		info, err = startDetachedReplacement(ctx, binDir, replacementPID)
 	}
 	if err != nil {
 		return err
@@ -389,16 +384,42 @@ func restartAndVerifyUpdatedDaemon(
 	return requireUpdatedDaemonVersion(info.Version, expectedVersion)
 }
 
+// startDetachedReplacement holds the start lock through the wait, so another
+// command cannot start a second daemon that writes to the same startup log.
+func startDetachedReplacement(
+	ctx context.Context, binDir string, replacementPID int,
+) (*daemon.RuntimeInfo, error) {
+	var launch daemonLaunch
+	if replacementPID == 0 {
+		release, err := daemon.RuntimeStore().AcquireStartLock(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("start updated daemon: %w", err)
+		}
+		defer release()
+		launch, err = startUpdatedDaemon(binDir)
+		if err != nil {
+			return nil, fmt.Errorf("start updated daemon: %w", err)
+		}
+	}
+	info, err := waitForResponsiveUpdatedDaemon(ctx, updateRestartWaitTimeout)
+	if err != nil && launch.logPath != "" && ctx.Err() == nil {
+		err = launch.failure(err)
+	}
+	return info, err
+}
+
 func waitForDaemonExitContext(
-	ctx context.Context, previousPID int,
+	ctx context.Context, previous *daemon.RuntimeInfo,
 ) (replacementPID int, err error) {
 	for {
 		info, discoverErr := getAnyRunningDaemon()
 		if discoverErr != nil {
-			if previousPIDExited(previousPID) {
-				return replacementRuntimePID(previousPID), nil
+			if previousPIDExited(previous) {
+				return replacementRuntimePID(), nil
 			}
-		} else if info.PID != previousPID && previousPIDExited(previousPID) {
+		} else if previousPIDExited(previous) && !runtimeStale(info) {
+			// info may be the previous daemon, answering just before it exited,
+			// or a replacement reusing its PID.
 			return info.PID, nil
 		}
 		timer := time.NewTimer(updateRestartPollInterval)

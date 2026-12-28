@@ -109,6 +109,13 @@
 
   const loadFailure = $derived(stores.roborevReview?.getError());
 
+  // The daemon has neither a review nor a job under this ID.
+  const jobMissing = $derived(
+    (stores.roborevReview?.isReviewNotFound() ?? false) &&
+      stores.roborevReview?.getSelectedJob() == null &&
+      !loadFailure,
+  );
+
   function retryReview(): void {
     const jobId = stores.roborevReview?.getSelectedJobId();
     if (jobId !== undefined) stores.roborevReview?.loadReview(jobId);
@@ -285,14 +292,20 @@
     </div>
   {/snippet}
 
-  {#if activeTab === "review"}
+  {#if jobMissing}
+    <div class="load-retry" role="alert">
+      <p>Job {selectedId} was not found on this daemon.</p>
+    </div>
+  {:else if activeTab === "review"}
     {#if selectedJob?.status === "skipped" && selectedJob.skip_reason}
       <div class="skip-reason">Skipped: {selectedJob.skip_reason}</div>
     {/if}
     <ReviewContent bind:visibleJobId />
-    <div class="responses-section">
-      <ResponseList />
-    </div>
+    {#if selectedJob}
+      <div class="responses-section">
+        <ResponseList />
+      </div>
+    {/if}
   {:else if activeTab === "log"}
     {#if selectedJob}
       <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />

@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { Button, SearchInput, overlayScrollbars } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    SearchInput,
+    foldText,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
   import { onDestroy, onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -63,8 +68,8 @@
     search
       ? repos.filter(
           (r) =>
-            r.name.toLowerCase().includes(search.toLowerCase()) ||
-            r.root_path.toLowerCase().includes(search.toLowerCase()),
+            foldText(r.name).includes(foldText(search)) ||
+            foldText(r.root_path).includes(foldText(search)),
         )
       : repos,
   );

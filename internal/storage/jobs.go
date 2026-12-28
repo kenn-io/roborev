@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -19,11 +20,19 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
+
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // preservePrebuiltRubricSQL keeps the digest tied to an immutable CI prompt.
 const preservePrebuiltRubricSQL = `CASE WHEN source IN ('` + JobSourceCI + `', '` + JobSourceCIBranch + `') AND prompt_prebuilt = 1 THEN rubric_sha256 ELSE NULL END`
+
+// SQLite evaluates both assignments against the attempt being discarded.
+var resetAgentInvocationSQL = `attempt_dropped = CASE WHEN ` +
+	strings.ReplaceAll(agentRan, "j.", "") +
+	` THEN 1 ELSE attempt_dropped END, agent_invoked = 0`
 
 // preciseTimestampLayout is a fixed-width timestamp layout used for the
 // retry_not_before column, attempt boundaries (started_at), and finished_at.
@@ -675,7 +684,8 @@ func (db *DB) ClaimJobContext(ctx context.Context, workerID string) (*ReviewJob,
 	operationCtx, cancelOperation := context.WithDeadline(ctx, deadline)
 	defer cancelOperation()
 
-	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, claimJobBusyAttemptTimeout, claimJobBusyBackoff, nil, func(attemptCtx context.Context) (*ReviewJob, error) {
+	attemptTimeout := cmp.Or(db.claimAttemptTimeout, claimJobBusyAttemptTimeout)
+	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, attemptTimeout, claimJobBusyBackoff, db.claimRetryNotify, func(attemptCtx context.Context) (*ReviewJob, error) {
 		return db.claimJobAttempt(attemptCtx, operationCtx, workerID)
 	})
 }
@@ -948,7 +958,7 @@ func (db *DB) RequeueUpdateInterruptedJob(
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
 		    synced_at = NULL
 		WHERE id = ? AND status = 'running' AND worker_id = ?
 	`, JobSourceRebuttal, JobSourceRebuttal, jobID, workerID)
@@ -1411,13 +1421,9 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 		return err
 	}
 
-	// Only store a verdict for non-empty output, matching CompleteJob:
-	// listings treat a non-NULL verdict_bool as proof that a non-empty
-	// review output exists and skip reading the output column.
-	verdictBoolVal := verdictBoolFromOutput(finalOutput)
 	_, err = conn.ExecContext(ctx,
-		`INSERT INTO reviews (job_id, agent, output, verdict_bool, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, agent, finalOutput, verdictBoolVal, reviewUUID, machineID, now)
+		`INSERT INTO reviews (job_id, agent, output, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		jobID, agent, finalOutput, reviewUUID, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -1621,12 +1627,69 @@ func (db *DB) completeJob(
 			return err
 		}
 	}
+	if err := copySourceComments(ctx, conn, jobID, machineID, sources); err != nil {
+		return err
+	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	if err != nil {
 		return err
 	}
 	committed = true
+	return nil
+}
+
+// copySourceComments copies the user's comments on closed compact sources to
+// the compact job, so later fixes still see them. Tool notes stay behind. A
+// comment on a commit that several sources share is copied once.
+func copySourceComments(ctx context.Context, conn *sql.Conn, jobID int64, machineID uuid.UUID, sources []CompactSourceIdentity) error {
+	copied := make(map[int64]bool)
+	for _, source := range sources {
+		var job ReviewJob
+		if err := conn.QueryRowContext(ctx,
+			`SELECT repo_id, commit_id, git_ref, COALESCE(job_type, 'review') FROM review_jobs WHERE id = ?`, source.JobID,
+		).Scan(&job.RepoID, &job.CommitID, &job.GitRef, &job.JobType); err != nil {
+			return fmt.Errorf("read compact source %d: %w", source.JobID, err)
+		}
+		commitID, sha := job.LegacyCommentLookupTarget()
+		rows, err := conn.QueryContext(ctx, `
+			SELECT id, responder, response, source, created_at FROM responses
+			WHERE (job_id = ? OR commit_id = ? OR commit_id = (SELECT id FROM commits WHERE repo_id = ? AND sha = ?))
+			AND responder NOT LIKE 'roborev-%'
+			ORDER BY created_at, id`, source.JobID, commitID, job.RepoID, sha)
+		if err != nil {
+			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
+		}
+		type comment struct {
+			id                                     int64
+			responder, response, origin, createdAt string
+		}
+		var comments []comment
+		for rows.Next() {
+			var c comment
+			if err := rows.Scan(&c.id, &c.responder, &c.response, &c.origin, &c.createdAt); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan comment of compact source %d: %w", source.JobID, err)
+			}
+			comments = append(comments, c)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
+		}
+		for _, c := range comments {
+			if copied[c.id] {
+				continue
+			}
+			copied[c.id] = true
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO responses (job_id, responder, response, source, uuid, source_machine_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				jobID, c.responder, fmt.Sprintf("[Comment on job %d] %s", source.JobID, c.response),
+				c.origin, uuid.New(), machineID, c.createdAt); err != nil {
+				return fmt.Errorf("copy comment of compact source %d: %w", source.JobID, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -1904,7 +1967,7 @@ func (db *DB) ReenqueueJobWithRequest(
 	// the same reason.
 	result, err := conn.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
+		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
 		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
@@ -2119,13 +2182,13 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 	if workerID != "" {
 		result, err = db.Exec(`
 			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
+			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
 			WHERE id = ? AND retry_count < ? AND status = 'running' AND worker_id = ?
 		`, notBefore, jobID, maxRetries, workerID)
 	} else {
 		result, err = db.Exec(`
 			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
+			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL, retry_not_before = ?
 			WHERE id = ? AND retry_count < ? AND status = 'running'
 		`, notBefore, jobID, maxRetries)
 	}
@@ -2141,20 +2204,18 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 	return rows > 0, nil
 }
 
-// FailoverJob atomically switches a running job to the given backup agent
-// and requeues it. When backupModel is non-empty the job's model is set
-// to that value; otherwise model is cleared (NULL) so the backup agent
-// uses its CLI default. Returns false if the job is not in running state,
-// the worker doesn't own the job, or the backup agent is the same as the
-// current agent.
-func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string) (bool, error) {
+// FailoverJobToTarget stores panel progress in the same update that transfers
+// the job. Only an explicit panel target may switch models on the same agent.
+func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot string) (bool, error) {
 	if backupAgent == "" {
 		return false, nil
 	}
-	result, err := db.Exec(`
+	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
 		    model = ?,
+		    provider = CASE WHEN ? THEN ? ELSE provider END,
+		    panel_member_config_json = COALESCE(?, panel_member_config_json),
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -2166,14 +2227,14 @@ func (db *DB) FailoverJob(jobID int64, workerID, backupAgent, backupModel string
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = `+preservePrebuiltRubricSQL+`,
 		    synced_at = NULL,
 		    retry_not_before = NULL
 		WHERE id = ?
 		  AND status = 'running'
 		  AND worker_id = ?
-		  AND agent != ?
-	`, backupAgent, nullString(backupModel), jobID, workerID, backupAgent)
+		  AND (? OR agent != ?)
+	`, backupAgent, nullString(backupModel), snapshot != "", nullString(provider), nullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}
@@ -2196,6 +2257,7 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type listJobsOptions struct {
 	gitRef             string
+	rangeFallback      bool
 	gitRefsOrRanges    bool
 	activeOrJobIDs     []int64
 	activeOrJobIDsSet  bool
@@ -2249,6 +2311,11 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 		o.failedReviewsSince = &since
 		o.failedReviewsAsOf = asOf
 	}
+}
+
+// WithRangeFallback includes ranges ending at a commit without an exact review.
+func WithRangeFallback() ListJobsOption {
+	return func(o *listJobsOptions) { o.rangeFallback = true }
 }
 
 // WithGitRef filters jobs by git ref.
@@ -2457,6 +2524,13 @@ func WithExcludePanelRole(role string) ListJobsOption {
 	return func(o *listJobsOptions) { o.excludePanelRole = role }
 }
 
+// foldedColumn is column in the form LIKE compares with folded text. LIKE
+// already ignores ASCII case, so roborev_fold, which is slow over many rows,
+// runs only on text with more bytes than characters.
+func foldedColumn(column string) string {
+	return fmt.Sprintf("CASE WHEN octet_length(%[1]s) > length(%[1]s) THEN roborev_fold(%[1]s) ELSE %[1]s END", column)
+}
+
 // escapeLike escapes SQL LIKE wildcards (% and _) in a literal string.
 // Uses '!' as the ESCAPE character to avoid conflicts with backslashes
 // in Windows paths stored in root_path.
@@ -2491,6 +2565,25 @@ func findingCountsDiffContentExpr(includeFindings bool) string {
 const logicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synthesis')
  OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
  OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))`
+
+func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([]string, []any) {
+	if o.repoIDsSet {
+		clause, values := repoIDFilter(o.repoIDs)
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
+	if o.historyCheckout != 0 {
+		// A ref lookup must select the same job as ReviewByRef, even when
+		// a newer fix or classifier has inherited the same ref.
+		if o.gitRef != "" && !o.rangeFallback {
+			conditions = append(conditions, latestRefReviewSQL)
+		}
+		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','synthesis')))`)
+		args = append(args, o.historyCheckout)
+	}
+	return conditions, args
+}
 
 func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, enqueueOrder bool) (string, []any) {
 	var args []any
@@ -2543,23 +2636,13 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "r.root_path LIKE ? || '/%' ESCAPE '!'")
 		args = append(args, o.repoPrefix)
 	}
-	if o.repoIDsSet {
-		clause, values := repoIDFilter(o.repoIDs)
-		conditions = append(conditions, clause)
-		args = append(args, values...)
-	}
-	if o.historyCheckout != 0 {
-		// A ref lookup must select the same job as ReviewByRef, even when
-		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
-			conditions = append(conditions, refReviewSQL)
-		}
-		conditions = append(conditions, `(j.repo_id = ? OR
-			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
-		args = append(args, o.historyCheckout)
-	}
+	conditions, args = o.appendHistoryFilter(conditions, args)
 
-	if o.gitRef != "" {
+	if o.gitRef != "" && o.rangeFallback {
+		target, values := reviewTargetSQL(o.gitRef, o.repoIDs, true)
+		conditions = append(conditions, target)
+		args = append(args, values...)
+	} else if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
 	}
@@ -2607,20 +2690,20 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "("+clause+")")
 	}
 	if o.search != "" {
-		escaped := escapeLike(o.search)
-		clause := `(j.git_ref LIKE ? ESCAPE '!' OR j.git_ref LIKE ? ESCAPE '!'
-			OR j.branch LIKE ? ESCAPE '!'`
+		folded := textmatch.Fold(o.search)
+		escaped := escapeLike(folded)
+		ref, branch := foldedColumn("j.git_ref"), foldedColumn("j.branch")
+		clause := "(" + ref + " LIKE ? ESCAPE '!' OR " + ref + ` LIKE ? ESCAPE '!'
+			OR ` + branch + ` LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
-		if pr := searchPRNumber(o.search); pr > 0 {
+		if pr := searchPRNumber(folded); pr > 0 {
+			// Uncorrelated subqueries read the PR tables once per search. A
+			// correlated EXISTS here scans them again for every job.
 			clause += `
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_panels cp
-				WHERE cp.pr_number = ?
-				  AND (cp.synthesis_job_id = j.id OR cp.panel_run_uuid = j.panel_run_uuid))
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_reviews cr
-				WHERE cr.pr_number = ? AND cr.job_id = j.id)`
-			args = append(args, pr, pr)
+			OR j.id IN (SELECT synthesis_job_id FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.panel_run_uuid IN (SELECT panel_run_uuid FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.id IN (SELECT job_id FROM ci_pr_reviews WHERE pr_number = ?)`
+			args = append(args, pr, pr, pr)
 		}
 		conditions = append(conditions, clause+")")
 	}
@@ -2803,7 +2886,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// still need their output here. Keep the large text expressions lazy.
 	query := `
 		SELECT ` + jobWithReviewSelectColumns(
-		jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}, structuredOutputExpr,
+		resultJobSelectColumns(jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}), structuredOutputExpr,
 	) + sortKeyColumns.String() + `
 		FROM ` + jobsTable + `
 		JOIN repos r ON r.id = j.repo_id
@@ -2898,7 +2981,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
+			if _, err = tx.ExecContext(ctx, liveSortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
 				return nil, err
 			}
 		}
@@ -3264,11 +3347,14 @@ func (db *DB) RemapJob(
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.
 type InsertSkippedDesignJobParams struct {
-	RepoID     int64
-	CommitID   int64 // 0 means no commit (range/dirty); binds as NULL
-	GitRef     string
-	Branch     string
-	SkipReason string
+	RepoID       int64
+	CommitID     int64 // 0 means no commit (range/dirty); binds as NULL
+	GitRef       string
+	Branch       string
+	SkipReason   string
+	DiffContent  string
+	DirtyFiles   []string
+	WorktreePath string
 }
 
 // nullableCommitID binds a zero CommitID as SQL NULL.
@@ -3308,65 +3394,27 @@ func sanitizeSkipReason(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	cleaned := strings.TrimSpace(b.String())
-	if skipReasonRuneCount(cleaned) > skipReasonMaxLen {
-		cleaned = truncateSkipReasonRunes(cleaned, skipReasonMaxLen)
-	}
-	return cleaned
-}
-
-func skipReasonRuneCount(s string) int {
-	n := 0
-	for range s {
-		n++
-	}
-	return n
-}
-
-func truncateSkipReasonRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == n {
-			return s[:i]
-		}
-		count++
-	}
-	return s
+	return textcut.PrefixRunes(strings.TrimSpace(b.String()), skipReasonMaxLen)
 }
 
 // autoDesignSlotAvailable keeps local producers from creating duplicate jobs.
 const autoDesignSlotAvailable = `NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND commit_id = ?
+	AND commit_id = ? AND git_ref <> 'dirty'
 ) AND NOT EXISTS (
 	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
 	AND git_ref = ?
 )`
 
+const designJobTypeSQL = `CASE WHEN git_ref = 'dirty' THEN 'dirty' WHEN instr(git_ref, '..') > 0 THEN 'range' ELSE 'review' END`
+
 // InsertSkippedDesignJob records a skipped automatic design review if its slot is free.
 func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
-	machineID, err := db.GetMachineID()
-	if err != nil {
-		return fmt.Errorf("get machine ID: %w", err)
-	}
-	now := time.Now().Format(time.RFC3339)
-	_, err = db.ExecContext(context.Background(), `
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
-		   skip_reason, job_type, source, uuid, source_machine_id,
-		   enqueued_at, finished_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
-	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
-	if err != nil {
-		return fmt.Errorf("insert skipped design row: %w", err)
-	}
-	return nil
+	_, err := db.insertAutoDesignJob(context.Background(), EnqueueOpts{
+		RepoID: p.RepoID, CommitID: p.CommitID, GitRef: p.GitRef, Branch: p.Branch, ReviewType: "design",
+		DiffContent: p.DiffContent, DirtyFiles: p.DirtyFiles, WorktreePath: p.WorktreePath,
+	}, JobStatusSkipped, sanitizeSkipReason(p.SkipReason))
+	return err
 }
 
 // EnqueueAutoDesignJob creates a job tagged source='auto_design' (either a
@@ -3375,9 +3423,13 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 // resolve the real execution agent/model before calling — the sentinel
 // is only used when Agent is empty.
 func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
-	jobType := p.JobType
-	if jobType == "" {
-		jobType = JobTypeReview
+	return db.insertAutoDesignJob(context.Background(), p, JobStatusQueued, "")
+}
+
+func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status JobStatus, reason string) (int64, error) {
+	files, err := encodeDirtyFiles(p.DirtyFiles)
+	if err != nil {
+		return 0, err
 	}
 	agentName := p.Agent
 	if agentName == "" {
@@ -3388,21 +3440,40 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 		return 0, fmt.Errorf("get machine ID: %w", err)
 	}
 	now := time.Now().Format(time.RFC3339)
+	var finished any
+	if status == JobStatusSkipped {
+		finished = now
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var id int64
-	err = db.QueryRow(`
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
-		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?
-		WHERE `+autoDesignSlotAvailable+`
-		RETURNING id
-	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
-		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at,
+		   finished_at, skip_reason, dirty_files, worktree_path)
+		SELECT ?, ?, git_ref, ?, ?, ?, ?, COALESCE(?, `+designJobTypeSQL+`),
+		       ?, 'auto_design', ?, ?, ?, ?, ?, ?, ?, ?
+		FROM (SELECT ? AS git_ref)
+		WHERE git_ref = 'dirty' OR `+autoDesignSlotAvailable+` RETURNING id`,
+		p.RepoID, nullableCommitID(p.CommitID), p.Branch, agentName, nullString(p.Model), status, nullString(p.JobType),
+		p.ReviewType, uuid.New(), machineID, now, now, finished, nullString(reason), files, nullString(p.WorktreePath), p.GitRef,
+		p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if p.DiffContent != "" {
+		if err := setJobContent(ctx, tx, id, jobContentDiff, p.DiffContent); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
 }
 
 // PromoteClassifyToDesignReview converts a classify row into a queued
@@ -3426,7 +3497,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET job_type = 'review',
+		SET job_type = `+designJobTypeSQL+`,
 		    status = 'queued',
 		    agent = ?,
 		    model = ?,
@@ -3438,7 +3509,7 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		    resume_source_job_uuid = NULL,
 		    token_usage = NULL,
 		    command_line = NULL,
-		    agent_invoked = 0, rubric_sha256 = NULL,
+		    `+resetAgentInvocationSQL+`, rubric_sha256 = NULL,
 		    synced_at = NULL,
 		    prompt_prebuilt = 0,
 		    error = NULL,
@@ -3479,7 +3550,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 	now := finished.Format(time.RFC3339)
 	res, err := db.ExecContext(context.Background(), `
 		UPDATE review_jobs
-		SET job_type = 'review',
+		SET job_type = `+designJobTypeSQL+`,
 		    status = 'skipped',
 		    skip_reason = ?,
 		    error = ?,
@@ -3614,7 +3685,7 @@ func (db *DB) GetPanelMembers(panelRunUUID uuid.UUID) ([]ReviewJob, error) {
 		return nil, nil
 	}
 	rows, err := db.Query(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3660,7 +3731,7 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 	var fields reviewJobScanFields
 	var review jobReviewScanFields
 	err := db.QueryRow(`
-		SELECT `+jobWithReviewSelectColumns(jobTextPrompt, "''")+`
+		SELECT `+jobWithReviewSelectColumns(jobSelectColumns(jobTextPrompt), "''")+`
 		FROM review_jobs j
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -3827,7 +3898,7 @@ func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error)
 		WHERE rj.repo_id = ?
 		  AND rj.review_type = 'design'
 		  AND rj.source = 'auto_design'
-		  AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
+		  AND rj.git_ref <> 'dirty' AND (c.sha = ? OR (rj.commit_id IS NULL AND rj.git_ref = ?))
 	`, repoID, sha, sha).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("query auto-design slot: %w", err)

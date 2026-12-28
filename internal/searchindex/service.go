@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"html"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"go.kenn.io/kit/search/rrf"
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -630,7 +631,7 @@ func (service *Service) page(
 			source storage.SearchReviewSource
 		}
 		var chosen []choice
-		var chunkDocs []string
+		var excerptDocs []string
 		for _, group := range batch {
 			if len(group.Members) == 0 {
 				staleChanges = true
@@ -641,13 +642,11 @@ func (service *Service) page(
 					continue
 				}
 				chosen = append(chosen, choice{group: group, member: member, source: sources[member.DocKey]})
-				if _, lexical := group.LexicalExcerpts[member.DocKey]; member.Semantic && !lexical {
-					chunkDocs = append(chunkDocs, member.DocKey)
-				}
+				excerptDocs = append(excerptDocs, member.DocKey)
 				break
 			}
 		}
-		contents, err := service.index.mirrorContents(ctx, chunkDocs)
+		contents, err := service.index.mirrorContents(ctx, excerptDocs)
 		if err != nil {
 			return nil, err
 		}
@@ -709,7 +708,7 @@ func searchHit(
 	}
 	switch excerpt, lexical := group.LexicalExcerpts[member.DocKey]; {
 	case lexical && excerpt != "":
-		hit.Excerpt = sanitizeLexicalExcerpt(excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], excerpt))
 	case member.Semantic:
 		chunks := vector.Split(contents[member.DocKey], vector.SplitOptions{
 			MaxRunes: searchChunkRunes, Overlap: searchChunkOverlap,
@@ -718,9 +717,37 @@ func searchHit(
 			hit.Excerpt = sanitizePlainExcerpt(chunks[member.ChunkIndex].Text)
 		}
 	default:
-		hit.Excerpt = sanitizeLexicalExcerpt(member.Excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], member.Excerpt))
 	}
 	return hit
+}
+
+// originalExcerpt restores the review's spelling in a lexical excerpt, which the
+// index returns folded, keeping the marks that show where text was cut. An
+// excerpt with no closing mark runs to the end, so the caller's cut is the only
+// one.
+func originalExcerpt(content, excerpt string) string {
+	body, cut := strings.CutSuffix(excerpt, " … ")
+	head := ""
+	start := strings.Index(content, body)
+	end := start + len(body)
+	if start < 0 {
+		for _, mark := range []string{" … ", "… "} {
+			if rest, ok := strings.CutPrefix(body, mark); ok {
+				body, head = rest, mark
+				break
+			}
+		}
+		start, end, _ = textmatch.Find(content, body, true)
+	}
+	switch {
+	case start < 0:
+		return excerpt
+	case cut:
+		whole := textcut.PrefixBytes(content, end)
+		return head + whole[min(start, len(whole)):] + " … "
+	}
+	return head + content[start:]
 }
 
 func sourceMatchesFilters(source storage.SearchReviewSource, filters SearchFilters) bool {
@@ -753,53 +780,8 @@ func semanticPageBounded(resultCount, requestedLimit int, ceilingReached bool) b
 	return resultCount < requestedLimit && ceilingReached
 }
 
-func sanitizeLexicalExcerpt(value string) string {
-	value = sanitizeControls(value)
-	value = truncateMarkedExcerpt(value, excerptRuneLimit)
-	value = html.EscapeString(value)
-	value = strings.ReplaceAll(value, "\ue000", "<mark>")
-	value = strings.ReplaceAll(value, "\ue001", "</mark>")
-	return value
-}
-
-func truncateMarkedExcerpt(value string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	var result strings.Builder
-	contentRunes := 0
-	marked := false
-	for _, current := range value {
-		switch current {
-		case '\ue000':
-			if contentRunes < limit && !marked {
-				result.WriteRune(current)
-				marked = true
-			}
-		case '\ue001':
-			if marked {
-				result.WriteRune(current)
-				marked = false
-			}
-		default:
-			if contentRunes == limit {
-				if marked {
-					result.WriteRune('\ue001')
-				}
-				return result.String()
-			}
-			result.WriteRune(current)
-			contentRunes++
-		}
-	}
-	if marked {
-		result.WriteRune('\ue001')
-	}
-	return result.String()
-}
-
 func sanitizePlainExcerpt(value string) string {
-	return truncateRunes(sanitizeControls(value), excerptRuneLimit)
+	return textcut.PrefixRunes(sanitizeControls(value), excerptRuneLimit)
 }
 
 func sanitizeControls(value string) string {
@@ -810,14 +792,6 @@ func sanitizeControls(value string) string {
 		}
 		return -1
 	}, value)
-}
-
-func truncateRunes(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit])
 }
 
 func (service *Service) semanticReason(err error) string {

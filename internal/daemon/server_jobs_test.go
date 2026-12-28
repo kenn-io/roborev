@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gittest "go.kenn.io/kit/git/test"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -170,6 +171,27 @@ func TestHandleListJobsMultiRepoFilter(t *testing.T) {
 		assert.Len(resp.Jobs, 2, "respects the page limit")
 		assert.True(resp.HasMore, "more jobs remain in the scoped set")
 	})
+}
+
+// Reviews synced before cloning are stored under the remote URL, which the
+// repo picker sends back as a ?repo= path.
+func TestHandleListJobsSyncedURLRepoFilter(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+
+	local, _ := seedRepoWithJobs(t, db, filepath.Join(tmpDir, "clone"), 2, "clone")
+	const remote = "https://example.com/team/widgets.git"
+	id, err := db.GetOrCreateRepoByIdentity(remote, "remote")
+	require.NoError(t, err)
+	synced, err := db.GetRepoByID(id)
+	require.NoError(t, err)
+	require.Equal(t, remote, synced.RootPath)
+	testutil.CreateCompletedReview(t, db, id, "dirty", "test", "synced")
+
+	query := "repo=" + url.QueryEscape(remote)
+	assert.Len(fetchJobs(t, server, query).Jobs, 1)
+	query += "&repo=" + url.QueryEscape(local.RootPath)
+	assert.Len(fetchJobs(t, server, query).Jobs, 3)
 }
 
 func TestListJobsPagination(t *testing.T) {
@@ -359,7 +381,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
@@ -378,11 +400,21 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		assert.Equal(t, 0, queued)
 	})
 
+	t.Run("stored prompt on excluded branch returns skipped", func(t *testing.T) {
+		req := EnqueueRequest{RepoPath: repoDir, GitRef: "run", Agent: "test", CustomPrompt: "Summarize changes"}
+		w := enqueueRaw(t, server, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp EnqueueSkippedResponse
+		testutil.DecodeJSON(t, w, &resp)
+		assert.True(t, resp.Skipped)
+		assert.Contains(t, resp.Reason, "wip-feature")
+	})
+
 	t.Run("enqueue on non-excluded branch succeeds", func(t *testing.T) {
 		// Switch to a non-excluded branch
 		repo.CheckoutNewBranch("feature-ok")
 
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
@@ -395,11 +427,12 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 
 func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 	tests := []struct {
-		name          string
-		source        string
-		currentBranch string
-		targetBranch  string
-		wantSkipped   bool
+		name                  string
+		jobType, analysisType string
+		source                string
+		currentBranch         string
+		targetBranch          string
+		wantSkipped           bool
 	}{
 		{
 			name:          "allows target when checkout is excluded",
@@ -415,12 +448,22 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 			wantSkipped:   true,
 		},
 		{
+			name:          "manual review from excluded checkout",
+			currentBranch: "wip-feature",
+			targetBranch:  "feature-ok",
+		},
+		{
 			// excluded_branches applies to automatic reviews only; a manual
 			// review may target an excluded branch explicitly.
 			name:          "manual review targets excluded branch",
 			currentBranch: "feature-ok",
 			targetBranch:  "wip-feature",
 		},
+		{name: "analysis from excluded checkout", analysisType: "refactor", currentBranch: "wip-feature", targetBranch: "feature-ok"},
+		{name: "analysis targets excluded branch", analysisType: "refactor", currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
+		{name: "branchless compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature"},
+		{name: "compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature", targetBranch: "feature-ok"},
+		{name: "compact targets excluded branch", jobType: storage.JobTypeCompact, currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
 	}
 
 	for _, tt := range tests {
@@ -440,6 +483,11 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 				Branch:   tt.targetBranch,
 				Agent:    "test",
 				Source:   tt.source,
+			}
+			if tt.analysisType != "" || tt.jobType != "" {
+				reqData.CustomPrompt = "fixture"
+				reqData.AnalysisType = tt.analysisType
+				reqData.JobType = tt.jobType
 			}
 			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
@@ -625,11 +673,11 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	configContent := `excluded_commit_patterns = ["[skip review]", "[wip]"]`
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
-	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *RawJSONOutput) {
+	freeze := func(t *testing.T, gitRef, source string) (targetDescriptor, *RawJSONOutput) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
-			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test"},
+			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test", Source: source},
 			gitRef:       gitRef,
 			checkoutRoot: repoDir,
 			repoRoot:     repoDir,
@@ -638,23 +686,17 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 
 	repo.CommitEmpty("wip: checkpoint [skip review]")
 
-	t.Run("matching commit returns skipped", func(t *testing.T) {
-		_, early := freeze(t, "HEAD")
-		require.NotNil(t, early)
-		assert.Equal(t, http.StatusOK, early.Status)
-		resp, ok := early.Body.(EnqueueSkippedResponse)
-		require.True(t, ok)
-		assert.True(t, resp.Skipped)
-		assert.Contains(t, resp.Reason, "excluded")
-
-		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-		assert.Equal(t, 0, queued)
-	})
+	for _, ref := range []string{"HEAD", "HEAD~1..HEAD"} {
+		t.Run("manual review "+ref, func(t *testing.T) {
+			_, early := freeze(t, ref, "")
+			require.Nil(t, early)
+		})
+	}
 
 	repo.CommitEmpty("feat: add endpoint")
 
 	t.Run("non-matching commit freezes normally", func(t *testing.T) {
-		desc, early := freeze(t, "HEAD")
+		desc, early := freeze(t, "HEAD", storage.JobSourcePostCommit)
 		require.Nil(t, early)
 		assert.Positive(t, desc.commitID)
 		assert.NotEmpty(t, desc.gitRef)
@@ -670,7 +712,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 				repo.CommitEmpty(fmt.Sprintf("[wip] checkpoint %d", i))
 			}
 
-			_, early := freeze(t, base+"..HEAD")
+			_, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.NotNil(t, early)
 			assert.Equal(t, http.StatusOK, early.Status)
 			resp, ok := early.Body.(EnqueueSkippedResponse)
@@ -686,7 +728,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			repo.CommitEmpty("[wip] temp")
 			repo.CommitEmpty("feat: real work")
 
-			desc, early := freeze(t, base+"..HEAD")
+			desc, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
@@ -734,7 +776,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			// GetRangeCommits fails because git can't load tip's
 			// fake parent. The exclusion block is skipped and the
 			// descriptor freezes normally.
-			desc, early := freeze(t, base+".."+tip)
+			desc, early := freeze(t, base+".."+tip, storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
@@ -940,6 +982,20 @@ func TestFindCompatibleReusableSessionHistory(t *testing.T) {
 
 		assert.Equal(t, "-opaque-session", f.reusableSession(target))
 	})
+}
+
+func TestHandleEnqueueOtherBranchTarget(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	base := repo.CommitFile("base", "base", "base")
+	repo.Run("checkout", "-b", "feature")
+	tip := repo.CommitFile("feature", "feature", "feature")
+	repo.Run("checkout", "-b", "other", base)
+	for _, ref := range []string{tip, base + ".." + tip} {
+		req := EnqueueRequest{RepoPath: repo.Root, GitRef: ref, Agent: "test", Branch: "other"}
+		job := enqueueViaHTTP(t, server, req)
+		assert.Empty(t, job.Branch)
+	}
 }
 
 func TestHandleEnqueueBranchFallback(t *testing.T) {
@@ -1452,6 +1508,17 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitTestGitRepo(t, repoDir)
+	checkRangeFromRootCommit(t, repoDir)
+}
+
+func TestHandleEnqueueRangeFromRootCommitSHA256(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	checkRangeFromRootCommit(t, repo.Root)
+}
+
+func checkRangeFromRootCommit(t *testing.T, repoDir string) {
+	t.Helper()
 
 	// Get the root commit SHA
 	rootSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
@@ -1460,14 +1527,8 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	// Add a second commit so we have a range
 	testFile := filepath.Join(repoDir, "second.txt")
 	require.NoError(t, os.WriteFile(testFile, []byte("second"), 0o644))
-	for _, args := range [][]string{
-		{"git", "-C", repoDir, "add", "."},
-		{"git", "-C", repoDir, "commit", "-m", "second"},
-	} {
-		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%v: %s", args, out)
-	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "second")
 	endSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
 	require.NoError(t, err, "resolve end SHA")
 
@@ -1489,7 +1550,16 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	testutil.DecodeJSON(t, w, &job)
 
 	// The stored range should use the empty tree SHA as the start
-	expectedRef := gitpkg.EmptyTreeSHA + ".." + endSHA
+	tree := runGit(t, repoDir, "hash-object", "-t", "tree", "--stdin")
+	expectedRef := strings.TrimSpace(tree) + ".." + endSHA
+	assert.Equal(t, expectedRef, job.GitRef)
+
+	// A saved range that starts at the empty tree can be reviewed again
+	reqData.GitRef = job.GitRef
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
+
+	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
+	testutil.DecodeJSON(t, w, &job)
 	assert.Equal(t, expectedRef, job.GitRef)
 }
 
@@ -1523,6 +1593,30 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid start commit")
 }
 
+func TestHandleEnqueueSingleCommitShallowBoundary(t *testing.T) {
+	source := testutil.NewTestRepoWithCommit(t)
+	source.CommitFile("one.go", "package p\n", "one")
+	clone := filepath.Join(t.TempDir(), "shallow")
+	source.Run("clone", "--quiet", "--depth", "1", "--no-local", "file://"+source.Root, clone)
+
+	server, _, _ := newTestServer(t)
+	req := EnqueueRequest{RepoPath: clone, GitRef: "HEAD", Agent: "test"}
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	// Fetching the parent separately leaves HEAD at the shallow boundary.
+	source.Run("branch", "parent", "HEAD^")
+	source.Run("-C", clone, "fetch", "--depth", "1", "origin", "parent")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	source.Run("-C", clone, "fetch", "--unshallow")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
 // TestHandleEnqueueRangeShallowBoundaryRejects covers "roborev review <start>
 // <end>" in a shallow clone whose oldest commit is <start>. Its parent was not
 // fetched, so <start>^ does not resolve, but <start> is not a root commit:
@@ -1550,7 +1644,7 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "is not in this clone")
+	assert.Contains(t, w.Body.String(), "before its parent")
 }
 
 func TestJobIDQueryParsing(t *testing.T) {
@@ -1578,6 +1672,27 @@ func TestHandleListJobsRejectsUnknownStatus(t *testing.T) {
 	for _, status := range storage.JobStatusNames() {
 		t.Run(status, func(t *testing.T) {
 			fetchJobs(t, server, "status="+status)
+		})
+	}
+}
+
+func TestHandleListJobsRejectsUnknownJobType(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	for _, jobType := range []string{"reviews", "review,range", "Review"} {
+		t.Run(jobType, func(t *testing.T) {
+			rr := serveHuma(t, server, http.MethodGet, "/api/jobs?job_type="+url.QueryEscape(jobType), nil)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "unknown job type")
+			assert.Contains(t, rr.Body.String(), "synthesis")
+		})
+	}
+	for _, jobType := range []string{
+		storage.JobTypeReview, storage.JobTypeGoalReview, storage.JobTypeRange, storage.JobTypeDirty,
+		storage.JobTypeTask, storage.JobTypeInsights, storage.JobTypeCompact, storage.JobTypeFix,
+		storage.JobTypeClassify, storage.JobTypeSynthesis,
+	} {
+		t.Run(jobType, func(t *testing.T) {
+			fetchJobs(t, server, "job_type="+jobType)
 		})
 	}
 }
@@ -2345,7 +2460,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		assert.Equal(t, "feature-x", job.Branch)
 	})
 
-	t.Run("inferred branch is subject to exclusion", func(t *testing.T) {
+	t.Run("inferred branch exclusion skips only the hook review", func(t *testing.T) {
 		server, db, tmpDir := newTestServer(t)
 		repoDir := filepath.Join(tmpDir, "testrepo")
 		repo := testutil.InitTestGitRepo(t, repoDir)
@@ -2360,7 +2475,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		))
 
 		w := enqueue(t, server, EnqueueRequest{
-			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
+			RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit,
 		})
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -2374,6 +2489,9 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 
 		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 		assert.Zero(t, queued, "no job should be enqueued for excluded inferred branch")
+
+		job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"})
+		assert.Equal(t, "wip-feature", job.Branch)
 	})
 
 	t.Run("post-commit inferred branch matches exclusion glob", func(t *testing.T) {

@@ -33,6 +33,8 @@ func TestCheckSuperpowersPlan(t *testing.T) {
 		{"duplicate goal", "**Goal:** Feature\n**Goal:** Other\n### Task 1: Change\n", 1},
 		{"no tasks", "**Goal:** Feature\n", 1},
 		{"duplicate tasks", "**Goal:** Feature\n### Task 1: A\n### Task 1: B\n", 1},
+		{"distinct dotted tasks", "**Goal:** Feature\n### Task 1.1: A\n### Task 1.2: B\n", 0},
+		{"duplicate dotted tasks", "**Goal:** Feature\n### Task 1.1: A\n### Task 1.1: B\n", 1},
 		{"fenced declarations ignored", "**Goal:** Feature\n```md\n**Goal:** Example\n### Task 1: Example\n```\n### Task 1: Change\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

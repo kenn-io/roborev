@@ -118,6 +118,18 @@ func repoHistoryIDs(ctx context.Context, q historyQuerier, checkout Repo) ([]int
 	return nil, sql.ErrNoRows
 }
 
+// CheckoutHistory scopes reports to the same jobs as a checkout's job list.
+type CheckoutHistory struct {
+	CheckoutID int64
+	RepoIDs    []int64
+}
+
+func (h CheckoutHistory) filter() (string, []any) {
+	o := collectListJobsOptions(WithRepoIDs(h.RepoIDs), WithHistoryCheckout(h.CheckoutID))
+	conditions, args := o.appendHistoryFilter(nil, nil)
+	return strings.Join(conditions, " AND "), args
+}
+
 // SearchRepoIDs keeps an explicit path exact. Names may span checkouts,
 // but must still identify one repository.
 func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, error) {

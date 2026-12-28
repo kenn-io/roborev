@@ -136,7 +136,7 @@ func ConfigPath(opts Options) (string, error) {
 		return filepath.Join(home, ".claude.json"), nil
 	case skills.AgentCodex, skills.AgentGrok:
 		return filepath.Join(dir, "config.toml"), nil
-	case skills.AgentDroid, skills.AgentCursor, skills.AgentOmp:
+	case skills.AgentDroid, skills.AgentCursor, skills.AgentOmp, skills.AgentPi:
 		return filepath.Join(dir, "mcp.json"), nil
 	case skills.AgentCopilot:
 		return filepath.Join(dir, "mcp-config.json"), nil
@@ -208,7 +208,7 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 		entry[urlKey] = opts.URL
 	}
 	switch opts.Agent {
-	case skills.AgentClaude, skills.AgentDroid, skills.AgentZcode, skills.AgentOmp:
+	case skills.AgentClaude, skills.AgentDroid, skills.AgentZcode, skills.AgentOmp, skills.AgentPi:
 		entry["type"] = opts.Transport
 	case skills.AgentCopilot:
 		entry["type"] = opts.Transport

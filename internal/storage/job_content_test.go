@@ -325,7 +325,6 @@ func TestEnqueueJobRollsBackWhenContentWriteFails(t *testing.T) {
 // created.
 func openLegacyContentDB(t *testing.T) (string, *DB) {
 	t.Helper()
-	require.NoError(t, registerContentFunctions())
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	raw, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")
 	require.NoError(t, err)

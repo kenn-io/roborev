@@ -86,7 +86,9 @@ func newGoldenTestRepo(t *testing.T) *testRepo {
 // writeFile is a small helper for golden scenarios.
 func (r *testRepo) writeFile(name, content string) {
 	r.t.Helper()
-	require.NoError(r.t, os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o644))
+	path := filepath.Join(r.dir, name)
+	require.NoError(r.t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(r.t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 // commitFile stages a single file and commits with the supplied message,

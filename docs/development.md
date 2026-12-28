@@ -46,8 +46,8 @@ with cgo enabled and `Distribution` set to `homebrew`:
 make homebrew VERSION=1.2.3 BINDIR=/path/to/bin
 ```
 
-Other `make` and GoReleaser builds read `Distribution` from the `DISTRIBUTION`
-variable, which is empty by default.
+Other `make` builds read `Distribution` from the `DISTRIBUTION` variable, which
+is empty by default.
 
 ### Container image
 
@@ -165,7 +165,6 @@ To add an agent:
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-    Update the `--agent` help in `cmd/roborev/ghaction.go` to match.
 1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
     `cmd/roborev/review.go`.
 1. Add the agent to `expectedAgents` in
@@ -256,12 +255,44 @@ go test ./internal/agent/  # Test specific package
 Ordinary unit tests are deterministic and offline. They do not authenticate to
 Codex, contact a model, or run the live skill conformance evaluation.
 
+### CI on pull requests and on main
+
+A pull request runs the logic tests once on Linux, plus lint, the API checks,
+and the web checks when web files change. Every push to main also runs:
+
+- race detection and coverage
+- Windows and macOS tests
+- tests behind the `integration` build tag, which start real daemons and
+    services
+- PostgreSQL tests
+
+The merge queue runs the Linux race tests except `internal/daemon`, coverage,
+and the PostgreSQL tests. Windows, macOS, and daemon race failures can first
+show up on main.
+
+CodeQL runs on main and weekly.
+
+A pull request adds a suite only when it changes files that suite covers:
+
+- Windows or macOS Go files: the Windows and macOS tests
+- files with the `integration` tag: those tests, on Linux
+- `internal/storage` or daemon sync files: the PostgreSQL tests
+
+To run everything for a branch, start the CI workflow by hand:
+`gh workflow run ci.yml --ref <branch>`. Do this after you change a job in
+`ci.yml` that pull requests skip.
+
+Put a test behind the `integration` tag when it builds the roborev binary or
+starts a daemon, service, or container. Run the pull request tests locally with
+`./scripts/ci-test-fast.sh <report-dir>`.
+
 ### CI runners
 
-CI uses GitHub-hosted `ubuntu-latest`, `macos-latest`, and `windows-2025`
+CI uses GitHub-hosted `ubuntu-26.04`, `macos-latest`, and `windows-2025`
 runners. Test jobs restore a daily Go module and build cache saved by main's
-test legs for each OS. Other jobs use the default `actions/setup-go` cache. The
-lint job also restores main's custom golangci-lint binary and analysis cache.
+test legs for each OS. The lint job restores its own daily cache saved on main:
+Go build results, modules, the custom golangci-lint binary, and its analysis
+results. Other jobs use the default `actions/setup-go` cache.
 
 The exceptions are the seconds-long `CI gate`, `go-changes`, and
 `Sibling pins on main` jobs. They run on the Namespace profile
@@ -270,6 +301,11 @@ That profile uses Namespace's
 [Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
 which disables workload access to Namespace features and APIs; GitHub fork
 approvals, token permissions, and secrets are separate controls.
+
+Merge queue runs also use Namespace, so that a shortage of GitHub-hosted runners
+cannot hold the queue past its time limit. When the event is `merge_group`, jobs
+use `namespace-profile-linux-4cpu`. Give each new job that runs in the queue the
+same `runs-on` expression. Pull request checks do not test that path.
 
 Runner selection lives in `.github/workflows/ci.yml` and
 `.github/workflows/windows-migration.yml`. The PR dispatchers call the workflow

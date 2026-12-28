@@ -551,7 +551,9 @@ describe("SettingsView", () => {
   it("disables every control for a remote session", async () => {
     await renderLoaded(false);
     expect(
-      screen.getByText("Settings can only be changed from this computer."),
+      screen.getByText(
+        "Settings can be changed only on the daemon's computer, without a web token or proxy.",
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
@@ -859,7 +861,7 @@ describe("SettingsView repositories", () => {
         },
         {
           ...lib,
-          name: "Library",
+          name: "Müller",
           root_path: "/src/module",
           review_origin: "/src/module",
         },
@@ -873,8 +875,8 @@ describe("SettingsView repositories", () => {
     });
     await fireEvent.input(search, { target: { value: " TEAM/ " } });
     expect(screen.getByText("example.com/team/app")).toBeInTheDocument();
-    expect(screen.queryByText("Library")).toBeNull();
-    await fireEvent.input(search, { target: { value: "library" } });
+    expect(screen.queryByText("Müller")).toBeNull();
+    await fireEvent.input(search, { target: { value: "muller" } });
     expect(screen.getByText("/src/module")).toBeInTheDocument();
     expect(screen.queryByText("example.com/team/app")).toBeNull();
     await fireEvent.input(search, { target: { value: "/work/" } });

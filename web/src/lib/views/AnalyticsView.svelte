@@ -42,6 +42,7 @@
     type LatencyPercentile,
     type SeriesGroup,
   } from "../utils/analytics-series";
+  import { withCurrent } from "../utils/with-current";
 
   interface Props {
     store?: AnalyticsStore;
@@ -123,10 +124,10 @@
     ),
   );
   const agentOptions = $derived(
-    selectOptions("All agents", snapshot?.options.agents ?? []),
+    selectOptions("All agents", snapshot?.options.agents ?? [], filters.agent),
   );
   const modelOptions = $derived(
-    selectOptions("All models", snapshot?.options.models ?? []),
+    selectOptions("All models", snapshot?.options.models ?? [], filters.model),
   );
 
   const activeSplit = $derived<AnalyticsSplit>(
@@ -247,11 +248,12 @@
   function selectOptions(
     allLabel: string,
     values: string[],
+    selected: string,
   ): SelectDropdownOption[] {
-    return [
-      { value: "", label: allLabel },
-      ...values.filter(Boolean).map((value) => ({ value, label: value })),
-    ];
+    const options = values
+      .filter(Boolean)
+      .map((value) => ({ value, label: value }));
+    return withCurrent([{ value: "", label: allLabel }, ...options], selected);
   }
 
   function splitValueLabel(value: string): string {

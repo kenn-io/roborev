@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonlog"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -33,9 +34,12 @@ import (
 var lifecycleOut io.Writer = os.Stderr
 
 var (
-	// Polling intervals for waitForJob - exposed for testing
+	// Job waits poll at least every pollStartInterval; only stream reconnects back off to pollMaxInterval.
 	pollStartInterval = 1 * time.Second
 	pollMaxInterval   = 5 * time.Second
+
+	// statusRequestTimeout bounds the status command's request - exposed for testing.
+	statusRequestTimeout = 2 * time.Second
 
 	// Update daemon restart controls - exposed for testing. The wait must
 	// absorb slow Windows cold starts (antivirus rescans a freshly updated
@@ -60,16 +64,16 @@ var (
 	getAnyRunningDaemonForStart = daemon.GetAnyRunningDaemonContext
 	listAllRuntimes             = daemon.ListJudgedRuntimes
 	cleanupZombieDaemons        = daemon.CleanupZombieDaemons
-	isPIDAliveForUpdate         = isPIDAliveForUpdateDefault
+	runtimeStale                = (*daemon.RuntimeInfo).Stale
 	startDaemonForEnsure        = startDaemon
 	startDaemonDetached         = startDetachedDaemon
 	stopDaemonForUpdate         = stopDaemon
-	startUpdatedDaemon          = func(binDir string) error {
+	startUpdatedDaemon          = func(binDir string) (daemonLaunch, error) {
 		workDir, err := daemonWorkingDir()
 		if err != nil {
-			return err
+			return daemonLaunch{}, err
 		}
-		return startDaemonDetached(context.Background(), detachedDaemonOptions{
+		return spawnDaemon(context.Background(), detachedDaemonOptions{
 			Executable: updatedRoborevBinary(binDir),
 			Args:       []string{"daemon", "run"},
 			Dir:        workDir,
@@ -90,7 +94,7 @@ var (
 )
 
 // ErrDaemonNotRunning indicates no responsive daemon runtime was found.
-var ErrDaemonNotRunning = fmt.Errorf("daemon not running (no responsive daemon found)")
+var ErrDaemonNotRunning = errors.New("no responsive daemon found")
 
 type detachedDaemonOptions struct {
 	Executable      string
@@ -373,6 +377,10 @@ func ignoreUpgradeDeferred(err error) error {
 	return err
 }
 
+func clientConfigHint() string {
+	return "fix " + config.GlobalConfigPath() + ", or the auth key, TLS file, or environment variable named in the error, and try again"
+}
+
 func ensureDaemonWith(keepBusy bool) (err error) {
 	defer func() {
 		if err == nil {
@@ -382,7 +390,11 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 			return
 		}
 		hint := "start the local daemon with 'roborev daemon start', or run 'roborev doctor' to diagnose setup"
-		if serverAddr != "" {
+		if errors.Is(err, daemon.ErrClientConfig) {
+			hint = clientConfigHint()
+		} else if errors.Is(err, daemon.ErrDaemonAccessDenied) {
+			hint = ""
+		} else if serverAddr != "" {
 			hint = "check the --server address and that daemon's availability, or omit --server to use the local daemon"
 		}
 		if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
@@ -461,11 +473,15 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 	// not serve /api/ping, but they can still hold the default port and DB.
 	// Cleanup uses only this data directory's runtime records. Never adopt
 	// an unpublished daemon by probing the shared default loopback port.
-	cleanupZombieDaemons(fallbackDaemonEndpoint())
+	cleanupZombieDaemons()
 
 	runtimes, err := liveDaemonRuntimes()
 	if err != nil {
 		return err
+	}
+	if keepBusy && len(runtimes) > 0 {
+		// Recovery can wait minutes on the silent daemon, so a git hook leaves it alone.
+		return fmt.Errorf("daemon (pid %d) is running but not answering; stop that process", runtimes[0].PID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), daemonStartTimeout)
 	defer cancel()
@@ -507,23 +523,43 @@ func managedDaemon() (service string, managed bool) {
 	return service, managed || os.Getenv("ROBOREV_NO_AUTOSTART") == "1"
 }
 
-// awaitManagedDaemon starts the service unit and waits for its daemon,
-// instead of spawning one that would inherit this caller's environment.
-// launchctl kickstart blocks while a job is throttled, so the start shares
-// the wait's deadline.
-func awaitManagedDaemon(service string, wait time.Duration) error {
-	unit := service
-	// A bare launchd label names the job in the user's GUI domain.
-	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
-		unit = fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
+func daemonStartAdvice() (command, advice string) {
+	if serverAddr != "" {
+		return "", "check the --server address, or omit --server to use the local daemon"
 	}
+	service, managed := managedDaemon()
+	if !managed {
+		return "roborev daemon start", "run roborev daemon start"
+	}
+	return managedStartAdvice(serviceUnit(service))
+}
+
+func managedStartAdvice(unit string) (string, string) {
+	if unit == "" {
+		return "", "start the daemon through its service manager"
+	}
+	if strings.Trim(unit, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._:/-") != "" {
+		unit = daemon.ShellEscape(unit)
+	}
+	command := serviceStartCommand + " " + unit
+	return command, "run " + command
+}
+
+func serviceUnit(service string) string {
+	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
+		return fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
+	}
+	return service
+}
+
+// launchctl kickstart can block while throttled, so it shares the wait's deadline.
+func awaitManagedDaemon(service string, wait time.Duration) error {
+	unit := serviceUnit(service)
+	_, hint := managedStartAdvice(unit)
 	if pendingStartPause != nil && *pendingStartPause {
 		// The service starts its daemon unpaused, so its workers could claim
 		// queued jobs before the pause request lands.
-		hint := "start it through its service manager, then retry roborev pause"
-		if unit != "" {
-			hint = "run " + serviceStartCommand + " " + unit + ", then retry roborev pause"
-		}
+		hint += ", then retry roborev pause"
 		return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
 	}
 	// ensureDaemon callers pass no context yet; the wait is bounded here.
@@ -541,10 +577,6 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	hint := "start it through its service manager"
-	if unit != "" {
-		hint = "run " + serviceStartCommand + " " + unit
-	}
 	return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
 }
 
@@ -555,7 +587,7 @@ func liveDaemonRuntimes() ([]*daemon.RuntimeInfo, error) {
 	}
 	var live []*daemon.RuntimeInfo
 	for _, info := range runtimes {
-		if info.Stale() {
+		if runtimeStale(info) {
 			continue
 		}
 		live = append(live, info)
@@ -568,8 +600,7 @@ func startDaemon() error {
 		fmt.Fprintln(lifecycleOut, "Starting daemon...")
 	}
 
-	var startupLogPath string
-	var startupLogOffset int64
+	var launch daemonLaunch
 	// The launcher reports exactly one exit. Buffer it so a ready daemon can
 	// outlive this caller without blocking its eventual exit callback.
 	exited := make(chan error, 1)
@@ -632,15 +663,6 @@ func startDaemon() error {
 			if err != nil {
 				return fmt.Errorf("failed to find executable: %w", err)
 			}
-			stdout, stderr, closeLogs, err := openDetachedDaemonLogs()
-			if err != nil {
-				return err
-			}
-			defer closeLogs()
-			startupLogOffset, err = stderr.Seek(0, io.SeekEnd)
-			if err != nil {
-				return fmt.Errorf("locate daemon startup log: %w", err)
-			}
 			args := []string{"daemon", "run"}
 			if pendingStartPause != nil {
 				args = append(args, fmt.Sprintf("--queue-paused=%t", *pendingStartPause))
@@ -649,19 +671,17 @@ func startDaemon() error {
 			if err != nil {
 				return err
 			}
-			if err := startDaemonDetached(ctx, detachedDaemonOptions{
+			launch, err = spawnDaemon(ctx, detachedDaemonOptions{
 				Executable:      exe,
 				Args:            args,
 				Dir:             workDir,
 				Env:             daemonSpawnEnv(os.Environ(), workDir),
-				Stdout:          stdout,
-				Stderr:          stderr,
 				RefuseEphemeral: os.Getenv("ROBOREV_TEST_ALLOW_AUTOSTART") != "1",
 				Exited:          func(err error) { exited <- err },
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
-			startupLogPath = stderr.Name()
 			started := time.Now()
 			progress := time.NewTicker(15 * time.Second)
 			defer progress.Stop()
@@ -694,14 +714,13 @@ func startDaemon() error {
 						// the database owner finishes initializing.
 						return nil
 					}
-					return fmt.Errorf("daemon exited during startup: %w%s", childExit,
-						daemonStartupLogSummary(startupLogPath, startupLogOffset))
+					return launch.failure(fmt.Errorf("daemon exited during startup: %w", childExit))
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-progress.C:
 					fmt.Fprintf(lifecycleOut, "Still waiting for daemon startup (%s elapsed; timeout %s).%s\n",
 						time.Since(started).Round(time.Second), daemonStartTimeout,
-						daemonStartupLogSummary(startupLogPath, startupLogOffset))
+						launch.latestMessage())
 				case <-time.After(50 * time.Millisecond):
 				}
 			}
@@ -709,12 +728,20 @@ func startDaemon() error {
 	}
 	if _, _, err := manager.Ensure(startupCtx, daemonStartTimeout); err != nil {
 		if childExit != nil && errors.Is(err, context.Canceled) {
-			err = fmt.Errorf("daemon exited during startup: %w%s", childExit,
-				daemonStartupLogSummary(startupLogPath, startupLogOffset))
+			err = launch.failure(fmt.Errorf("daemon exited during startup: %w", childExit))
 		}
-		if errors.Is(err, context.DeadlineExceeded) && startupLogPath != "" {
+		if errors.Is(err, context.DeadlineExceeded) && launch.logPath != "" {
+			// A child that has logged no error is slow, and its latest
+			// message says how far it got. A logged error joins the first line.
+			var summary string
+			if reason := launch.startupError(); reason != "" {
+				err = fmt.Errorf("%w: %s", err, reason)
+				summary = "\nStartup log: " + launch.logPath
+			} else {
+				summary = launch.latestMessage()
+			}
 			return withHint(fmt.Errorf("failed to start daemon: %w\nDaemon did not become ready within %s; it may still be initializing.%s",
-				err, daemonStartTimeout, daemonStartupLogSummary(startupLogPath, startupLogOffset)),
+				err, daemonStartTimeout, summary),
 				"inspect the startup log, then run 'roborev doctor' or 'roborev daemon status' before retrying")
 		}
 		return withHint(fmt.Errorf("failed to start daemon: %w", err), "inspect the startup log and run 'roborev doctor' or 'roborev daemon status' before retrying")
@@ -722,15 +749,56 @@ func startDaemon() error {
 	return nil
 }
 
-// daemonStartupLogSummary excludes log entries from earlier startup attempts.
-func daemonStartupLogSummary(path string, offset int64) string {
-	summary := "\nStartup log: " + path
-	file, err := os.Open(path)
+// daemonLaunch locates what one spawned daemon writes to the startup log.
+type daemonLaunch struct {
+	logPath string
+	offset  int64 // the log's size before the daemon started
+}
+
+// spawnDaemon starts a detached daemon with its output appended to the startup logs.
+func spawnDaemon(ctx context.Context, opts detachedDaemonOptions) (daemonLaunch, error) {
+	stdout, stderr, closeLogs, err := openDetachedDaemonLogs()
+	if err != nil {
+		return daemonLaunch{}, err
+	}
+	defer closeLogs()
+	offset, err := stderr.Seek(0, io.SeekEnd)
+	if err != nil {
+		return daemonLaunch{}, fmt.Errorf("locate daemon startup log: %w", err)
+	}
+	opts.Stdout, opts.Stderr = stdout, stderr
+	if err := startDaemonDetached(ctx, opts); err != nil {
+		return daemonLaunch{}, err
+	}
+	return daemonLaunch{logPath: stderr.Name(), offset: offset}, nil
+}
+
+// startupError returns the error the daemon logged, or "" when it logged none.
+func (l daemonLaunch) startupError() string {
+	// An unreadable log yields no reason; callers still name the log.
+	reason, _ := kitdaemon.StartupError(l.logPath, l.offset)
+	return strings.TrimPrefix(reason, "Error: ")
+}
+
+// failure adds the daemon's logged error and the log path to err. The reason
+// joins the first line, which is all the hook warning and doctor show. With no
+// logged error, such as after a panic, the latest message stands in.
+func (l daemonLaunch) failure(err error) error {
+	if reason := l.startupError(); reason != "" {
+		return fmt.Errorf("%w: %s\nStartup log: %s", err, reason, l.logPath)
+	}
+	return fmt.Errorf("%w%s", err, l.latestMessage())
+}
+
+// latestMessage reports the startup log's last line from this launch.
+func (l daemonLaunch) latestMessage() string {
+	summary := "\nStartup log: " + l.logPath
+	file, err := os.Open(l.logPath)
 	if err != nil {
 		return summary
 	}
 	defer file.Close()
-	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+	if _, err := file.Seek(l.offset, io.SeekStart); err != nil {
 		return summary
 	}
 	data, err := io.ReadAll(file)
@@ -741,6 +809,19 @@ func daemonStartupLogSummary(path string, offset int64) string {
 		summary += "\nLatest startup message: " + last[strings.LastIndexByte(last, '\n')+1:]
 	}
 	return summary
+}
+
+// stoppedDaemonLog returns the startup log to name when the local daemon is not
+// running, or "" when there is none or a service manager holds the daemon's log.
+func stoppedDaemonLog() string {
+	if _, managed := managedDaemon(); managed || serverAddr != "" {
+		return ""
+	}
+	path := daemonStderrLogPath()
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	return path
 }
 
 func findDaemonForStart(ctx context.Context) (*daemon.RuntimeInfo, error) {
@@ -758,15 +839,20 @@ func daemonStartupContenderExists() (bool, error) {
 	// Logging starts before database setup, so check it first. Probing the
 	// database lock while another daemon owns the log lock could temporarily
 	// take ownership away from that daemon before it reaches database setup.
-	owned, err := daemonLogOwnerExists(config.DataDir())
+	owned, err := daemonlog.OwnerExists(config.DataDir())
 	if err != nil || owned {
 		return owned, err
 	}
 	return daemonDatabaseOwnerExists(storage.DefaultDBPath())
 }
 
+func daemonStderrLogPath() string {
+	return filepath.Join(config.DataDir(), "logs", "daemon.stderr.log")
+}
+
 func openDetachedDaemonLogs() (*os.File, *os.File, func(), error) {
-	logDir := filepath.Join(config.DataDir(), "logs")
+	stderrPath := daemonStderrLogPath()
+	logDir := filepath.Dir(stderrPath)
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, nil, nil, fmt.Errorf("create daemon log directory: %w", err)
 	}
@@ -774,7 +860,7 @@ func openDetachedDaemonLogs() (*os.File, *os.File, func(), error) {
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open daemon stdout log: %w", err)
 	}
-	stderr, err := os.OpenFile(filepath.Join(logDir, "daemon.stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	stderr, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		_ = stdout.Close()
 		return nil, nil, nil, fmt.Errorf("open daemon stderr log: %w", err)

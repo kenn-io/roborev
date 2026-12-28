@@ -54,7 +54,7 @@ Current date: GOLDEN_DATE (UTC)
 
 ## Per-Commit Reviews in This Range
 
-The following commits in this range have already been individually reviewed.
+The following commits have reviews or developer comments.
 Issues found in earlier commits may have been fixed by later commits in the range.
 
 Do not re-raise issues identified below unless they persist in the final code.

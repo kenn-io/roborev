@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 	case "":
 		// Set the test cadence before any sampler starts. A sampler can outlive
 		// the test that registered it, so later tests must not change it.
-		sampleInterval = 50 * time.Millisecond
+		sampleInterval.Store(int64(50 * time.Millisecond))
 		os.Exit(m.Run())
 	case "setsid":
 		if _, err := syscall.Setsid(); err != nil {
@@ -144,6 +144,18 @@ func TestStartExitBeforeWatch(t *testing.T) {
 	assert.Equal(t, 3, exitErr.ExitCode())
 	assert.Equal(t, []int{p.cmd.Process.Pid}, kills())
 	require.NoError(t, s.Close())
+}
+
+func TestKillGroupAfterNormalExit(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS can return EPERM for an empty process group")
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
+	setProcessGroup(cmd)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { assert.NoError(t, cmd.Wait()) })
+	require.NoError(t, waitExit(cmd.Process.Pid))
+	assert.NoError(t, killGroup(cmd.Process.Pid))
 }
 
 func TestNoSignalAfterHandoff(t *testing.T) {

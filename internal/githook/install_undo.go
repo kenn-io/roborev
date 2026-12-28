@@ -17,7 +17,8 @@ var ErrHooksOutsideGit = errors.New("hooks directory is outside the git director
 
 var ErrHookNotExecutable = errors.New("hook is not executable")
 
-var repoHookNames = []string{"post-commit", "post-rewrite", "pre-push"}
+// HookNames lists the primary hook followed by its companions.
+var HookNames = []string{"post-commit", "post-rewrite", "pre-push", "post-applypatch"}
 
 // PrepareRepoInstall reports, without writing anything, whether installation
 // would write outside the checkout's git directories or meet a hook it can't
@@ -34,7 +35,7 @@ func PrepareRepoInstall(ctx context.Context, root string) error {
 	if err != nil {
 		return fmt.Errorf("get hooks path: %w", err)
 	}
-	for _, name := range repoHookNames {
+	for _, name := range HookNames {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue

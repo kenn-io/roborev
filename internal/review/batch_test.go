@@ -194,16 +194,14 @@ func TestRunBatch(t *testing.T) {
 
 	tests := []struct {
 		name           string
-		agents         []string
-		reviewTypes    []string
+		matrix         []config.AgentReviewType
 		registry       map[string]agent.Agent
 		useInvalidRepo bool // use a non-existent repo to test prompt-build failures
 		checks         []resultCheck
 	}{
 		{
-			name:        "SingleJob",
-			agents:      []string{"test"},
-			reviewTypes: []string{"security"},
+			name:   "SingleJob",
+			matrix: []config.AgentReviewType{{Agent: "test", ReviewType: "security"}},
 			registry: map[string]agent.Agent{
 				"test": &mockAgent{name: "test", output: "No issues found. looks good."},
 			},
@@ -212,9 +210,8 @@ func TestRunBatch(t *testing.T) {
 			},
 		},
 		{
-			name:        "Matrix",
-			agents:      []string{"test"},
-			reviewTypes: []string{"security", "default"},
+			name:   "Matrix",
+			matrix: []config.AgentReviewType{{Agent: "test", ReviewType: "security"}, {Agent: "test", ReviewType: "default"}},
 			registry: map[string]agent.Agent{
 				"test": &mockAgent{name: "test", output: "No issues found."},
 			},
@@ -225,8 +222,7 @@ func TestRunBatch(t *testing.T) {
 		},
 		{
 			name:           "AgentNotFound",
-			agents:         []string{"nonexistent-agent-xyz"},
-			reviewTypes:    []string{"security"},
+			matrix:         []config.AgentReviewType{{Agent: "nonexistent-agent-xyz", ReviewType: "security"}},
 			registry:       map[string]agent.Agent{},
 			useInvalidRepo: true,
 			checks: []resultCheck{
@@ -234,9 +230,8 @@ func TestRunBatch(t *testing.T) {
 			},
 		},
 		{
-			name:        "AgentFailure",
-			agents:      []string{"fail-agent"},
-			reviewTypes: []string{"security"},
+			name:   "AgentFailure",
+			matrix: []config.AgentReviewType{{Agent: "fail-agent", ReviewType: "security"}},
 			registry: map[string]agent.Agent{
 				"fail-agent": &mockAgent{name: "fail-agent", err: fmt.Errorf("agent exploded")},
 			},
@@ -245,9 +240,8 @@ func TestRunBatch(t *testing.T) {
 			},
 		},
 		{
-			name:        "PromptBuildFailure",
-			agents:      []string{"test"},
-			reviewTypes: []string{"security"},
+			name:   "PromptBuildFailure",
+			matrix: []config.AgentReviewType{{Agent: "test", ReviewType: "security"}},
 			registry: map[string]agent.Agent{
 				"test": &mockAgent{name: "test", output: "should not run"},
 			},
@@ -273,8 +267,7 @@ func TestRunBatch(t *testing.T) {
 			cfg := BatchConfig{
 				RepoPath:      repoPath,
 				GitRef:        gitRef,
-				Agents:        tc.agents,
-				ReviewTypes:   tc.reviewTypes,
+				Matrix:        tc.matrix,
 				AgentRegistry: tc.registry,
 			}
 
@@ -322,8 +315,7 @@ func TestRunBatch_WorkflowAwareResolution(t *testing.T) {
 	cfg := BatchConfig{
 		RepoPath:     t.TempDir(),
 		GitRef:       "abc..def",
-		Agents:       []string{""},
-		ReviewTypes:  []string{"default", "security"},
+		Matrix:       []config.AgentReviewType{{Agent: "", ReviewType: "default"}, {Agent: "", ReviewType: "security"}},
 		GlobalConfig: globalCfg,
 		AgentRegistry: map[string]agent.Agent{
 			"base-agent": &mockAgent{
@@ -365,11 +357,10 @@ func TestRunBatchUsesPassedRepoConfigForCustomAgent(t *testing.T) {
 		},
 	}}
 	cfg := BatchConfig{
-		RepoPath:    repoPath,
-		GitRef:      "abc..def",
-		Agents:      []string{""},
-		ReviewTypes: []string{"custom"},
-		RepoConfig:  repoCfg,
+		RepoPath:   repoPath,
+		GitRef:     "abc..def",
+		Matrix:     []config.AgentReviewType{{Agent: "", ReviewType: "custom"}},
+		RepoConfig: repoCfg,
 		AgentRegistry: map[string]agent.Agent{
 			"base-agent": &mockAgent{name: "base-agent"},
 			"head-agent": &mockAgent{name: "head-agent"},
@@ -383,10 +374,9 @@ func TestRunBatchUsesPassedRepoConfigForCustomAgent(t *testing.T) {
 
 func TestRunBatchUsesPassedRepoConfigForNamedACPExecution(t *testing.T) {
 	cfg := BatchConfig{
-		RepoPath:    t.TempDir(),
-		GitRef:      "abc..def",
-		Agents:      []string{"acp.trusted"},
-		ReviewTypes: []string{"default"},
+		RepoPath: t.TempDir(),
+		GitRef:   "abc..def",
+		Matrix:   []config.AgentReviewType{{Agent: "acp.trusted", ReviewType: "default"}},
 		RepoConfig: &config.RepoConfig{ACP: config.ACPAgentConfigs{
 			"trusted": {Command: "go"},
 		}},
@@ -427,8 +417,7 @@ func TestRunBatchPreservesStructuredVerdict(t *testing.T) {
 	results := RunBatch(t.Context(), BatchConfig{
 		RepoPath:      repo.Root,
 		GitRef:        repo.RevParse("HEAD"),
-		Agents:        []string{structuredAgent.name},
-		ReviewTypes:   []string{"custom"},
+		Matrix:        []config.AgentReviewType{{Agent: structuredAgent.name, ReviewType: "custom"}},
 		RepoConfig:    repoCfg,
 		MinSeverity:   "high",
 		AgentRegistry: map[string]agent.Agent{structuredAgent.name: structuredAgent},
@@ -494,8 +483,7 @@ func TestRunBatch_BlankCIAgentResolution(t *testing.T) {
 			results := RunBatch(t.Context(), BatchConfig{
 				RepoPath:     t.TempDir(),
 				GitRef:       "abc..def",
-				Agents:       []string{""},
-				ReviewTypes:  []string{"default"},
+				Matrix:       []config.AgentReviewType{{Agent: "", ReviewType: "default"}},
 				GlobalConfig: tt.setup(t),
 			})
 			require.Len(t, results, 1)
@@ -525,8 +513,7 @@ func TestRunBatch_WorkflowModelResolution(t *testing.T) {
 	cfg := BatchConfig{
 		RepoPath:     repo.Root,
 		GitRef:       sha,
-		Agents:       []string{""},
-		ReviewTypes:  []string{"default", "security"},
+		Matrix:       []config.AgentReviewType{{Agent: "", ReviewType: "default"}, {Agent: "", ReviewType: "security"}},
 		GlobalConfig: globalCfg,
 		AgentRegistry: map[string]agent.Agent{
 			"model-test-agent": &mockAgent{
@@ -573,10 +560,9 @@ func TestRunBatch_GlobalExcludePatterns(t *testing.T) {
 	captureAgent := &promptCapture{name: "capture"}
 
 	cfg := BatchConfig{
-		RepoPath:    repo.Root,
-		GitRef:      sha,
-		Agents:      []string{"capture"},
-		ReviewTypes: []string{"review"},
+		RepoPath: repo.Root,
+		GitRef:   sha,
+		Matrix:   []config.AgentReviewType{{Agent: "capture", ReviewType: "review"}},
 		GlobalConfig: &config.Config{
 			ExcludePatterns: []string{"generated.dat"},
 		},
@@ -613,8 +599,7 @@ func TestRunBatchSkipsWhenEveryChangeIsExcluded(t *testing.T) {
 	results := RunBatch(t.Context(), BatchConfig{
 		RepoPath:      repo.Root,
 		GitRef:        base + ".." + repo.RevParse("HEAD"),
-		Agents:        []string{"capture"},
-		ReviewTypes:   []string{"review"},
+		Matrix:        []config.AgentReviewType{{Agent: "capture", ReviewType: "review"}},
 		GlobalConfig:  &config.Config{ExcludePatterns: []string{"generated.dat"}},
 		AgentRegistry: map[string]agent.Agent{"capture": captureAgent},
 	})
@@ -638,8 +623,7 @@ func TestRunBatchShowsPullRequestToAgents(t *testing.T) {
 	results := RunBatch(t.Context(), BatchConfig{
 		RepoPath:      repo.Root,
 		GitRef:        base + ".." + repo.RevParse("HEAD"),
-		Agents:        []string{"capture"},
-		ReviewTypes:   []string{"review"},
+		Matrix:        []config.AgentReviewType{{Agent: "capture", ReviewType: "review"}},
 		GlobalConfig:  &config.Config{},
 		PullRequest:   prompt.PullRequest{Title: "Cap retries", Description: "Stop after three attempts."},
 		AgentRegistry: map[string]agent.Agent{"capture": captureAgent},
@@ -661,10 +645,9 @@ func TestRunBatch_CodexReviewSettings(t *testing.T) {
 	cmdPath, argsPath := writeFakeCodex(t)
 
 	cfg := BatchConfig{
-		RepoPath:    repo.Root,
-		GitRef:      sha,
-		Agents:      []string{"codex"},
-		ReviewTypes: []string{"review"},
+		RepoPath: repo.Root,
+		GitRef:   sha,
+		Matrix:   []config.AgentReviewType{{Agent: "codex", ReviewType: "review"}},
 		AgentRegistry: map[string]agent.Agent{
 			"codex": agent.NewCodexAgent(cmdPath),
 		},
@@ -735,10 +718,9 @@ func TestRunBatch_BackupKeepsOwnModelWhenBackupModelUnset(t *testing.T) {
 	sha := repo.RevParse("HEAD")
 
 	cfg := BatchConfig{
-		RepoPath:    repo.Root,
-		GitRef:      sha,
-		Agents:      []string{""},
-		ReviewTypes: []string{"review"},
+		RepoPath: repo.Root,
+		GitRef:   sha,
+		Matrix:   []config.AgentReviewType{{Agent: "", ReviewType: "review"}},
 		GlobalConfig: &config.Config{
 			DefaultAgent:      "default-agent",
 			ReviewAgent:       "primary-agent",
@@ -778,8 +760,7 @@ func TestRunBatchIgnoresMalformedRepoConfig(t *testing.T) {
 	cfg := BatchConfig{
 		RepoPath:     repo.Root,
 		GitRef:       sha,
-		Agents:       []string{""},
-		ReviewTypes:  []string{"review"},
+		Matrix:       []config.AgentReviewType{{Agent: "", ReviewType: "review"}},
 		GlobalConfig: &config.Config{DefaultAgent: "batch-agent"},
 		AgentRegistry: map[string]agent.Agent{
 			"batch-agent": &mockAgent{
@@ -839,8 +820,7 @@ func TestRunBatch_NoKataContextFromUntrustedCheckout(t *testing.T) {
 	cfg := BatchConfig{
 		RepoPath:     repo.Root,
 		GitRef:       sha,
-		Agents:       []string{"capture"},
-		ReviewTypes:  []string{"review"},
+		Matrix:       []config.AgentReviewType{{Agent: "capture", ReviewType: "review"}},
 		GlobalConfig: &config.Config{},
 		AgentRegistry: map[string]agent.Agent{
 			"capture": captureAgent,

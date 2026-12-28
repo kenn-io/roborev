@@ -95,6 +95,17 @@ func TestPrepareStartupValidatesClientTLSOnlyForTCP(t *testing.T) {
 	})
 }
 
+func TestPrepareStartupRejectsRegularFileAsSocket(t *testing.T) {
+	path := filepath.Join(setShortRuntimeDir(t), "notes.txt")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "unix://" + path
+
+	_, err := PrepareStartup(cfg)
+
+	require.ErrorContains(t, err, "is not a socket")
+}
+
 func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets are not supported on Windows")
@@ -113,7 +124,7 @@ func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "unix://" + socketPath
 	_, err = PrepareStartup(cfg)
-	require.ErrorContains(t, err, "unsafe permissions")
+	require.ErrorContains(t, err, "is not mode 0700")
 	entries, err := os.ReadDir(socketDir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)

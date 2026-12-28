@@ -21,7 +21,7 @@ type closeReviewInput struct {
 
 type SnoozeInput struct {
 	RepoPath     string    `json:"repo_path" jsonschema:"Tracked repository root_path"`
-	WorktreePath string    `json:"worktree_path" jsonschema:"Current worktree root"`
+	WorktreePath string    `json:"worktree_path" jsonschema:"Any directory in the current worktree."`
 	Branch       string    `json:"branch,omitempty" jsonschema:"Current branch"`
 	Enabled      bool      `json:"enabled" jsonschema:"True to snooze hooks; false to resume them"`
 	SnoozedUntil time.Time `json:"snoozed_until,omitempty" jsonschema:"Snooze expiry as an RFC3339 timestamp; required when enabled"`

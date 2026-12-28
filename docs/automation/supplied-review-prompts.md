@@ -134,7 +134,9 @@ record means the daemon saved the start but has no recorded outcome. It does not
 mean an agent is still running: the daemon may have stopped during execution or
 failed to save the result. A start record is written before calling the agent.
 If that write fails, no agent runs. If saving the outcome fails, the job fails
-without an automatic retry, and the record stays unfinished.
+without an automatic retry, and the record stays unfinished. A finding check or
+rewrite is optional, so if its record cannot be saved, the job keeps the review
+it already had.
 
 `usage` contains the token and cost evidence available in that invocation's
 adapter output stream when it ends, captured independently of the best-effort

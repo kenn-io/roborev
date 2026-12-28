@@ -2771,7 +2771,7 @@ func TestQueueRenderWithStaleHiddenConfig(t *testing.T) {
 }
 
 // TestSaveColumnOptionsWritesVersion exercises the real
-// saveColumnOptions → config.LoadGlobal/SaveGlobal path and
+// saveColumnOptions → config.LoadGlobal/EditGlobal path and
 // verifies ColumnConfigVersion is persisted.
 func TestSaveColumnOptionsWritesVersion(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
 	tmpDir := t.TempDir()
@@ -2781,7 +2781,7 @@ func TestSaveColumnOptionsWritesVersion(t *testing.T) { //nolint:paralleltest //
 	seedCfg := &config.Config{
 		HiddenColumns: []string{config.HiddenColumnsNoneSentinel},
 	}
-	require.NoError(t, config.SaveGlobal(seedCfg))
+	require.NoError(t, config.SaveGlobalTo(config.GlobalConfigPath(), seedCfg))
 
 	// Build a model that will save column preferences
 	m := newModel(localhostEndpoint, withExternalIODisabled())

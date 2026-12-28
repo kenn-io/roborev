@@ -42,6 +42,11 @@ func TestFormatSummary(t *testing.T) {
 			"2.5M ctx · 15.0k out",
 		},
 		{
+			"rounds up to a million",
+			Usage{PeakContextTokens: 999_999, OutputTokens: 999_949},
+			"1.0M ctx · 999.9k out",
+		},
+		{
 			"output only",
 			Usage{OutputTokens: 800},
 			"0 ctx · 800 out",
@@ -1123,5 +1128,22 @@ func TestFetchForSessionsBatchRejectsMalformedOutput(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 			assert.Nil(t, results)
 		})
+	}
+}
+
+func TestValidateEndpointRequiresHTTPURLWithHost(t *testing.T) {
+	for _, endpoint := range []string{
+		"/usage/{session_id}",
+		"ftp://example.com/{session_id}",
+		"http:///usage/{session_id}",
+		"http://:8080/{session_id}",
+	} {
+		require.ErrorContains(t, ValidateEndpoint(endpoint), "http or https", endpoint)
+	}
+	for _, endpoint := range []string{
+		"http://localhost:8080/{session_id}",
+		"HTTPS://example.com/{session_id}",
+	} {
+		require.NoError(t, ValidateEndpoint(endpoint), endpoint)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -67,7 +69,7 @@ type listBranchesOutput struct {
 }
 
 type listJobsInput struct {
-	RepoPath string `json:"repo_path,omitempty" jsonschema:"repository root_path from roborev_list_repos"`
+	RepoPath string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
 	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
 	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
 	JobType  string `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
@@ -208,8 +210,8 @@ func (s *Server) registerTools() {
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
-		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA. When a review is unavailable because its job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
+		Description: "Return the full review or analysis output, verdict, and finding counts for a job id " +
+			"or the latest review of a commit SHA. When there is no output because the job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -375,10 +377,52 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 	return listReposOutput{Repos: repos}, nil
 }
 
+func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) && !storage.IsWindowsAbsPath(path) {
+		repo, err := s.backend.GetRepo(ctx, path)
+		if errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path {
+			return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	return s.registeredCheckout(ctx, path)
+}
+
+func (s *Server) lookupRepoRoot(ctx context.Context, candidate string) (string, error) {
+	repo, err := s.backend.GetRepo(ctx, candidate)
+	if errorCode(err) == ErrorCodeNotFound {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return repo.RootPath, nil
+}
+
+func (s *Server) registeredCheckout(ctx context.Context, path string) (string, error) {
+	root, err := git.ResolveRepoFilter(ctx, path, path, func(candidate string) (string, error) {
+		return s.lookupRepoRoot(ctx, candidate)
+	})
+	if conflict, ok := errors.AsType[*git.RepoConflictError](err); ok {
+		return "", NewError(ErrorCodeInvalidArgument, conflict.Error())
+	}
+	if err == nil && root == "" {
+		return "", NewError(ErrorCodeNotFound, "repository not found")
+	}
+	return root, err
+}
+
 func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBranchesOutput, error) {
 	repoPath := strings.TrimSpace(in.RepoPath)
 	if repoPath == "" {
 		return listBranchesOutput{}, NewError(ErrorCodeInvalidArgument, "repo_path is required")
+	}
+	repoPath, err := s.resolveRepoPath(ctx, repoPath)
+	if err != nil {
+		return listBranchesOutput{}, err
 	}
 	branches, err := s.backend.ListBranches(ctx, repoPath)
 	if err != nil {
@@ -398,15 +442,24 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 	case limit > maxJobLimit:
 		limit = maxJobLimit
 	}
-	page, err := s.backend.ListJobs(ctx, JobsQuery{
-		RepoPath: strings.TrimSpace(in.RepoPath),
+	path := strings.TrimSpace(in.RepoPath)
+	if path != "" {
+		var err error
+		path, err = s.resolveRepoPath(ctx, path)
+		if err != nil {
+			return listJobsOutput{}, err
+		}
+	}
+	query := JobsQuery{
+		RepoPath: path,
 		Branch:   strings.TrimSpace(in.Branch),
 		Status:   strings.TrimSpace(in.Status),
 		JobType:  strings.TrimSpace(in.JobType),
 		Closed:   in.Closed,
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(in.Cursor),
-	})
+	}
+	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
 		return listJobsOutput{}, err
 	}
@@ -435,9 +488,10 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		switch {
 		case job == nil && ref.JobID <= 0:
 			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, try again with the full SHA. A job may not have been queued yet; try again later, though it may never be queued."}, nil
-		case job != nil && job.IsReadableReview() && job.Status != storage.JobStatusDone:
-			return unavailableReview(job), nil
-		case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
+		case job != nil:
+			if job.Status != storage.JobStatusDone {
+				return unavailableReview(job), nil
+			}
 			review, err = s.backend.GetReview(ctx, ref)
 		}
 	}
@@ -466,7 +520,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		out.FindingCounts = row.FindingCounts
 	}
 	if out.FindingCounts == nil {
-		out.FindingCounts = findingCountsFromStructured(review.StructuredOutput)
+		out.FindingCounts = storage.FindingCountsFromStructured(review.StructuredOutput)
 	}
 	if out.Verdict == "" && review.VerdictBool != nil {
 		if *review.VerdictBool == 1 {
@@ -485,10 +539,10 @@ func unavailableReview(job *storage.ReviewJob) reviewOutput {
 	out := reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row}
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning:
-		out.Note = "The review is still queued or running. Call roborev_get_review again once job.status is done."
+		out.Note = "The job is still queued or running. Call roborev_get_review again once job.status is done."
 	default:
 		out.ReviewState = string(job.Status)
-		out.Note = "This job ended with no review. Read job.error or job.skip_reason for why."
+		out.Note = "This job ended with no final output. job.error or job.skip_reason gives the reason if one was recorded."
 	}
 	return out
 }
@@ -726,8 +780,12 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*st
 			return nil, err
 		}
 		for i := range page.Jobs {
-			if matches(&page.Jobs[i]) {
-				return &page.Jobs[i], nil
+			job := &page.Jobs[i]
+			if job.Source == storage.JobSourceAutoDesign {
+				continue
+			}
+			if matches(job) {
+				return job, nil
 			}
 		}
 		if !page.HasMore || page.NextCursor == "" {
@@ -759,20 +817,6 @@ func isSHAReviewJob(job *storage.ReviewJob) bool {
 	default:
 		return false
 	}
-}
-
-// findingCountsFromStructured derives severity counts from the stored
-// structured review document when the job projection did not carry them.
-func findingCountsFromStructured(structured storage.StructuredOutput) *storage.FindingCounts {
-	if len(structured) == 0 {
-		return nil
-	}
-	raw, err := json.Marshal(structured)
-	if err != nil {
-		return nil
-	}
-	text := string(raw)
-	return storage.ReviewFindingCounts(&text)
 }
 
 func (in reviewRefInput) ref() (ReviewRef, error) {

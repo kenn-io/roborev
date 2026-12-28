@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -117,8 +118,9 @@ type Server struct {
 	agentActivityGate       chan struct{}
 	agentActivityNow        func() time.Time
 	startTime               time.Time
-	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
-	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
+	endpointMu              sync.Mutex          // protects endpoint (written by Start, read by Stop)
+	routes                  func() http.Handler // builds the API routes once
+	mcpEnabled              bool                // [mcp] enabled at construction; /mcp is mounted on the API listener
 	endpoint                DaemonEndpoint
 	alternateEndpoint       *DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
@@ -154,6 +156,7 @@ type Server struct {
 const dailyTelemetryInterval = 24 * time.Hour
 
 var (
+	serverReadyTimeout           = 2 * time.Second
 	shutdownCleanupTimeout       = 35 * time.Second
 	shutdownCleanupRetryInterval = 200 * time.Millisecond
 )
@@ -273,27 +276,35 @@ func newServerWithLogs(
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
 	})
+	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(
 		daemonAgentHookSource{db: db, errorLog: errorLog},
 	)
 
-	mux := http.NewServeMux()
-	s.registerHumaAPI(mux)
-	s.registerAgentHookRoutes(mux)
-	s.registerTelemetryCaptureRoute(mux)
-	if cfg.MCP.Enabled {
-		s.mcpEnabled = true
-		mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
-		mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
-	}
+	s.mcpEnabled = cfg.MCP.Enabled
+	// Building the API schemas costs milliseconds, and many servers in tests never
+	// get a request. Start builds the routes before it accepts connections.
+	s.routes = sync.OnceValue(func() http.Handler {
+		mux := http.NewServeMux()
+		s.registerHumaAPI(mux)
+		s.registerAgentHookRoutes(mux)
+		s.registerTelemetryCaptureRoute(mux)
+		if s.mcpEnabled {
+			mcpServer := mcpserver.New(s.mcpBackend(), version.Version, func(ctx context.Context) { _, _ = s.recordAgentCall(ctx) })
+			mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
+		}
+		return mux
+	})
 
 	// Shutdown waits for active connections, so end long-lived requests such
 	// as event streams when it begins. Stop shuts the server down only after
 	// the worker pool has drained.
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
-		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, s.authKey),
+		Addr: cfg.ServerAddr,
+		Handler: withAPIAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.routes().ServeHTTP(w, r)
+		}), s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
@@ -304,8 +315,26 @@ func newServerWithLogs(
 	return s
 }
 
+// warnAuthKeyNeedsRestart reports a reloaded auth key that differs from the
+// startup key, which this daemon keeps using.
+func (s *Server) warnAuthKeyNeedsRestart(cfg *config.Config) {
+	current := "still requires the key it started with"
+	if s.authKey == "" {
+		current = "still accepts requests without a key"
+	}
+	reloaded := *cfg
+	if err := reloaded.ResolveAuthKey(); err != nil {
+		log.Printf("Warning: cannot read the changed auth key, and this daemon %s: %v", current, err)
+		return
+	}
+	if reloaded.EffectiveAuthKey() != s.authKey {
+		log.Printf("Warning: auth key changed, but this daemon %s (requires daemon restart to take effect)", current)
+	}
+}
+
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
+	s.routes()
 	cfg := s.configWatcher.Config()
 	prepared := s.preparedStartup
 	if prepared == nil {
@@ -328,7 +357,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
-	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
+	if cleaned := CleanupZombieDaemons(); cleaned > 0 {
 		log.Printf("Cleaned up %d zombie daemon(s)", cleaned)
 		if s.activityLog != nil {
 			s.activityLog.Log(
@@ -367,7 +396,8 @@ func (s *Server) Start(ctx context.Context) error {
 			if listener != nil {
 				_ = listener.Close()
 			}
-			return fmt.Errorf("daemon process still running (pid %d)", runtime.PID)
+			return fmt.Errorf("daemon process still running (pid %d, recorded in %s); if that pid is another program, delete the file",
+				runtime.PID, runtime.SourcePath)
 		}
 	}
 	if err := s.db.SetShutdownDraining(false); err != nil {
@@ -392,7 +422,7 @@ func (s *Server) Start(ctx context.Context) error {
 		// Bind the listener before publishing runtime metadata so concurrent CLI
 		// invocations cannot race a half-started daemon and kill it as a zombie.
 		if ep.IsUnix() {
-			listener, err = listenUnixEndpoint(ep)
+			listener, err = listenUnixEndpoint(ctx, ep)
 			if err != nil {
 				s.configWatcher.Stop()
 				return err
@@ -442,7 +472,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.startSearch(ctx)
 	s.startAutoDesignRepoScan()
 
-	ready, serveExited, err := waitForServerReady(ctx, ep, 2*time.Second, serveErrCh, s.startupAuth())
+	ready, serveExited, err := waitForServerReady(ctx, ep, serverReadyTimeout, serveErrCh, s.startupAuth())
 	if err != nil {
 		_ = listener.Close()
 		s.configWatcher.Stop()
@@ -463,7 +493,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	var alternate *DaemonEndpoint
 	if !s.socketActivated {
-		auxListener, candidate, auxErr := listenAuxiliaryEndpointForServer(ep)
+		auxListener, candidate, auxErr := listenAuxiliaryEndpointForServer(ctx, ep)
 		if auxErr != nil {
 			log.Printf("Warning: auxiliary Unix listener unavailable: %v", auxErr)
 		} else if auxListener != nil && candidate != nil {
@@ -473,11 +503,10 @@ func (s *Server) Start(ctx context.Context) error {
 				auxServeErrCh <- s.httpServer.Serve(auxListener)
 			}()
 			auxReady, auxExited, readyErr := waitForServerReady(
-				ctx, *candidate, 2*time.Second, auxServeErrCh, s.startupAuth(),
+				ctx, *candidate, serverReadyTimeout, auxServeErrCh, s.startupAuth(),
 			)
 			if readyErr != nil || !auxReady {
 				_ = auxListener.Close()
-				_ = os.Remove(candidate.Address)
 				if readyErr == nil {
 					readyErr = fmt.Errorf("listener exited before becoming ready")
 				}
@@ -583,7 +612,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Repair stale roborev-managed hooks in registered repos (skip in CI
 	// mode where repos are fetch-only and don't need local hooks).
-	if s.ciPoller == nil {
+	if !cfg.CI.Enabled {
 		if repos, err := s.db.ListRepos(); err == nil {
 			go repairRegisteredHooks(ctx, repos)
 		}
@@ -896,22 +925,9 @@ func (s *Server) stopOnce0() error {
 		s.hookRunner.Shutdown()
 	}
 	if s.syncWorker != nil {
-		if err := s.syncWorker.FinalPush(); err != nil {
+		if err := s.syncWorker.StopWithFinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
 		}
-		s.syncWorker.Stop()
-	}
-
-	// Clean up Unix domain sockets after the server stops accepting requests.
-	s.endpointMu.Lock()
-	ep := s.endpoint
-	alternate := s.alternateEndpoint
-	s.endpointMu.Unlock()
-	if ep.IsUnix() && !s.socketActivated {
-		os.Remove(ep.Address)
-	}
-	if alternate != nil {
-		os.Remove(alternate.Address)
 	}
 
 	// Close error log
@@ -1106,7 +1122,7 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 // SetSyncWorker sets the sync worker for triggering manual syncs
 func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	s.syncWorker = sw
-	sw.SetAfterPullWrite(s.afterSyncPullWrite)
+	sw.SetAfterPullWrite(s.wakeSearchChanges)
 	sw.SetOnSyncFailed(func(reason string) {
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
@@ -1119,7 +1135,7 @@ func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	sw.SetAfterPull(s.captureSetupFinishedTelemetry)
 }
 
-func (s *Server) afterSyncPullWrite() {
+func (s *Server) wakeSearchChanges() {
 	if s.searchReconciler != nil {
 		s.searchReconciler.WakeChanges()
 	}
@@ -1135,6 +1151,22 @@ func (s *Server) SetCIPoller(cp *CIPoller) {
 	cp.jobCancelFn = func(jobID int64) {
 		s.workerPool.CancelJob(jobID)
 	}
+	s.configWatcher.OnReload(func(cfg *config.Config) {
+		if !cfg.CI.Enabled {
+			return
+		}
+		cp.mu.Lock()
+		running := cp.running
+		cp.mu.Unlock()
+		if running {
+			return
+		}
+		if err := cp.Start(); err != nil {
+			log.Printf("Warning: failed to start CI poller on reload: %v", err)
+		} else {
+			log.Print("CI poller started on reload")
+		}
+	})
 }
 
 func workflowForJob(jobType, reviewType string) string {
@@ -1157,6 +1189,7 @@ func validatedWorktreePath(worktreePath, repoPath string) string {
 }
 
 func resolveRerunOpts(
+	ctx context.Context,
 	job *storage.ReviewJob,
 	cfg *config.Config,
 	assignment *storage.ExperimentAssignmentInput,
@@ -1270,6 +1303,15 @@ func resolveRerunOpts(
 			)
 		}
 		if err := agent.ValidateStructuredReviewSelection(job.ReviewType, selected); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		// Reenqueueing deletes the stored review, so an agent that cannot
+		// enforce the tool policy must be refused before that.
+		tools, err := ReviewJobTools(ctx, job, resolutionPath, cfg)
+		if err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		if err := agent.ValidateReviewToolSelection(tools, selected, job.Agentic); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
 		if job.IsGoalReviewJob() {
@@ -1526,7 +1568,8 @@ func isValidGitRef(ref string) bool {
 	return true
 }
 
-func parseDuration(s string) (time.Duration, error) {
+// ParseReportDuration parses a positive report lookback in hours, days, or weeks.
+func ParseReportDuration(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("duration too short: %s", s)
 	}
@@ -1538,16 +1581,21 @@ func parseDuration(s string) (time.Duration, error) {
 	if val <= 0 {
 		return 0, fmt.Errorf("duration must be positive: %s", s)
 	}
+	var scale time.Duration
 	switch unit {
 	case 'h':
-		return time.Duration(val) * time.Hour, nil
+		scale = time.Hour
 	case 'd':
-		return time.Duration(val) * 24 * time.Hour, nil
+		scale = 24 * time.Hour
 	case 'w':
-		return time.Duration(val) * 7 * 24 * time.Hour, nil
+		scale = 7 * 24 * time.Hour
 	default:
 		return 0, fmt.Errorf("unknown duration unit: %c (use h, d, or w)", unit)
 	}
+	if time.Duration(val) > math.MaxInt64/scale {
+		return 0, fmt.Errorf("duration too large: %s", s)
+	}
+	return time.Duration(val) * scale, nil
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
@@ -1676,6 +1724,7 @@ func (s *Server) humaListJobs(
 		if reviewErr == nil {
 			job.Closed = &review.Closed
 			if review.Job != nil {
+				job.Agent, job.Model = review.Job.Agent, review.Job.Model
 				job.Verdict = review.Job.Verdict
 				job.FindingCounts = review.Job.FindingCounts
 			}
@@ -1705,17 +1754,17 @@ func (s *Server) humaListJobs(
 			"unknown job status %q; use one of %s", input.Status, strings.Join(storage.JobStatusNames(), ", "),
 		))
 	}
+	if input.JobType != "" && !slices.Contains(storage.JobTypeNames(), input.JobType) {
+		return nil, huma.Error400BadRequest(fmt.Sprintf(
+			"unknown job type %q; use one of %s", input.JobType, strings.Join(storage.JobTypeNames(), ", "),
+		))
+	}
 
 	// repo is repeatable: a display name spanning multiple repos sends one
 	// ?repo= per path. A single path uses the positional equality filter
 	// (fast path); multiple paths use an IN clause via WithRepoPaths so the
 	// daemon scopes server-side instead of returning every job.
-	var repoPaths []string
-	for _, p := range input.Repo {
-		if p != "" {
-			repoPaths = append(repoPaths, filepath.ToSlash(filepath.Clean(p)))
-		}
-	}
+	repoPaths := cleanRepoPaths(input.Repo)
 	var repo string
 	var repoPathsFilter []string
 	switch len(repoPaths) {
@@ -1764,20 +1813,20 @@ func (s *Server) humaListJobs(
 
 	var historyOpts []storage.ListJobsOption
 	if input.SharedHistory {
-		if remoteScoped(ctx) || repo == "" {
-			return nil, huma.Error400BadRequest("shared history requires one local checkout")
-		}
-		id, ids, err := s.checkoutHistory(ctx, repo)
+		history, err := s.resolveSharedHistory(ctx, repoPaths...)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("resolve repository history", err)
+			return nil, err
 		}
-		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID)}
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
 	scope := append(remoteJobOptions(ctx), historyOpts...)
 	if input.GitRef != "" {
 		scope = append(scope, storage.WithGitRef(input.GitRef))
+		if input.RangeFallback && input.SharedHistory {
+			scope = append(scope, storage.WithRangeFallback())
+		}
 	}
 	if input.Search != "" {
 		scope = append(scope, storage.WithSearch(input.Search))
@@ -2015,7 +2064,7 @@ func (s *Server) humaGetReview(
 				ids = []int64{id}
 			}
 		}
-		review, err = s.db.ReviewByRef(ctx, input.SHA, ids)
+		review, err = s.db.LookupReviewByRef(ctx, input.SHA, ids, input.RangeFallback)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",
@@ -2151,16 +2200,12 @@ func (s *Server) humaExportReviews(
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
 
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	updatedSince, _, err := parseExportTimeBound(input.UpdatedSince, false)
+	updatedSince, _, _, err := parseExportTimeBound(input.UpdatedSince, false)
 	if err != nil {
 		return nil, huma.Error400BadRequest("invalid updated_since")
 	}
@@ -2235,13 +2280,9 @@ func (s *Server) humaExportCIMetrics(
 	if input.Cursor != "" && input.Since != "" {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCIMetrics(storage.ExportCIMetricsOptions{
@@ -2287,13 +2328,9 @@ func (s *Server) humaExportCICosts(
 	if input.Cursor != "" && (input.Since != "" || input.Until != "") {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since or until")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCICosts(storage.ExportCICostOptions{
@@ -2336,25 +2373,46 @@ func (s *Server) humaExportCICosts(
 	return resp, nil
 }
 
-func parseExportTimeBound(raw string, upper bool) (time.Time, *string, error) {
+// parseExportWindow parses the since and until bounds of an export and rejects
+// a since later than until, which would otherwise export nothing.
+func parseExportWindow(rawSince, rawUntil string) (since, until time.Time, sinceOut, untilOut *string, err error) {
+	since, sinceOut, _, err = parseExportTimeBound(rawSince, false)
+	if err != nil {
+		return since, until, nil, nil, errors.New("invalid since")
+	}
+	until, untilOut, untilDateOnly, err := parseExportTimeBound(rawUntil, true)
+	if err != nil || untilOut != nil && until.IsZero() {
+		return since, until, nil, nil, errors.New("invalid until")
+	}
+	if sinceOut != nil && untilOut != nil {
+		// A date-only until is already the start of the following day, so a
+		// since equal to it is past the last included day.
+		if since.After(until) || (untilDateOnly && since.Equal(until)) {
+			return since, until, nil, nil, errors.New("since is later than until")
+		}
+	}
+	return since, until, sinceOut, untilOut, nil
+}
+
+func parseExportTimeBound(raw string, upper bool) (t time.Time, out *string, dateOnly bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return time.Time{}, nil, nil
+		return time.Time{}, nil, false, nil
 	}
-	if t, err := time.Parse("2006-01-02", raw); err == nil {
+	if t, err = time.Parse(time.DateOnly, raw); err == nil {
 		if upper {
 			t = t.Add(24 * time.Hour)
 		}
-		out := t.UTC().Format(time.RFC3339)
-		return t, &out, nil
+		formatted := t.UTC().Format(time.RFC3339)
+		return t, &formatted, true, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
+	t, err = time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return time.Time{}, nil, err
+		return time.Time{}, nil, false, err
 	}
 	t = t.UTC()
-	out := t.Format(time.RFC3339)
-	return t, &out, nil
+	formatted := t.Format(time.RFC3339)
+	return t, &formatted, false, nil
 }
 
 func (s *Server) humaListComments(
@@ -2449,12 +2507,17 @@ func (s *Server) humaResolveRepo(
 		return &ResolveRepoOutput{}, nil
 	}
 
+	state, err := s.db.RepoReviewState(ctx, resolved.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
 	resp := &ResolveRepoOutput{}
 	resp.Body.Tracked = true
 	resp.Body.Repo = &ResolvedRepo{
-		RootPath: resolved.RootPath,
-		Identity: resolved.Identity,
-		Name:     resolved.Name,
+		ReviewState: state,
+		RootPath:    resolved.RootPath,
+		Identity:    resolved.Identity,
+		Name:        resolved.Name,
 	}
 	if !resolved.SnoozedUntil.IsZero() {
 		resp.Body.Repo.AgentHookSnoozedUntil = &resolved.SnoozedUntil
@@ -2463,7 +2526,7 @@ func (s *Server) humaResolveRepo(
 }
 
 func (s *Server) humaSetAgentHookSnooze(
-	_ context.Context, input *AgentHookSnoozeInput,
+	ctx context.Context, input *AgentHookSnoozeInput,
 ) (*AgentHookSnoozeOutput, error) {
 	req := input.Body
 	if strings.TrimSpace(req.RepoPath) == "" ||
@@ -2473,11 +2536,19 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 
+	if !filepath.IsAbs(req.WorktreePath) {
+		return nil, huma.Error400BadRequest("worktree_path must be absolute")
+	}
+	root, rootErr := gitrepo.Root(ctx, req.WorktreePath)
+	if req.Enabled && rootErr != nil {
+		return nil, huma.Error400BadRequest("worktree_path must be a directory in a Git checkout")
+	}
 	resp := &AgentHookSnoozeOutput{}
 	if !req.Enabled {
-		err := s.db.ClearAgentHookSnooze(
-			req.RepoPath, req.WorktreePath, req.Branch,
-		)
+		if rootErr != nil {
+			root = req.WorktreePath
+		}
+		err := s.db.ClearAgentHookSnooze(req.RepoPath, root, req.Branch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound("repository is not tracked")
 		}
@@ -2495,7 +2566,7 @@ func (s *Server) humaSetAgentHookSnooze(
 		)
 	}
 	snooze, err := s.db.SetAgentHookSnooze(
-		req.RepoPath, req.WorktreePath, req.Branch, req.SnoozedUntil,
+		req.RepoPath, root, req.Branch, req.SnoozedUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository is not tracked")
@@ -2510,21 +2581,35 @@ func (s *Server) humaSetAgentHookSnooze(
 	return resp, nil
 }
 
+func cleanRepoPaths(paths []string) []string {
+	var repoPaths []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		// Synced reviews are stored under their remote URL, which cleaning
+		// as a file path would break.
+		if !strings.Contains(p, "://") {
+			p = filepath.ToSlash(filepath.Clean(p))
+		}
+		repoPaths = append(repoPaths, p)
+	}
+	return repoPaths
+}
+
 func (s *Server) humaListBranches(
 	ctx context.Context, input *ListBranchesInput,
 ) (*ListBranchesOutput, error) {
-	// Filter out empty strings to treat ?repo= as no filter
-	var repoPaths []string
-	for _, p := range input.Repo {
-		if p != "" {
-			repoPaths = append(
-				repoPaths,
-				filepath.ToSlash(filepath.Clean(p)),
-			)
+	repoPaths := cleanRepoPaths(input.Repo)
+	var history *storage.CheckoutHistory
+	var err error
+	if input.SharedHistory {
+		history, err = s.resolveSharedHistory(ctx, repoPaths...)
+		if err != nil {
+			return nil, err
 		}
 	}
-
-	result, err := s.db.ListBranchesWithCounts(repoPaths)
+	result, err := s.db.ListBranchesWithCounts(ctx, repoPaths, history)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list branches: %v", err),
@@ -2643,6 +2728,17 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
+func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
+		return nil, huma.Error400BadRequest("shared history requires one local checkout")
+	}
+	id, ids, err := s.checkoutHistory(ctx, paths[0])
+	if err != nil {
+		return nil, huma.Error500InternalServerError("resolve repository history", err)
+	}
+	return &storage.CheckoutHistory{CheckoutID: id, RepoIDs: ids}, nil
+}
+
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
@@ -2651,7 +2747,7 @@ func (s *Server) humaGetSummary(
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return nil, huma.Error400BadRequest(
 				fmt.Sprintf("invalid since value: %s", input.Since),
@@ -2668,6 +2764,14 @@ func (s *Server) humaGetSummary(
 		Findings:   input.Findings == "true",
 		GroupBy:    input.By,
 		MinSamples: input.MinSamples,
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2692,7 +2796,7 @@ func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
 		BranchEmpty: input.BranchEmpty == "true",
 	}
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return storage.CostOptions{}, err
 		}
@@ -2709,6 +2813,14 @@ func (s *Server) humaGetCost(
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("invalid since value: %s", input.Since),
 		)
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo...)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	cost, err := s.db.GetCostAggregate(opts)
@@ -2808,6 +2920,23 @@ func (s *Server) humaCancelJob(
 	return resp, nil
 }
 
+const noLocalCheckout = "no local checkout here; run this on the machine that made the review"
+
+func (s *Server) missingCheckout(repoID int64) (bool, error) {
+	repo, err := s.db.GetRepoByID(repoID)
+	if err != nil {
+		return false, err
+	}
+	if repo.IsSyncPlaceholder() {
+		return true, nil
+	}
+	_, err = os.Stat(repo.RootPath)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	return false, err
+}
+
 func (s *Server) humaRerunJob(
 	ctx context.Context, input *RerunJobInput,
 ) (*RerunJobOutput, error) {
@@ -2859,6 +2988,14 @@ func (s *Server) humaRerunJob(
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
 	}
 
+	missing, err := s.missingCheckout(job.RepoID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load repo: %v", err))
+	}
+	if missing {
+		return nil, huma.Error400BadRequest(noLocalCheckout)
+	}
+
 	// Rerunning a panel synthesis parent spawns a brand-new panel run (fresh
 	// members + a re-blocked synthesis) rather than re-queueing the parent in
 	// place, so the new run gets fresh member reviews to synthesize.
@@ -2888,7 +3025,7 @@ func (s *Server) humaRerunJob(
 		)
 	}
 	rerunOpts, err := resolveRerunOpts(
-		job, s.configWatcher.Config(), assignment, selectedAgent,
+		ctx, job, s.configWatcher.Config(), assignment, selectedAgent,
 	)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -2974,6 +3111,10 @@ func (s *Server) humaCloseReview(
 		)
 	}
 
+	// Let completion publish any automatic close before a manual reopen.
+	s.workerPool.attemptTransitionsMu.Lock()
+	defer s.workerPool.attemptTransitionsMu.Unlock()
+
 	job, jobErr := s.db.GetJobByIDContext(ctx, input.Body.JobID)
 	if jobErr != nil && !errors.Is(jobErr, sql.ErrNoRows) {
 		return nil, huma.Error500InternalServerError(
@@ -3040,6 +3181,23 @@ func (s *Server) humaAddComment(
 		source = storage.ResponseSourceRemoteBrowser
 	}
 
+	var repoID int64
+	if input.Body.JobID == 0 && input.Body.RepoPath != "" {
+		id, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve repository history", err)
+		}
+		repoID = id
+		if input.Body.SHA == "dirty" {
+			ids = []int64{id}
+		}
+		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
+			input.Body.JobID = review.JobID
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, storage.ErrLegacyReviewMigration) {
+			return nil, huma.Error500InternalServerError("look up review", err)
+		}
+	}
+
 	if input.Body.JobID != 0 {
 		if input.Body.ExpectedReviewUUID != nil {
 			resp, err = s.db.AddCommentToJobWithSourceIfReviewUUID(
@@ -3076,11 +3234,24 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
-		if commitErr != nil {
+		var commit *storage.Commit
+		var commitErr error
+		if input.Body.RepoPath != "" {
+			commit, commitErr = s.db.GetCommitByRepoAndSHA(repoID, input.Body.SHA)
+		} else {
+			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
+		}
+		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
+			return nil, huma.Error409Conflict("commit matches multiple checkouts; use roborev job comment --job <id>")
+		}
+		if errors.Is(commitErr, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"commit not found",
 			)
+		}
+
+		if commitErr != nil {
+			return nil, huma.Error500InternalServerError("look up commit", commitErr)
 		}
 
 		resp, err = s.db.AddCommentWithSource(
@@ -3180,6 +3351,10 @@ func (s *Server) humaEnqueue(
 
 	if req.ReviewType == "" {
 		req.ReviewType = config.ReviewTypeDefault
+	} else if req.Panel == "" && req.Source == "" {
+		// default_panel members have their own types, so the panel could pass
+		// without running the review type the user asked for.
+		req.Panel = config.PanelNone
 	}
 
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)
@@ -3214,23 +3389,14 @@ func (s *Server) humaEnqueue(
 	req.ReviewType = canonical[0]
 
 	currentBranch := metadata.CurrentBranch()
-	// A post-commit request's explicit branch names the branch being
-	// reviewed, which can differ from the checkout's branch (for example a
-	// pre-push flush of another branch). Exclusion policy must follow the
-	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review. Manual reviews keep the checkout-branch check:
-	// excluded_branches applies to automatic reviews only.
+	// A hook, analysis, or compact can target a different branch than
+	// the checkout. Compact and insights jobs can also have no branch.
 	branchToCheck := currentBranch
-	if req.Source == "post_commit" && req.Branch != "" {
+	if req.JobType == storage.JobTypeInsights || req.JobType == storage.JobTypeCompact ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "")) {
 		branchToCheck = req.Branch
-	} else if req.JobType == storage.JobTypeInsights {
-		if req.Branch != "" {
-			branchToCheck = req.Branch
-		} else {
-			branchToCheck = ""
-		}
 	}
-	if req.ReviewSettings == nil && branchToCheck != "" &&
+	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
@@ -3312,7 +3478,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
+			if exclusionsApply(req) && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3328,6 +3494,16 @@ func (s *Server) humaEnqueue(
 			)
 			descriptor.branch = inferred
 			req.Branch = inferred
+		}
+	}
+
+	// Manual reviews default to the checkout branch even for an explicit
+	// ref. Leave unrelated targets branchless so fix can check reachability.
+	if currentBranch != "" && descriptor.branch == currentBranch && descriptor.sessionSHA != "" &&
+		req.Source != "post_commit" {
+		if onBranch, err := gitrepo.IsAncestor(ctx, checkoutRoot, descriptor.sessionSHA, "refs/heads/"+currentBranch); err != nil || !onBranch {
+			descriptor.branch = ""
+			req.Branch = ""
 		}
 	}
 
@@ -3398,9 +3574,13 @@ func (s *Server) humaEnqueue(
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
+			reason := ReviewsPausedReason
+			if state == storage.RepoReviewsRemoved {
+				reason = "this repository was removed from roborev"
+			}
 			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 				Skipped: true,
-				Reason:  "reviews are paused for this repository",
+				Reason:  reason,
 			})
 		}
 	}
@@ -3437,6 +3617,19 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// PostCommitBranchExcluded applies the same exclusions as a post-commit review.
+func PostCommitBranchExcluded(root, branch string) bool {
+	cfg, _ := config.LoadRepoConfig(root)
+	return isBranchExcluded(root, cfg, branch, storage.JobSourcePostCommit)
+}
+
+// Manual reviews bypass exclusions. Stored-prompt jobs also omit the
+// source, and insights builds its prompt after enqueue.
+func exclusionsApply(req EnqueueRequest) bool {
+	return req.ReviewSettings == nil &&
+		(req.Source != "" || req.CustomPrompt != "" || req.JobType == storage.JobTypeInsights)
 }
 
 func isBranchExcluded(
@@ -3647,7 +3840,7 @@ func (s *Server) finishSingleEnqueue(
 	ctx context.Context, job *storage.ReviewJob,
 	agentName string, in singleAgentInputs,
 ) {
-	if in.req.ReviewPrompt == "" && job.JobType == storage.JobTypeReview &&
+	if in.req.ReviewPrompt == "" && job.IsReviewJob() &&
 		config.IsGeneralReviewType(in.req.ReviewType) {
 		if err := s.maybeDispatchAutoDesign(ctx, job); err != nil {
 			log.Printf("auto-design dispatch failed: %v", err)
@@ -3886,6 +4079,11 @@ func (s *Server) humaRemap(
 	}}, nil
 }
 
+// DirtyFixHint directs users to fix uncommitted changes in place.
+func DirtyFixHint(jobID int64) string {
+	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
+}
+
 func (s *Server) humaFixJob(
 	ctx context.Context, input *FixJobInput,
 ) (*RawJSONOutput, error) {
@@ -3903,6 +4101,14 @@ func (s *Server) humaFixJob(
 	}
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
+	}
+	req.GitRef = strings.TrimSpace(req.GitRef)
+	missing, err := s.missingCheckout(parentJob.RepoID)
+	if err != nil {
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
+	}
+	if missing {
+		return errorJSON(http.StatusBadRequest, noLocalCheckout), nil
 	}
 
 	fixPrompt := ""
@@ -3960,6 +4166,12 @@ func (s *Server) humaFixJob(
 		review, err := s.db.GetReviewByJobID(req.ParentJobID)
 		if err != nil || review == nil {
 			return errorJSON(http.StatusBadRequest, "parent job has no review to fix"), nil
+		}
+		if review.IncompletePanel() {
+			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
+		}
+		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
+			return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
@@ -4023,7 +4235,6 @@ func (s *Server) humaFixJob(
 
 	model := resolution.ModelForSelectedAgent(agentName, "")
 
-	req.GitRef = strings.TrimSpace(req.GitRef)
 	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
 		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
 	}
@@ -4196,7 +4407,7 @@ func (s *Server) humaGetHealth(
 	}
 
 	ready := allHealthy
-	if s.ciPoller != nil {
+	if s.ciPoller != nil && s.ciPoller.cfgGetter.Config().CI.Enabled {
 		ciReady, _ := s.ciPoller.ReadinessCheck()
 		ready = ready && ciReady
 		ci := s.ciPoller.HealthObservation()
@@ -4784,7 +4995,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(
+			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
 				func(p storage.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4813,7 +5024,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNow()
+		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)
