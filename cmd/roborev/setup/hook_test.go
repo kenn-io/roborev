@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -858,7 +858,7 @@ func TestInitIgnoredHooks(t *testing.T) {
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		clitest.WriteJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
+		clitest.WriteJSON(w, daemonapi.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
 	})
 	output = run()
 	assert.Contains(t, output, "Not reviewing yet: no review agent")

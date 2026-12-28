@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/cicheck"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
@@ -271,7 +272,7 @@ func TestCIDefaultBranchReviewStatusReportsFindings(t *testing.T) {
 
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1)
-	h.poller.handleReviewCompleted(Event{Type: "review.completed", JobID: runs[0].ID})
+	h.poller.handleReviewCompleted(daemonapi.Event{Type: "review.completed", JobID: runs[0].ID})
 	assert.Equal(t, []branchStatus{{SHA: landed, State: "success", Description: "Issues found"}}, h.takeStatuses())
 }
 
@@ -1047,7 +1048,7 @@ func TestCIDefaultBranchCompletionPublishesOnlyItsOwnStatus(t *testing.T) {
 	clear(attempts)
 	for _, run := range h.synthesisJobs(t) {
 		if strings.HasSuffix(run.GitRef, second) {
-			h.poller.handleReviewCompleted(Event{Type: "review.completed", JobID: run.ID})
+			h.poller.handleReviewCompleted(daemonapi.Event{Type: "review.completed", JobID: run.ID})
 		}
 	}
 	assert.Equal(t, map[string]int{second: 1}, attempts,

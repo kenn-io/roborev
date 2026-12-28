@@ -23,7 +23,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -57,7 +57,7 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 				assert := assert.New(t)
 				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 				require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-				requests := make(chan daemon.EnqueueRequest, 1)
+				requests := make(chan daemonapi.EnqueueRequest, 1)
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/ping" {
 						clitest.NewMockRefineState().HandlePing(w, r)
@@ -67,7 +67,7 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 					assert.Equal(http.MethodPost, r.Method)
 					assert.Equal("application/json", r.Header.Get("Content-Type"))
 					assert.Equal("Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", r.Header.Get("Authorization"))
-					var captured daemon.EnqueueRequest
+					var captured daemonapi.EnqueueRequest
 					assert.NoError(json.NewDecoder(r.Body).Decode(&captured))
 					requests <- captured
 					if tc.status != http.StatusCreated {
@@ -98,7 +98,7 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 					goalreview.AgentOptions{Agent: "claude", Model: "review-model", Provider: "anthropic", Reasoning: "thorough"},
 					false, false, false, false, new("chosen spec.md"), new("chosen plan.md"))
 				require.Len(t, requests, 1)
-				assert.Equal(daemon.EnqueueRequest{
+				assert.Equal(daemonapi.EnqueueRequest{
 					RepoPath: root, ReviewType: config.ReviewTypeGoal,
 					Agent: "claude", Model: "review-model", Provider: "anthropic", Reasoning: "thorough",
 					SpecFile: new("chosen spec.md"), PlanFile: new("chosen plan.md"),

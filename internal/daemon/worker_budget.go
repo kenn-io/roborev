@@ -6,6 +6,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -22,7 +23,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 	}
 	configRoot := resolveEffectiveRepoPath(workerID, job)
 	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
+		configRoot = daemonapi.GoalReviewConfigRepoPath(job)
 	}
 	repoCfg, err := config.LoadRepoConfig(configRoot)
 	if err != nil {

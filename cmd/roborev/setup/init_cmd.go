@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
@@ -122,7 +122,7 @@ func InitCmd() *cobra.Command {
 			}
 
 			// 6. Start daemon (or just register if --no-daemon)
-			var registered daemon.RegisterRepoResponse
+			var registered daemonapi.RegisterRepoResponse
 			if !noDaemon {
 				if err = lifecycle.EnsureDaemon(); err == nil {
 					fmt.Println("  Daemon is running")
@@ -236,7 +236,7 @@ func ensureSnapshotDirIgnored(root string) error {
 }
 
 func printInitWarning(err error, noDaemon bool) {
-	if errors.Is(err, daemon.ErrClientConfig) {
+	if errors.Is(err, daemonapi.ErrClientConfig) {
 		err = cli.WithHint(err, lifecycle.ClientConfigHint())
 	} else if noDaemon && (lifecycle.IsTransportError(err) || errors.Is(err, lifecycle.ErrDaemonNotRunning)) {
 		fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")

@@ -12,19 +12,20 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	webassets "go.kenn.io/roborev/internal/web"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 var browserCapabilities = []string{"web-ui-v1", "web-session-v1", "analytics-v1"}
 
-func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (*BrowserRuntimeInfo, error) {
+func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (*daemonapi.BrowserRuntimeInfo, error) {
 	if !web.Enabled {
-		return &BrowserRuntimeInfo{DisabledReason: WebDisabledReasonConfig}, nil
+		return &daemonapi.BrowserRuntimeInfo{DisabledReason: daemonapi.WebDisabledReasonConfig}, nil
 	}
 	if s.webDevOrigin == "" && !s.allowWebCompilationStub && !webassets.EmbeddedReleaseAvailable() {
 		log.Printf("Browser application disabled: this binary does not contain production web assets (reinstall from an official release, or build with 'make build')")
-		return &BrowserRuntimeInfo{DisabledReason: WebDisabledReasonMissingAssets}, nil
+		return &daemonapi.BrowserRuntimeInfo{DisabledReason: daemonapi.WebDisabledReasonMissingAssets}, nil
 	}
 	authToken, err := web.ResolveAuthToken()
 	if err != nil {
@@ -46,7 +47,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 		// publish a made-up disabled reason if that ever changes.
 		return nil, fmt.Errorf("browser endpoint disabled for an unknown reason")
 	}
-	fail := func(err error) (*BrowserRuntimeInfo, error) {
+	fail := func(err error) (*daemonapi.BrowserRuntimeInfo, error) {
 		_ = endpoint.Listener.Close()
 		return nil, err
 	}
@@ -118,7 +119,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if s.webDevOrigin != "" {
 		origin = s.webDevOrigin
 	}
-	return &BrowserRuntimeInfo{
+	return &daemonapi.BrowserRuntimeInfo{
 		Address:      endpoint.DialAddress,
 		Origin:       origin,
 		WebBasePath:  web.BasePath,

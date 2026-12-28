@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
@@ -39,7 +40,7 @@ func TestHandleEnqueueRejectsStrictToolsWithUnsupportedAgent(t *testing.T) {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	server := NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir, GitRef: "HEAD", Agent: agentName, ReviewType: "custom",
 	}))
 
@@ -71,7 +72,7 @@ func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, current, "prompt", "the stored findings"))
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: unsupported}))
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: unsupported}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "does not support strict review tools")
@@ -79,7 +80,7 @@ func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, review.Output, "the stored findings")
 
-	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: supported}))
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: supported}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	rerun, err := db.GetJobByID(job.ID)

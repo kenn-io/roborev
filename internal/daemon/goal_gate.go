@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,35 +13,19 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-type GoalGateRequest struct {
-	RepoPath  string                `json:"repo_path"`
-	SpecFile  *string               `json:"spec_file,omitempty"`
-	PlanFile  *string               `json:"plan_file,omitempty"`
-	Candidate *goalreview.Candidate `json:"candidate,omitempty"`
-}
-
-type GoalGateResponse struct {
-	Version    int                  `json:"version"`
-	Status     string               `json:"status"`
-	Mode       string               `json:"mode"`
-	Blocked    bool                 `json:"blocked"`
-	SnapshotID string               `json:"snapshot_id,omitempty"`
-	Findings   []goalreview.Finding `json:"findings"`
-	Error      string               `json:"error,omitempty"`
-}
-
 type goalGateInput struct {
 	RawBody []byte
 }
 type goalGateOutput struct {
 	Status int
-	Body   GoalGateResponse
+	Body   daemonapi.GoalGateResponse
 }
 
 type goalGate struct {
@@ -77,7 +60,7 @@ func (g *goalGate) stop() {
 }
 
 func (s *Server) humaGoalGate(ctx context.Context, input *goalGateInput) (*goalGateOutput, error) {
-	response := GoalGateResponse{Version: 1, Mode: "block", Status: "error", Blocked: true, Findings: []goalreview.Finding{}}
+	response := daemonapi.GoalGateResponse{Version: 1, Mode: "block", Status: "error", Blocked: true, Findings: []goalreview.Finding{}}
 	requestError := func(status int, err error) (*goalGateOutput, error) {
 		response.Error = err.Error()
 		if response.Findings == nil {
@@ -89,7 +72,7 @@ func (s *Server) humaGoalGate(ctx context.Context, input *goalGateInput) (*goalG
 	if len(input.RawBody) == 0 {
 		return requestError(http.StatusBadRequest, fmt.Errorf("request body is required"))
 	}
-	var req GoalGateRequest
+	var req daemonapi.GoalGateRequest
 	if err := goalreview.DecodeStrict(string(input.RawBody), &req); err != nil {
 		return requestError(400, err)
 	}
@@ -165,9 +148,9 @@ func (s *Server) humaGoalGate(ctx context.Context, input *goalGateInput) (*goalG
 	if err != nil {
 		return completedError(err)
 	}
-	created, ok := output.Body.(EnqueueCreatedResponse)
+	created, ok := output.Body.(daemonapi.EnqueueCreatedResponse)
 	if output.Status != http.StatusCreated || !ok || created.ReviewJob == nil {
-		if failure, ok := output.Body.(ErrorResponse); ok {
+		if failure, ok := output.Body.(daemonapi.ErrorResponse); ok {
 			return completedError(fmt.Errorf("%s", failure.Error))
 		}
 		return completedError(fmt.Errorf("enqueue goal review: HTTP %d", output.Status))
@@ -196,7 +179,7 @@ func (s *Server) waitGoalReview(ctx context.Context, jobID int64, snapshot goalr
 	for {
 		if err := ctx.Err(); err != nil {
 			// The caller is gone, but its review job must still be canceled.
-			_, cancelErr := s.humaCancelJob(context.WithoutCancel(ctx), &CancelJobInput{Body: CancelJobRequest{JobID: jobID}})
+			_, cancelErr := s.humaCancelJob(context.WithoutCancel(ctx), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: jobID}})
 			return nil, errors.Join(err, cancelErr)
 		}
 		job, err := s.db.GetJobByIDContext(ctx, jobID)
@@ -231,45 +214,4 @@ func (s *Server) waitGoalReview(ctx context.Context, jobID int64, snapshot goalr
 		case <-ticker.C:
 		}
 	}
-}
-
-// GoalReview evaluates the synchronous gate. It respects the caller's context
-// deadline; the daemon applies its configured job timeout to the evaluation.
-func (c *HTTPClient) GoalReview(ctx context.Context, request GoalGateRequest) (*GoalGateResponse, error) {
-	data, err := json.Marshal(request)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/goal-review", bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := *c.httpClient
-	client.Timeout = 0
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	var result GoalGateResponse
-	decodeErr := json.NewDecoder(resp.Body).Decode(&result)
-	if resp.StatusCode != http.StatusOK {
-		if decodeErr != nil || result.Version != 1 {
-			return nil, fmt.Errorf("goal review gate HTTP status %d", resp.StatusCode)
-		}
-		return &result, fmt.Errorf("goal review gate HTTP status %d: %s", resp.StatusCode, result.Error)
-	}
-	if decodeErr != nil {
-		return nil, decodeErr
-	}
-	if result.Version != 1 {
-		return nil, fmt.Errorf("unsupported goal review gate version %d", result.Version)
-	}
-	switch result.Status {
-	case "pass", "findings", "error", "off":
-	default:
-		return nil, fmt.Errorf("invalid goal review gate status")
-	}
-	return &result, nil
 }

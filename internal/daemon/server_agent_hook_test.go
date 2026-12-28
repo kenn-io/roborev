@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -35,7 +36,7 @@ func TestAgentHookSessionsLoadsExistingSnapshot(t *testing.T) {
 	got := serveHuma(t, server, http.MethodGet, "/api/agent-hook/sessions", nil)
 
 	require.Equal(t, http.StatusOK, got.Code)
-	var output AgentHookSessionsOutput
+	var output daemonapi.AgentHookSessionsOutput
 	require.NoError(t, json.Unmarshal(got.Body.Bytes(), &output.Body))
 	assert.Equal(t, 7, output.Body.Sessions["session-1"].Count)
 	assert.Equal(t, 2, output.Body.Sessions["session-1"].ReminderPromptCount)
@@ -57,12 +58,12 @@ func TestAgentHookFixDoneRemovesFixSession(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(agenthook.StatePath(), body, 0o600))
 	server, _, _ := newTestServer(t)
-	requestBody, err := json.Marshal(AgentHookFixDoneRequest{FixSessionID: fixSessionID})
+	requestBody, err := json.Marshal(daemonapi.AgentHookFixDoneRequest{FixSessionID: fixSessionID})
 	require.NoError(t, err)
 
 	first := serveHuma(t, server, http.MethodPost, "/api/agent-hook/fix-done", requestBody)
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	var firstOutput AgentHookFixDoneOutput
+	var firstOutput daemonapi.AgentHookFixDoneOutput
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &firstOutput.Body))
 	assert.True(t, firstOutput.Body.OK)
 
@@ -83,7 +84,7 @@ func TestAgentHookFixDoneRejectsZeroAndAcceptsUnknownIDs(t *testing.T) {
 		{name: "unknown", id: uuid.MustParse("00000000-0000-4000-8000-000000000009"), want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body, err := json.Marshal(AgentHookFixDoneRequest{FixSessionID: tc.id})
+			body, err := json.Marshal(daemonapi.AgentHookFixDoneRequest{FixSessionID: tc.id})
 			require.NoError(t, err)
 			response := serveHuma(t, server, http.MethodPost, "/api/agent-hook/fix-done", body)
 			assert.Equal(t, tc.want, response.Code, response.Body.String())
@@ -141,7 +142,7 @@ func TestAgentHookResetPersistsSelectedSession(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(agenthook.StatePath(), body, 0o600))
 	server, _, _ := newTestServer(t)
-	resetBody, err := json.Marshal(AgentHookResetRequest{SessionID: "session-1"})
+	resetBody, err := json.Marshal(daemonapi.AgentHookResetRequest{SessionID: "session-1"})
 	require.NoError(t, err)
 
 	reset := serveHuma(
@@ -153,7 +154,7 @@ func TestAgentHookResetPersistsSelectedSession(t *testing.T) {
 		t, server, http.MethodGet, "/api/agent-hook/sessions", nil,
 	)
 	require.Equal(t, http.StatusOK, sessions.Code)
-	var output AgentHookSessionsOutput
+	var output daemonapi.AgentHookSessionsOutput
 	require.NoError(t, json.Unmarshal(sessions.Body.Bytes(), &output.Body))
 	assert.NotContains(t, output.Body.Sessions, "session-1")
 	assert.Equal(t, 2, output.Body.Sessions["session-2"].Count)
@@ -180,7 +181,7 @@ func TestAgentHookCorruptStateDisablesOnlyAgentHookEndpoints(t *testing.T) {
 		Event: agenthook.Input{SessionID: "session-1", HookEventName: "Stop"},
 	})
 	require.NoError(t, err)
-	resetBody, err := json.Marshal(AgentHookResetRequest{All: true})
+	resetBody, err := json.Marshal(daemonapi.AgentHookResetRequest{All: true})
 	require.NoError(t, err)
 	requests := []struct {
 		method string

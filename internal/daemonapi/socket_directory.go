@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"errors"
@@ -9,9 +9,9 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
-// resolveSocketDirectory follows a symlinked socket directory, which the
+// ResolveSocketDirectory follows a symlinked socket directory, which the
 // listener refuses. Clients keep using the path from the configuration.
-func resolveSocketDirectory(ep DaemonEndpoint) (DaemonEndpoint, error) {
+func ResolveSocketDirectory(ep DaemonEndpoint) (DaemonEndpoint, error) {
 	dir, err := filepath.EvalSymlinks(filepath.Dir(ep.Address))
 	if err != nil {
 		return ep, err
@@ -20,11 +20,11 @@ func resolveSocketDirectory(ep DaemonEndpoint) (DaemonEndpoint, error) {
 	return ep, nil
 }
 
-// checkUnixSocketDirectory applies the listener's rules for the socket
+// CheckUnixSocketDirectory applies the listener's rules for the socket
 // directory, so an unusable one fails before the daemon replaces a running one.
 // A missing directory is fine: the daemon creates it.
-func checkUnixSocketDirectory(ep DaemonEndpoint) error {
-	ep, err := resolveSocketDirectory(ep)
+func CheckUnixSocketDirectory(ep DaemonEndpoint) error {
+	ep, err := ResolveSocketDirectory(ep)
 	if err == nil {
 		err = safefileio.ValidatePrivateDir(filepath.Dir(ep.Address))
 	}
@@ -34,9 +34,9 @@ func checkUnixSocketDirectory(ep DaemonEndpoint) error {
 	return nil
 }
 
-// checkUnixSocketPath rejects a path that holds something other than a socket,
+// CheckUnixSocketPath rejects a path that holds something other than a socket,
 // so a mistyped address fails before the daemon replaces a running one.
-func checkUnixSocketPath(ep DaemonEndpoint) error {
+func CheckUnixSocketPath(ep DaemonEndpoint) error {
 	info, err := os.Lstat(ep.Address)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

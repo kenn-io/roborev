@@ -21,8 +21,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/cmd/roborev/setup"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/update"
 	"go.kenn.io/roborev/internal/version"
@@ -42,7 +41,7 @@ var (
 // previousPIDExited reports whether the previous daemon's process is gone,
 // including when its PID now belongs to another process. The record in memory
 // still answers this after the daemon deletes its runtime file.
-func previousPIDExited(previous *daemon.RuntimeInfo) bool {
+func previousPIDExited(previous *daemonapi.RuntimeInfo) bool {
 	return previous.PID <= 0 || lifecycle.RuntimeStale(previous)
 }
 
@@ -76,21 +75,13 @@ func managedUpdateNoRestart(out io.Writer, noRestart bool) bool {
 	return noRestart
 }
 
-type repairHookRunner func(opts setup.RepairHookOptions) error
+// repairHookRunner runs the updated binary with the arguments that repair hooks.
+type repairHookRunner func(binary string, args ...string) error
 
 func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repairHookRunner) error {
-	newBinary := lifecycle.UpdatedRoborevBinary(binDir)
 	if run == nil {
-		run = func(opts setup.RepairHookOptions) error {
-			cmd := exec.CommandContext(
-				ctx,
-				newBinary,
-				"install-hook",
-				"repair",
-				"--registered",
-				"--git-dir-only",
-			)
-			output, err := cmd.CombinedOutput()
+		run = func(binary string, args ...string) error {
+			output, err := exec.CommandContext(ctx, binary, args...).CombinedOutput()
 			if err != nil {
 				if trimmed := strings.TrimSpace(string(output)); trimmed != "" {
 					return fmt.Errorf("%w: %s", err, trimmed)
@@ -100,11 +91,7 @@ func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repair
 			return nil
 		}
 	}
-
-	if err := run(setup.RepairHookOptions{Registered: true, GitDirOnly: true, Binary: newBinary}); err != nil {
-		return err
-	}
-	return nil
+	return run(lifecycle.UpdatedRoborevBinary(binDir), "install-hook", "repair", "--registered", "--git-dir-only")
 }
 
 func installedSkillsNeedUpdate() bool {
@@ -229,7 +216,7 @@ func runControlledUpdate(
 	yes bool,
 	noRestart bool,
 ) error {
-	var runningDaemon *daemon.RuntimeInfo
+	var runningDaemon *daemonapi.RuntimeInfo
 	var session *updateDaemonSession
 	confirmed := yes
 
@@ -307,10 +294,10 @@ func runControlledUpdate(
 			releaseRecovery()
 		}
 	}()
-	prepareDaemon := func(info *daemon.RuntimeInfo, installed bool) error {
+	prepareDaemon := func(info *daemonapi.RuntimeInfo, installed bool) error {
 		if lifecycle.RestartThroughService {
 			var err error
-			serviceOwner, _, releaseRecovery, err = lifecycle.RestartService(operationCtx, func() ([]*daemon.RuntimeInfo, error) {
+			serviceOwner, _, releaseRecovery, err = lifecycle.RestartService(operationCtx, func() ([]*daemonapi.RuntimeInfo, error) {
 				current, err := discoverDaemonForUpdate()
 				if err != nil {
 					return nil, err
@@ -319,7 +306,7 @@ func runControlledUpdate(
 				if current == nil {
 					return nil, nil
 				}
-				return []*daemon.RuntimeInfo{current}, nil
+				return []*daemonapi.RuntimeInfo{current}, nil
 			})
 			if err != nil {
 				if installed {
@@ -486,7 +473,7 @@ func runControlledUpdate(
 	return nil
 }
 
-func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
+func discoverDaemonForUpdate() (*daemonapi.RuntimeInfo, error) {
 	info, probeErr := lifecycle.GetAnyRunningDaemon()
 	if probeErr == nil {
 		return info, nil

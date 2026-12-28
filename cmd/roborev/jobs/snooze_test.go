@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestSnoozeCommandSetsAndClearsCurrentWorkspace(t *testing.T) {
@@ -20,10 +20,10 @@ func TestSnoozeCommandSetsAndClearsCurrentWorkspace(t *testing.T) {
 	repo.CommitFile("main.go", "package main\n", "initial")
 	repo.Run("checkout", "-b", "feature/snooze")
 
-	requests := make(chan daemon.AgentHookSnoozeRequest, 2)
+	requests := make(chan daemonapi.AgentHookSnoozeRequest, 2)
 	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/agent-hook/snooze": func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.AgentHookSnoozeRequest
+			var req daemonapi.AgentHookSnoozeRequest
 			assert.NoError(json.NewDecoder(r.Body).Decode(&req))
 			requests <- req
 			clitest.RespondJSON(w, http.StatusOK, map[string]any{"snoozed": req.Enabled})

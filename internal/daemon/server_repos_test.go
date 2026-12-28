@@ -14,6 +14,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -34,8 +35,8 @@ func TestHandleResolveRepo(t *testing.T) {
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response struct {
-			Tracked bool          `json:"tracked"`
-			Repo    *ResolvedRepo `json:"repo,omitempty"`
+			Tracked bool                    `json:"tracked"`
+			Repo    *daemonapi.ResolvedRepo `json:"repo,omitempty"`
 		}
 		testutil.DecodeJSON(t, w, &response)
 
@@ -574,7 +575,7 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 			repo.RunGit("remote", "add", "origin", "https://example.com/team/project.git")
 			idPath := filepath.Join(repo.Path(), ".roborev-id")
 			require.NoError(t, os.WriteFile(idPath, []byte("alice@example.com:team/project.git"), 0o644))
-			input := &RegisterRepoInput{}
+			input := &daemonapi.RegisterRepoInput{}
 			input.Body.RepoPath = repo.Path()
 			_, err := server.humaRegisterRepo(t.Context(), input)
 			require.NoError(t, err)
@@ -589,7 +590,7 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 			require.NoError(t, err)
 			assert.True(t, resolved.Tracked)
-			doctor, err := server.humaResolveRepo(t.Context(), &ResolveRepoInput{Path: repo.Path()})
+			doctor, err := server.humaResolveRepo(t.Context(), &daemonapi.ResolveRepoInput{Path: repo.Path()})
 			require.NoError(t, err)
 			assert.True(t, doctor.Body.Tracked)
 			move := &MoveRepoInput{}
@@ -607,7 +608,7 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 func TestLocalRegistrationAndMoveIdentitySource(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	input := &RegisterRepoInput{}
+	input := &daemonapi.RegisterRepoInput{}
 	input.Body.RepoPath = repo.Path()
 	_, err := server.humaRegisterRepo(t.Context(), input)
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -50,7 +51,7 @@ func TestCIPanelSkipRerunOrdering(t *testing.T) {
 				server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
 				t.Cleanup(func() { require.NoError(t, server.Close()) })
 				request := []byte(fmt.Sprintf(`{"job_id":%d,"request_id":%q}`, synth.ID, testUUID("skip-rerun")))
-				var rerun RerunJobOutput
+				var rerun daemonapi.RerunJobOutput
 				skipCalls := 0
 				skipErr := errors.New("GitHub unavailable")
 				skipFirst := ordering == "skip first" || ordering == "skip check fails" || ordering == "skip status fails"

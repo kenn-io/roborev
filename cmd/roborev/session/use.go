@@ -11,7 +11,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 )
@@ -65,14 +65,14 @@ var CLIUseCommands = map[string]bool{
 
 // cliUseLifecyclePaths are daemon requests a command can make around its own work; a restart's shutdown must not use up the report.
 var cliUseLifecyclePaths = map[string]bool{
-	"/api/ping":                   true,
-	"/api/shutdown":               true,
-	"/api/shutdown/interrupt":     true,
-	"/api/update/prepare":         true,
-	"/api/update/renew":           true,
-	"/api/update/release":         true,
-	daemon.TelemetryEventsPath:    true,
-	daemon.TelemetryAgentCallPath: true,
+	"/api/ping":                      true,
+	"/api/shutdown":                  true,
+	"/api/shutdown/interrupt":        true,
+	"/api/update/prepare":            true,
+	"/api/update/renew":              true,
+	"/api/update/release":            true,
+	daemonapi.TelemetryEventsPath:    true,
+	daemonapi.TelemetryAgentCallPath: true,
 }
 
 var AgentUseCommands = map[string]bool{
@@ -93,7 +93,7 @@ var (
 	CLIAgentPost   = CLIGate.PostAgentCall
 	CLIUseOnce     sync.Once
 	CLIUseAgent    bool
-	CLIUseEndpoint atomic.Pointer[daemon.DaemonEndpoint]
+	CLIUseEndpoint atomic.Pointer[daemonapi.DaemonEndpoint]
 	CLISends       telemetry.SendGroup
 )
 
@@ -109,7 +109,7 @@ func ArmUse(cmd *cobra.Command) {
 		return
 	}
 	CLIUseAgent = AgentUseCommands[path] || FromSkill
-	daemon.SetClientResponseObserver(ObserveCLIUse)
+	daemonapi.SetClientResponseObserver(ObserveCLIUse)
 }
 
 // CLIUseEligible reports whether resp answers a product request: 2xx and not a lifecycle path.
@@ -118,7 +118,7 @@ func CLIUseEligible(req *http.Request, resp *http.Response) bool {
 }
 
 // ObserveCLIUse starts one activity post after the first eligible response from ep.
-func ObserveCLIUse(ep daemon.DaemonEndpoint, req *http.Request, resp *http.Response) {
+func ObserveCLIUse(ep daemonapi.DaemonEndpoint, req *http.Request, resp *http.Response) {
 	if !CLIUseEligible(req, resp) {
 		return
 	}
@@ -128,22 +128,22 @@ func ObserveCLIUse(ep daemon.DaemonEndpoint, req *http.Request, resp *http.Respo
 		CLISends.Go(func() {
 			defer cancel()
 			if CLIUseAgent {
-				CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
+				CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemonapi.TelemetryAgentCallPath)
 			} else {
-				CLIUsePost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceCLI)
+				CLIUsePost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemonapi.TelemetryEventsPath, telemetry.SurfaceCLI)
 			}
 		})
 	})
 }
 
-func ReportMCPActivity(ctx context.Context, ep daemon.DaemonEndpoint) {
+func ReportMCPActivity(ctx context.Context, ep daemonapi.DaemonEndpoint) {
 	if !CLITelemetryEnabled() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, CLIUseTimeout)
 	CLISends.Go(func() {
 		defer cancel()
-		CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryAgentCallPath)
+		CLIAgentPost(ctx, ep.HTTPClient(0), ep.BaseURL()+daemonapi.TelemetryAgentCallPath)
 	})
 }
 
@@ -169,8 +169,8 @@ func ReportActionOutput(out io.Writer, event string) {
 			if err != nil || info == nil {
 				return
 			}
-			ep = &daemon.DaemonEndpoint{Network: info.Network, Address: info.Address}
+			ep = &daemonapi.DaemonEndpoint{Network: info.Network, Address: info.Address}
 		}
-		_, _ = CLIGate.PostReviewEvent(ctx, ep.HTTPClient(0), ep.BaseURL()+daemon.TelemetryEventsPath, event, telemetry.SurfaceCLI)
+		_, _ = CLIGate.PostReviewEvent(ctx, ep.HTTPClient(0), ep.BaseURL()+daemonapi.TelemetryEventsPath, event, telemetry.SurfaceCLI)
 	})
 }

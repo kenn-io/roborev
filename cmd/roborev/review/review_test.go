@@ -15,7 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -834,12 +834,12 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	assert.Greater(t, len(received.DiffContent), 200*1024)
 }
 
-func submitDirtyDiff(t *testing.T, name, initial, content string) daemon.EnqueueRequest {
+func submitDirtyDiff(t *testing.T, name, initial, content string) daemonapi.EnqueueRequest {
 	t.Helper()
 	repo, mux := clitest.SetupTestEnvironment(t)
 	repo.CommitFile(name, initial, "initial")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, name), []byte(content), 0o600))
-	var received daemon.EnqueueRequest
+	var received daemonapi.EnqueueRequest
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&received))
 		clitest.RespondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})

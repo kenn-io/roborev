@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -51,8 +52,8 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", update)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -384,7 +385,7 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	update.ExcludePatterns = []string{"generated/**"}
 	response := putLocalWebSettings(t, server, update)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
 	claimed, err := server.db.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
@@ -431,8 +432,8 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 				credentials, err := sessions.Login(testBrowserAuthToken)
 				require.NoError(t, err)
 				request.AddCookie(sessions.Cookie(credentials.Ambient))
-				request.Header.Set(WebSessionHeader, credentials.Tab)
-				request.Header.Set(WebCSRFHeader, credentials.CSRF)
+				request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+				request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 			} else {
 				const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 				handler = withAPIAuthentication(server.httpServer.Handler, key)

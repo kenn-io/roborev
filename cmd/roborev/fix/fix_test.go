@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
@@ -432,7 +433,7 @@ func TestWithFixDaemonRetryContextRecoversOnlyFromMissingDaemon(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clitest.IsolateDaemonSelection(t)
-			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, tc.discovery }
+			lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, tc.discovery }
 			var ensureCalls atomic.Int32
 			patchFixDaemonRetryForTest(t, func() error {
 				ensureCalls.Add(1)
@@ -516,7 +517,7 @@ func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
 				err = enqueueIfNeeded(t.Context(), server.URL, repo.Dir, repo.Run("rev-parse", "HEAD"))
 			}
 
-			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+			require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 			require.ErrorContains(t, err, "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)")
 			assert.EqualValues(t, 1, deniedPosts.Load())
 			assert.False(t, recoveryAttempted.Load())
@@ -1502,7 +1503,7 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 		case "/api/review/close":
 			w.WriteHeader(http.StatusOK)
 		case "/api/ping":
-			clitest.WriteJSON(w, daemon.PingInfo{OK: true, Service: "roborev", Version: version.Version})
+			clitest.WriteJSON(w, daemonapi.PingInfo{OK: true, Service: "roborev", Version: version.Version})
 		default:
 			http.NotFound(w, r)
 		}
@@ -1960,7 +1961,7 @@ func TestEnqueueIfNeededReturnsAuthDeniedDuringJobProbe(t *testing.T) {
 	lifecycle.ServerAddr = ts.URL
 
 	err := enqueueIfNeeded(t.Context(), ts.URL, repo.Dir, sha)
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 
 	assert := assert.New(t)
 	assert.Equal(int32(1), probeCalls.Load())
@@ -1977,7 +1978,7 @@ func TestHasJobForSHAContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	clitest.PatchServerAddr(t, ts.URL)
 
 	_, err := hasJobForSHAContext(t.Context(), ts.URL, "synthetic-sha")
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 }
 
 func TestHasJobResponseContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
@@ -1988,7 +1989,7 @@ func TestHasJobResponseContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	clitest.PatchServerAddr(t, ts.URL)
 
 	_, err := hasJobResponseContext(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied")
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+	require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
 }
 
 func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
@@ -2005,7 +2006,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			clitest.WriteJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
-			var req daemon.EnqueueRequest
+			var req daemonapi.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			assert.Equal(t, storage.JobSourcePostCommit, req.Source)
 			jobExists.Store(true)
@@ -2881,7 +2882,7 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 			daemonDead.Store(true)
 			clitest.RemoveAllDaemonFiles(t)
 			lifecycle.ServerAddr = deadURL
-			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+			lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) {
 				return nil, os.ErrNotExist
 			}
 		}).
@@ -3985,7 +3986,7 @@ func TestFixBackupAgent(t *testing.T) {
 			repo := clitest.NewPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
 			ts, state := clitest.NewMockServer(t, clitest.MockServerOpts{ReviewOutput: "High: missing cancellation", OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-				var req daemon.EnqueueRequest
+				var req daemonapi.EnqueueRequest
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 				queued = append(queued, req.GitRef)
 				w.WriteHeader(http.StatusCreated)

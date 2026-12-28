@@ -1,4 +1,4 @@
-package daemon
+package daemonapi
 
 import (
 	"context"
@@ -24,10 +24,10 @@ func loadClientAuth() (config.ClientAuth, error) {
 	return clientAuth, nil
 }
 
-// readinessHTTPClient probes a listener this process just bound. No other
+// ReadinessHTTPClient probes a listener this process just bound. No other
 // process can hold that endpoint, so the key is sent over any transport.
 // Ordinary CLI and TUI clients use HTTPClient instead.
-func (e DaemonEndpoint) readinessHTTPClient(timeout time.Duration, startup config.ClientAuth) *http.Client {
+func (e DaemonEndpoint) ReadinessHTTPClient(timeout time.Duration, startup config.ClientAuth) *http.Client {
 	return auth.HTTPClient(e.BaseURL(), e.transportClient(timeout, startup.TLS), func() (string, error) {
 		return startup.Key, nil
 	})
@@ -64,10 +64,10 @@ func (t probeAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func probeDaemonHTTP(ctx context.Context, ep DaemonEndpoint, timeout time.Duration, client *http.Client) (*PingInfo, error) {
+func ProbeDaemonHTTP(ctx context.Context, ep DaemonEndpoint, timeout time.Duration, client *http.Client) (*PingInfo, error) {
 	clone := *client
 	clone.Transport = probeAuthTransport{base: client.Transport, ep: ep}
-	info, err := kitdaemon.ProbeHTTP(ctx, &clone, ep.BaseURL(), kitdaemon.ProbeOptions{ExpectedService: daemonServiceName, Timeout: timeout})
+	info, err := kitdaemon.ProbeHTTP(ctx, &clone, ep.BaseURL(), kitdaemon.ProbeOptions{ExpectedService: DaemonServiceName, Timeout: timeout})
 	if err != nil {
 		return nil, err
 	}

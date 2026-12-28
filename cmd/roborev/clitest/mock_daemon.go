@@ -24,7 +24,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
@@ -89,7 +89,7 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 	require.NoError(t, os.MkdirAll(tmpDir, 0o755), "failed to create data dir")
 	mockAddr := ts.URL[7:] // strip "http://"
 	require.NoError(t,
-		daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: mockAddr}, nil, version.Version, nil),
+		daemonapi.WriteRuntime(daemonapi.DaemonEndpoint{Network: "tcp", Address: mockAddr}, nil, version.Version, nil),
 		"failed to write daemon runtime")
 
 	origServerAddr, origParsedServerEndpoint := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
@@ -207,7 +207,7 @@ func (state *MockRefineState) HandlePing(w http.ResponseWriter, r *http.Request)
 		mockMethodNotAllowed(w)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(daemon.PingInfo{
+	_ = json.NewEncoder(w).Encode(daemonapi.PingInfo{
 		OK:      true,
 		Service: "roborev",
 		Version: version.Version,
@@ -395,7 +395,7 @@ func DaemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 // which can be pointed at a dead address.
 func RemoveAllDaemonFiles(t *testing.T) {
 	t.Helper()
-	runtimeDir := daemon.RuntimeStore().Dir
+	runtimeDir := daemonapi.RuntimeStore().Dir
 	if runtimeDir == "" {
 		return
 	}
@@ -475,11 +475,11 @@ func WriteSearchResponse(t *testing.T, w http.ResponseWriter, response any) {
 
 // CaptureEnqueue registers a handler on mux that captures full enqueue
 // requests. The returned channel receives at most one request.
-func CaptureEnqueue(t *testing.T, mux *http.ServeMux) <-chan daemon.EnqueueRequest {
+func CaptureEnqueue(t *testing.T, mux *http.ServeMux) <-chan daemonapi.EnqueueRequest {
 	t.Helper()
-	ch := make(chan daemon.EnqueueRequest, 1)
+	ch := make(chan daemonapi.EnqueueRequest, 1)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
+		var req daemonapi.EnqueueRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/postcommit"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -32,7 +32,7 @@ import (
 // daemon never blocks a commit. The timeout is resolved from config (see
 // config.ResolveHookTimeout). Tests override this variable to inject custom
 // transports.
-var hookHTTPClient = func(endpoint daemon.DaemonEndpoint, timeout time.Duration) *http.Client {
+var hookHTTPClient = func(endpoint daemonapi.DaemonEndpoint, timeout time.Duration) *http.Client {
 	return endpoint.HTTPClient(timeout)
 }
 
@@ -291,7 +291,7 @@ func PostCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through BranchReviewRange, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-			reqBody, err := session.EncodeEnqueueRequest(daemon.EnqueueRequest{
+			reqBody, err := session.EncodeEnqueueRequest(daemonapi.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
 				Branch:   branchName,
@@ -326,10 +326,10 @@ func PostCommitCmd() *cobra.Command {
 				), daemonErrorMessage(resp.StatusCode, body), singleCommit)
 			}
 
-			var skipped daemon.EnqueueSkippedResponse
+			var skipped daemonapi.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
 			var checkpointErr error
-			paused := skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason
+			paused := skipped.Skipped && skipped.Reason == daemonapi.ReviewsPausedReason
 			if paused && (!batch.ClearCheckpoint || batch.HadPending) {
 				keepPending(false)
 			} else {
@@ -535,7 +535,7 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.
 	if err := lifecycle.EnsureDaemonWith(true); err != nil {
 		return err
 	}
-	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
+	body, err := json.Marshal(daemonapi.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
 	if err != nil {
 		return fmt.Errorf("encode schedule request: %w", err)
 	}

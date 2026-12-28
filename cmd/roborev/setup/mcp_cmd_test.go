@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -71,7 +71,7 @@ func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 	assert.NotContains(text, "secret")
 	// Wall-clock wait: asynchronous telemetry crosses the mock daemon's TCP socket.
 	require.Eventually(func() bool { return len(rec.TelemetryPosts()) == 1 }, time.Second, time.Millisecond)
-	assert.Contains(rec.AllPaths(), "POST "+daemon.TelemetryAgentCallPath)
+	assert.Contains(rec.AllPaths(), "POST "+daemonapi.TelemetryAgentCallPath)
 
 	require.NoError(session.Close())
 	_ = stdinW.Close()
@@ -91,15 +91,15 @@ func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 
 func stubMCPStatusDiscovery(
 	t *testing.T,
-	runtimes []*daemon.RuntimeInfo,
-	probe func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error),
+	runtimes []*daemonapi.RuntimeInfo,
+	probe func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error),
 ) {
 	t.Helper()
 	origList, origProbe, origStale := mcpStatusListRuntimes, mcpStatusProbe, mcpStatusRuntimeStale
-	mcpStatusListRuntimes = func() ([]*daemon.RuntimeInfo, error) { return runtimes, nil }
+	mcpStatusListRuntimes = func() ([]*daemonapi.RuntimeInfo, error) { return runtimes, nil }
 	mcpStatusProbe = probe
 	// Synthetic PIDs are not real processes; tests opt into staleness.
-	mcpStatusRuntimeStale = func(*daemon.RuntimeInfo) bool { return false }
+	mcpStatusRuntimeStale = func(*daemonapi.RuntimeInfo) bool { return false }
 	t.Cleanup(func() {
 		mcpStatusListRuntimes, mcpStatusProbe, mcpStatusRuntimeStale = origList, origProbe, origStale
 	})
@@ -110,21 +110,21 @@ func TestMCPStatusListsAdvertisedListeners(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	stubMCPStatusDiscovery(t,
-		[]*daemon.RuntimeInfo{
+		[]*daemonapi.RuntimeInfo{
 			{PID: 11, Network: "tcp", Address: "127.0.0.1:7373"},
 			{PID: 12, Network: "tcp", Address: "127.0.0.1:7374"},
 			{PID: 13, Network: "tcp", Address: "127.0.0.1:7375"},
 		},
-		func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+		func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 			switch ep.Address {
 			case "127.0.0.1:7373":
-				return &daemon.PingInfo{OK: true, PID: 11, MCPURL: "http://127.0.0.1:7373/mcp"}, nil
+				return &daemonapi.PingInfo{OK: true, PID: 11, MCPURL: "http://127.0.0.1:7373/mcp"}, nil
 			case "127.0.0.1:7374":
 				// MCP disabled on this daemon.
-				return &daemon.PingInfo{OK: true, PID: 12}, nil
+				return &daemonapi.PingInfo{OK: true, PID: 12}, nil
 			default:
 				// Stale record: a different process answers on the port.
-				return &daemon.PingInfo{OK: true, PID: 99, MCPURL: "http://127.0.0.1:7375/mcp"}, nil
+				return &daemonapi.PingInfo{OK: true, PID: 99, MCPURL: "http://127.0.0.1:7375/mcp"}, nil
 			}
 		})
 
@@ -163,7 +163,7 @@ func TestMCPStatusListsAuthenticatedDaemon(t *testing.T) {
 	}))
 	defer server.Close()
 	address := strings.TrimPrefix(server.URL, "http://")
-	stubMCPStatusDiscovery(t, []*daemon.RuntimeInfo{{PID: 11, Network: "tcp", Address: address}}, daemon.ProbeDaemonPing)
+	stubMCPStatusDiscovery(t, []*daemonapi.RuntimeInfo{{PID: 11, Network: "tcp", Address: address}}, daemonapi.ProbeDaemonPing)
 
 	listeners, err := discoverMCPListeners(time.Second)
 	require.NoError(t, err)
@@ -178,13 +178,13 @@ func TestMCPStatusProbesSocketFirst(t *testing.T) {
 	}
 	var probed []string
 	stubMCPStatusDiscovery(t,
-		[]*daemon.RuntimeInfo{{
+		[]*daemonapi.RuntimeInfo{{
 			PID: 11, Network: "tcp", Address: "127.0.0.1:7373",
 			AlternateNetwork: "unix", AlternateAddress: "/tmp/rr-mcp-status/d.sock",
 		}},
-		func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+		func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 			probed = append(probed, ep.Address)
-			return &daemon.PingInfo{OK: true, PID: 11, MCPURL: "http://127.0.0.1:7373/mcp"}, nil
+			return &daemonapi.PingInfo{OK: true, PID: 11, MCPURL: "http://127.0.0.1:7373/mcp"}, nil
 		})
 
 	listeners, err := discoverMCPListeners(time.Second)
@@ -198,16 +198,16 @@ func TestMCPStatusProbesSocketFirst(t *testing.T) {
 func TestMCPStatusSkipsStaleRecordsBeforeProbing(t *testing.T) {
 	var probed []string
 	stubMCPStatusDiscovery(t,
-		[]*daemon.RuntimeInfo{
+		[]*daemonapi.RuntimeInfo{
 			{PID: 11, Network: "tcp", Address: "127.0.0.1:7373"},
 			{PID: 12, Network: "tcp", Address: "127.0.0.1:7374"},
 		},
-		func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+		func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 			probed = append(probed, ep.Address)
-			return &daemon.PingInfo{OK: true, PID: 12, MCPURL: "http://127.0.0.1:7374/mcp"}, nil
+			return &daemonapi.PingInfo{OK: true, PID: 12, MCPURL: "http://127.0.0.1:7374/mcp"}, nil
 		})
 	// PID 11 crashed; another account may now hold its port.
-	mcpStatusRuntimeStale = func(rt *daemon.RuntimeInfo) bool { return rt.PID == 11 }
+	mcpStatusRuntimeStale = func(rt *daemonapi.RuntimeInfo) bool { return rt.PID == 11 }
 
 	listeners, err := discoverMCPListeners(time.Second)
 	require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestMCPStatusSkipsStaleRecordsBeforeProbing(t *testing.T) {
 }
 
 func TestMCPStatusReportsEmptyListWithoutListeners(t *testing.T) {
-	stubMCPStatusDiscovery(t, nil, func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+	stubMCPStatusDiscovery(t, nil, func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
 		return nil, errors.New("unreachable")
 	})
 
@@ -238,10 +238,10 @@ func TestMCPStatusReportsEmptyListWithoutListeners(t *testing.T) {
 func TestMCPStatusHonorsServerFlag(t *testing.T) {
 	var probed []string
 	stubMCPStatusDiscovery(t,
-		[]*daemon.RuntimeInfo{{PID: 11, Network: "tcp", Address: "127.0.0.1:7373"}},
-		func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+		[]*daemonapi.RuntimeInfo{{PID: 11, Network: "tcp", Address: "127.0.0.1:7373"}},
+		func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 			probed = append(probed, ep.Address)
-			return &daemon.PingInfo{OK: true, PID: 5, MCPURL: "http://" + ep.Address + "/mcp"}, nil
+			return &daemonapi.PingInfo{OK: true, PID: 5, MCPURL: "http://" + ep.Address + "/mcp"}, nil
 		})
 	clitest.PatchServerAddr(t, "127.0.0.1:9999")
 
@@ -257,7 +257,7 @@ func TestMCPStatusHonorsServerFlag(t *testing.T) {
 func TestMCPServeDoesNotStartDaemonForExplicitServer(t *testing.T) {
 	origProbe := mcpProbeDaemon
 	var probed []string
-	mcpProbeDaemon = func(ep daemon.DaemonEndpoint, _ time.Duration) (*daemon.PingInfo, error) {
+	mcpProbeDaemon = func(ep daemonapi.DaemonEndpoint, _ time.Duration) (*daemonapi.PingInfo, error) {
 		probed = append(probed, ep.Address)
 		return nil, errors.New("connection refused")
 	}
@@ -272,8 +272,8 @@ func TestMCPServeDoesNotStartDaemonForExplicitServer(t *testing.T) {
 
 func TestMCPServeRejectsStaleExplicitServer(t *testing.T) {
 	origProbe := mcpProbeDaemon
-	mcpProbeDaemon = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
-		return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v0.0.1-stale", PID: 7}, nil
+	mcpProbeDaemon = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+		return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: "v0.0.1-stale", PID: 7}, nil
 	}
 	t.Cleanup(func() { mcpProbeDaemon = origProbe })
 	clitest.PatchServerAddr(t, "127.0.0.1:9999")
@@ -290,7 +290,7 @@ func TestMCPServeRejectsStaleExplicitServer(t *testing.T) {
 func TestMCPStatusSkipsUnjudgedEndpoints(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	rec := testutil.UnknownRuntimeRecord("tcp", "127.0.0.1:12345")
-	_, err := daemon.RuntimeStore().Write(rec)
+	_, err := daemonapi.RuntimeStore().Write(rec)
 	require.NoError(t, err)
 	listeners, err := mcpStatusListRuntimes()
 	require.NoError(t, err)

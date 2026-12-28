@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 	webassets "go.kenn.io/roborev/internal/web"
@@ -121,7 +122,7 @@ func TestBrowserServerSkipsCompilationStubOutsideDevelopment(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 	assert.Empty(t, runtime.Origin)
-	assert.Equal(t, WebDisabledReasonMissingAssets, runtime.DisabledReason)
+	assert.Equal(t, daemonapi.WebDisabledReasonMissingAssets, runtime.DisabledReason)
 }
 
 func TestBrowserServerCannotStartAfterStop(t *testing.T) {
@@ -159,7 +160,7 @@ func TestBrowserServerDisabled(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 	assert.Empty(t, runtime.Origin)
-	assert.Equal(t, WebDisabledReasonConfig, runtime.DisabledReason)
+	assert.Equal(t, daemonapi.WebDisabledReasonConfig, runtime.DisabledReason)
 }
 
 func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
@@ -233,7 +234,7 @@ func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, runtime.WebOrigin+"/api/stream/events", nil)
 	require.NoError(t, err)
 	request.AddCookie(cookie)
-	request.Header.Set(WebSessionHeader, credentials.Session)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	initialSubscribers := server.broadcaster.SubscriberCount()
 	responseCh := make(chan *http.Response, 1)
 	requestErrCh := make(chan error, 1)
@@ -249,7 +250,7 @@ func TestServerBrowserShutdownCancelsActiveEventStream(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return server.broadcaster.SubscriberCount() > initialSubscribers
 	}, time.Second, 10*time.Millisecond)
-	server.broadcaster.Broadcast(Event{
+	server.broadcaster.Broadcast(daemonapi.Event{
 		Type: "review.completed", TS: time.Now(), JobID: 1,
 		Repo: "fixture", RepoName: "fixture", SHA: "abc123",
 	})
@@ -292,7 +293,7 @@ func TestServerBrowserBindFailureAbortsWithoutRuntime(t *testing.T) {
 
 	err = server.Start(t.Context())
 	require.Error(t, err)
-	assert.NoFileExists(t, RuntimePath())
+	assert.NoFileExists(t, daemonapi.RuntimePath())
 }
 
 func TestServerDisabledBrowserOmitsRuntimeMetadata(t *testing.T) {
@@ -308,7 +309,7 @@ func TestServerDisabledBrowserOmitsRuntimeMetadata(t *testing.T) {
 	assert.Empty(t, runtime.WebAddress)
 	assert.Empty(t, runtime.WebOrigin)
 	assert.Empty(t, runtime.WebCapabilities)
-	assert.Equal(t, WebDisabledReasonConfig, runtime.WebDisabledReason)
+	assert.Equal(t, daemonapi.WebDisabledReasonConfig, runtime.WebDisabledReason)
 	stopTestServer(t, server, errCh)
 }
 
@@ -334,7 +335,7 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, secondRuntime.WebOrigin+"/api/status", nil)
 	require.NoError(t, err)
 	request.AddCookie(firstCookie)
-	request.Header.Set(WebSessionHeader, firstCredentials.Session)
+	request.Header.Set(daemonapi.WebSessionHeader, firstCredentials.Session)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
@@ -342,7 +343,7 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 	stopTestServer(t, second, secondErrCh)
 }
 
-func bootstrapLocalBrowserSession(t *testing.T, origin string) (WebSessionCredentials, *http.Cookie) {
+func bootstrapLocalBrowserSession(t *testing.T, origin string) (daemonapi.WebSessionCredentials, *http.Cookie) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(),
 		http.MethodPost, origin+"/api/ui/session/bootstrap", bytes.NewBufferString("{}"),
@@ -357,7 +358,7 @@ func bootstrapLocalBrowserSession(t *testing.T, origin string) (WebSessionCreden
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = response.Body.Close() })
 	require.Equal(t, http.StatusOK, response.StatusCode)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&credentials))
 	require.Len(t, response.Cookies(), 1)
 	return credentials, response.Cookies()[0]

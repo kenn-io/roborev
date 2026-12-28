@@ -14,21 +14,14 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// RebuttalRequest selects a finding and supplies context for its original agent.
-type RebuttalRequest struct {
-	JobID     int64  `json:"job_id"`
-	Finding   string `json:"finding"`
-	Comment   string `json:"comment"`
-	Commenter string `json:"commenter"`
-}
-
 type (
-	RebuttalInput  struct{ Body RebuttalRequest }
+	RebuttalInput  struct{ Body daemonapi.RebuttalRequest }
 	RebuttalOutput struct{ Body *storage.ReviewJob }
 )
 

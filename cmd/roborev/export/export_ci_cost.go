@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -104,9 +104,9 @@ func validateExportCICostOpts(opts exportCICostOpts, limitSet bool) error {
 }
 
 func fetchAllExportCICosts(
-	ep daemon.DaemonEndpoint, opts exportCICostOpts, limitSet bool,
-) (*daemon.ExportCICostDocument, error) {
-	var out *daemon.ExportCICostDocument
+	ep daemonapi.DaemonEndpoint, opts exportCICostOpts, limitSet bool,
+) (*daemonapi.ExportCICostDocument, error) {
+	var out *daemonapi.ExportCICostDocument
 	cursor := opts.cursor
 	remaining := opts.limit
 	for {
@@ -155,8 +155,8 @@ func fetchAllExportCICosts(
 }
 
 func fetchExportCICostPage(
-	ep daemon.DaemonEndpoint, opts exportCICostOpts, cursor string, limit int,
-) (daemon.ExportCICostDocument, error) {
+	ep daemonapi.DaemonEndpoint, opts exportCICostOpts, cursor string, limit int,
+) (daemonapi.ExportCICostDocument, error) {
 	params := url.Values{}
 	params.Set("format", opts.format)
 	if opts.since != "" && cursor == "" {
@@ -177,20 +177,20 @@ func fetchExportCICostPage(
 
 	resp, err := ep.APIClient(30*time.Second).ExportCiCostsRaw(context.Background(), nil, roborevclient.WithQuery(params))
 	if err != nil {
-		return daemon.ExportCICostDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
+		return daemonapi.ExportCICostDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
-			return daemon.ExportCICostDocument{}, err
+			return daemonapi.ExportCICostDocument{}, err
 		}
-		return daemon.ExportCICostDocument{}, fmt.Errorf("daemon returned %s: %s",
+		return daemonapi.ExportCICostDocument{}, fmt.Errorf("daemon returned %s: %s",
 			resp.Status, strings.TrimSpace(string(body)))
 	}
-	var doc daemon.ExportCICostDocument
+	var doc daemonapi.ExportCICostDocument
 	if err := json.UnmarshalRead(resp.Body, &doc); err != nil {
-		return daemon.ExportCICostDocument{}, fmt.Errorf("failed to parse export response: %w", err)
+		return daemonapi.ExportCICostDocument{}, fmt.Errorf("failed to parse export response: %w", err)
 	}
 	return doc, nil
 }

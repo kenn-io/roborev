@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -67,7 +68,7 @@ enabled = true
 // runWorkersUntilEvent starts the worker pool and waits for its first event
 // about the auto_design row for sha: the classifier's terminal event, or the
 // promoted design review starting.
-func (e *autoDesignE2E) runWorkersUntilEvent(sha string) Event {
+func (e *autoDesignE2E) runWorkersUntilEvent(sha string) daemonapi.Event {
 	e.t.Helper()
 	jobID := e.requireAutoDesign(sha).ID
 	subID, events := e.srv.broadcaster.Subscribe("")
@@ -464,7 +465,7 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",
@@ -489,7 +490,7 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 
 func enqueueAutoDesignHTTP(t *testing.T, server *Server, repo *testutil.TestRepo, ref, diff string, files []string) {
 	t.Helper()
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: ref, Agent: "test", DiffContent: diff, DirtyFiles: files,
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -631,7 +632,7 @@ func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {
 		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",
@@ -710,7 +711,7 @@ large_diff_lines = 30
 	for name, ref := range map[string]string{"commit": head, "range": base + ".." + head} {
 		t.Run(name, func(t *testing.T) {
 			srv, db, _ := newTestServer(t)
-			enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: ref, Agent: "test"})
+			enqueueViaHTTP(t, srv, daemonapi.EnqueueRequest{RepoPath: linked, GitRef: ref, Agent: "test"})
 			var id int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
 			design, err := db.GetJobByID(id)

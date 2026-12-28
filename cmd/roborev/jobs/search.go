@@ -19,7 +19,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -140,7 +140,7 @@ func boolCount(values ...bool) int {
 	return count
 }
 
-func searchRepo(cmd *cobra.Command, endpoint daemon.DaemonEndpoint, value string) (string, error) {
+func searchRepo(cmd *cobra.Command, endpoint daemonapi.DaemonEndpoint, value string) (string, error) {
 	if !repopath.IsExplicit(value) {
 		return value, nil
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/pathenv"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // resolveCICheckCodex returns the Codex command and the directory the sandbox must read to run it.
@@ -53,7 +55,7 @@ func resolveCICheckCommand(ctx context.Context, dir, name string) (string, error
 	}
 	// Resolve mise outside the checkout so repository config cannot select a tool.
 	if filepath.Base(real) == "mise" {
-		which := HiddenCommand(ctx, real, "which", filepath.Base(name))
+		which := daemonapi.HiddenCommand(ctx, real, "which", filepath.Base(name))
 		which.Dir = dir
 		path, err := which.Output()
 		if err != nil {

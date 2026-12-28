@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/auth"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // withAuthentication captures the startup key so a config reload or deletion
@@ -33,7 +34,7 @@ func withAuthentication(next http.Handler, key string) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.MarshalWrite(w, ErrorResponse{Error: "daemon authentication required"})
+			_ = json.MarshalWrite(w, daemonapi.ErrorResponse{Error: "daemon authentication required"})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -112,12 +113,12 @@ func withAPIAuthentication(next http.Handler, key string) http.Handler {
 		case refusal != "":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
-			_ = json.MarshalWrite(w, ErrorResponse{Error: refusal})
+			_ = json.MarshalWrite(w, daemonapi.ErrorResponse{Error: refusal})
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.MarshalWrite(w, ErrorResponse{Error: "daemon authentication required"})
+			_ = json.MarshalWrite(w, daemonapi.ErrorResponse{Error: "daemon authentication required"})
 		}
 	})
 }

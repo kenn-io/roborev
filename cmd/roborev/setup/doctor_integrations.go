@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -182,7 +183,7 @@ func doctorCIBursts(ci *generated.CISummary) []doctorCheck {
 
 func checkDoctorUsageProvider(env *doctorEnv) doctorCheck {
 	check := doctorCheck{ID: "integrations.usage", Category: "integrations", Status: doctorOK}
-	var result daemon.DoctorUsageProvider
+	var result daemonapi.DoctorUsageProvider
 	source := "daemon"
 	if env.daemonAgents != nil && env.daemonAgents.UsageProvider != nil {
 		result = *env.daemonAgents.UsageProvider
@@ -229,7 +230,7 @@ var kataFixes = map[string]string{
 
 // kataConnection is the daemon's Kata connection as it evaluated it for this
 // repository, or nil when the daemon could not say.
-func (env *doctorEnv) kataConnection() *daemon.DoctorKataConnection {
+func (env *doctorEnv) kataConnection() *daemonapi.DoctorKataConnection {
 	if env.daemonAgents == nil {
 		return nil
 	}

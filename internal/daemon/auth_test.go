@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -157,7 +158,7 @@ func TestAuthLivenessRoutesWithoutCredentials(t *testing.T) {
 
 	w := get("/api/ping")
 	require.Equal(t, http.StatusOK, w.Code, "a caller without credentials can confirm the daemon runs")
-	var ping PingInfo
+	var ping daemonapi.PingInfo
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ping))
 	assert.True(t, ping.OK)
 	assert.Equal(t, os.Getpid(), ping.PID)

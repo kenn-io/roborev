@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -271,7 +272,7 @@ func TestBudgetRoutingRerunRestoresAgent(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, server.Close()) })
 			subscriberID, events := server.broadcaster.Subscribe("")
 			defer server.broadcaster.Unsubscribe(subscriberID)
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
+			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{
 				JobID: job.ID, Agent: selected,
 			})
 			w := httptest.NewRecorder()

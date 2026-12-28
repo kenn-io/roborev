@@ -17,7 +17,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -118,8 +118,8 @@ func validateExportCIMetricsOpts(opts exportCIMetricsOpts, limitSet bool) error 
 	return nil
 }
 
-func fetchAllExportCIMetrics(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts, limitSet bool) (*daemon.ExportCIMetricsDocument, error) {
-	var out *daemon.ExportCIMetricsDocument
+func fetchAllExportCIMetrics(ep daemonapi.DaemonEndpoint, opts exportCIMetricsOpts, limitSet bool) (*daemonapi.ExportCIMetricsDocument, error) {
+	var out *daemonapi.ExportCIMetricsDocument
 	cursor := opts.cursor
 	remaining := opts.limit
 	for {
@@ -167,7 +167,7 @@ func fetchAllExportCIMetrics(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts,
 	return out, nil
 }
 
-func fetchExportCIMetricsPage(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts, cursor string, limit int) (daemon.ExportCIMetricsDocument, error) {
+func fetchExportCIMetricsPage(ep daemonapi.DaemonEndpoint, opts exportCIMetricsOpts, cursor string, limit int) (daemonapi.ExportCIMetricsDocument, error) {
 	params := url.Values{}
 	params.Set("format", opts.format)
 	if opts.since != "" && cursor == "" {
@@ -188,19 +188,19 @@ func fetchExportCIMetricsPage(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts
 
 	resp, err := ep.APIClient(30*time.Second).ExportCiMetricsRaw(context.Background(), nil, roborevclient.WithQuery(params))
 	if err != nil {
-		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
+		return daemonapi.ExportCIMetricsDocument{}, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
-			return daemon.ExportCIMetricsDocument{}, err
+			return daemonapi.ExportCIMetricsDocument{}, err
 		}
-		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return daemonapi.ExportCIMetricsDocument{}, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
-	var doc daemon.ExportCIMetricsDocument
+	var doc daemonapi.ExportCIMetricsDocument
 	if err := json.UnmarshalRead(resp.Body, &doc); err != nil {
-		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("failed to parse export response: %w", err)
+		return daemonapi.ExportCIMetricsDocument{}, fmt.Errorf("failed to parse export response: %w", err)
 	}
 	return doc, nil
 }

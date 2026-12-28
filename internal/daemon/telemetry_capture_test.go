@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 )
 
@@ -39,7 +40,7 @@ func serveTelemetryCapture(handler http.Handler, request *http.Request) *httptes
 }
 
 func newTelemetryCaptureRequest(ctx context.Context, method string, body []byte) *http.Request {
-	request := httptest.NewRequestWithContext(ctx, method, TelemetryEventsPath, bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(ctx, method, daemonapi.TelemetryEventsPath, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	return request
 }
@@ -166,14 +167,14 @@ func TestBrowserHandlerTelemetryCaptureRoute(t *testing.T) {
 	appOpened := map[string]string{"event": "app_opened"}
 	withSession := func(request *http.Request) *http.Request {
 		request.AddCookie(sessions.Cookie(credentials.Ambient))
-		request.Header.Set(WebSessionHeader, credentials.Tab)
+		request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 		return request
 	}
 	withCredentials := func(request *http.Request) *http.Request {
-		withSession(request).Header.Set(WebCSRFHeader, credentials.CSRF)
+		withSession(request).Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 		return request
 	}
-	foreignOrigin := withCredentials(browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, appOpened))
+	foreignOrigin := withCredentials(browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, appOpened))
 	foreignOrigin.Header.Set("Origin", "http://evil.example")
 
 	tests := []struct {
@@ -184,32 +185,32 @@ func TestBrowserHandlerTelemetryCaptureRoute(t *testing.T) {
 	}{
 		{
 			name:       "no session",
-			request:    browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, appOpened),
+			request:    browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, appOpened),
 			wantStatus: http.StatusUnauthorized,
 			wantBody:   "web_session_required",
 		},
 		{
 			name:       "session without csrf",
-			request:    withSession(browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, appOpened)),
+			request:    withSession(browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, appOpened)),
 			wantStatus: http.StatusForbidden,
 			wantBody:   "csrf_invalid",
 		},
 		{name: "foreign origin", request: foreignOrigin, wantStatus: http.StatusForbidden, wantBody: "invalid_origin"},
 		{
 			name:       "full credentials",
-			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, appOpened)),
+			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, appOpened)),
 			wantStatus: http.StatusAccepted,
 			wantBody:   `{"status":"disabled"}`,
 		},
 		{
 			name:       "unknown event",
-			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, map[string]string{"event": "search_run"})),
+			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryEventsPath, map[string]string{"event": "search_run"})),
 			wantStatus: http.StatusBadRequest,
 			wantBody:   telemetry.ErrUnsupportedEvent.Error(),
 		},
 		{
 			name:       "get is not listed",
-			request:    withCredentials(browserRequest(t.Context(), http.MethodGet, TelemetryEventsPath, nil)),
+			request:    withCredentials(browserRequest(t.Context(), http.MethodGet, daemonapi.TelemetryEventsPath, nil)),
 			wantStatus: http.StatusNotFound,
 			wantBody:   "404 page not found",
 		},
@@ -221,7 +222,7 @@ func TestBrowserHandlerTelemetryCaptureRoute(t *testing.T) {
 		},
 		{
 			name:       "agent activity path is not listed",
-			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, TelemetryAgentCallPath, nil)),
+			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)),
 			wantStatus: http.StatusNotFound,
 			wantBody:   "404 page not found",
 		},

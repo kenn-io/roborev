@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
@@ -152,7 +153,7 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 // response.
 func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
-	configPath := GoalReviewConfigRepoPath(parent)
+	configPath := daemonapi.GoalReviewConfigRepoPath(parent)
 	if !autoDesignEnabledForSource(configPath, parent.Source, cfg) {
 		return nil
 	}

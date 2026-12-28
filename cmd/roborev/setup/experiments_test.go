@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/cmd/roborev/clitest/realdaemon"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -32,7 +33,7 @@ reuse_review_session = true
 	require.NoError(t, err)
 	a := selection.Assignment
 	require.NotNil(t, a)
-	db, repo, httpServer := clitest.SetupExperimentServer(t)
+	db, repo, httpServer := realdaemon.SetupExperimentServer(t)
 	check := func(t *testing.T, content string, conflict bool) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(content), 0o600))

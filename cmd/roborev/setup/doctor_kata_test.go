@@ -12,23 +12,24 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func kataDoctorEnv(t *testing.T, local config.KataIntegrationConfig, status daemon.DoctorKataConnection) *doctorEnv {
+func kataDoctorEnv(t *testing.T, local config.KataIntegrationConfig, status daemonapi.DoctorKataConnection) *doctorEnv {
 	t.Helper()
 	return &doctorEnv{
 		ctx:          t.Context(),
 		global:       &config.Config{Integrations: config.IntegrationsConfig{Kata: local}},
-		ping:         &daemon.PingInfo{OK: true},
+		ping:         &daemonapi.PingInfo{OK: true},
 		daemonAgents: &doctorDaemonAgents{KataConnection: &status},
 	}
 }
 
-func readyKata() daemon.DoctorKataConnection {
-	return daemon.DoctorKataConnection{
+func readyKata() daemonapi.DoctorKataConnection {
+	return daemonapi.DoctorKataConnection{
 		Enabled: true, State: "ready", Project: "reviews", DefaultProject: "reviews",
 		ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
 	}
@@ -43,14 +44,14 @@ func assertNoKataDoctorChecks(t *testing.T, checks []doctorCheck) {
 
 func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 	ready := readyKata()
-	withState := func(state, message string) daemon.DoctorKataConnection {
+	withState := func(state, message string) daemonapi.DoctorKataConnection {
 		s := readyKata()
 		s.State, s.Message = state, message
 		return s
 	}
 	tests := []struct {
 		name       string
-		status     daemon.DoctorKataConnection
+		status     daemonapi.DoctorKataConnection
 		wantStatus doctorStatus
 		wantIn     []string
 		wantFix    string
@@ -90,7 +91,7 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 
 func TestDoctorKataLocalAndDaemonAvailability(t *testing.T) {
 	t.Run("DoctorKataIsQuietWhenNothingEnablesIt", func(t *testing.T) {
-		off := daemon.DoctorKataConnection{State: "disabled", Message: "disabled"}
+		off := daemonapi.DoctorKataConnection{State: "disabled", Message: "disabled"}
 		env := kataDoctorEnv(t, config.KataIntegrationConfig{}, off)
 		assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
 
@@ -98,7 +99,7 @@ func TestDoctorKataLocalAndDaemonAvailability(t *testing.T) {
 		assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
 	})
 	t.Run("DoctorKataMismatchBetweenConfigAndDaemon", func(t *testing.T) {
-		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, daemon.DoctorKataConnection{State: "disabled", Message: "disabled"})
+		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, daemonapi.DoctorKataConnection{State: "disabled", Message: "disabled"})
 		got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
 		assert.Equal(t, doctorWarn, got.Status)
 		assert.Contains(t, got.Summary, "daemon has it disabled")
@@ -110,7 +111,7 @@ func TestDoctorKataLocalAndDaemonAvailability(t *testing.T) {
 		assert.Equal(t, []string{assert.AnError.Error()}, got.Details)
 	})
 	t.Run("DoctorKataWhenTheDaemonCannotBeAsked", func(t *testing.T) {
-		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true, DefaultProject: "reviews"}, daemon.DoctorKataConnection{})
+		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true, DefaultProject: "reviews"}, daemonapi.DoctorKataConnection{})
 		env.daemonAgents, env.ping, env.pingErr = nil, nil, assert.AnError
 		got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
 		assert.Equal(t, doctorInfo, got.Status)
@@ -131,7 +132,7 @@ func TestDoctorKataHookDoesNotNeedTheCLIWhenTheConnectionIsOn(t *testing.T) {
 		assert.NotEqual(t, "integrations.hooks", c.ID, "%+v", c)
 	}
 
-	env.daemonAgents.KataConnection = &daemon.DoctorKataConnection{State: "disabled"}
+	env.daemonAgents.KataConnection = &daemonapi.DoctorKataConnection{State: "disabled"}
 	env.global.Integrations.Kata.Enabled = false
 	env.daemonAgents.HookTools = []agent.Diagnosis{{Name: "kata", Command: "kata", Error: "not found"}}
 	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
@@ -141,7 +142,7 @@ func TestDoctorKataHookDoesNotNeedTheCLIWhenTheConnectionIsOn(t *testing.T) {
 func TestDoctorKataReportNeverCarriesTheCredentialOrEndpoint(t *testing.T) {
 	const secret = "synthetic-kata-secret-9f3a"
 	local := config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.internal.example", APIKey: secret}
-	for _, status := range []daemon.DoctorKataConnection{readyKata(), {Enabled: true, State: "authentication_required", Message: "Kata rejected the credential."}} {
+	for _, status := range []daemonapi.DoctorKataConnection{readyKata(), {Enabled: true, State: "authentication_required", Message: "Kata rejected the credential."}} {
 		env := kataDoctorEnv(t, local, status)
 		report := doctorReport{Checks: checkDoctorIntegrations(env)}
 		var human strings.Builder
@@ -174,7 +175,7 @@ func TestDoctorReadsTheKataConnectionFromTheDaemon(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	ep, err := daemon.ParseEndpoint(ts.URL)
+	ep, err := daemonapi.ParseEndpoint(ts.URL)
 	require.NoError(t, err)
 
 	env := loadDoctorEnv(t.Context(), repo.Root, struct{ doctorDaemon }{newDoctorDaemon(ep)})

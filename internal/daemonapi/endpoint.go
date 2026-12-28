@@ -1,4 +1,7 @@
-package daemon
+// Package daemonapi is how other processes reach the daemon: how they find it,
+// its endpoints and credentials, its HTTP client, and the request and response
+// types. The server is in package daemon.
+package daemonapi
 
 import (
 	"crypto/tls"
@@ -32,7 +35,7 @@ type DaemonEndpoint struct {
 	startupAuth *config.ClientAuth
 }
 
-func (e DaemonEndpoint) kitEndpoint() kitdaemon.Endpoint {
+func (e DaemonEndpoint) KitEndpoint() kitdaemon.Endpoint {
 	return kitdaemon.Endpoint{Network: e.Network, Address: e.Address}
 }
 
@@ -79,12 +82,12 @@ func ParseEndpoint(serverAddr string) (DaemonEndpoint, error) {
 // DefaultSocketPath returns the auto-generated socket path under os.TempDir(),
 // or $XDG_RUNTIME_DIR when a safe path is available.
 func DefaultSocketPath() string {
-	return kitdaemon.DefaultSocketPath(daemonServiceName)
+	return kitdaemon.DefaultSocketPath(DaemonServiceName)
 }
 
 // IsUnix returns true if this endpoint uses a Unix domain socket.
 func (e DaemonEndpoint) IsUnix() bool {
-	return e.kitEndpoint().IsUnix()
+	return e.KitEndpoint().IsUnix()
 }
 
 // BaseURL returns the HTTP base URL for constructing API requests.
@@ -92,7 +95,7 @@ func (e DaemonEndpoint) BaseURL() string {
 	if e.IsRemote() {
 		return e.remoteURL
 	}
-	return e.kitEndpoint().BaseURL()
+	return e.KitEndpoint().BaseURL()
 }
 
 // ErrGuessedEndpointAuth means a client refused to send auth_key over plain
@@ -156,14 +159,14 @@ func (e DaemonEndpoint) authClient(
 }
 
 func (e DaemonEndpoint) transportClient(timeout time.Duration, tlsSettings config.DaemonTLSConfig) *http.Client {
-	client := e.kitEndpoint().HTTPClient(kitdaemon.HTTPClientOptions{
+	client := e.KitEndpoint().HTTPClient(kitdaemon.HTTPClientOptions{
 		Timeout:           timeout,
 		DisableKeepAlives: e.IsUnix(),
 	})
 	if e.IsUnix() || !tlsSettings.Enabled() {
 		return client
 	}
-	tlsConfig, err := clientTLSConfig(tlsSettings)
+	tlsConfig, err := ClientTLSConfig(tlsSettings)
 	transport, ok := client.Transport.(*http.Transport)
 	if err != nil || !ok {
 		if err == nil {
@@ -216,7 +219,7 @@ func (e DaemonEndpoint) Listener() (net.Listener, error) {
 	if e.IsRemote() {
 		return nil, fmt.Errorf("remote endpoint cannot create a local listener")
 	}
-	return e.kitEndpoint().Listen()
+	return e.KitEndpoint().Listen()
 }
 
 // String returns a human-readable representation for logging.
@@ -227,12 +230,12 @@ func (e DaemonEndpoint) String() string {
 // ConfigAddr returns a ParseEndpoint-compatible string suitable for
 // persisting in config or runtime metadata files.
 func (e DaemonEndpoint) ConfigAddr() string {
-	return e.kitEndpoint().ConfigAddress()
+	return e.KitEndpoint().ConfigAddress()
 }
 
 // Port returns the TCP port, or 0 for Unix sockets.
 func (e DaemonEndpoint) Port() int {
-	return e.kitEndpoint().Port()
+	return e.KitEndpoint().Port()
 }
 
 // APIClient returns the generated API client using this endpoint's transport.

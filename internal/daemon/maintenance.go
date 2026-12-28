@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
 	"errors"
 	"log"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -279,14 +279,7 @@ func logUsageCoversProviderSessions(
 	return len(loggedSessions) >= expected
 }
 
-// LegacyMaintenanceTarget selects the daemon database or a PostgreSQL archive.
-// DB only verifies the daemon's database identity; it never opens another file.
-type LegacyMaintenanceTarget struct {
-	DB          string `json:"db,omitempty"`
-	PostgresURL string `json:"postgres_url,omitempty"`
-}
-
-func (s *Server) validateLegacyTarget(ctx context.Context, target LegacyMaintenanceTarget) error {
+func (s *Server) validateLegacyTarget(ctx context.Context, target daemonapi.LegacyMaintenanceTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -314,18 +307,11 @@ func (s *Server) validateLegacyTarget(ctx context.Context, target LegacyMaintena
 	return nil
 }
 
-type ConvertLegacyReviewsInput struct {
-	Body struct {
-		LegacyMaintenanceTarget
-		DryRun bool `json:"dry_run"`
-	}
-}
-
 type ConvertLegacyReviewsOutput struct {
 	Body storage.LegacyConversionReport
 }
 
-func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *ConvertLegacyReviewsInput) (*ConvertLegacyReviewsOutput, error) {
+func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *daemonapi.ConvertLegacyReviewsInput) (*ConvertLegacyReviewsOutput, error) {
 	if err := s.validateLegacyTarget(ctx, input.Body.LegacyMaintenanceTarget); err != nil {
 		return nil, err
 	}
@@ -347,7 +333,9 @@ func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *ConvertLeg
 	return &ConvertLegacyReviewsOutput{Body: report}, nil
 }
 
-type ExportLegacyReviewsInput struct{ Body LegacyMaintenanceTarget }
+type ExportLegacyReviewsInput struct {
+	Body daemonapi.LegacyMaintenanceTarget
+}
 
 type ExportLegacyReviewsOutput struct {
 	Body struct {
@@ -378,16 +366,7 @@ func (s *Server) humaExportLegacyReviews(ctx context.Context, input *ExportLegac
 	return out, nil
 }
 
-type ImportLegacyReviewInput struct {
-	Body struct {
-		LegacyMaintenanceTarget
-		ID       int64          `json:"id,omitempty"`
-		UUID     uuid.UUID      `json:"uuid,omitzero"`
-		Document jsontext.Value `json:"document"`
-	}
-}
-
-func (s *Server) humaImportLegacyReview(ctx context.Context, input *ImportLegacyReviewInput) (*struct{}, error) {
+func (s *Server) humaImportLegacyReview(ctx context.Context, input *daemonapi.ImportLegacyReviewInput) (*struct{}, error) {
 	if err := s.validateLegacyTarget(ctx, input.Body.LegacyMaintenanceTarget); err != nil {
 		return nil, err
 	}

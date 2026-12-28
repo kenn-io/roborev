@@ -15,7 +15,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -53,7 +53,7 @@ func extendServiceStartTimeout() (stop func()) {
 	}
 }
 
-func TakeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
+func TakeOverUnmanagedDaemons(ctx context.Context, drain func(*daemonapi.RuntimeInfo) error) error {
 	pid := os.Getpid()
 	owner, err := FindDaemonService(ctx, pid)
 	if err != nil || owner == nil {
@@ -74,7 +74,7 @@ func TakeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 	if err != nil {
 		return nil
 	}
-	var holders []*daemon.RuntimeInfo
+	var holders []*daemonapi.RuntimeInfo
 	for _, info := range runtimes {
 		if info.PID != pid {
 			service, err := FindDaemonService(ctx, info.PID)
@@ -133,7 +133,7 @@ var (
 	DaemonCgroupUnit   = serviceCgroup
 	ServiceMainPID     = UserServiceMainPID
 	StartDaemonService = StartUserService
-	DrainManagedDaemon = daemon.KillDaemon
+	DrainManagedDaemon = daemonapi.KillDaemon
 )
 
 // supported reports unit settings that a service start cannot replace safely.
@@ -169,7 +169,7 @@ func (s *DaemonService) keepReason(pid int) string {
 	return ""
 }
 
-func PauseServiceBeforeRecovery(ctx context.Context, info *daemon.RuntimeInfo, unit string) error {
+func PauseServiceBeforeRecovery(ctx context.Context, info *daemonapi.RuntimeInfo, unit string) error {
 	resp, err := info.Endpoint().APIClient(0).PauseQueueWithResponse(ctx)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("daemon lacks queue-pause support; recovery stopped before shutdown; wait for active reviews to finish, then run %s %s and retry roborev pause", ServiceRestartCommand, unit)
@@ -194,7 +194,7 @@ func (s *DaemonService) sameInstallation() (bool, error) {
 // The holder drains without a deadline, so waiters wait as long as it does
 // and then reuse its replacement instead of failing mid-drain.
 func acquireRecoveryLock(ctx context.Context) (func(), error) {
-	store := daemon.RuntimeStore()
+	store := daemonapi.RuntimeStore()
 	release, acquired, err := store.TryAcquireStartLock(ctx)
 	if err != nil || acquired {
 		return release, err
@@ -238,14 +238,14 @@ func discoveredOutsideService(pid int) bool {
 	return err == nil && unit == ""
 }
 
-func RecoverDaemon(info *daemon.RuntimeInfo, probeErr error, outsideService bool) error {
+func RecoverDaemon(info *daemonapi.RuntimeInfo, probeErr error, outsideService bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), DaemonStartTimeout)
 	snapshot, snapshotErr := snapshotDaemonService(ctx, info.PID, outsideService)
 	cancel()
 	return recoverDaemonWithSnapshot(info, probeErr, snapshot, snapshotErr)
 }
 
-func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapshot *DaemonService, snapshotErr error) error {
+func recoverDaemonWithSnapshot(info *daemonapi.RuntimeInfo, probeErr error, snapshot *DaemonService, snapshotErr error) error {
 	probeFailed := probeErr != nil
 	if probeErr == nil && snapshotErr == nil && snapshot != nil {
 		// Keeping a responsive daemon changes nothing, so it needs no lock.
@@ -272,7 +272,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	if current == nil && errors.Is(snapshotErr, os.ErrNotExist) {
 		// The old PID disappeared before its owner could be captured.
 		// A user service may still be waiting for RestartSec to elapse.
-		current, err = backoff.Retry(ctx, func() (*daemon.RuntimeInfo, error) {
+		current, err = backoff.Retry(ctx, func() (*daemonapi.RuntimeInfo, error) {
 			candidate, err := findDaemonForStart(ctx)
 			if err != nil {
 				return nil, backoff.Permanent(err)
@@ -294,7 +294,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 		// Discovery retains the runtime record's version. Confirm the live
 		// version before reusing a daemon whose earlier probe failed.
 		probe, err := ProbeDaemonForEnsure(current.Endpoint(), 2*time.Second)
-		if daemon.IsDaemonAccessError(err) {
+		if daemonapi.IsDaemonAccessError(err) {
 			return err
 		}
 		if err == nil && probe.Version == version.Version {
@@ -389,7 +389,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 	return err
 }
 
-func StartServiceReplacement(ctx context.Context, owner *DaemonService) (*daemon.RuntimeInfo, error) {
+func StartServiceReplacement(ctx context.Context, owner *DaemonService) (*daemonapi.RuntimeInfo, error) {
 	fail := func(err error) error { return &ManagedRecoveryError{owner.Unit, err} }
 	// Reviews may take longer than startup. Give the replacement a fresh budget.
 	readyCtx, readyCancel := context.WithTimeout(ctx, DaemonStartTimeout)
@@ -407,8 +407,8 @@ func StartServiceReplacement(ctx context.Context, owner *DaemonService) (*daemon
 
 // awaitServiceReplacement polls until a responsive daemon is the unit's main
 // process. Unit startup can precede runtime publication.
-func awaitServiceReplacement(ctx context.Context, unit string) (*daemon.RuntimeInfo, error) {
-	return backoff.Retry(ctx, func() (*daemon.RuntimeInfo, error) {
+func awaitServiceReplacement(ctx context.Context, unit string) (*daemonapi.RuntimeInfo, error) {
+	return backoff.Retry(ctx, func() (*daemonapi.RuntimeInfo, error) {
 		replacement, err := GetAnyRunningDaemonForStart(ctx)
 		if err != nil {
 			err = fmt.Errorf("replacement readiness: %w", err)
@@ -430,7 +430,7 @@ func awaitServiceReplacement(ctx context.Context, unit string) (*daemon.RuntimeI
 }
 
 // RestartService checks ownership before an explicit restart shuts down a daemon.
-func RestartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo, error)) (owner *DaemonService, runtimes []*daemon.RuntimeInfo, release func(), err error) {
+func RestartService(ctx context.Context, discover func() ([]*daemonapi.RuntimeInfo, error)) (owner *DaemonService, runtimes []*daemonapi.RuntimeInfo, release func(), err error) {
 	release, err = acquireRecoveryLock(ctx)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%w: %w", ErrRecoveryLock, err)

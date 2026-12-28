@@ -16,7 +16,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestRemapStdinParsing(t *testing.T) {
@@ -105,15 +105,15 @@ func TestRemapStartsDaemonForCleanRewrite(t *testing.T) {
 	newSHA := repo.Run("rev-parse", "HEAD")
 	pair := oldSHA + " " + newSHA
 	clitest.IsolateDaemonSelection(t)
-	lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return nil, os.ErrNotExist }
 	lifecycle.CleanupZombieDaemons = func() int { return 0 }
-	requests := make(chan daemon.RemapRequest, 1)
+	requests := make(chan daemonapi.RemapRequest, 1)
 	starts := 0
 	lifecycle.StartDaemonForEnsure = func() error {
 		starts++
 		mux := http.NewServeMux()
 		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.RemapRequest
+			var req daemonapi.RemapRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			requests <- req
 			_, _ = io.WriteString(w, `{"remapped":1}`)

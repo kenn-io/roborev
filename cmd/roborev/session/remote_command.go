@@ -7,7 +7,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // Remote access is a separate read surface. Refuse foreground agent flows and
@@ -16,7 +16,7 @@ func ValidateRemoteCommandFor(cmd *cobra.Command) error {
 	if lifecycle.ServerAddr == "" {
 		return nil
 	}
-	ep, err := daemon.ParseEndpoint(lifecycle.ServerAddr)
+	ep, err := daemonapi.ParseEndpoint(lifecycle.ServerAddr)
 	if err != nil {
 		return err
 	}

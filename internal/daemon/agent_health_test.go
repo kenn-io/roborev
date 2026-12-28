@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -832,7 +833,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	server.agentHealth.refresh(server.configWatcher.Config())
 	server.agentHealth.wait()
 
-	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	status, err := server.humaGetStatus(t.Context(), &daemonapi.GetStatusInput{})
 	server.agentHealth.wait()
 	require.NoError(t, err)
 

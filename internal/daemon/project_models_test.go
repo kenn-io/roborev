@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -156,7 +157,7 @@ func TestEnqueueProjectModelFromBareWorktrees(t *testing.T) {
 			if explicit != "" {
 				explicitReasoning, wantReasoning = "high", "high"
 			}
-			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 				RepoPath: wt, GitRef: "HEAD", Agent: "test", Model: explicit, Reasoning: explicitReasoning,
 			}))
 			require.Equal(t, http.StatusCreated, response.Code, response.Body.String())

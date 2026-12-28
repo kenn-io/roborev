@@ -8,7 +8,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/data"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/tui"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func tuiCmd() *cobra.Command {
@@ -37,7 +37,7 @@ to the current branch. Use = syntax for explicit values:
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if addr != "" {
-				ep, err := daemon.ParseEndpoint(addr)
+				ep, err := daemonapi.ParseEndpoint(addr)
 				if err != nil {
 					return err
 				}
@@ -49,12 +49,12 @@ to the current branch. Use = syntax for explicit values:
 				return fmt.Errorf("daemon error: %w", err)
 			}
 
-			var ep daemon.DaemonEndpoint
+			var ep daemonapi.DaemonEndpoint
 			if addr == "" {
 				ep = lifecycle.GetDaemonEndpoint()
 			} else {
 				var err error
-				ep, err = daemon.ParseEndpoint(addr)
+				ep, err = daemonapi.ParseEndpoint(addr)
 				if err != nil {
 					return fmt.Errorf("--addr: %w", err)
 				}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 const (
@@ -53,39 +55,39 @@ type updateDrainCoordinator struct {
 	now    func() time.Time
 }
 
-func (c *updateDrainCoordinator) prepare(ownerID, policy string) (UpdateDrainStatus, error) {
+func (c *updateDrainCoordinator) prepare(ownerID, policy string) (daemonapi.UpdateDrainStatus, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	policy = strings.TrimSpace(policy)
 	if ownerID == "" {
-		return UpdateDrainStatus{}, errors.New("owner ID is required")
+		return daemonapi.UpdateDrainStatus{}, errors.New("owner ID is required")
 	}
 	if policy != updatePolicyWait && policy != updatePolicyInterrupt && policy != updatePolicyAbort {
-		return UpdateDrainStatus{}, fmt.Errorf("invalid update policy %q", policy)
+		return daemonapi.UpdateDrainStatus{}, fmt.Errorf("invalid update policy %q", policy)
 	}
 
 	s := c.server
 	s.shutdownDrainMu.Lock()
 	defer s.shutdownDrainMu.Unlock()
 	if s.shutdownDraining {
-		return UpdateDrainStatus{}, errShutdownInProgress
+		return daemonapi.UpdateDrainStatus{}, errShutdownInProgress
 	}
 	now := c.now()
 	if lease := s.updateDrain; lease != nil {
 		if !lease.expiresAt.After(now) {
 			if err := c.releaseExpiredLocked(lease); err != nil || s.updateDrain != nil {
-				return UpdateDrainStatus{}, errUpdateRecoveryInProgress
+				return daemonapi.UpdateDrainStatus{}, errUpdateRecoveryInProgress
 			}
 		} else {
 			if lease.recovering {
-				return UpdateDrainStatus{}, errUpdateRecoveryInProgress
+				return daemonapi.UpdateDrainStatus{}, errUpdateRecoveryInProgress
 			}
 			if lease.ownerID == ownerID && lease.policy == policy {
 				return c.snapshotLocked(lease)
 			}
 			if lease.ownerID == ownerID {
-				return UpdateDrainStatus{}, errUpdatePolicyConflict
+				return daemonapi.UpdateDrainStatus{}, errUpdatePolicyConflict
 			}
-			return UpdateDrainStatus{}, &updateLeaseConflict{Remaining: lease.expiresAt.Sub(now)}
+			return daemonapi.UpdateDrainStatus{}, &updateLeaseConflict{Remaining: lease.expiresAt.Sub(now)}
 		}
 	}
 
@@ -94,14 +96,14 @@ func (c *updateDrainCoordinator) prepare(ownerID, policy string) (UpdateDrainSta
 		defer s.workerPool.attemptTransitionsMu.Unlock()
 	}
 	if err := s.db.SetShutdownDraining(true); err != nil {
-		return UpdateDrainStatus{}, fmt.Errorf("block job claims for update: %w", err)
+		return daemonapi.UpdateDrainStatus{}, fmt.Errorf("block job claims for update: %w", err)
 	}
 	ids, err := s.db.ListRunningJobIDs()
 	if err != nil {
-		return UpdateDrainStatus{}, c.rollbackPreparationLocked(ownerID, policy, err)
+		return daemonapi.UpdateDrainStatus{}, c.rollbackPreparationLocked(ownerID, policy, err)
 	}
 	if policy == updatePolicyAbort && len(ids) != 0 {
-		return UpdateDrainStatus{}, c.rollbackPreparationLocked(ownerID, policy, errReviewsRunning)
+		return daemonapi.UpdateDrainStatus{}, c.rollbackPreparationLocked(ownerID, policy, errReviewsRunning)
 	}
 
 	lease := &updateDrainLease{
@@ -119,25 +121,25 @@ func (c *updateDrainCoordinator) prepare(ownerID, policy string) (UpdateDrainSta
 	return c.snapshotLocked(lease)
 }
 
-func (c *updateDrainCoordinator) renew(token string) (UpdateDrainStatus, error) {
+func (c *updateDrainCoordinator) renew(token string) (daemonapi.UpdateDrainStatus, error) {
 	s := c.server
 	s.shutdownDrainMu.Lock()
 	defer s.shutdownDrainMu.Unlock()
 	if s.shutdownDraining {
-		return UpdateDrainStatus{}, errShutdownInProgress
+		return daemonapi.UpdateDrainStatus{}, errShutdownInProgress
 	}
 	lease := s.updateDrain
 	if lease == nil || lease.token != token {
-		return UpdateDrainStatus{}, errLeaseTokenMismatch
+		return daemonapi.UpdateDrainStatus{}, errLeaseTokenMismatch
 	}
 	if lease.recovering {
-		return UpdateDrainStatus{}, errUpdateRecoveryInProgress
+		return daemonapi.UpdateDrainStatus{}, errUpdateRecoveryInProgress
 	}
 	if !lease.expiresAt.After(c.now()) {
 		if err := c.releaseExpiredLocked(lease); err != nil || s.updateDrain != nil {
-			return UpdateDrainStatus{}, errUpdateRecoveryInProgress
+			return daemonapi.UpdateDrainStatus{}, errUpdateRecoveryInProgress
 		}
-		return UpdateDrainStatus{}, errLeaseExpired
+		return daemonapi.UpdateDrainStatus{}, errLeaseExpired
 	}
 	lease.expiresAt = c.now().Add(updateLeaseDuration)
 	c.armExpiryLocked(lease, updateLeaseDuration)
@@ -165,16 +167,16 @@ func (c *updateDrainCoordinator) release(token string) (bool, error) {
 	return s.updateDrain == nil, nil
 }
 
-func (c *updateDrainCoordinator) snapshotLocked(lease *updateDrainLease) (UpdateDrainStatus, error) {
+func (c *updateDrainCoordinator) snapshotLocked(lease *updateDrainLease) (daemonapi.UpdateDrainStatus, error) {
 	runningIDs, err := c.server.db.ListRunningJobIDs()
 	if err != nil {
-		return UpdateDrainStatus{}, err
+		return daemonapi.UpdateDrainStatus{}, err
 	}
 	targetedRunning, err := c.server.db.CountRunningJobsByID(lease.targeted)
 	if err != nil {
-		return UpdateDrainStatus{}, err
+		return daemonapi.UpdateDrainStatus{}, err
 	}
-	return UpdateDrainStatus{
+	return daemonapi.UpdateDrainStatus{
 		LeaseToken:          lease.token,
 		Policy:              lease.policy,
 		ExpiresAt:           lease.expiresAt,
@@ -278,8 +280,8 @@ func (s *Server) updateDrainStatus() (bool, string, time.Time) {
 }
 
 func (s *Server) humaPrepareUpdate(
-	ctx context.Context, input *PrepareUpdateInput,
-) (*PrepareUpdateOutput, error) {
+	ctx context.Context, input *daemonapi.PrepareUpdateInput,
+) (*daemonapi.PrepareUpdateOutput, error) {
 	status, err := s.updateCoordinator.prepare(input.Body.OwnerID, input.Body.Policy)
 	if err != nil {
 		var leaseConflict *updateLeaseConflict
@@ -301,27 +303,27 @@ func (s *Server) humaPrepareUpdate(
 			return nil, huma.Error500InternalServerError(fmt.Sprintf("prepare update: %v", err))
 		}
 	}
-	return &PrepareUpdateOutput{Body: status}, nil
+	return &daemonapi.PrepareUpdateOutput{Body: status}, nil
 }
 
 func (s *Server) humaRenewUpdate(
-	ctx context.Context, input *RenewUpdateInput,
-) (*RenewUpdateOutput, error) {
+	ctx context.Context, input *daemonapi.RenewUpdateInput,
+) (*daemonapi.RenewUpdateOutput, error) {
 	status, err := s.updateCoordinator.renew(input.Body.LeaseToken)
 	if err != nil {
 		return nil, updateLeaseHTTPError("renew", err)
 	}
-	return &RenewUpdateOutput{Body: status}, nil
+	return &daemonapi.RenewUpdateOutput{Body: status}, nil
 }
 
 func (s *Server) humaReleaseUpdate(
-	ctx context.Context, input *ReleaseUpdateInput,
-) (*ReleaseUpdateOutput, error) {
+	ctx context.Context, input *daemonapi.ReleaseUpdateInput,
+) (*daemonapi.ReleaseUpdateOutput, error) {
 	released, err := s.updateCoordinator.release(input.Body.LeaseToken)
 	if err != nil {
 		return nil, updateLeaseHTTPError("release", err)
 	}
-	resp := &ReleaseUpdateOutput{}
+	resp := &daemonapi.ReleaseUpdateOutput{}
 	resp.Body.Released = released
 	return resp, nil
 }

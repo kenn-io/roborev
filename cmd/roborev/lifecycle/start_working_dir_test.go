@@ -22,7 +22,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/version"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -59,14 +59,14 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 			})
 			var out bytes.Buffer
 			cli.LifecycleOut = &out
-			current := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
-			lifecycle.GetAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
-			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
-			lifecycle.ProbeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+			current := &daemonapi.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
+			lifecycle.GetAnyRunningDaemon = func() (*daemonapi.RuntimeInfo, error) { return current, nil }
+			lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) { return current, nil }
+			lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
 				if tc.probeErr != nil {
 					return nil, tc.probeErr
 				}
-				return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-other-daemon"}, nil
+				return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: "v-other-daemon"}, nil
 			}
 			starts := 0
 			lifecycle.FindDaemonService = func(_ context.Context, pid int) (*lifecycle.DaemonService, error) {
@@ -75,7 +75,7 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 			}
 			lifecycle.StartDaemonForEnsure = func() error { starts++; return nil }
 			reads := 0
-			lifecycle.FetchStatusForEnsure = func(ctx context.Context, _ daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+			lifecycle.FetchStatusForEnsure = func(ctx context.Context, _ daemonapi.DaemonEndpoint) (*generated.DaemonStatus, error) {
 				reads++
 				if tc.statusTimeout {
 					<-ctx.Done()
@@ -105,7 +105,7 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				assert.Equal(t, "daemon_unreachable", exit.Kind)
 				assert.Zero(t, starts)
 			} else if tc.accessDenied {
-				require.True(t, daemon.IsDaemonAccessError(err))
+				require.True(t, daemonapi.IsDaemonAccessError(err))
 				assert.Zero(t, starts)
 			} else {
 				require.NoError(t, err)
@@ -140,9 +140,9 @@ func TestStartDaemonSetsNeutralWorkingDirectory(t *testing.T) {
 
 	var captured lifecycle.DetachedDaemonOptions
 	spawned := false
-	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+	lifecycle.GetAnyRunningDaemonForStart = func(context.Context) (*daemonapi.RuntimeInfo, error) {
 		if spawned {
-			return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+			return &daemonapi.RuntimeInfo{PID: os.Getpid()}, nil
 		}
 		return nil, os.ErrNotExist
 	}
