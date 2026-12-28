@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 
 	"go.kenn.io/kit/textcut"
 
@@ -40,4 +42,11 @@ func SanitizeExcerpt(value string) string {
 
 func SanitizeLine(value string) string {
 	return streamfmt.SanitizeCell(value)
+}
+
+// IsBrokenPipe returns true if err is a broken pipe (EPIPE) error,
+// which happens when output is piped to tools like head that close
+// the read end early.
+func IsBrokenPipe(err error) bool {
+	return err != nil && errors.Is(err, syscall.EPIPE)
 }

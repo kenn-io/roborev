@@ -2,6 +2,7 @@ package clitest
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,4 +51,28 @@ func NewPlanTestRepo(t *testing.T, files map[string]string) *GitRepo {
 	repo := CreateTestRepo(t, files)
 	repo.Run("config", "core.autocrlf", "false")
 	return repo
+}
+
+// ChdirToLinkedWorktree adds a linked worktree of repo, changes into it, and
+// returns its path.
+func ChdirToLinkedWorktree(t *testing.T, repo *testutil.TestRepo) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo.Run("worktree", "add", resolved, "-b", "wt")
+	Chdir(t, resolved)
+	return resolved
+}
+
+// SetupWorktree creates a main repo with a commit and a worktree, returning
+// the main repo and the worktree directory path.
+func SetupWorktree(t *testing.T) (mainRepo *GitRepo, worktreeDir string) {
+	t.Helper()
+	repo := NewGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial")
+
+	wtDir := t.TempDir()
+	os.Remove(wtDir)
+	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
+	return repo, wtDir
 }

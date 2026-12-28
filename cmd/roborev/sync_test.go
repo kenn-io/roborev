@@ -115,6 +115,6 @@ func TestSyncStatusDisabled(t *testing.T) {
 		response.Body.Message = "sync not enabled"
 		assert.NoError(t, json.MarshalWrite(w, response.Body))
 	}))
-	out := runForStdout(t, syncStatusCmd(), []string{}...)
+	out := clitest.RunForStdout(t, syncStatusCmd(), []string{}...)
 	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out)
 }

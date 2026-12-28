@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // PatchServerAddr safely swaps the global ServerAddr variable and restores it
@@ -54,4 +55,15 @@ func UUIDPtr(label string) *uuid.UUID {
 func UUIDText(label string) string {
 	text, _ := UUID(label).MarshalText()
 	return string(text)
+}
+
+func AssertContains(t *testing.T, s, substr, msg string) {
+	t.Helper()
+	require.Contains(t, s, substr, "%s: expected string to contain %q\nDocument content:\n%s", msg, substr, s)
+}
+
+func MarkIncompletePanel(r *storage.Review) {
+	r.Job.JobType = storage.JobTypeSynthesis
+	r.VerdictBool = new(0)
+	r.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "pass", "findings": []any{}}
 }

@@ -248,7 +248,7 @@ func newTempGitRepo(t *testing.T) string {
 }
 
 func TestDetectStateMissingHookOnExcludedBranch(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := newTempGitRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`excluded_branch_patterns = ["*"]`), 0o600))
@@ -260,7 +260,7 @@ func TestDetectStateMissingHookOnExcludedBranch(t *testing.T) {
 }
 
 func TestDetectStateAutomaticReviews(t *testing.T) {
-	setupFastPolling(t)
+	clitest.SetupFastPolling(t)
 	for _, tc := range []struct{ name, cfg, state string }{
 		{"pattern", `excluded_branch_patterns = ["ma*"]`, ""},
 		{"removed", "", "removed"},

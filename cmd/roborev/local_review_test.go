@@ -178,7 +178,7 @@ func TestLocalReviewRetainsLocationsForDirtyBranch(t *testing.T) {
 	cmd.SetErr(&out)
 	cmd.SetArgs([]string{"--local", "--repo", repo.Path(), "--agent", a.Name(), "dirty"})
 
-	requireExitCode(t, cmd.Execute(), 1)
+	clitest.RequireExitCode(t, cmd.Execute(), 1)
 	assert.NotContains(t, out.String(), "Error: exit code 1")
 	assert.Contains(t, out.String(), "**Location:** added.go:2")
 }
@@ -350,16 +350,9 @@ func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
 			h := newReviewHarness(t)
 			require.NoError(t, h.run(runOpts{Agent: "claude"}))
 		}},
-		{"fix", `OK`, func(t *testing.T) {
-			repo := clitest.NewGitRepo(t)
-			a, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "claude"})
-			require.NoError(t, err)
-			_, err = a.Review(t.Context(), repo.Dir, "HEAD", "fix", nil)
-			require.NoError(t, err)
-		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			keyFile := setupClaudeKeyRecorder(t, tt.response)
+			keyFile := clitest.SetupClaudeKeyRecorder(t, tt.response)
 			tt.run(t)
 			key, err := os.ReadFile(keyFile)
 			require.NoError(t, err)

@@ -175,21 +175,6 @@ func validateRunFlags(opts runOptions) error {
 	return nil
 }
 
-// reportEnqueueSkipped emits a skipped-enqueue result: one JSON document in
-// --json mode, the daemon's reason otherwise. The exit code stays zero,
-// mirroring how `roborev insights` reports skipped enqueues.
-func reportEnqueueSkipped(
-	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
-) error {
-	if jsonOutput {
-		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
-	}
-	if !quiet {
-		cmd.Println(skipped.Reason)
-	}
-	return nil
-}
-
 func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if err := validateRunFlags(opts); err != nil {
 		return cli.UsageError(cmd, err)
@@ -251,7 +236,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		return err
 	}
 	if result.Skip.Skipped {
-		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.Skip)
+		return session.ReportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.Skip)
 	}
 	job := result.ReviewJob
 

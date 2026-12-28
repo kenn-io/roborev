@@ -72,7 +72,7 @@ func TestSearchCmdAgentOutputReportsResultsAndDegradation(t *testing.T) {
 			writeSearchResponse(t, w, response)
 		}},
 	})
-	output := runForStdout(t, searchCmd(), "related race", "--agent")
+	output := clitest.RunForStdout(t, searchCmd(), "related race", "--agent")
 	assert.Equal(t, "OK search count=1 query=\"related race\" mode=lexical partial=true bounded=true degraded=\"semantic search is unavailable\" bounded_reason=\"semantic candidate ceiling exhausted\"\n"+
 		"- job=42 review=9 score=0.5 state=closed matched=lexical repo=acme/widgets ref=main verdict=unknown excerpt=\"Lock the shared map.\\nNext line.\"\n", output)
 }

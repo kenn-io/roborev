@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
@@ -64,4 +67,53 @@ func IgnoredGlobalKeys(path string, cfg *config.Config) []string {
 		filtered = append(filtered, key)
 	}
 	return filtered
+}
+
+func NormalizeRepoFile(repoRoot, file string) string {
+	clean := filepath.Clean(file)
+	if repoRoot != "" {
+		path := file
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(repoRoot, path)
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			if rel, err := RepoRelativePath(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
+				clean = rel
+			}
+		}
+	}
+	return filepath.ToSlash(clean)
+}
+
+// RepoRoots captures the worktree root used for local git/file
+// operations and the main repo root used for daemon/API queries.
+type RepoRoots struct {
+	InRepo       bool
+	WorktreeRoot string
+	MainRepoRoot string
+}
+
+// CurrentRepoRoots resolves repo roots from the current working
+// directory. Outside a git repo, both roots fall back to the working
+// directory so commands still work there.
+func CurrentRepoRoots(ctx context.Context) (RepoRoots, error) {
+	workDir, err := os.Getwd()
+	if err != nil {
+		return RepoRoots{}, fmt.Errorf("get working directory: %w", err)
+	}
+
+	roots := RepoRoots{
+		WorktreeRoot: workDir,
+		MainRepoRoot: workDir,
+	}
+	if root, err := gitrepo.Root(ctx, workDir); err == nil {
+		roots.InRepo = true
+		roots.WorktreeRoot = root
+		roots.MainRepoRoot = root
+	}
+	if root, err := gitrepo.MainRoot(ctx, workDir); err == nil {
+		roots.MainRepoRoot = root
+	}
+
+	return roots, nil
 }
