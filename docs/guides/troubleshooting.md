@@ -2,7 +2,7 @@
 type: Guide
 title: Troubleshooting
 description: Diagnose and fix common roborev issues.
-generated: {by: antigravity/gemini-4-neon-high, at: '2026-12-14T18:29:38Z'}
+generated: {by: human:rodboev, at: '2026-12-23T22:22:32Z'}
 ---
 
 ## Start with roborev doctor

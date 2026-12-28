@@ -2,7 +2,7 @@
 type: Guide
 title: Start synthesis when you are ready
 description: Run panel reviewers and request synthesis when ready.
-generated: {by: codex/gpt-6-astra, at: '2026-11-12T02:44:01Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-23T22:23:59Z'}
 ---
 
 # Start synthesis when you are ready

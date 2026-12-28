@@ -2,7 +2,7 @@
 type: Guide
 title: Supplying a review prompt
 description: Supply a prepared review prompt when enqueueing a review.
-generated: {by: unknown/claude-opus-5-5, at: '2026-12-06T13:37:09Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-23T22:23:59Z'}
 ---
 
 # Supplying a review prompt

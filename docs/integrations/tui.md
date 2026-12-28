@@ -2,7 +2,7 @@
 type: Guide
 title: Terminal UI (TUI)
 description: View and manage reviews in the interactive terminal interface.
-generated: {by: human:crisptrutski, at: '2026-12-14T16:20:41Z'}
+generated: {by: human:rodboev, at: '2026-12-25T02:04:55Z'}
 ---
 
 The interactive terminal UI (`roborev tui`) is the primary interface for working

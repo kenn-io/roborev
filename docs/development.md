@@ -2,7 +2,7 @@
 type: Guide
 title: Development
 description: Build, test, and contribute to roborev.
-generated: {by: human:cpcloud, at: '2026-12-16T13:06:07Z'}
+generated: {by: unknown/claude-opus-5-6, at: '2026-12-24T12:19:32Z'}
 ---
 
 ## Getting Started

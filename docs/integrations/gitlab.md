@@ -2,7 +2,7 @@
 type: Guide
 title: GitLab Integration
 description: Review GitLab merge requests from a CI pipeline and post results as MR notes.
-generated: {by: unknown/deepseek-v4.1-flash, at: '2026-12-07T17:56:50Z'}
+generated: {by: human:rodboev, at: '2026-12-23T17:37:29Z'}
 ---
 
 roborev can review GitLab merge requests from inside a GitLab CI job and post

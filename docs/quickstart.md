@@ -2,7 +2,7 @@
 type: Guide
 title: Quick Start
 description: Install roborev, initialize a repository, and view and address reviews.
-generated: {by: antigravity/gemini-4-neon, at: '2026-12-01T18:20:09Z'}
+generated: {by: human:rodboev, at: '2026-12-23T11:27:28Z'}
 ---
 
 ## Install

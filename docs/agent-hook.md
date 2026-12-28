@@ -2,7 +2,7 @@
 type: Guide
 title: Agent Hook
 description: Bring background roborev findings back into active coding-agent sessions.
-generated: {by: codex/gpt-6.3-astra, at: '2026-12-18T16:29:48Z'}
+generated: {by: codex/gpt-6.1-sol, at: '2026-12-25T03:39:32Z'}
 ---
 
 `roborev agent hook` connects roborev's asynchronous reviews to coding-agent

@@ -2,7 +2,7 @@
 type: Guide
 title: Code Analysis and Assisted Refactoring
 description: Run built-in code analysis and automatically apply fixes with roborev analyze and roborev fix.
-generated: {by: codex/gpt-6, at: '2026-12-18T18:21:44Z'}
+generated: {by: human:rodboev, at: '2026-12-23T22:22:32Z'}
 ---
 
 Use `roborev analyze` to run structured code analysis on your files, and

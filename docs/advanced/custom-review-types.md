@@ -2,7 +2,7 @@
 type: Guide
 title: Custom Review Types
 description: Define reusable schema-constrained reviews with Go templates.
-generated: {by: unknown/claude-opus-5-5, at: '2026-12-14T12:45:44Z'}
+generated: {by: human:rodboev, at: '2026-12-23T18:26:36Z'}
 ---
 
 Custom review types let you give a specialized review a name and run it through

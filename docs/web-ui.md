@@ -2,7 +2,7 @@
 type: Guide
 title: Browser UI
 description: Browse reviews and analyze project review health in the native Roborev web application.
-generated: {by: codex/gpt-6.3-astra, at: '2026-12-19T05:34:21Z'}
+generated: {by: unknown/claude-sonnet-5-6, at: '2026-12-25T03:57:16Z'}
 ---
 
 Browse reviews, follow the live queue, and compare review performance in your

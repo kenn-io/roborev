@@ -2,7 +2,7 @@
 type: Guide
 title: Agent-Assisted Setup
 description: Give a coding agent this prompt to configure roborev in a repository.
-generated: {by: unknown/claude-opus-5-5, at: '2026-12-14T13:10:11Z'}
+generated: {by: human:rodboev, at: '2026-12-25T02:36:51Z'}
 ---
 
 This page is a prompt for your coding agent. It walks the agent through setting

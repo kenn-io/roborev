@@ -2,7 +2,7 @@
 type: Guide
 title: Agent Skills
 description: Install slash commands that let AI agents request reviews and fix findings.
-generated: {by: human:rodboev, at: '2026-12-16T20:10:29Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-22T21:37:29Z'}
 ---
 
 Install slash commands that let AI agents request reviews and fix findings
