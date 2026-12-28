@@ -1,4 +1,4 @@
-package daemon
+package cicheck
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,41 +21,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-const (
-	testAppID          = 12345
-	testInstallationID = 67890
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 )
-
-// sharedTestKey generates one 2048-bit RSA key for the entire test
-// binary. Key generation is ~0.5-1s per call, and most tests only
-// need a valid key — not a unique one.
-var (
-	sharedKey     *rsa.PrivateKey
-	sharedKeyPEM  string
-	sharedKeyErr  error
-	sharedKeyOnce sync.Once
-)
-
-func testKey(t *testing.T) (*rsa.PrivateKey, string) {
-	t.Helper()
-	sharedKeyOnce.Do(func() {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			sharedKeyErr = err
-			return
-		}
-		pemBytes := pem.EncodeToMemory(&pem.Block{
-			Type:  "RSA PRIVATE KEY",
-			Bytes: x509.MarshalPKCS1PrivateKey(key),
-		})
-		sharedKey = key
-		sharedKeyPEM = string(pemBytes)
-	})
-	require.NoError(t, sharedKeyErr, "generate test key")
-	return sharedKey, sharedKeyPEM
-}
 
 func generateTestKeyPKCS8(t *testing.T) (*rsa.PrivateKey, string) {
 	t.Helper()
@@ -75,12 +42,12 @@ func generateTestKeyPKCS8(t *testing.T) (*rsa.PrivateKey, string) {
 
 func setupMockProvider(t *testing.T, handler http.HandlerFunc) (*GitHubAppTokenProvider, *httptest.Server) {
 	t.Helper()
-	_, pemData := testKey(t)
-	tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
+	_, pemData := daemontest.RSAKey(t)
+	tp, err := NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 	require.NoError(t, err, "new provider")
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	tp.baseURL = srv.URL
+	tp.BaseURL = srv.URL
 	return tp, srv
 }
 
@@ -103,7 +70,7 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 
 func TestParsePrivateKey_PKCS1(t *testing.T) {
 	t.Parallel()
-	_, pemData := testKey(t)
+	_, pemData := daemontest.RSAKey(t)
 	key, err := parsePrivateKey([]byte(pemData))
 	require.NoError(t, err, "parse PKCS1")
 	require.NotNil(t, key)
@@ -124,8 +91,8 @@ func TestParsePrivateKey_Invalid(t *testing.T) {
 }
 
 func TestSignJWT_Structure(t *testing.T) {
-	_, pemData := testKey(t)
-	tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
+	_, pemData := daemontest.RSAKey(t)
+	tp, err := NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 	require.NoError(t, err, "new provider")
 
 	jwt, err := tp.signJWT()
@@ -137,7 +104,7 @@ func TestSignJWT_Structure(t *testing.T) {
 	assert.Equal(t, "JWT", header["typ"])
 
 	iss, ok := payload["iss"].(float64)
-	assert.False(t, !ok || int64(iss) != testAppID, "expected iss=%d, got %v", testAppID, payload["iss"])
+	assert.False(t, !ok || int64(iss) != daemontest.AppID, "expected iss=%d, got %v", daemontest.AppID, payload["iss"])
 
 	iat, ok := payload["iat"].(float64)
 	require.True(t, ok, "missing iat")
@@ -193,14 +160,14 @@ func TestTokenRefreshOnExpiry(t *testing.T) {
 		t: t,
 		responses: []mockResponse{
 			{
-				path: fmt.Sprintf("/app/installations/%d/access_tokens", testInstallationID),
+				path: fmt.Sprintf("/app/installations/%d/access_tokens", daemontest.InstallationID),
 				body: map[string]any{
 					"token":      "ghs_old",
 					"expires_at": time.Now().Add(1 * time.Second).Format(time.RFC3339),
 				},
 			},
 			{
-				path: fmt.Sprintf("/app/installations/%d/access_tokens", testInstallationID),
+				path: fmt.Sprintf("/app/installations/%d/access_tokens", daemontest.InstallationID),
 				body: map[string]any{
 					"token":      "ghs_refreshed",
 					"expires_at": time.Now().Add(1 * time.Hour).Format(time.RFC3339),
@@ -211,12 +178,12 @@ func TestTokenRefreshOnExpiry(t *testing.T) {
 	tp, _ := setupMockProvider(t, mock.ServeHTTP)
 
 	// First call caches expiring token
-	token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
+	token1, err := tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 	require.NoError(t, err, "first TokenForInstallation(t.Context())")
 	assert.Equal(t, "ghs_old", token1)
 
 	// Second call should refresh since token is within 5 min buffer
-	token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
+	token2, err := tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 	require.NoError(t, err, "second TokenForInstallation(t.Context())")
 	assert.Equal(t, "ghs_refreshed", token2)
 	assert.Equal(t, 2, mock.callCount)
@@ -228,7 +195,7 @@ func TestTokenExchangeError(t *testing.T) {
 		w.Write([]byte(`{"message":"Bad credentials"}`))
 	})
 
-	_, err := tp.TokenForInstallation(t.Context(), testInstallationID)
+	_, err := tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "401")
 }
@@ -343,12 +310,12 @@ func TestTokenExchangeRecoversFromBlackholedHTTP2Connection(t *testing.T) {
 		http.DefaultTransport = transport
 		t.Cleanup(func() { http.DefaultTransport = prevDefault })
 
-		_, pemData := testKey(t)
-		tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
+		_, pemData := daemontest.RSAKey(t)
+		tp, err := NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 		require.NoError(t, err)
-		tp.baseURL = "https://example.com"
+		tp.BaseURL = "https://example.com"
 
-		token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
+		token1, err := tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 		require.NoError(t, err)
 		assert.Equal(t, "ghs_token_1", token1)
 		assert.Equal(t, int32(1), dials.Load())
@@ -356,7 +323,7 @@ func TestTokenExchangeRecoversFromBlackholedHTTP2Connection(t *testing.T) {
 		// Silently drop writes on the pooled HTTP/2 connection.
 		dropFirst.Store(true)
 
-		token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
+		token2, err := tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 		require.NoError(t, err)
 		assert.Equal(t, "ghs_token_2", token2)
 		assert.Equal(t, int32(2), dials.Load())
@@ -378,13 +345,13 @@ func TestTokenExchangeDoesNotRetryTimeout(t *testing.T) {
 		http.DefaultTransport = srv.Client().Transport
 		t.Cleanup(func() { http.DefaultTransport = prevDefault })
 
-		_, pemData := testKey(t)
-		tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
+		_, pemData := daemontest.RSAKey(t)
+		tp, err := NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 		require.NoError(t, err)
-		tp.baseURL = "https://example.com"
+		tp.BaseURL = "https://example.com"
 
 		start := time.Now()
-		_, err = tp.TokenForInstallation(t.Context(), testInstallationID)
+		_, err = tp.TokenForInstallation(t.Context(), daemontest.InstallationID)
 		elapsed := time.Since(start)
 		require.Error(t, err)
 		assert.Equal(t, int32(1), calls.Load())

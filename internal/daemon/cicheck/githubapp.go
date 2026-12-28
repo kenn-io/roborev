@@ -1,4 +1,4 @@
-package daemon
+package cicheck
 
 import (
 	"context"
@@ -21,10 +21,10 @@ import (
 	ghpkg "go.kenn.io/roborev/internal/github"
 )
 
-// cachedToken holds a cached installation access token with its expiry.
-type cachedToken struct {
-	token   string
-	expires time.Time
+// CachedToken holds a cached installation access token with its expiry.
+type CachedToken struct {
+	Token   string
+	Expires time.Time
 }
 
 // GitHubAppTokenProvider obtains GitHub installation access tokens
@@ -34,11 +34,11 @@ type GitHubAppTokenProvider struct {
 	appID int64
 	key   *rsa.PrivateKey
 
-	// baseURL is the GitHub REST API base URL. Empty uses public GitHub.
-	baseURL string
+	// BaseURL is the GitHub REST API base URL. Empty uses public GitHub.
+	BaseURL string
 
 	mu     sync.Mutex
-	tokens map[int64]*cachedToken // installation_id → cached token
+	Tokens map[int64]*CachedToken // installation_id → cached token
 }
 
 // NewGitHubAppTokenProvider creates a token provider from the given PEM data.
@@ -51,7 +51,7 @@ func NewGitHubAppTokenProvider(appID int64, pemData string) (*GitHubAppTokenProv
 	return &GitHubAppTokenProvider{
 		appID:  appID,
 		key:    key,
-		tokens: make(map[int64]*cachedToken),
+		Tokens: make(map[int64]*CachedToken),
 	}, nil
 }
 
@@ -62,9 +62,9 @@ func (p *GitHubAppTokenProvider) TokenForInstallation(ctx context.Context, insta
 	defer p.mu.Unlock()
 
 	// Return cached token if still valid (with 5 minute buffer)
-	if ct, ok := p.tokens[installationID]; ok {
-		if time.Now().Before(ct.expires.Add(-5 * time.Minute)) {
-			return ct.token, nil
+	if ct, ok := p.Tokens[installationID]; ok {
+		if time.Now().Before(ct.Expires.Add(-5 * time.Minute)) {
+			return ct.Token, nil
 		}
 	}
 
@@ -78,7 +78,7 @@ func (p *GitHubAppTokenProvider) TokenForInstallation(ctx context.Context, insta
 		return "", fmt.Errorf("exchange token: %w", err)
 	}
 
-	p.tokens[installationID] = &cachedToken{token: token, expires: expires}
+	p.Tokens[installationID] = &CachedToken{Token: token, Expires: expires}
 	return token, nil
 }
 
@@ -112,7 +112,7 @@ type installationTokenResponse struct {
 // ping health check evicts a dead socket) so a fresh dial can succeed, but
 // never retries client timeouts because TokenForInstallation holds p.mu.
 func (p *GitHubAppTokenProvider) exchangeToken(ctx context.Context, jwt string, installationID int64) (string, time.Time, error) {
-	baseURL := p.baseURL
+	baseURL := p.BaseURL
 	if baseURL == "" {
 		baseURL = "https://api.github.com"
 	}

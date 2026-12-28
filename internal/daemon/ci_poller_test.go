@@ -30,6 +30,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
@@ -417,16 +419,16 @@ func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string)
 }
 
 func TestGitHubTokenForRepo(t *testing.T) {
-	appTokens := func(tokens map[int64]string) *GitHubAppTokenProvider {
-		p := &GitHubAppTokenProvider{tokens: map[int64]*cachedToken{}}
+	appTokens := func(tokens map[int64]string) *cicheck.GitHubAppTokenProvider {
+		p := &cicheck.GitHubAppTokenProvider{Tokens: map[int64]*cicheck.CachedToken{}}
 		for id, token := range tokens {
-			p.tokens[id] = &cachedToken{token: token, expires: time.Now().Add(time.Hour)}
+			p.Tokens[id] = &cicheck.CachedToken{Token: token, Expires: time.Now().Add(time.Hour)}
 		}
 		return p
 	}
 	for _, tc := range []struct {
 		name          string
-		provider      *GitHubAppTokenProvider
+		provider      *cicheck.GitHubAppTokenProvider
 		installation  int64
 		installations map[string]int64
 		env           map[string]string
@@ -597,10 +599,10 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	provider := &GitHubAppTokenProvider{
-		baseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_enterprise_token", expires: time.Now().Add(1 * time.Hour)},
+	provider := &cicheck.GitHubAppTokenProvider{
+		BaseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
+		Tokens: map[int64]*cicheck.CachedToken{
+			111111: {Token: "ghs_enterprise_token", Expires: time.Now().Add(1 * time.Hour)},
 		},
 	}
 	cfg := config.DefaultConfig()
@@ -608,7 +610,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	p := &CIPoller{
 		tokenProvider: provider,
 		cfgGetter:     NewStaticConfig(cfg),
-		githubAPIURL:  provider.baseURL,
+		githubAPIURL:  provider.BaseURL,
 	}
 
 	prs, err := p.listOpenPRs(t.Context(), "acme/api")
@@ -621,7 +623,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 }
 
 func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
-	_, pemData := testKey(t)
+	_, pemData := daemontest.RSAKey(t)
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
@@ -644,7 +646,7 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
-	cfg.CI.GitHubAppID = testAppID
+	cfg.CI.GitHubAppID = daemontest.AppID
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)

@@ -27,6 +27,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/procutil"
@@ -118,7 +119,7 @@ type CIPoller struct {
 	db            *storage.DB
 	cfgGetter     ConfigGetter
 	broadcaster   Broadcaster
-	tokenProvider *GitHubAppTokenProvider
+	tokenProvider *cicheck.GitHubAppTokenProvider
 	githubAPIURL  string // Set at construction and by Start; changing hosts requires a daemon restart.
 	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
@@ -262,7 +263,7 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to load GitHub App private key: %w", err)
 	}
-	tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
+	tp, err := cicheck.NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
 	if err != nil {
 		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
 	}
@@ -270,7 +271,7 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
 	}
-	tp.baseURL = strings.TrimRight(apiBaseURL, "/")
+	tp.BaseURL = strings.TrimRight(apiBaseURL, "/")
 	p.tokenProvider = tp
 	log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
 	return nil
