@@ -163,19 +163,15 @@ func (s *Server) resolveInsightsPrompt(
 		return "", nil
 	}
 	if in.req.Since == "" {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since is required for insights jobs"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since is required for insights jobs")
 	}
 	since, err := time.Parse(time.RFC3339, in.req.Since)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since must be RFC3339"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since must be RFC3339")
 	}
 
 	insightsPrompt, reviewCount, err := s.buildInsightsPrompt(
-		ctx, in.repoRoot, in.req.Branch, since,
+		ctx, in.repoRoot, in.checkoutRoot, in.req.Branch, since,
 	)
 	if err != nil {
 		if s.errorLog != nil {
@@ -183,9 +179,7 @@ func (s *Server) resolveInsightsPrompt(
 				"server", fmt.Sprintf("build insights prompt: %v", err), 0,
 			)
 		}
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("build insights prompt: %v", err)})
-		return "", out
+		return "", errorJSON(http.StatusInternalServerError, fmt.Sprintf("build insights prompt: %v", err))
 	}
 	if reviewCount == 0 {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -228,9 +222,7 @@ func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
 ) (targetDescriptor, *RawJSONOutput) {
 	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "diff_content required for dirty review"})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
 
 	targetSHA, _ := in.metadata.Resolve("HEAD")
@@ -267,40 +259,17 @@ func (s *Server) descriptorForRange(
 	ctx context.Context, in freezeInputs,
 ) (targetDescriptor, *RawJSONOutput) {
 	parts := strings.SplitN(in.gitRef, "..", 2)
-	startSHA, err := in.metadata.Resolve(parts[0])
+	startSHA, err := git.ResolveRangeStart(ctx, in.checkoutRoot, parts[0], in.metadata.Resolve)
 	if err != nil {
-		if before, ok := strings.CutSuffix(parts[0], "^"); ok {
-			if first, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
-				// Only a root commit diffs against the empty tree. The oldest
-				// commit of a shallow clone has a parent that was not fetched,
-				// and the empty tree would put the whole tree under review.
-				isRoot, rootErr := git.IsRootCommitCtx(ctx, in.checkoutRoot, first)
-				switch {
-				case rootErr != nil:
-					err = rootErr
-				case isRoot:
-					startSHA = git.EmptyTreeSHA
-					err = nil
-				default:
-					err = fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(first))
-				}
-			}
-		}
-		if err != nil {
-			out, _ := rawJSONOutput(http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("invalid start commit: %v", err)})
-			return targetDescriptor{}, out
-		}
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
 	}
 	endSHA, err := in.metadata.Resolve(parts[1])
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid end commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid end commit: %v", err))
 	}
 
 	fullRef := startSHA + ".." + endSHA
-	if in.req.ReviewSettings == nil {
+	if exclusionsApply(in.req) {
 		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
 			return targetDescriptor{}, skip
 		}
@@ -354,22 +323,18 @@ func (s *Server) descriptorForSingleCommit(
 ) (targetDescriptor, *RawJSONOutput) {
 	sha, err := in.metadata.Resolve(in.gitRef)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	info, err := in.metadata.CommitInfo(sha)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("get commit info: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("get commit info: %v", err))
 	}
 
 	sha = info.SHA
 
 	fullMessage := info.Subject + "\n" + info.Body
-	if in.req.ReviewSettings == nil && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
+	if exclusionsApply(in.req) && config.IsCommitMessageExcluded(in.repoRoot, fullMessage) {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason:  "commit message matches an excluded pattern",
@@ -377,13 +342,15 @@ func (s *Server) descriptorForSingleCommit(
 		return targetDescriptor{}, out
 	}
 
+	if err := git.CheckSingleCommitReview(ctx, in.checkoutRoot, sha); err != nil {
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
+	}
+
 	commit, err := s.db.GetOrCreateCommitContext(
 		ctx, in.repo.ID, sha, info.Author, info.Subject, info.Timestamp,
 	)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("get commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusInternalServerError, fmt.Sprintf("get commit: %v", err))
 	}
 
 	return targetDescriptor{
@@ -624,7 +591,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
-		return rawJSONOutput(panelPlanErrorStatus(err), ErrorResponse{Error: err.Error()})
+		return errorJSON(panelPlanErrorStatus(err), err.Error()), nil
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
 	if in.req.HoldSynthesis {
@@ -641,14 +608,13 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	if in.experiment != nil {
 		plan, planErr := experimentPlanForPanel(memberOpts, synthOpts)
 		if planErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: planErr.Error()})
+			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
 		}
 		assignment, assignErr := storageAssignmentForExperiment(
 			in.experiment, plan,
 		)
 		if assignErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError,
-				ErrorResponse{Error: fmt.Sprintf("fingerprint experiment plan: %v", assignErr)})
+			return errorJSON(http.StatusInternalServerError, fmt.Sprintf("fingerprint experiment plan: %v", assignErr)), nil
 		}
 		synthOpts.Experiment = assignment
 	} else {
@@ -682,8 +648,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("enqueue panel run: %v", err)})
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue panel run: %v", err)), nil
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()
@@ -725,7 +690,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	if !config.IsGeneralReviewType(in.req.ReviewType) ||
 		panelHasDesignMember(members) ||
 		len(memberJobs) == 0 ||
-		memberJobs[0].JobType != storage.JobTypeReview {
+		!memberJobs[0].IsReviewJob() {
 		return
 	}
 	parent := *memberJobs[0]
@@ -801,6 +766,23 @@ func panelPlanErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+func panelPrimaryWithFallbacks(r agent.WorkflowConfig, targets []config.FallbackTarget) (agent.Agent, error) {
+	var backups []string
+	for _, target := range targets {
+		backups = append(backups, target.Agent)
+	}
+	backups = append(backups, r.BackupAgent)
+	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.PreferredAgent, r.GlobalConfig, backups...)
+	if err != nil {
+		return nil, err
+	}
+	if r.AgentMatches(selected.Name(), r.PreferredAgent) {
+		return selected, nil
+	}
+	// Queue the primary so the worker tries the list before the backup.
+	return agent.ReviewCandidate(r.PreferredAgent, r.RepoConfig, r.GlobalConfig)
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -811,13 +793,18 @@ func resolvePanelMemberExecution(
 	if err != nil {
 		return "", "", "", "", err
 	}
+	if err := agent.ValidateMemberFallbacks(m, resolution); err != nil {
+		return "", "", "", "", err
+	}
 	strictWorkflowAgent := m.AgentExplicit ||
 		config.HasWorkflowAgentOverrideFromConfig(
 			resolution.RepoConfig, cfg, resolution.Workflow, resolution.Reasoning,
 		) ||
 		strings.TrimSpace(resolution.BackupAgent) != ""
 	var selected agent.Agent
-	if strictWorkflowAgent {
+	if len(m.Fallbacks) > 0 {
+		selected, err = panelPrimaryWithFallbacks(resolution, m.Fallbacks)
+	} else if strictWorkflowAgent {
 		selected, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
@@ -853,9 +840,11 @@ func resolvePanelMemberExecution(
 	if override := cfg.PanelModelOverride(); override != "" && !resolution.UsesBackupAgent(selectedName) {
 		model = override
 	}
-	backupAgent, backupModel := backupExecutionForSelectedAgent(
-		resolution, selectedName, repoCfg, cfg,
-	)
+	if len(m.Fallbacks) > 0 {
+		backupAgent, backupModel := workflowBackupExecution(resolution, repoCfg, cfg)
+		return selectedName, model, backupAgent, backupModel, nil
+	}
+	backupAgent, backupModel := backupExecutionForSelectedAgent(resolution, selectedName, repoCfg, cfg)
 	return selectedName, model, backupAgent, backupModel, nil
 }
 
@@ -874,7 +863,7 @@ func panelSynthesisOpts(
 	synth config.SynthesisSpec,
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) (storage.EnqueueOpts, error) {
-	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions}.encode()
+	snapshot, err := synthesisJobConfig{Instructions: synth.Instructions, Fallbacks: synth.Fallbacks}.encode()
 	if err != nil {
 		return storage.EnqueueOpts{}, fmt.Errorf("snapshot synthesis config: %w", err)
 	}

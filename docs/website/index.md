@@ -6,7 +6,7 @@ already use, and sends findings back while the context is fresh.
 
 ```text
 $ roborev init
-Ready! Every commit will now be automatically reviewed.
+Ready! Automatic review is enabled for git commit.
 $ git commit -m "Add retry to payment webhook"
 $ roborev job show HEAD                   # later, whenever you want it
 Review for 8f2c1a0 (job 214, by codex)
@@ -57,7 +57,7 @@ own.
   or `post_commit_quiet_period` to combine rapid commits into one review.
 - **Step 2, agent hook.** `roborev agent setup` wires Claude Code and Codex in
   one command, and `roborev agent hook install` adds Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Qwen, and ZCode. Once turns,
+  Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Pi, Qwen, and ZCode. Once turns,
   commits, or failed reviews hit your threshold, the daemon hands open review
   IDs back to the session to fix and close.
 - **Skills.** Run `/roborev-fix` inside your agent to pull every open failing

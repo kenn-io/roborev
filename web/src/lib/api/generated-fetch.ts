@@ -1,6 +1,11 @@
 import { appPath, stripBasePath } from "../base-path";
 import { authenticatedFetch, type Fetch } from "./session";
-import { NetworkRequestError } from "./effect-errors";
+
+export class NetworkRequestError extends Error {
+  constructor(cause: TypeError) {
+    super(cause.message, { cause });
+  }
+}
 
 export interface RoborevTransport {
   readonly baseUrl: string;
@@ -11,7 +16,7 @@ export interface RoborevRequestOptions extends RequestInit {
   readonly roborevTransport?: RoborevTransport;
 }
 
-function resolveBaseUrl(baseUrl: string): string {
+export function resolveBaseUrl(baseUrl: string): string {
   if (!baseUrl.startsWith("/")) return baseUrl;
   return stripBasePath(baseUrl) === "" ? appPath(baseUrl) : baseUrl;
 }

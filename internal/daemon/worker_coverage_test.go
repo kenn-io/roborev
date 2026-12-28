@@ -26,16 +26,16 @@ func TestReviewFileCoverageForCommittedInputs(t *testing.T) {
 		"excluded.txt": "excluded",
 	}, "coverage input")
 	job := tc.createJob(t, sha)
-	coverage := reviewFileCoverageForJob(t.Context(), tc.TmpDir, job, []string{"excluded.txt"})
+	coverage := coverageFromCensus(reviewPathCensusForJob(t.Context(), tc.TmpDir, job, []string{"excluded.txt"}))
 	require.NotNil(t, coverage)
 	assert.Equal(t, 1, *coverage.Reviewed)
 	assert.Equal(t, 1, *coverage.Excluded)
 	legacyJob := *job
 	legacyJob.JobType = ""
-	assert.Nil(t, reviewFileCoverageForJob(t.Context(), tc.TmpDir, &legacyJob, nil))
+	assert.Nil(t, coverageFromCensus(reviewPathCensusForJob(t.Context(), tc.TmpDir, &legacyJob, nil)))
 	dirtyJob := *job
 	dirtyJob.JobType = storage.JobTypeDirty
-	assert.Nil(t, reviewFileCoverageForJob(t.Context(), tc.TmpDir, &dirtyJob, nil))
+	assert.Nil(t, coverageFromCensus(reviewPathCensusForJob(t.Context(), tc.TmpDir, &dirtyJob, nil)))
 
 	mainBranch := tc.GitRepo.Run("branch", "--show-current")
 	tc.GitRepo.Run("checkout", "-b", "coverage-side")
@@ -44,13 +44,13 @@ func TestReviewFileCoverageForCommittedInputs(t *testing.T) {
 	tc.GitRepo.CommitFile("main.txt", "main", "main")
 	tc.GitRepo.Run("merge", "--no-ff", "coverage-side", "-m", "merge")
 	mergeJob := tc.createJob(t, tc.GitRepo.HeadSHA())
-	mergeCoverage := reviewFileCoverageForJob(t.Context(), tc.TmpDir, mergeJob, nil)
+	mergeCoverage := coverageFromCensus(reviewPathCensusForJob(t.Context(), tc.TmpDir, mergeJob, nil))
 	require.NotNil(t, mergeCoverage)
 	assert.Equal(t, 0, *mergeCoverage.Reviewed)
 	assert.Equal(t, 0, *mergeCoverage.Excluded)
 
 	invalidJob := tc.createJob(t, "missing-ref")
-	assert.Nil(t, reviewFileCoverageForJob(t.Context(), tc.TmpDir, invalidJob, nil))
+	assert.Nil(t, coverageFromCensus(reviewPathCensusForJob(t.Context(), tc.TmpDir, invalidJob, nil)))
 }
 
 func TestProcessJobStoresCoverageWithoutChangingPrompt(t *testing.T) {

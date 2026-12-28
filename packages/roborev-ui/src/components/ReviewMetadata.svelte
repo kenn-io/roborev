@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { truncate } from "@kenn-io/kit-ui/utils/time";
   import type { ReviewProjectionJob } from "../types";
   import StatusBadge from "./StatusBadge.svelte";
   import VerdictBadge from "./VerdictBadge.svelte";
@@ -8,8 +9,12 @@
   }
 
   let { job }: Props = $props();
+  // Eight units of the ref, without the "…" that truncate appends. A longer first
+  // character leaves nothing to show, so keep the whole ref.
   const shortRef = $derived(
-    job.git_ref.length > 10 ? job.git_ref.slice(0, 8) : job.git_ref,
+    job.git_ref.length > 10
+      ? truncate(job.git_ref, 9).slice(0, -1) || job.git_ref
+      : job.git_ref,
   );
 </script>
 

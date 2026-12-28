@@ -34,7 +34,7 @@ func getSystemPrompt(agentName string, promptType string, now func() time.Time) 
 		templateType = "review"
 	}
 
-	view := systemPromptView{
+	view := SystemTemplateContext{
 		ReviewSubject:                    reviewSubject(promptType),
 		NoSkillsInstruction:              noSkillsInstruction,
 		AntiTestSlopInstruction:          antiTestSlopInstruction,

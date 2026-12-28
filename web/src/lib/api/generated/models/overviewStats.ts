@@ -10,5 +10,6 @@ export interface OverviewStats {
   queued: number;
   rebased: number;
   running: number;
+  skipped: number;
   total: number;
 }

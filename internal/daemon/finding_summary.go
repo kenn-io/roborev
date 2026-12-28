@@ -28,12 +28,6 @@ type findingKataProbe struct {
 	reader findingKataReader
 }
 
-func (s *Server) findingStats(ctx context.Context, opts storage.SummaryOptions, group string) (*storage.FindingStats, error) {
-	budgetCtx, cancel := context.WithTimeout(ctx, findingKataReadBudget)
-	defer cancel()
-	return s.findingStatsWithBudget(ctx, budgetCtx, &findingKataProbe{}, opts, group)
-}
-
 func (s *Server) findingStatsWithBudget(
 	ctx, budgetCtx context.Context,
 	probe *findingKataProbe,

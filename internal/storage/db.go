@@ -237,17 +237,15 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	analytics     statementCache
 	attempts      jobAttempts
 	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
-}
-
-// Close closes the cached prepared statements and then the database.
-func (db *DB) Close() error {
-	return errors.Join(db.analytics.close(), db.DB.Close())
+	// Only tests set these. claimAttemptTimeout replaces claimJobBusyAttemptTimeout,
+	// and claimRetryNotify hears about each claim attempt that will be retried.
+	claimAttemptTimeout time.Duration
+	claimRetryNotify    func(error, time.Duration)
 }
 
 // DefaultDBPath returns the default database path
@@ -263,7 +261,7 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("create db directory: %w", err)
 	}
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 
@@ -346,7 +344,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
 	dsn.RawQuery = query.Encode()
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn.String())
@@ -2336,7 +2334,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 
 	_, err := tx.Exec(`
 		UPDATE review_jobs AS sj
-		SET source = 'auto_design_duplicate'
+		SET source = ?
 		WHERE sj.repo_id = ?
 		  AND sj.source = 'auto_design'
 		  AND EXISTS (
@@ -2354,7 +2352,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 				)
 			  )
 		  )
-	`, sourceRepoID, targetRepoID)
+	`, JobSourceAutoDesignDuplicate, sourceRepoID, targetRepoID)
 	if err != nil {
 		return fmt.Errorf("demote duplicate auto-design jobs: %w", err)
 	}
@@ -2392,7 +2390,7 @@ func (db *DB) ResetStaleJobs() error {
 		    session_id = CASE WHEN source = ? THEN session_id ELSE NULL END,
 		    session_resumed = CASE WHEN source = ? THEN session_resumed ELSE 0 END,
 		    resume_source_job_uuid = NULL,
-		    token_usage = NULL, command_line = NULL, agent_invoked = 0,
+		    token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`,
 		    rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL
 		WHERE status = 'running'
 	`, JobSourceRebuttal, JobSourceRebuttal)

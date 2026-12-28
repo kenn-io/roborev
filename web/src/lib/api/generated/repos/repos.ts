@@ -62,6 +62,10 @@ export const getListBranchesUrl = (params?: ListBranchesParams) => {
       });
       return;
     }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
   });
 
   const stringifiedParams = normalizedParams.toString();

@@ -34,29 +34,18 @@ type acpTerminal struct {
 	exitStatus      *acp.TerminalExitStatus
 }
 
-// threadSafeWriter is a thread-safe io.Writer that protects a bytes.Buffer
-type threadSafeWriter struct {
-	buf   *bytes.Buffer
-	mutex *sync.Mutex
-}
-
-func (w *threadSafeWriter) Write(p []byte) (n int, err error) {
-	w.mutex.Lock()
-	defer w.mutex.Unlock()
-	return w.buf.Write(p)
-}
-
-// boundedWriter wraps a threadSafeWriter and enforces output size limits
-// while maintaining UTF-8 character boundaries
+// boundedWriter is a thread-safe writer that enforces output size limits
+// while maintaining UTF-8 character boundaries.
 type boundedWriter struct {
-	writer    *threadSafeWriter
+	mu        sync.Mutex
+	buf       *bytes.Buffer
 	maxSize   int
 	truncated bool
 }
 
 func (bw *boundedWriter) Write(p []byte) (n int, err error) {
-	bw.writer.mutex.Lock()
-	defer bw.writer.mutex.Unlock()
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
 
 	if bw.maxSize == 0 {
 		if len(p) > 0 {
@@ -65,7 +54,7 @@ func (bw *boundedWriter) Write(p []byte) (n int, err error) {
 		return len(p), nil
 	}
 
-	if _, err := bw.writer.buf.Write(p); err != nil {
+	if _, err := bw.buf.Write(p); err != nil {
 		return 0, err
 	}
 
@@ -82,6 +71,7 @@ type acpClient struct {
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
+	refusedTool         bool
 	resultNeedNL        bool   // true when a tool call followed the last agent text
 	resultMessageID     string // message ID of the last agent text, if the agent sent one
 	liveLogNeedNL       bool   // true when the last live-log write did not end a line
@@ -251,27 +241,27 @@ func (c *acpClient) resultString() string {
 }
 
 func (bw *boundedWriter) isTruncated() bool {
-	bw.writer.mutex.Lock()
-	defer bw.writer.mutex.Unlock()
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
 	return bw.truncated
 }
 
 func (bw *boundedWriter) trimToMaxSizeLocked() {
-	if bw.writer.buf.Len() <= bw.maxSize {
+	if bw.buf.Len() <= bw.maxSize {
 		return
 	}
 
 	bw.truncated = true
 
-	bytesView := bw.writer.buf.Bytes()
+	bytesView := bw.buf.Bytes()
 	start := len(bytesView) - bw.maxSize
 	for start < len(bytesView) && !utf8.RuneStart(bytesView[start]) {
 		start++
 	}
 
 	tail := append([]byte(nil), bytesView[start:]...)
-	bw.writer.buf.Reset()
-	_, _ = bw.writer.buf.Write(tail)
+	bw.buf.Reset()
+	_, _ = bw.buf.Write(tail)
 }
 
 func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
@@ -283,6 +273,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	// Enforce authorization at point of operation.
 	if !c.agent.mutatingOperationsAllowed() {
 		if c.agent.effectivePermissionMode() == c.agent.ReadOnlyMode {
+			c.recordToolRefusal()
 			return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted in read-only mode")
 		}
 		return acp.CreateTerminalResponse{}, fmt.Errorf("terminal creation not permitted unless auto-approve mode is explicitly enabled")
@@ -370,15 +361,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	}
 	cmd.Env = env
 
-	// Create output buffer with mutex for thread safety
 	output := &bytes.Buffer{}
-	outputMutex := &sync.Mutex{}
-
-	// Create thread-safe writers for stdout and stderr
-	threadSafeOutput := &threadSafeWriter{
-		buf:   output,
-		mutex: outputMutex,
-	}
 
 	// Create bounded writer to enforce output limits
 	outputLimit := -1 // No limit unless requested by the agent
@@ -387,9 +370,8 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	}
 
 	boundedOutput := &boundedWriter{
-		writer:    threadSafeOutput,
-		maxSize:   outputLimit,
-		truncated: false,
+		buf:     output,
+		maxSize: outputLimit,
 	}
 
 	// Set up output capture with bounded writers
@@ -473,7 +455,7 @@ func (c *acpClient) TerminalOutput(ctx context.Context, params acp.TerminalOutpu
 	}
 
 	// Apply output truncation if needed
-	output, truncated := truncateOutput(terminal.output, terminal.outputByteLimit, terminal.outputWriter.writer.mutex)
+	output, truncated := truncateOutput(terminal.output, terminal.outputByteLimit, &terminal.outputWriter.mu)
 	truncated = truncated || terminal.outputWriter.isTruncated()
 
 	// Return exit status only once command completion is fully observed.

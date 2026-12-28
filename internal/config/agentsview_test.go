@@ -91,13 +91,7 @@ func TestAgentsViewTokenFileLoadAndHome(t *testing.T) {
 }
 
 func TestAgentsViewRepoRefRejected(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, ".roborev.toml", "[agentsview]\nurl='https://usage.example'\n")
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@example.com")
-	execGit(t, dir, "config", "user.name", "Test")
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "configure usage")
+	dir := newCommittedRepo(t, ".roborev.toml", "[agentsview]\nurl='https://usage.example'\n")
 	_, err := LoadRepoConfigFromRef(dir, "HEAD")
 	require.ErrorContains(t, err, "global-only")
 }

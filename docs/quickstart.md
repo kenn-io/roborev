@@ -42,7 +42,7 @@ generated: {by: antigravity/gemini-4-neon, at: '2026-12-01T18:20:09Z'}
     go install go.kenn.io/roborev/cmd/roborev@latest
     ```
 
-    Ensure `$GOPATH/bin` is in your PATH.
+    Ensure [Go's install folder](/docs/installation/#go-install) is in your PATH.
 
 !!! tip "Let your agent do it"
 

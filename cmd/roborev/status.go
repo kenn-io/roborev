@@ -8,22 +8,20 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-var (
-	statusEnsureDaemon = ensureDaemon
-	statusDiscover     = uiRuntimeInfo
-)
+var statusDiscover = uiRuntimeInfo
 
 type statusJSONResult struct {
 	Running           bool                  `json:"running"`
@@ -82,13 +80,19 @@ func statusCmd() *cobra.Command {
 				return nil
 			}
 
-			// Ensure daemon is running (and restart if version mismatch)
-			if err := statusEnsureDaemon(); err != nil {
-				if _, managed := errors.AsType[*managedRecoveryError](err); managed || errors.Is(err, errRecoveryLock) {
-					return writeStatusUnavailable(managedRecoveryStatus(err))
-				}
+			ep, err := resolveDaemonEndpoint()
+			if err == nil && serverAddr != "" {
+				_, err = daemon.ProbeDaemon(ep, 2*time.Second)
+			}
+			if err != nil {
 				if errors.Is(err, daemon.ErrClientConfig) {
-					return err
+					return withHint(err, clientConfigHint())
+				}
+				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
+					if result := managedRecoveryStatus(err); result.Running {
+						result.Error += "; run 'roborev doctor' to diagnose the daemon"
+						return writeStatusUnavailable(result)
+					}
 				}
 				if daemon.IsDaemonAccessError(err) {
 					message := fmt.Sprintf(
@@ -108,18 +112,24 @@ func statusCmd() *cobra.Command {
 					fmt.Println(message)
 					return nil
 				}
+				if serverAddr == "" && !errors.Is(err, ErrDaemonNotRunning) {
+					return err
+				}
 				if jsonOutput {
 					return writeJSONResult(statusJSONResult{Running: false})
 				}
 				fmt.Println("Daemon: not running")
+				if log := stoppedDaemonLog(); log != "" {
+					fmt.Printf("Startup log: %s\n", log)
+				}
 				fmt.Println()
-				fmt.Println("Start with: roborev daemon start")
+				_, advice := daemonStartAdvice()
+				fmt.Printf("hint: %s\n", advice)
 				return nil
 			}
 			webStatus = discoverWebUI(statusDiscover)
 
-			ep := getDaemonEndpoint()
-			client := ep.APIClient(2 * time.Second)
+			client := ep.APIClient(statusRequestTimeout)
 			resp, err := client.GetStatusRaw(cmd.Context())
 			if err != nil {
 				return writeStatusUnavailable(unavailableStatus(err, true, webStatus))
@@ -261,7 +271,7 @@ func statusCmd() *cobra.Command {
 
 				// Display recent errors if any
 				if health.ErrorCount > 0 {
-					fmt.Printf("Recent Errors (last 24h): %d\n", health.ErrorCount)
+					fmt.Printf("Warnings and Errors (last 24h): %d\n", health.ErrorCount)
 					for _, e := range health.RecentErrors {
 						ago := time.Since(e.Timestamp).Round(time.Minute)
 						if e.JobID > 0 {
@@ -276,7 +286,7 @@ func statusCmd() *cobra.Command {
 
 			if len(status.ActiveSnoozes) > 0 {
 				fmt.Println("Active Snoozes:")
-				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+				w := texttable.NewWriter(os.Stdout)
 				fmt.Fprintln(w, "  Repo\tWorktree\tBranch\tUntil")
 				for _, snooze := range status.ActiveSnoozes {
 					fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n",
@@ -294,7 +304,7 @@ func statusCmd() *cobra.Command {
 
 			if len(jobs) > 0 {
 				fmt.Println("Recent Jobs:")
-				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+				w := texttable.NewWriter(os.Stdout)
 				fmt.Fprintf(w, "  ID\tSHA\tRepo\tAgent\tStatus\tTime\n")
 				for _, j := range jobs {
 					elapsed := ""
@@ -311,26 +321,25 @@ func statusCmd() *cobra.Command {
 						repoDisplay += " [remote]"
 					}
 					fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, j.Status, elapsed)
+						j.ID, git.ShortRef(j.GitRef), repoDisplay, j.Agent, j.Status, elapsed)
 				}
 				w.Flush()
 			}
 
 			// Check for outdated hooks in current repo
 			if root, err := gitrepo.Root(cmd.Context(), "."); err == nil {
+				if warning := githook.IgnoredHooksWarning(cmd.Context(), root); warning != "" {
+					fmt.Println()
+					fmt.Println(warning)
+				}
 				if githook.NeedsUpgrade(cmd.Context(), root, "post-commit", githook.PostCommitVersionMarker) {
 					fmt.Println()
 					fmt.Println("Warning: post-commit hook is outdated -- run 'roborev init' to upgrade")
 				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "post-rewrite", githook.PostRewriteVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "post-rewrite") {
-					fmt.Println()
-					fmt.Println("Warning: post-rewrite hook is missing or outdated -- run 'roborev init' to install")
-				}
-				if githook.NeedsUpgrade(cmd.Context(), root, "pre-push", githook.PrePushVersionMarker) ||
-					githook.Missing(cmd.Context(), root, "pre-push") {
-					fmt.Println()
-					fmt.Println("Warning: pre-push hook is missing or outdated -- run 'roborev init' to install")
+				for _, name := range githook.HookNames[1:] {
+					if githook.NeedsUpgrade(cmd.Context(), root, name, githook.VersionMarker(name)) || (!githook.NotInstalled(cmd.Context(), root, "post-commit") && !githook.HookActive(cmd.Context(), root, name)) {
+						fmt.Printf("\nWarning: %s hook is missing, inactive, or outdated -- run 'roborev init' to install\n", name)
+					}
 				}
 			}
 

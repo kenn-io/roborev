@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -31,18 +30,14 @@ func TestHandleEnqueueIsolationDisablesReuse(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.SaveJobSessionID(prior.ID, testWorkerID, "prior-session"))
 	require.NoError(t, testutil.CompleteReviewFixture(db, prior.ID, "test", "prompt", "No issues found."))
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var job storage.ReviewJob
 	testutil.DecodeJSON(t, w, &job)
 	assert.Empty(t, job.SessionID)
 	assert.Nil(t, job.ResumeSourceJobUUID)
 	cfg.IsolateReviews = false
-	w = httptest.NewRecorder()
-	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"})
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Branch: "main", Agent: "test"}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var reused storage.ReviewJob
 	testutil.DecodeJSON(t, w, &reused)

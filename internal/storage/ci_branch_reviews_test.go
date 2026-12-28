@@ -13,7 +13,6 @@ func TestCreateCIBranchReviewRunReviewsACommitOnce(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-branch-review-once")
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}}
@@ -50,7 +49,6 @@ func TestCIBranchReviewStatusIsSentOnce(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	require.NoError(t, db.RecordCIBranchCommitOutcome(t.Context(), "o/r", "main", "landed", "error", "could not queue"))
 	review, err := db.GetCIBranchReview(t.Context(), "o/r", "landed")
@@ -78,7 +76,6 @@ func TestRerunCIBranchReviewPublishesReplacementResult(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-branch-review-rerun")
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "parent..landed", Agent: "test"}}
@@ -103,7 +100,6 @@ func TestReplacedCIBranchReviewRunCannotPublish(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-branch-review-replaced")
 	_, original, err := db.CreateCIBranchReviewRun(t.Context(), "o/r", "main", "landed",
@@ -133,7 +129,6 @@ func TestRerunEarlierCIBranchReviewRun(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-branch-review-earlier-run")
 	_, original, err := db.CreateCIBranchReviewRun(t.Context(), "o/r", "main", "landed",
@@ -172,7 +167,6 @@ func TestRerunEarlierCIBranchReviewRun(t *testing.T) {
 func TestGetTimedOutCIBranchReviewRunsSelectsHungUnfinishedReviews(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-branch-review-timeout")
 	seed := func(sha string) *ReviewJob {

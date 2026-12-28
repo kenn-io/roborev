@@ -77,25 +77,18 @@ func TestNormalizeClaudeOutput(t *testing.T) {
 			wantText: "[Session: abc...]",
 		},
 		{
-			name:     "InvalidJSON",
-			input:    "not json at all",
-			wantText: "not json at all",
+			name:     "SystemInitKeepsCharacterAtTheCut",
+			input:    `{"type":"system","subtype":"init","session_id":"abcdefg📄rest"}`,
+			wantText: "[Session: abcdefg📄...]",
 		},
+		{name: "InvalidJSON", input: "not json at all", wantText: "not json at all"},
 		{
 			name:    "EmptyAssistant",
 			input:   `{"type":"assistant","message":{}}`,
 			wantNil: true,
 		},
-		{
-			name:    "EmptyLine",
-			input:   "",
-			wantNil: true,
-		},
-		{
-			name:    "WhitespaceLine",
-			input:   "   ",
-			wantNil: true,
-		},
+		{name: "EmptyLine", input: "", wantNil: true},
+		{name: "WhitespaceLine", input: "   ", wantNil: true},
 	})
 }
 
@@ -134,11 +127,7 @@ func TestNormalizeOpenCodeOutput(t *testing.T) {
 			wantText:    `{"name":"test","arguments":{},"extra":"key"}`,
 			notWantType: "tool",
 		},
-		{
-			name:    "EmptyLine",
-			input:   "",
-			wantNil: true,
-		},
+		{name: "EmptyLine", input: "", wantNil: true},
 	})
 }
 
@@ -172,11 +161,7 @@ func TestNormalizeGrokOutput(t *testing.T) {
 
 func TestNormalizeGenericOutput(t *testing.T) {
 	runNormalizeTests(t, NormalizeGenericOutput, []normalizeTestCase{
-		{
-			name:     "PlainText",
-			input:    "Some agent output",
-			wantText: "Some agent output",
-		},
+		{name: "PlainText", input: "Some agent output", wantText: "Some agent output"},
 		{
 			name:     "StripsANSI",
 			input:    "\x1b[1;31mBold red\x1b[0m normal",
@@ -349,17 +334,8 @@ func TestNormalizeCodexOutput(t *testing.T) {
 			wantText: "[Error in stream]",
 			wantType: "error",
 		},
-		{
-			name:    "EmptyLine",
-			input:   "",
-			wantNil: true,
-		},
-		{
-			name:     "NonJSON",
-			input:    "some plain text output",
-			wantText: "some plain text output",
-			wantType: "text",
-		},
+		{name: "EmptyLine", input: "", wantNil: true},
+		{name: "NonJSON", input: "some plain text output", wantText: "some plain text output", wantType: "text"},
 		{
 			name:     "NonJSONStripsControlChars",
 			input:    "text with \x07bell and \x1b[31mcolor\x1b[0m",

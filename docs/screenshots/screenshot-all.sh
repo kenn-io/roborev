@@ -85,9 +85,11 @@ echo "==> Generating documentation screenshots..."
 # Copy inputs and outputs with docker cp instead of bind mounts. Docker
 # runtimes such as Colima share only some host directories with their VM, and
 # an unshared bind mount silently becomes an empty directory.
-CONTAINER_ID=$(docker create -e ROBOREV_DATA_DIR=/data \
+# Run as the caller, who owns the copied files.
+CONTAINER_ID=$(docker create --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e ROBOREV_DATA_DIR=/data \
     -e ROBOREV_SCREENSHOT_NOW="${ROBOREV_SCREENSHOT_NOW:-}" \
-    "$IMAGE_NAME" /screenshots/generate-screenshots.sh /output)
+    "$IMAGE_NAME" /screenshots/generate-screenshots.sh /tmp/output)
 REPO_COPY_DIR=""
 trap 'docker rm -f "$CONTAINER_ID" >/dev/null 2>&1 || true; [[ -z "$REPO_COPY_DIR" ]] || rm -rf "$REPO_COPY_DIR"' EXIT
 docker cp "$DEMO_DATA_DIR/." "$CONTAINER_ID:/data"
@@ -103,7 +105,7 @@ if [[ -f "$REPO/.git" ]]; then
 fi
 docker cp "$REPO_SOURCE/." "$CONTAINER_ID:/repos/roborev"
 docker start -a "$CONTAINER_ID"
-docker cp "$CONTAINER_ID:/output/." "$OUTPUT_DIR/"
+docker cp "$CONTAINER_ID:/tmp/output/." "$OUTPUT_DIR/"
 
 echo ""
 echo "Done! Output files are in $OUTPUT_DIR"

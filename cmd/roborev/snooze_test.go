@@ -15,22 +15,18 @@ import (
 
 func TestSnoozeCommandSetsAndClearsCurrentWorkspace(t *testing.T) {
 	assert := assert.New(t)
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 	repo.Run("checkout", "-b", "feature/snooze")
 
 	requests := make(chan daemon.AgentHookSnoozeRequest, 2)
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/agent-hook/snooze" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/agent-hook/snooze": func(w http.ResponseWriter, r *http.Request) {
 			var req daemon.AgentHookSnoozeRequest
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.NoError(json.NewDecoder(r.Body).Decode(&req))
 			requests <- req
 			respondJSON(w, http.StatusOK, map[string]any{"snoozed": req.Enabled})
-			return true
-		},
+		}},
 	})
 	chdir(t, repo.Dir)
 

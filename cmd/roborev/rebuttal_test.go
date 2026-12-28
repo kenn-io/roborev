@@ -47,6 +47,11 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusAccepted)
 				case "/api/rebuttal":
+					var request map[string]any
+					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+					assert.Equal(t, "Missing guard.�", request["finding"])
+					assert.Equal(t, "The caller checks it.�", request["comment"])
+					assert.Equal(t, "Ren�", request["commenter"])
 					actions = append(actions, "rebuttal")
 					w.WriteHeader(http.StatusCreated)
 					j := storage.ReviewJob{ID: 8, UUID: new(uuid.New()), RepoPath: t.TempDir(), Agent: "test"}
@@ -55,7 +60,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				case "/api/jobs":
 					assert.NoError(t, json.MarshalWrite(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 8, Status: storage.JobStatusDone}}}))
 				case "/api/review":
-					output := `{"outcome":"refuted","explanation":"Verified the caller checks this input before reaching the path."}`
+					output := `{"outcome":"refuted","explanation":"Veri\u202efied the caller checks this input before reaching the path."}`
 					if !valid {
 						output = "not an assessment"
 					}
@@ -63,6 +68,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				case "/api/comment":
 					var request map[string]any
 					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+					assert.Contains(t, request["comment"], "Veri\u202efied")
 					assert.Equal(t, originalReviewUUID.String(), request["expected_review_uuid"])
 					actions = append(actions, "assessment")
 					if tc.staleOriginalReview {
@@ -81,9 +87,9 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				}
 			}))
 			cmd := newRootCmd()
-			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.", "--rebuttal", "--finding", "Missing guard.", "--close"})
+			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.\xff", "--commenter", "Ren\xe9", "--rebuttal", "--finding", "Missing guard.\xff", "--close"})
 			var err error
-			captureStdoutStderr(t, func() {
+			stdout, stderr := captureStdoutStderr(t, func() {
 				cliOutputIsTerminal = func(out io.Writer) bool { return out == os.Stderr }
 				err = cmd.Execute()
 			})
@@ -94,6 +100,8 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				require.ErrorContains(t, err, "close failed")
 			} else if valid {
 				require.NoError(t, err)
+				assert.Contains(t, stdout, "Verified the caller")
+				assert.Contains(t, stderr, "queued")
 				assert.Equal(t, []string{"rebuttal", "assessment", "close"}, actions)
 			} else {
 				require.Error(t, err)

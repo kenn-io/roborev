@@ -7,9 +7,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"uuid"
+
+	"github.com/go-git/go-git/v5"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -75,7 +78,12 @@ func Seed(ctx context.Context, path string) (returnErr error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := insertRepos(ctx, tx); err != nil {
+	// The local rerun test needs a checkout for failed job 48.
+	betaRoot := filepath.Join(filepath.Dir(path), "project-beta")
+	if _, err := git.PlainInit(betaRoot, false); err != nil {
+		return fmt.Errorf("initialize project-beta: %w", err)
+	}
+	if err := insertRepos(ctx, tx, betaRoot); err != nil {
 		return err
 	}
 	jobs := fixtureJobs()
@@ -101,14 +109,14 @@ func Seed(ctx context.Context, path string) (returnErr error) {
 	return nil
 }
 
-func insertRepos(ctx context.Context, tx *sql.Tx) error {
+func insertRepos(ctx context.Context, tx *sql.Tx, betaRoot string) error {
 	repos := []struct {
 		id   int
 		root string
 		name string
 	}{
 		{1, "/workspace/project-alpha", "project-alpha"},
-		{2, "/workspace/project-beta", "project-beta"},
+		{2, betaRoot, "project-beta"},
 	}
 	for _, repo := range repos {
 		_, err := tx.ExecContext(ctx, `

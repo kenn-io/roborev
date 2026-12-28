@@ -29,7 +29,6 @@ func TestClaimSetupFinishedRequiresReadableReview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			if tc.name == "done" {
 				claimed, err := db.ClaimSetupFinished(t.Context())
 				require.NoError(t, err)
@@ -106,7 +105,6 @@ func TestClaimSetupFinishedQueuedWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				db := openTestDB(t)
-				defer db.Close()
 				repoID, commitID := seedSearchFeedBase(t, db)
 				seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: JobTypeReview, status: JobStatusDone, output: "Review"})
 				writer, err := db.BeginTx(t.Context(), nil)
@@ -185,7 +183,6 @@ func (c *cancelSetupClaimConn) ExecContext(ctx context.Context, query string, ar
 func TestClaimSetupFinishedKeepsCommittedResultAfterCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repoID, commitID := seedSearchFeedBase(t, db)
 	seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: JobTypeReview, status: JobStatusDone, output: "Review"})
 	var path string

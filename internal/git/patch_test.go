@@ -48,6 +48,20 @@ func TestPatchRoundTrip(t *testing.T) {
 	assert.NoFileExists(filepath.Join(leaked.Dir, "new.txt"))
 }
 
+func TestCheckPatchConflictsWithCommittedAddition(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("new.txt", "from fix\n")
+	repo.Run("add", "new.txt")
+	patch := repo.Run("diff", "--cached", "--binary") + "\n"
+	repo.WriteFile("new.txt", "from branch\n")
+	repo.Run("commit", "-am", "add new.txt independently")
+
+	err := CheckPatch(t.Context(), repo.Dir, patch)
+	var conflict *gitworktree.PatchConflictError
+	require.ErrorAs(t, err, &conflict)
+	assert.Contains(t, conflict.Detail, "new.txt")
+}
+
 func TestPatchErrors(t *testing.T) {
 	assert := assert.New(t)
 	repo := NewTestRepoWithCommit(t)

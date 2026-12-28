@@ -126,7 +126,7 @@ func TestRemovedEnvKeysReportsNamesOnly(t *testing.T) {
 		"GITLAB_TOKEN=glpat-secret",
 		"GH_TOKEN=gh-secret",
 	}
-	removed := removedEnvKeys(before, StripForgeCredentials(before))
+	removed := removedEnvKeys(before, StripUntrustedEnv(before))
 
 	assert.ElementsMatch([]string{"GITLAB_TOKEN", "GH_TOKEN"}, removed)
 	// Values must never appear in something destined for a log line.
@@ -138,7 +138,7 @@ func TestRemovedEnvKeysReportsNamesOnly(t *testing.T) {
 
 func TestRemovedEnvKeysEmptyWhenNothingStripped(t *testing.T) {
 	before := []string{"PATH=/bin", "HOME=/root"}
-	assert.Empty(t, removedEnvKeys(before, StripForgeCredentials(before)))
+	assert.Empty(t, removedEnvKeys(before, StripUntrustedEnv(before)))
 }
 
 func TestStripUntrustedEnvLoggedStripsAndReturns(t *testing.T) {

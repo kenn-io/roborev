@@ -109,43 +109,21 @@ func setJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobS
 		}, "unsupported status in helper: %v", status)
 	}
 	res, err := db.ExecContext(t.Context(), query, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to set job status: %v", err)
-	}
-	if rows, err := res.RowsAffected(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to get rows affected: %v", err)
-	} else if rows != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 1 row affected when setting job status, got %d", rows)
-	}
+	require.NoError(t, err, "failed to set job status")
+	rows, err := res.RowsAffected()
+	require.NoError(t, err, "failed to get rows affected")
+	require.EqualValues(t, 1, rows, "rows affected when setting job status")
 }
 
 // createTestJob is a helper to reduce boilerplate for creating a test repo, commit, and job.
 func createTestJob(t *testing.T, db *storage.DB, dir, gitRef, agent string) *storage.ReviewJob {
 	t.Helper()
 	repo, err := db.GetOrCreateRepo(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit, err := db.GetOrCreateCommit(repo.ID, gitRef, "Author", "Subject", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: gitRef, Agent: agent})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "EnqueueJob failed: %v", err)
-	}
+	require.NoError(t, err, "EnqueueJob failed")
 	return job
 }
 
@@ -295,16 +273,8 @@ func TestServerStartRejectsNonLoopbackBindAddr(t *testing.T) {
 
 			server := NewServer(db, cfg, "")
 			err := server.Start(t.Context())
-			if err == nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected start error for %q", tt.addr)
-			}
-			if !strings.Contains(err.Error(), "loopback host") {
-				require.Condition(t, func() bool {
-					return false
-				}, "unexpected error for %q: %v", tt.addr, err)
-			}
+			require.Error(t, err, "expected start error for %q", tt.addr)
+			require.Contains(t, err.Error(), "loopback host", "unexpected error for %q: %v", tt.addr, err)
 		})
 	}
 }
@@ -334,21 +304,9 @@ func TestWaitForServerReadySurfacesServeError(t *testing.T) {
 	serveErrCh <- wantErr
 
 	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
-	if ready {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected ready=false when serve exits early")
-	}
-	if !serveExited {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected serveExited=true when serveErrCh was consumed")
-	}
-	if !errors.Is(err, wantErr) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error %v, got %v", wantErr, err)
-	}
+	require.False(t, ready, "expected ready=false when serve exits early")
+	require.True(t, serveExited, "expected serveExited=true when serveErrCh was consumed")
+	require.ErrorIs(t, err, wantErr)
 }
 
 func TestWaitForServerReadyWaitsForSlowListener(t *testing.T) {
@@ -385,21 +343,9 @@ func TestWaitForServerReadyLeavesServeExitUnreadWhenContextAlreadyCanceled(t *te
 	serveErrCh <- http.ErrServerClosed
 
 	ready, serveExited, err := waitForServerReady(ctx, DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
-	if ready {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected ready=false when startup is canceled")
-	}
-	if serveExited {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
-	}
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected nil error, got %v", err)
-	}
+	require.False(t, ready, "expected ready=false when startup is canceled")
+	require.False(t, serveExited, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
+	require.NoError(t, err)
 }
 
 func TestAwaitServeExitOnUnreadyStartupReturnsImmediatelyWhenServeAlreadyExited(t *testing.T) {
@@ -438,6 +384,9 @@ func TestAwaitServeExitOnUnreadyStartupWaitsForServeExit(t *testing.T) {
 
 func TestServerStartReadinessFailureDoesNotLeavePanelSweep(t *testing.T) {
 	testenv.SetDataDir(t)
+	oldTimeout := serverReadyTimeout
+	serverReadyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { serverReadyTimeout = oldTimeout })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -555,7 +504,6 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	}
 	testenv.SetDataDir(t)
 	setShortRuntimeDir(t)
-	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	rec := kitdaemon.RuntimeRecord{
 		PID: os.Getppid(), Network: "tcp", Address: "127.0.0.1:1",
 	}
@@ -571,7 +519,9 @@ func TestServerStartRefusesLegacyLivePID(t *testing.T) {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
-	require.ErrorContains(t, server.Start(ctx), "daemon process still running")
+	err = server.Start(ctx)
+	require.ErrorContains(t, err, "daemon process still running")
+	require.ErrorContains(t, err, path)
 	assert.FileExists(t, path)
 }
 
@@ -625,7 +575,7 @@ func TestServerContinuesWhenAuxiliaryListenerFails(t *testing.T) {
 	setShortRuntimeDir(t)
 
 	origListen := listenAuxiliaryEndpointForServer
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
 		return nil, nil, errors.New("synthetic auxiliary bind failure")
 	}
 	t.Cleanup(func() { listenAuxiliaryEndpointForServer = origListen })
@@ -667,7 +617,7 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 
 	origListen := listenAuxiliaryEndpointForServer
 	auxiliaryCalls := 0
-	listenAuxiliaryEndpointForServer = func(DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+	listenAuxiliaryEndpointForServer = func(context.Context, DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
 		auxiliaryCalls++
 		return nil, nil, nil
 	}
@@ -702,11 +652,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be false when config is nil")
-		}
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is nil")
 	})
 
 	t.Run("config false sets agent state false", func(t *testing.T) {
@@ -722,11 +668,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be false when config is false")
-		}
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is false")
 	})
 
 	t.Run("config true sets agent state true", func(t *testing.T) {
@@ -742,11 +684,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		if !agent.AllowUnsafeAgents() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected AllowUnsafeAgents to be true when config is true")
-		}
+		assert.True(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be true when config is true")
 	})
 }
 
@@ -755,27 +693,15 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 func seedRepoWithJobs(t *testing.T, db *storage.DB, repoPath string, jobCount int, shaPrefix string) (*storage.Repo, []*storage.ReviewJob) {
 	t.Helper()
 	repo, err := db.GetOrCreateRepo(repoPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	var jobs []*storage.ReviewJob
 	for i := range jobCount {
 		sha := fmt.Sprintf("%ssha%c", shaPrefix, 'a'+i)
 		commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetOrCreateCommit failed: %v", err)
-		}
+		require.NoError(t, err, "GetOrCreateCommit failed")
 		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test"})
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "EnqueueJob failed: %v", err)
-		}
+		require.NoError(t, err, "EnqueueJob failed")
 		jobs = append(jobs, job)
 	}
 	return repo, jobs
@@ -784,11 +710,8 @@ func seedRepoWithJobs(t *testing.T, db *storage.DB, repoPath string, jobCount in
 // setJobBranch directly updates a job's branch in the DB (for test setup).
 func setJobBranch(t *testing.T, db *storage.DB, jobID int64, branch string) {
 	t.Helper()
-	if _, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "setJobBranch failed: %v", err)
-	}
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID)
+	require.NoError(t, err)
 }
 
 func TestGetMachineID(t *testing.T) {
@@ -832,6 +755,11 @@ func TestParseDuration(t *testing.T) {
 		{"7d", 7 * 24 * time.Hour, false},
 		{"24h", 24 * time.Hour, false},
 		{"2w", 14 * 24 * time.Hour, false},
+		{"106751d", 106751 * 24 * time.Hour, false},
+		{"106752d", 0, true},
+		{"999999d", 0, true},
+		{"2562048h", 0, true},
+		{"15251w", 0, true},
 		{"1d", 24 * time.Hour, false},
 		// Error cases
 		{"", 0, true},
@@ -843,19 +771,19 @@ func TestParseDuration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			got, err := parseDuration(tt.input)
+			got, err := ParseReportDuration(tt.input)
 			if tt.err {
 				if err == nil {
-					t.Errorf("parseDuration(%q) expected error, got %v", tt.input, got)
+					t.Errorf("ParseReportDuration(%q) expected error, got %v", tt.input, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Errorf("parseDuration(%q) unexpected error: %v", tt.input, err)
+				t.Errorf("ParseReportDuration(%q) unexpected error: %v", tt.input, err)
 				return
 			}
 			if got != tt.want {
-				t.Errorf("parseDuration(%q) = %v, want %v", tt.input, got, tt.want)
+				t.Errorf("ParseReportDuration(%q) = %v, want %v", tt.input, got, tt.want)
 			}
 		})
 	}

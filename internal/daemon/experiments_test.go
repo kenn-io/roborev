@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -33,14 +32,12 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/experiment",
 		Agent:    "test",
-	})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 
 	var job storage.ReviewJob
@@ -66,15 +63,13 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	assert.True(t, settings.BinaryEvidence)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "change review")
-	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "HEAD",
 		Branch:      "feature/experiment",
 		Agent:       "test",
 		MinSeverity: "low",
-	})
-	recorder = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	testutil.DecodeJSON(t, recorder, &job)
 	assert.Equal(t, "low", job.MinSeverity)
@@ -325,9 +320,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, job.ID, claimed.ID)
-	failedOver, err := db.FailoverJob(
-		job.ID, "experiment-rerun-worker", job.BackupAgent, job.BackupModel,
-	)
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "experiment-rerun-worker", job.BackupAgent, job.BackupModel, "", "")
 	require.NoError(t, err)
 	assert.True(t, failedOver)
 	claimed, err = db.ClaimJob("experiment-backup-worker")
@@ -343,9 +336,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg.ReviewBackupAgent = ""
 	cfg.ReviewBackupModel = ""
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	rerun, err := db.GetJobByID(job.ID)

@@ -63,20 +63,6 @@ func marshalHooksConfig(root map[string]any) ([]byte, error) {
 	return append(body, '\n'), nil
 }
 
-func hooksObject(root map[string]any, path, display string) (map[string]any, error) {
-	raw, ok := root["hooks"]
-	if !ok || raw == nil {
-		hooks := map[string]any{}
-		root["hooks"] = hooks
-		return hooks, nil
-	}
-	hooks, ok := raw.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("invalid %s hook config %s: field %q must be an object", display, path, "hooks")
-	}
-	return hooks, nil
-}
-
 func objectField(parent map[string]any, field, path, display string) (map[string]any, error) {
 	raw, ok := parent[field]
 	if !ok || raw == nil {

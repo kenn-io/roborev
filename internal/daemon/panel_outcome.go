@@ -27,6 +27,10 @@ const (
 	// OutcomeAllSkip records an error status without a comment: every member
 	// was a timeout skip (or the member set was empty), with no real result.
 	OutcomeAllSkip
+	// OutcomeTooLarge records an error status without a comment at once: no
+	// member succeeded and every genuine failure was an agent that could not
+	// read the whole change. A later run of the same change fails the same way.
+	OutcomeTooLarge
 )
 
 // PanelOutcome is the result of classifyPanelOutcome: the resolved OutcomeKind
@@ -59,9 +63,10 @@ type PanelOutcome struct {
 //  2. else any transient-outage or quota/session failure ->
 //     OutcomeDeferTransient (wait for the real review rather than post a
 //     failed/partial result).
-//  3. else any genuine failure -> OutcomeGenuineGiveUp when this attempt would
+//  3. else, when every genuine failure is too large to read -> OutcomeTooLarge.
+//  4. else any genuine failure -> OutcomeGenuineGiveUp when this attempt would
 //     hit the give-up cap (consecutiveGenuine+1), otherwise OutcomeDeferGenuine.
-//  4. else (all timeout skips, or empty) -> OutcomeAllSkip.
+//  5. else (all timeout skips, or empty) -> OutcomeAllSkip.
 func classifyPanelOutcome(
 	results []reviewpkg.ReviewResult, synthesis *reviewpkg.ReviewResult, consecutiveGenuine int,
 ) PanelOutcome {
@@ -79,6 +84,11 @@ func classifyPanelOutcome(
 		return PanelOutcome{Kind: OutcomeDeferTransient, LastErrorExcerpt: r.Error}
 	}
 	if r := firstMatch(results, reviewpkg.IsGenuineFailure); r != nil {
+		if firstMatch(results, func(r reviewpkg.ReviewResult) bool {
+			return reviewpkg.IsGenuineFailure(r) && !reviewpkg.IsTooLargeFailure(r)
+		}) == nil {
+			return PanelOutcome{Kind: OutcomeTooLarge, LastErrorExcerpt: r.Error}
+		}
 		kind := OutcomeDeferGenuine
 		if reviewpkg.DefaultRetrySchedule.GenuineExhausted(consecutiveGenuine + 1) {
 			kind = OutcomeGenuineGiveUp

@@ -14,10 +14,9 @@ import (
 
 // BatchConfig holds parameters for a parallel review batch.
 type BatchConfig struct {
-	RepoPath    string
-	GitRef      string   // "BASE..HEAD" range
-	Agents      []string // agent names (resolved per-job)
-	ReviewTypes []string // resolved review types
+	RepoPath string
+	GitRef   string // "BASE..HEAD" range
+	Matrix   []config.AgentReviewType
 	// Reasoning is an explicit CLI reasoning override. Repository CI
 	// reasoning and per-type defaults are resolved separately for each job.
 	Reasoning    string
@@ -46,37 +45,18 @@ type BatchConfig struct {
 	PullRequest prompt.PullRequest
 }
 
-// RunBatch executes all review_type x agent combinations in
+// RunBatch executes the configured agent and review type pairs in
 // parallel. Uses goroutines + sync.WaitGroup, no daemon/database.
 func RunBatch(
 	ctx context.Context,
 	cfg BatchConfig,
 ) []ReviewResult {
-	type job struct {
-		agent      string
-		reviewType string
-	}
-
-	var jobs []job
-	for _, rt := range cfg.ReviewTypes {
-		for _, ag := range cfg.Agents {
-			jobs = append(jobs, job{
-				agent:      ag,
-				reviewType: rt,
-			})
-		}
-	}
-
-	results := make([]ReviewResult, len(jobs))
+	results := make([]ReviewResult, len(cfg.Matrix))
 	var wg sync.WaitGroup
-
-	for i, j := range jobs {
-		wg.Add(1)
-		go func(idx int, j job) {
-			defer wg.Done()
-			results[idx] = runSingle(
-				ctx, cfg, j.agent, j.reviewType)
-		}(i, j)
+	for i, pair := range cfg.Matrix {
+		wg.Go(func() {
+			results[i] = runSingle(ctx, cfg, pair.Agent, pair.ReviewType)
+		})
 	}
 
 	wg.Wait()

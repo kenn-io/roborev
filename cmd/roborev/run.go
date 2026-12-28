@@ -5,8 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +17,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -46,6 +45,12 @@ work that may not be a traditional code review.
 The task can be provided as:
   1. A positional argument: roborev run "your task here"
   2. Via stdin: echo "your task" | roborev run
+  3. Both: git diff | roborev run "Summarize this change" (the agent gets the task, then the diff)
+
+When stdin is not a terminal, run reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+</dev/null so run doesn't wait for input or consume the loop's:
+  roborev run "your task here" </dev/null
 
 By default, the job is enqueued and the command returns immediately.
 Use --wait to wait for completion and display the result.
@@ -73,6 +78,7 @@ Examples:
   roborev run --json "Explain the architecture of this codebase"
   cat instructions.txt | roborev run --wait
 `,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPrompt(cmd, args, runOptions{
 				agentName:      agentName,
@@ -169,36 +175,16 @@ func validateRunFlags(opts runOptions) error {
 	return nil
 }
 
-// readRunPrompt returns the task text from args or piped stdin.
-func readRunPrompt(args []string) (string, error) {
-	if len(args) > 0 {
-		return strings.Join(args, " "), nil
-	}
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		return "", fmt.Errorf("unable to read stdin: %w", err)
-	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
-		return "", fmt.Errorf("no prompt provided - pass as argument or pipe via stdin")
-	}
-	// Stdin has data (piped) - use io.ReadAll to handle large prompts
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return "", fmt.Errorf("reading stdin: %w", err)
-	}
-	return string(data), nil
-}
-
-// reportRunSkipped emits a skipped-enqueue result: one JSON document in
+// reportEnqueueSkipped emits a skipped-enqueue result: one JSON document in
 // --json mode, the daemon's reason otherwise. The exit code stays zero,
 // mirroring how `roborev insights` reports skipped enqueues.
-func reportRunSkipped(
-	cmd *cobra.Command, opts runOptions, skipped daemon.EnqueueSkippedResponse,
+func reportEnqueueSkipped(
+	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
 ) error {
-	if opts.jsonOutput {
+	if jsonOutput {
 		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
 	}
-	if !opts.quiet {
+	if !quiet {
 		cmd.Println(skipped.Reason)
 	}
 	return nil
@@ -209,7 +195,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		return usageErr(cmd, err)
 	}
 
-	promptText, err := readRunPrompt(args)
+	promptText, err := prompt.ReadRunTask(cmd.Context(), args, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -240,9 +226,9 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	gitRef := "run"
 	if opts.label != "" {
-		gitRef = opts.label
+		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       gitRef,
 		Agent:        opts.agentName,
@@ -251,33 +237,23 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 		CustomPrompt: fullPrompt,
 		Agentic:      opts.agentic,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	result, err := decodeEnqueueResponse(resp)
 	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
+		return err
 	}
-
-	if resp.StatusCode == http.StatusOK {
-		var skipped daemon.EnqueueSkippedResponse
-		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
-			return reportRunSkipped(cmd, opts, skipped)
-		}
+	if result.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.skip)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
-	}
+	job := result.ReviewJob
 
 	if opts.jsonOutput {
 		receipt, err := newRunLaunchReceipt(job)
@@ -321,57 +297,36 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		cmd.Printf("Waiting for task to complete...")
 	}
 
-	// Poll with exponential backoff
-	maxInterval := 5 * time.Second
-	unknownStatusCount := 0
-	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
-
-	for {
+	job, err := pollJobStatus(ctx, cmd, ep, quiet, pollInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
-			return fmt.Errorf("failed to check job status: %w", err)
+			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
+		return job, nil
+	})
+	if err != nil {
+		return err
+	}
 
-		switch job.Status {
-		case storage.JobStatusDone:
-			// Pass done message to showPromptResult - it prints after successful fetch
-			return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
-
-		case storage.JobStatusFailed:
-			if !quiet {
-				cmd.Printf(" failed!\n")
-			}
-			return fmt.Errorf("prompt failed: %s", job.Error)
-
-		case storage.JobStatusCanceled:
-			if !quiet {
-				cmd.Printf(" canceled!\n")
-			}
-			return fmt.Errorf("prompt was canceled")
-
-		case storage.JobStatusQueued, storage.JobStatusRunning:
-			// Still in progress, continue polling
-			unknownStatusCount = 0 // Reset counter on known status
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
-
-		default:
-			// Unknown status - treat as transient for forward-compatibility
-			// (daemon may add new statuses in the future)
-			unknownStatusCount++
-			if unknownStatusCount >= maxUnknownRetries {
-				return fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
-			}
-			if !quiet {
-				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
-			}
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
+	switch job.Status {
+	case storage.JobStatusDone:
+		// Pass done message to showPromptResult - it prints after successful fetch
+		return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
+	case storage.JobStatusFailed:
+		if !quiet {
+			cmd.Printf(" failed!\n")
 		}
+		return fmt.Errorf("prompt failed: %s", job.Error)
+	case storage.JobStatusCanceled:
+		if !quiet {
+			cmd.Printf(" canceled!\n")
+		}
+		return fmt.Errorf("prompt was canceled")
+	default: // storage.JobStatusSkipped
+		if !quiet {
+			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+		}
+		return nil
 	}
 }
 
@@ -397,9 +352,9 @@ func showPromptResult(cmd *cobra.Command, addr string, jobID int64, quiet bool, 
 		if doneMsg != "" {
 			cmd.Print(doneMsg)
 		}
-		cmd.Printf("Result (by %s)\n", review.Agent)
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		fmt.Fprintf(cmd.OutOrStdout(), "Result (by %s)\n", review.Agent)
+		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(review.Output))
 	}
 
 	// Prompt jobs always exit 0 on success (no verdict-based exit codes)

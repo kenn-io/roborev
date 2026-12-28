@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ func runIsolatedMain(run func() int) (code int) {
 	defer restoreAgentConfigEnv()
 
 	code = run()
+	removeAfterMainDirs()
 
 	// Hard barrier: fail if tests polluted production logs.
 	if barrier != nil {
@@ -80,6 +82,32 @@ func runIsolatedMain(run func() int) (code int) {
 		}
 	}
 	return code
+}
+
+var (
+	afterMainMu   sync.Mutex
+	afterMainDirs []string
+)
+
+// RemoveAfterMain registers a per-process fixture directory, such as a
+// template built once and shared by every test in the package, for removal
+// once RunIsolatedMain's tests finish. Use t.TempDir for anything owned by a
+// single test.
+func RemoveAfterMain(dir string) {
+	afterMainMu.Lock()
+	defer afterMainMu.Unlock()
+	afterMainDirs = append(afterMainDirs, dir)
+}
+
+func removeAfterMainDirs() {
+	afterMainMu.Lock()
+	defer afterMainMu.Unlock()
+	for _, dir := range afterMainDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to remove test fixture dir: %v\n", err)
+		}
+	}
+	afterMainDirs = nil
 }
 
 func stopAgentsview(ctx context.Context, binary, dir string) ([]byte, error) {
@@ -304,8 +332,11 @@ func configureGitForTests(tmpDir string) {
 	// GIT_CONFIG_NOSYSTEM and read the system config. Git for Windows sets
 	// core.autocrlf=true there, which would rewrite LF fixtures as CRLF in
 	// checkouts those runners create. The global config overrides it.
+	//
+	// Temporary repositories need no upkeep, but Git starts another process for it
+	// after every fetch and commit.
 	globalConfig := filepath.Join(tmpDir, ".gitconfig")
-	_ = os.WriteFile(globalConfig, []byte("[core]\n\tautocrlf = false\n"), 0o644)
+	_ = os.WriteFile(globalConfig, []byte("[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"), 0o644)
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// Git runners strip GIT_* variables, so this file must also be the

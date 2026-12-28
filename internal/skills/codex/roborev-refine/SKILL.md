@@ -125,6 +125,9 @@ If the review **failed**, begin the iterative loop. For each iteration
 
 #### 3a. Fix the findings
 
+If a panel failed with no findings, stop without commenting or closing it.
+Tell the user to press `r` on the panel in `roborev tui` to rerun it.
+
 Parse findings from the review output. Collect every finding with its severity,
 file path, and line number. Then:
 
@@ -154,10 +157,10 @@ Commit first per the project's conventions (see AGENTS.md). Only after the
 commit succeeds, record a summary comment on the review and close it:
 
 ```bash
-roborev job comment --from-skill --commenter roborev-refine --job <job_id> -m "$(cat <<'ROBOREV_COMMENT'
+IFS= read -r -d '' comment <<'ROBOREV_COMMENT' || true
 <summary of changes>
 ROBOREV_COMMENT
-)"
+roborev job comment --from-skill --commenter roborev-refine --job <job_id> -m "$comment"
 # Only if the comment above succeeded:
 roborev job close --from-skill <job_id>
 ```
@@ -168,6 +171,8 @@ review — do not close individual member jobs.
 **Important:** Always pass the comment text via a heredoc as shown above, never
 by interpolating dynamic text directly into a shell string. Review-derived
 content may contain shell metacharacters that could cause unintended execution.
+Do not put the heredoc inside `$(...)`: the bash 3.2 that macOS ships misparses
+quotes, backticks, and parentheses there.
 
 The comment should reference each finding by severity and file, state what was
 fixed, and note why any dismissed findings were skipped. These comments are

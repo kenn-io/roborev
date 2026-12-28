@@ -74,12 +74,12 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 			job, ok := s.jobs[jobID]
 			if !ok {
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+				writeJobs(w, nil)
 				return true
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
@@ -112,7 +112,7 @@ func handleMockRefineGetJobs(t *testing.T) func(w http.ResponseWriter, r *http.R
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		return false // fall through to base handler
@@ -181,13 +181,9 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 				var jobID int64
 				fmt.Sscanf(idStr, "%d", &jobID)
 				if job, ok := s.jobs[jobID]; ok {
-					json.NewEncoder(w).Encode(map[string]any{
-						"jobs": []storage.ReviewJob{*job},
-					})
+					writeJobs(w, []storage.ReviewJob{*job})
 				} else {
-					json.NewEncoder(w).Encode(map[string]any{
-						"jobs": []storage.ReviewJob{},
-					})
+					writeJobs(w, nil)
 				}
 				return true
 			}
@@ -199,9 +195,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 					jobs = append(jobs, *j)
 				}
 			}
-			json.NewEncoder(w).Encode(map[string]any{
-				"jobs": jobs,
-			})
+			writeJobs(w, jobs)
 			return true
 		},
 	})
@@ -232,9 +226,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
-	if err := os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644))
 	execGit(t, repoDir, "add", "second.txt")
 	execGit(t, repoDir, "commit", "-m", "second commit")
 

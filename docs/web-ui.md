@@ -112,6 +112,9 @@ you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
 as you type. Press Enter to submit the current text immediately, without waiting
 for the preview delay.
 
+This search and the repository filters, here and in **Settings > Repositories**,
+ignore case and most accents, so `muller` finds `Müller`.
+
 The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
@@ -137,8 +140,9 @@ expanded to show its individual reviewers.
 
 The detail drawer shows the job's recorded reasoning level beside the agent and
 model. In an owner-local browser session, the Prompt tab shows the recorded
-agent command above the prompt; click it to copy. Remote token and proxy
-sessions omit command lines because agent arguments can contain credentials.
+agent command above the prompt; click it to copy. `web.auth_token` and proxy
+sessions omit command lines, even on the daemon's own computer, because agent
+arguments can contain credentials.
 
 With **Follow** enabled in the **Log** tab, the view stays at the bottom as new
 lines arrive. Scroll up to read earlier output without losing your place. Scroll
@@ -304,9 +308,10 @@ instructions are also added unless it sets `review_guidelines_supersede_global`.
 A value the daemon rejects, such as an unknown reasoning level, leaves the file
 unchanged and shows the daemon's message.
 
-Only a session on the daemon's own computer can save. Token and proxy sessions
-from another machine see the page read-only, because agent settings can grant
-tools to the agents that run reviews.
+To save, open the page directly on the daemon's own computer, without
+`web.auth_token` or a proxy. `web.auth_token` and proxy sessions are always
+read-only, even on that computer, because agent settings can grant tools to the
+agents that run reviews.
 
 ### Repositories
 
@@ -323,11 +328,17 @@ checkout and enable automatic reviews for the repository. Adding a checkout
 again reinstalls missing hooks. If setup fails, fix the reported problem and
 press **Add repository** again.
 
-- **Pause reviews** skips automatic reviews of new commits. If
-    `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
-    waiting in a batch when you resume are reviewed with that batch.
-    `roborev review` still works. The switch shows the saved choice; it doesn't
-    check that the hooks are installed.
+- **Pause reviews** stops automatic reviews of new commits. By default, commits
+    made during the pause are skipped. The exception is a branch with an earlier
+    commit still pending because its review couldn't be queued: the next commit
+    or push after you resume queues one review of that commit and those made
+    during the pause. If `post_commit_batch_size` or `post_commit_quiet_period`
+    is set, commits made during the pause stay pending with any commits already
+    waiting. Resuming doesn't queue them by itself. After you resume, roborev
+    reviews them together when a later commit fills the batch, when that
+    commit's quiet period ends, or when you push with the pre-push hook
+    installed. `roborev review` still works during a pause. The switch shows the
+    saved choice; it doesn't check that the hooks are installed.
 - **Remove** hides the repository and stops future automatic reviews of new
     commits, scheduled analysis, and goal reviews. Queued work may still finish.
     Manual reviews and CI polling remain available. Past reviews stay in
@@ -342,9 +353,10 @@ Pause and Remove are available only in Settings.
 
 The window can't add a checkout whose Git hooks folder is outside its `.git`
 folder, such as one set by a hook manager or shared by several checkouts, or one
-with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
-script. Run `roborev init` in those checkouts instead. As with the other
-settings, only a session on the daemon's own computer can make these changes.
+with a `post-commit`, `post-rewrite`, `post-applypatch`, or `pre-push` hook that
+isn't a shell script. Run `roborev init` in those checkouts instead. As with the
+other settings, these changes need a direct session on the daemon's own
+computer. `web.auth_token` and proxy sessions are always read-only, even there.
 
 ## Private Network Access
 

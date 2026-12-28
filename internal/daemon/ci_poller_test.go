@@ -25,12 +25,13 @@ import (
 
 	googlegithub "github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
-	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	ghpkg "go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/review"
@@ -38,6 +39,7 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 type ciPollerHarness struct {
 	DB       *storage.DB
 	RepoPath string
@@ -73,11 +75,7 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	db := testutil.OpenTestDB(t)
 	repoPath := t.TempDir()
 	repo, err := db.GetOrCreateRepo(repoPath, identity)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
 	// Keep CI poller tests hermetic. Any test that exercises synthesis without
@@ -86,6 +84,15 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	cfg.CI.SynthesisAgent = "test"
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
+	// Most tests never make this folder a Git repository. An empty .git folder
+	// and a known answer spare them the Git processes that would only fail.
+	require.NoError(t, os.Mkdir(filepath.Join(repoPath, ".git"), 0o755))
+	p.rememberSettingsFn = func(ctx context.Context) context.Context {
+		if _, err := os.Stat(filepath.Join(repoPath, ".git", "HEAD")); err != nil {
+			return config.AssumeNoDefaultBranch(ctx, repo.RootPath)
+		}
+		return config.RememberDefaultBranchConfigs(ctx)
+	}
 	// Default to assuming PR is open so tests don't shell out to `gh pr view`.
 	// Tests that need specific isPROpen behavior can override this.
 	p.isPROpenFn = func(string, int) bool { return true }
@@ -104,6 +111,17 @@ func (h *ciPollerHarness) stubProcessPRGit() {
 	h.Poller.gitFetchPRHeadFn = func(context.Context, string, string, []string) error { return nil }
 	h.Poller.mergeBaseFn = func(_, _, ref2 string) (string, error) { return "base-" + ref2, nil }
 	h.Poller.agentResolverFn = func(name string) (string, error) { return name, nil }
+}
+
+// newProcessPRHarness returns a harness whose poller runs processPR with one
+// security review by codex and no real git or agent lookups.
+func newProcessPRHarness(t *testing.T, identity string) *ciPollerHarness {
+	t.Helper()
+	h := newCIPollerHarness(t, identity)
+	h.Cfg.CI.ReviewTypes = []string{"security"}
+	h.Cfg.CI.Agents = []string{"codex"}
+	h.stubProcessPRGit()
+	return h
 }
 
 func stubCIPollerGitHubSideEffects(p *CIPoller) {
@@ -396,177 +414,85 @@ func stubGitCloneFn(t *testing.T, remoteURL string, called *bool) func(context.C
 func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string) {
 	t.Helper()
 	for _, sub := range subs {
-		if !strings.Contains(s, sub) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%s missing %q\nDocument content:\n%s", wantLabel, sub, s)
+		assert.Contains(t, s, sub, "%s missing %q\nDocument content:\n%s", wantLabel, sub, s)
+	}
+}
+
+func TestGitHubTokenForRepo(t *testing.T) {
+	appTokens := func(tokens map[int64]string) *cicheck.GitHubAppTokenProvider {
+		p := &cicheck.GitHubAppTokenProvider{Tokens: map[int64]*cicheck.CachedToken{}}
+		for id, token := range tokens {
+			p.Tokens[id] = &cicheck.CachedToken{Token: token, Expires: time.Now().Add(time.Hour)}
 		}
+		return p
 	}
-}
-
-func TestBuildSynthesisPrompt(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "No issues found.", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Output: "Consider error handling in foo.go:42", Status: "done"},
-		{Agent: "codex", ReviewType: "review", Status: "failed", Error: "timeout"},
-	}
-
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-
-	assertContainsAll(t, prompt, "prompt",
-		"Deduplicate findings",
-		"Order findings by severity",
-		"### Review 1",
-		"### Review 2",
-		"[FAILED]",
-		"No issues found.",
-		"foo.go:42",
-		"(no output",
-	)
-	assert.NotContains(t, prompt, "Agent=")
-	assert.NotContains(t, prompt, "Type=")
-}
-
-func TestFormatRawBatchComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "Finding A", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "timeout"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Combined Review (`abc123d`)",
-		"Synthesis unavailable",
-		"### Review 1 (done)",
-		"Finding A",
-		"### Review 2 (failed)",
-		"**Error:** Review failed. Check CI logs for details.",
-		"---",
-	)
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
-
-	if strings.Contains(comment, "<details>") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "raw batch comment should not use <details> blocks")
-	}
-}
-
-func TestFormatSynthesizedComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Status: "done"},
-	}
-
-	output := "All clean. No critical findings."
-	comment := review.FormatSynthesizedComment(output, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Combined Review (`abc123d`)",
-		"All clean. No critical findings.",
-		"Synthesized from 2 reviews",
-	)
-	assert.NotContains(t, comment, "agents:")
-	assert.NotContains(t, comment, "types:")
-	assert.NotContains(t, comment, "security")
-}
-
-func TestFormatAllFailedComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "failed", Error: "timeout"},
-		{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "api error"},
-	}
-
-	comment := review.FormatAllFailedComment(reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Review Failed (`abc123d`)",
-		"All review jobs in this batch failed",
-		"Review 1: failed",
-		"Review 2: failed",
-		"Check CI logs for error details.",
-	)
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
-}
-
-func TestGitHubTokenForRepo_PrefersAppTokenOverEnvironment(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_app_token_123", expires: time.Now().Add(1 * time.Hour)},
+	for _, tc := range []struct {
+		name          string
+		provider      *cicheck.GitHubAppTokenProvider
+		installation  int64
+		installations map[string]int64
+		env           map[string]string
+		ghAuthToken   string
+		repo, want    string
+	}{
+		{
+			name:         "app token wins over environment",
+			provider:     appTokens(map[int64]string{111111: "ghs_app_token_123"}),
+			installation: 111111,
+			env:          map[string]string{"GH_TOKEN": "personal_token", "GITHUB_TOKEN": "another_personal_token"},
+			repo:         "acme/api", want: "ghs_app_token_123",
 		},
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallationID = 111111
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	t.Setenv("GH_TOKEN", "personal_token")
-	t.Setenv("GITHUB_TOKEN", "another_personal_token")
-
-	assert.Equal(t, "ghs_app_token_123", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_FallsBackToEnvironment(t *testing.T) {
-	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
-	t.Setenv("GH_TOKEN", "personal_token")
-	assert.Equal(t, "personal_token", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_UsesFallbackTokenForUnknownOwner(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: make(map[int64]*cachedToken),
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{"known-org": 111111}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-	t.Setenv("GITHUB_TOKEN", "fallback_token")
-
-	assert.Equal(t, "fallback_token", p.githubTokenForRepo("unknown-org/repo"))
-}
-
-func TestGitHubTokenForRepo_FallsBackToGHAuthToken(t *testing.T) {
-	installFakeGHAuthToken(t, "gh-auth-token")
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-
-	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
-
-	assert.Equal(t, "gh-auth-token", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_MultiInstallationRouting(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_token_wesm", expires: time.Now().Add(1 * time.Hour)},
-			222222: {token: "ghs_token_org", expires: time.Now().Add(1 * time.Hour)},
+		{
+			name: "environment without an app",
+			env:  map[string]string{"GH_TOKEN": "personal_token"},
+			repo: "acme/api", want: "personal_token",
 		},
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{
-		"wesm":        111111,
-		"roborev-dev": 222222,
-	}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	assert.Equal(t, "ghs_token_wesm", p.githubTokenForRepo("wesm/my-repo"))
-	assert.Equal(t, "ghs_token_org", p.githubTokenForRepo("roborev-dev/other-repo"))
-}
-
-func TestGitHubTokenForRepo_CaseInsensitiveOwner(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_token_wesm", expires: time.Now().Add(1 * time.Hour)},
+		{
+			name:          "environment for an owner with no installation",
+			provider:      appTokens(nil),
+			installations: map[string]int64{"known-org": 111111},
+			env:           map[string]string{"GITHUB_TOKEN": "fallback_token"},
+			repo:          "unknown-org/repo", want: "fallback_token",
 		},
+		{
+			name:        "gh auth token when the environment is empty",
+			env:         map[string]string{"GH_TOKEN": "", "GITHUB_TOKEN": ""},
+			ghAuthToken: "gh-auth-token",
+			repo:        "acme/api", want: "gh-auth-token",
+		},
+		{
+			name:          "routes the first owner to its installation",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm", 222222: "ghs_token_org"}),
+			installations: map[string]int64{"wesm": 111111, "roborev-dev": 222222},
+			repo:          "wesm/my-repo", want: "ghs_token_wesm",
+		},
+		{
+			name:          "routes the second owner to its installation",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm", 222222: "ghs_token_org"}),
+			installations: map[string]int64{"wesm": 111111, "roborev-dev": 222222},
+			repo:          "roborev-dev/other-repo", want: "ghs_token_org",
+		},
+		{
+			name:          "owner match ignores case",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm"}),
+			installations: map[string]int64{"wesm": 111111},
+			repo:          "Wesm/my-repo", want: "ghs_token_wesm",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ghAuthToken != "" {
+				installFakeGHAuthToken(t, tc.ghAuthToken)
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg := config.DefaultConfig()
+			cfg.CI.GitHubAppInstallationID = tc.installation
+			cfg.CI.GitHubAppInstallations = tc.installations
+			p := &CIPoller{tokenProvider: tc.provider, cfgGetter: NewStaticConfig(cfg)}
+			assert.Equal(t, tc.want, p.githubTokenForRepo(tc.repo))
+		})
 	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{"wesm": 111111}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	assert.Equal(t, "ghs_token_wesm", p.githubTokenForRepo("Wesm/my-repo"))
 }
 
 func TestCIPollerListOpenPRsRevalidatesPages(t *testing.T) {
@@ -673,10 +599,10 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	provider := &GitHubAppTokenProvider{
-		baseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_enterprise_token", expires: time.Now().Add(1 * time.Hour)},
+	provider := &cicheck.GitHubAppTokenProvider{
+		BaseURL: strings.TrimRight(srv.URL, "/") + "/api/v3",
+		Tokens: map[int64]*cicheck.CachedToken{
+			111111: {Token: "ghs_enterprise_token", Expires: time.Now().Add(1 * time.Hour)},
 		},
 	}
 	cfg := config.DefaultConfig()
@@ -684,7 +610,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 	p := &CIPoller{
 		tokenProvider: provider,
 		cfgGetter:     NewStaticConfig(cfg),
-		githubAPIURL:  provider.baseURL,
+		githubAPIURL:  provider.BaseURL,
 	}
 
 	prs, err := p.listOpenPRs(t.Context(), "acme/api")
@@ -697,7 +623,7 @@ func TestGitHubClientForRepo_UsesEnterpriseBaseURL(t *testing.T) {
 }
 
 func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
-	_, pemData := testKey(t)
+	_, pemData := daemontest.RSAKey(t)
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
@@ -720,11 +646,11 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
-	cfg.CI.GitHubAppID = testAppID
+	cfg.CI.GitHubAppID = daemontest.AppID
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
-	require.NoError(t, p.loadTokenProvider(cfg))
+	require.NoError(t, p.connectGitHub(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -743,15 +669,6 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 	}, paths)
 }
 
-func TestFormatRawBatchComment_PreservesFullOutput(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: strings.Repeat("x", 20000), Status: "done"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-	assert.Contains(t, comment, reviews[0].Output)
-}
-
 func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 	output := strings.Repeat("x", review.MaxCommentLen-2) +
 		"😀" + strings.Repeat("y", 100)
@@ -764,7 +681,7 @@ func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 		},
 	}
 
-	comment := formatPanelPRComment(review.CommentConfig{}, storedReview, "F", nil, false)
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	require.True(t, utf8.ValidString(comment), "truncated panel comment is not valid UTF-8")
 	assert.Contains(t, comment, "...(truncated)", "expected truncation suffix")
@@ -781,7 +698,7 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 		},
 	}
 
-	comment := formatPanelPRComment(review.CommentConfig{}, storedReview, "F", nil, false)
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "", review.UnreadCoverage{})
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")
@@ -820,7 +737,7 @@ func TestAppendPanelPRFooterBoundsOversizedFooter(t *testing.T) {
 		})
 	}
 
-	comment := appendPanelPRFooter("body\n", storedReview, members, false)
+	comment := appendPanelPRFooterWithNotice("body\n", nil, "", storedReview, members, false)
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.True(t, utf8.ValidString(comment), "bounded comment must be valid UTF-8")
@@ -840,16 +757,8 @@ func TestCIPollerProcessPR_EnqueuesMatrix(t *testing.T) {
 	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), broadcaster)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, ref1, ref2 string) (string, error) {
-		if ref1 != "origin/main" {
-			require.Condition(t, func() bool {
-				return false
-			}, "merge-base ref1=%q, want origin/main", ref1)
-		}
-		if ref2 != "head-sha-123" {
-			require.Condition(t, func() bool {
-				return false
-			}, "merge-base ref2=%q, want head-sha-123", ref2)
-		}
+		require.Equal(t, "origin/main", ref1, "merge-base ref1=%q, want origin/main", ref1)
+		require.Equal(t, "head-sha-123", ref2, "merge-base ref2=%q, want head-sha-123", ref2)
 		return "base-sha-999", nil
 	}
 
@@ -1138,11 +1047,8 @@ func TestCIPollerProcessPR_AuthorAndBranchFilters(t *testing.T) {
 func TestCIPollerReadsCollaboratorsOncePerPoll(t *testing.T) {
 	t.Setenv("GH_TOKEN", "test-token")
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.stubProcessPRGit()
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return baseSHA, nil }
@@ -1588,16 +1494,8 @@ func TestCIPollerFindLocalRepo_PartialIdentityFallback(t *testing.T) {
 	h := newCIPollerHarness(t, "ssh://git@github.com/acme/api.git")
 
 	found, err := h.Poller.findLocalRepo(t.Context(), "acme/api")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findLocalRepo: %v", err)
-	}
-	if found.ID != h.Repo.ID {
-		require.Condition(t, func() bool {
-			return false
-		}, "found repo id %d, want %d", found.ID, h.Repo.ID)
-	}
+	require.NoError(t, err, "findLocalRepo")
+	require.Equal(t, h.Repo.ID, found.ID, "found repo id %d, want %d", found.ID, h.Repo.ID)
 }
 
 func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
@@ -1614,57 +1512,25 @@ func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 
 	// With only a placeholder, should get errLocalRepoNotFound
 	_, err = p.findLocalRepo(t.Context(), "acme/api")
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error when only placeholder exists")
-	}
-	if !errors.Is(err, errLocalRepoNotFound) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected errLocalRepoNotFound, got: %v", err)
-	}
+	require.Error(t, err)
+	require.ErrorIs(t, err, errLocalRepoNotFound)
 
 	// Add a real local checkout — should find it and skip the placeholder
 	repoPath := t.TempDir()
 	repo, err := db.GetOrCreateRepo(repoPath, identity)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 
 	found, err := p.findLocalRepo(t.Context(), "acme/api")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findLocalRepo with real repo: %v", err)
-	}
-	if found.ID != repo.ID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "found repo id %d, want %d", found.ID, repo.ID)
-	}
-	if found.RootPath != repo.RootPath {
-		assert.Condition(t, func() bool {
-			return false
-		}, "found repo root_path %q, want %q", found.RootPath, repo.RootPath)
-	}
+	require.NoError(t, err, "findLocalRepo with real repo")
+	assert.Equal(t, repo.ID, found.ID, "found repo id %d, want %d", found.ID, repo.ID)
+	assert.Equal(t, repo.RootPath, found.RootPath, "found repo root_path %q, want %q", found.RootPath, repo.RootPath)
 }
 
 func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"   \"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"   \"\n"), 0o644), "write .roborev.toml")
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 50, HeadRefOid: "whitespace-reasoning-sha", BaseRefName: "main",
@@ -1678,18 +1544,10 @@ func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_InvalidReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"invalid\"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"invalid\"\n"), 0o644), "write .roborev.toml")
 	statuses := h.CaptureCommitStatuses()
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
@@ -1703,11 +1561,7 @@ func TestCIPollerProcessPR_InvalidReasoning(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_IncludesHumanPRDiscussion(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -1773,11 +1627,7 @@ func TestCIPollerProcessPR_IncludesHumanPRDiscussion(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_FallsBackWhenPromptPrebuildFails(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -1810,12 +1660,8 @@ func TestCIPollerProcessPR_FallsBackWhenPromptPrebuildFails(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_PrebuildsCompletePrompt(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.DefaultMaxPromptSize = 10000
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -1913,41 +1759,33 @@ func TestCIPollerProcessPR_InvalidReviewType(t *testing.T) {
 	}
 }
 
-func TestCIPollerProcessPR_DesignReviewType(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"design"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
+func TestCIPollerProcessPRReviewTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reviewTypes []string
+		want        string
+	}{
+		{"design", []string{"design"}, "design"},
+		{"aliases of default dedupe to one member", []string{"default", "review", "general"}, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			h.Cfg.CI.ReviewTypes = tc.reviewTypes
+			h.Cfg.CI.Agents = []string{"codex"}
+			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.stubProcessPRGit()
+			h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 10, HeadRefOid: "design-head", BaseRefName: "main",
-	}, h.Cfg)
-	require.NoError(t, err, "processPR")
+			err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
+				Number: 10, HeadRefOid: "head", BaseRefName: "main",
+			}, h.Cfg)
+			require.NoError(t, err, "processPR")
 
-	members := h.panelMembers(t, "acme/api", 10, "design-head")
-	require.Len(t, members, 1)
-	assert.Equal(t, "design", members[0].ReviewType)
-}
-
-func TestCIPollerProcessPR_AliasDeduplication(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	// All three are aliases for "default" — should be deduped to one
-	h.Cfg.CI.ReviewTypes = []string{"default", "review", "general"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
-
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 11, HeadRefOid: "dedup-head", BaseRefName: "main",
-	}, h.Cfg)
-	require.NoError(t, err, "processPR")
-
-	members := h.panelMembers(t, "acme/api", 11, "dedup-head")
-	require.Len(t, members, 1, "expected 1 member (deduped from 3 aliases)")
-	assert.Equal(t, "default", members[0].ReviewType)
+			members := h.panelMembers(t, "acme/api", 10, "head")
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.want, members[0].ReviewType)
+		})
+	}
 }
 
 func TestCIPollerFindLocalRepo_AmbiguousRepoResolved(t *testing.T) {
@@ -2058,11 +1896,7 @@ func TestNormalizeIdentityKey(t *testing.T) {
 			identity: "git@ghe.corp.com:acme/widgets.git",
 			want:     "ghe.corp.com/acme/widgets",
 		},
-		{
-			name:     "SCP-style without user@",
-			identity: "ghe.corp.com:acme/widgets.git",
-			want:     "ghe.corp.com/acme/widgets",
-		},
+		{name: "SCP-style without user@", identity: "ghe.corp.com:acme/widgets.git", want: "ghe.corp.com/acme/widgets"},
 		{
 			name:     "HTTPS with .git",
 			identity: "https://ghe.corp.com/acme/widgets.git",
@@ -2073,11 +1907,7 @@ func TestNormalizeIdentityKey(t *testing.T) {
 			identity: "ssh://ghe.corp.com/acme/widgets.git",
 			want:     "ghe.corp.com/acme/widgets",
 		},
-		{
-			name:     "case insensitive",
-			identity: "GIT@GHE.CORP.COM:Acme/Widgets.git",
-			want:     "ghe.corp.com/acme/widgets",
-		},
+		{name: "case insensitive", identity: "GIT@GHE.CORP.COM:Acme/Widgets.git", want: "ghe.corp.com/acme/widgets"},
 		{
 			name:     "HTTPS non-default port preserved",
 			identity: "https://ghe.example.com:8443/acme/widgets.git",
@@ -2153,27 +1983,15 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 	cloneCalled := false
 	stub := stubGitCloneFn(t, "https://github.com/acme/newrepo.git", &cloneCalled)
 	p.gitCloneFn = func(ctx context.Context, ghRepo, targetPath string, env []string) error {
-		if ghRepo != "acme/newrepo" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ghRepo=%q, want acme/newrepo", ghRepo)
-		}
+		assert.Equal(t, "acme/newrepo", ghRepo, "ghRepo=%q, want acme/newrepo", ghRepo)
 		return stub(ctx, ghRepo, targetPath, env)
 	}
 
 	repo, err := p.findOrCloneRepo(
 		t.Context(), "acme/newrepo",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo: %v", err)
-	}
-	if !cloneCalled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected gitCloneFn to be called")
-	}
+	require.NoError(t, err, "findOrCloneRepo")
+	require.True(t, cloneCalled, "expected gitCloneFn to be called")
 	require.NotNil(t, repo, "expected non-nil repo")
 
 	wantPath := filepath.ToSlash(filepath.Join(dataDir, "clones", "acme", "newrepo"))
@@ -2184,22 +2002,9 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 	repo2, err := p.findOrCloneRepo(
 		t.Context(), "acme/newrepo",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo (reuse): %v", err)
-	}
-	if cloneCalled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected no re-clone on second call")
-	}
-	if repo2.ID != repo.ID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected same repo ID on reuse: got %d, want %d",
-			repo2.ID, repo.ID)
-	}
+	require.NoError(t, err, "findOrCloneRepo (reuse)")
+	assert.False(t, cloneCalled, "expected no re-clone on second call")
+	assert.Equal(t, repo.ID, repo2.ID)
 }
 
 func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
@@ -2213,26 +2018,16 @@ func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 	// Pre-create the clone directory with a git repo (simulates
 	// leftover from a previous run where DB was wiped).
 	clonePath := filepath.Join(dataDir, "clones", "acme", "leftover")
-	if err := os.MkdirAll(clonePath, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "mkdir: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(clonePath, 0o755), "mkdir")
 	cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", clonePath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git init: %s: %s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git init: %s", out)
 	cmd = exec.CommandContext(t.Context(),
 		"git", "-C", clonePath, "remote", "add",
 		"origin", "https://github.com/acme/leftover.git",
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git remote add: %s: %s", err, out)
-	}
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "git remote add: %s", out)
 
 	// gitCloneFn should NOT be called since dir already exists
 	p.gitCloneFn = func(
@@ -2247,16 +2042,8 @@ func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 	repo, err := p.findOrCloneRepo(
 		t.Context(), "acme/leftover",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo: %v", err)
-	}
-	if repo.RootPath != filepath.ToSlash(clonePath) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "repo.RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
-	}
+	require.NoError(t, err, "findOrCloneRepo")
+	assert.Equal(t, filepath.ToSlash(clonePath), repo.RootPath, "repo.RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
 }
 
 func TestCIPollerFindOrCloneRepo_RewritesCredentialedOrigin(t *testing.T) {
@@ -2301,27 +2088,15 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			name:     "empty dir is re-cloned",
 			repoName: "acme/empty",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 			},
 		},
 		{
 			name:     "non-git dir is re-cloned",
 			repoName: "acme/notgit",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
-				if err := os.WriteFile(filepath.Join(p, "README.md"), []byte("not a repo"), 0o644); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "write: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
+				require.NoError(t, os.WriteFile(filepath.Join(p, "README.md"), []byte("not a repo"), 0o644), "write")
 			},
 		},
 		{
@@ -2329,56 +2104,31 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			repoName: "acme/filerepo",
 			setupFs: func(t *testing.T, dataDir string, p string) {
 				parentDir := filepath.Join(dataDir, "clones", "acme")
-				if err := os.MkdirAll(parentDir, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
-				if err := os.WriteFile(p, []byte("oops"), 0o644); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "write: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(parentDir, 0o755), "mkdir")
+				require.NoError(t, os.WriteFile(p, []byte("oops"), 0o644), "write")
 			},
 		},
 		{
 			name:     "mismatched origin is re-cloned",
 			repoName: "acme/mismatch",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 				cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", p)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git init: %s: %s", err, out)
-				}
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git init: %s", out)
 				cmd = exec.CommandContext(t.Context(), "git", "-C", p, "remote", "add", "origin", "https://github.com/other/repo.git")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git remote add: %s: %s", err, out)
-				}
+				out, err = cmd.CombinedOutput()
+				require.NoError(t, err, "git remote add: %s", out)
 			},
 		},
 		{
 			name:     "missing origin is re-cloned",
 			repoName: "acme/noorigin",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 				cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", p)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git init: %s: %s", err, out)
-				}
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git init: %s", out)
 			},
 		},
 	}
@@ -2399,27 +2149,11 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			p.gitCloneFn = stubGitCloneFn(t, "https://github.com/"+tt.repoName+".git", &cloneCalled)
 
 			repo, err := p.findOrCloneRepo(t.Context(), tt.repoName)
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "findOrCloneRepo: %v", err)
-			}
-			if !cloneCalled {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected re-clone for invalid dir")
-			}
-			if repo == nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected non-nil repo")
-			}
+			require.NoError(t, err, "findOrCloneRepo")
+			require.True(t, cloneCalled, "expected re-clone for invalid dir")
+			require.NotNil(t, repo)
 			if tt.name == "empty dir is re-cloned" {
-				if repo.RootPath != filepath.ToSlash(clonePath) {
-					assert.Condition(t, func() bool {
-						return false
-					}, "RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
-				}
+				assert.Equal(t, filepath.ToSlash(clonePath), repo.RootPath, "RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
 			}
 		})
 	}
@@ -2429,85 +2163,46 @@ func TestCloneRemoteMatches(t *testing.T) {
 	t.Run("matching origin", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cmd = exec.CommandContext(t.Context(),
 			"git", "-C", dir, "remote", "add",
 			"origin", "https://github.com/acme/match.git",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add: %s: %s", err, out)
-		}
+		out, err = cmd.CombinedOutput()
+		require.NoError(t, err, "git remote add: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/match", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected match")
-		}
+		require.NoError(t, err)
+		assert.True(t, ok, "expected match")
 	})
 
 	t.Run("missing origin returns false nil", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error for missing origin, got: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for missing origin")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok, "expected false for missing origin")
 	})
 
 	t.Run("mismatched origin returns false nil", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cmd = exec.CommandContext(t.Context(),
 			"git", "-C", dir, "remote", "add",
 			"origin", "https://github.com/other/repo.git",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add: %s: %s", err, out)
-		}
+		out, err = cmd.CombinedOutput()
+		require.NoError(t, err, "git remote add: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/different", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for mismatched origin")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok, "expected false for mismatched origin")
 	})
 
 	t.Run("not a git repo returns false", func(t *testing.T) {
@@ -2516,16 +2211,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// The caller (cloneNeedsReplace) checks isValidGitRepo first.
 		dir := t.TempDir()
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for non-git directory")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok, "expected false for non-git directory")
 	})
 
 	t.Run("missing git config returns false nil", func(t *testing.T) {
@@ -2533,30 +2220,14 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// as no-origin (false, nil), not an operational error.
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cfgPath := filepath.Join(dir, ".git", "config")
-		if err := os.Remove(cfgPath); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "remove .git/config: %v", err)
-		}
+		require.NoError(t, os.Remove(cfgPath), "remove .git/config")
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error for missing config, got: %v",
-				err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for missing .git/config")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok, "expected false for missing .git/config")
 	})
 
 	t.Run("corrupted git config returns error", func(t *testing.T) {
@@ -2564,26 +2235,13 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// failure, not a missing-origin signal.
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cfgPath := filepath.Join(dir, ".git", "config")
-		if err := os.WriteFile(
-			cfgPath, []byte("<<<bad config>>>"), 0o644,
-		); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write corrupt config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(cfgPath, []byte("<<<bad config>>>"), 0o644), "write corrupt config")
 
-		_, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected error for corrupted .git/config")
-		}
+		_, err = cloneRemoteMatches(t.Context(), dir, "acme/any", "")
+		require.Error(t, err)
 	})
 
 	t.Run("insteadOf rewrite resolves correctly", func(t *testing.T) {
@@ -2604,24 +2262,13 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 		for _, args := range cmds {
 			cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "%v: %s: %s", args, err, out)
-			}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%v: %s", args, out)
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/rewritten", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected match after insteadOf resolution")
-		}
+		require.NoError(t, err)
+		assert.True(t, ok, "expected match after insteadOf resolution")
 	})
 
 	t.Run("custom host matches enterprise remote", func(t *testing.T) {
@@ -2632,11 +2279,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 		for _, args := range cmds {
 			cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "%v: %s: %s", args, err, out)
-			}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%v: %s", args, out)
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/enterprise", "https://ghe.example.com/api/v3/")
@@ -2647,11 +2291,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 func TestFormatPRDiscussionContext_StripsInvalidXMLRunes(t *testing.T) {
 	comments := []ghpkg.PRDiscussionComment{
-		{
-			Author: "alice",
-			Body:   "contains invalid rune \ufffe in body",
-			Source: ghpkg.PRDiscussionSourceIssueComment,
-		},
+		{Author: "alice", Body: "contains invalid rune \ufffe in body", Source: ghpkg.PRDiscussionSourceIssueComment},
 	}
 
 	var formatted string
@@ -2685,13 +2325,8 @@ func TestOwnerRepoFromURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ownerRepoFromURL(tt.url)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ownerRepoFromURL(%q) = %q, want %q",
-					tt.url, got, tt.want)
-			}
+			got := ownerRepoFromURLForBase(tt.url, "")
+			assert.Equal(t, tt.want, got, "ownerRepoFromURLForBase(%q) = %q, want %q", tt.url, got, tt.want)
 		})
 	}
 }
@@ -2713,11 +2348,7 @@ func TestCIPollerEnsureClone_RejectsMalformedRepo(t *testing.T) {
 	}
 	for _, input := range bad {
 		_, err := p.ensureClone(t.Context(), input)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ensureClone(%q) should have failed", input)
-		}
+		assert.Error(t, err, "ensureClone(%q) should have failed", input)
 	}
 }
 
@@ -2756,11 +2387,8 @@ func TestEnsureCloneRemoteURL_RedactsCredentialedMismatch(t *testing.T) {
 	}
 	for _, args := range cmds {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v: %s: %s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 
 	err := ensureCloneRemoteURL(t.Context(), dir, "acme/api", "https://ghe.example.com/api/v3/")
@@ -2786,16 +2414,8 @@ func TestCIPollerFindOrCloneRepo_CloneFailure(t *testing.T) {
 	_, err := p.findOrCloneRepo(
 		t.Context(), "acme/private",
 	)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error on clone failure")
-	}
-	if !strings.Contains(err.Error(), "auth failed") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 'auth failed' in error, got: %v", err)
-	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth failed")
 }
 
 func TestCIPollerFindOrCloneRepo_ResolvesAmbiguity(t *testing.T) {
@@ -2886,11 +2506,7 @@ func TestCIPollerProcessPR_RepoOverrides(t *testing.T) {
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nagents = [\"codex\"]\nreview_types = [\"review\"]\nreasoning = \"fast\"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nagents = [\"codex\"]\nreview_types = [\"review\"]\nreasoning = \"fast\"\n"), 0o644), "write .roborev.toml")
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 99, HeadRefOid: "repo-override-sha", BaseRefName: "main",
@@ -2906,11 +2522,7 @@ func TestCIPollerProcessPR_RepoOverrides(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_MalformedRepoConfigFallsBackToGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	require.NoError(t, os.WriteFile(
@@ -2933,11 +2545,7 @@ func TestCIPollerProcessPR_MalformedRepoConfigFallsBackToGlobal(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_RepoConfigLoadFailureDoesNotSetConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	statuses := h.CaptureCommitStatuses()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 	h.Poller.loadRepoConfigFn = func(string) (ciRepoConfigSource, error) {
@@ -2957,23 +2565,6 @@ func TestCIPollerProcessPR_RepoConfigLoadFailureDoesNotSetConfigurationStatus(t 
 	assert.Empty(t, *statuses)
 }
 
-func TestBuildSynthesisPrompt_SanitizesErrors(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "failed", Error: "secret-token-abc123: auth error"},
-	}
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-	if strings.Contains(prompt, "secret-token-abc123") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "raw error text should not appear in synthesis prompt")
-	}
-	if !strings.Contains(prompt, "[FAILED]") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected [FAILED] marker in synthesis prompt")
-	}
-}
-
 func TestResolveMinSeverity(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -2981,42 +2572,13 @@ func TestResolveMinSeverity(t *testing.T) {
 		repo   string
 		want   string
 	}{
-		{
-			name: "empty global, no repo config",
-			want: "",
-		},
-		{
-			name:   "global value used when no repo config",
-			global: "high",
-			want:   "high",
-		},
-		{
-			name:   "repo override takes precedence over global",
-			global: "low",
-			repo:   "critical",
-			want:   "critical",
-		},
-		{
-			name:   "invalid repo value falls back to global",
-			global: "medium",
-			repo:   "bogus",
-			want:   "medium",
-		},
-		{
-			name:   "invalid global value returns empty",
-			global: "bogus",
-			want:   "",
-		},
-		{
-			name:   "empty repo override uses global",
-			global: "high",
-			want:   "high",
-		},
-		{
-			name:   "global value is case-normalized",
-			global: "HIGH",
-			want:   "high",
-		},
+		{name: "empty global, no repo config", want: ""},
+		{name: "global value used when no repo config", global: "high", want: "high"},
+		{name: "repo override takes precedence over global", global: "low", repo: "critical", want: "critical"},
+		{name: "invalid repo value falls back to global", global: "medium", repo: "bogus", want: "medium"},
+		{name: "invalid global value returns empty", global: "bogus", want: ""},
+		{name: "empty repo override uses global", global: "high", want: "high"},
+		{name: "global value is case-normalized", global: "HIGH", want: "high"},
 	}
 
 	for _, tt := range tests {
@@ -3048,21 +2610,13 @@ func initGitRepoWithOrigin(t *testing.T) (dir string, runGit func(args ...string
 			"GIT_COMMITTER_EMAIL=test@test.com",
 		)
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git %v: %v\n%s", args, err, out)
-		}
+		require.NoError(t, err, "git %v: %v\n%s", args, err, out)
 		return strings.TrimSpace(string(out))
 	}
 	runGit("init", "-b", "main")
 	runGit("config", "user.email", "test@test.com")
 	runGit("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("init"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write README.md: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("init"), 0o644), "write README.md")
 	runGit("add", "-A")
 	runGit("commit", "-m", "initial")
 	runGit("remote", "add", "origin", dir)
@@ -3075,22 +2629,14 @@ func TestLoadCIRepoConfig_LoadsFromDefaultBranch(t *testing.T) {
 	dir, runGit := initGitRepoWithOrigin(t)
 
 	// Commit .roborev.toml on main with CI agents override
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"claude\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"claude\"]\n"), 0o644), "write .roborev.toml")
 	runGit("add", ".roborev.toml")
 	runGit("commit", "-m", "add config")
 	runGit("fetch", "origin")
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "loadCIRepoConfig: %v", err)
-	}
+	require.NoError(t, err, "loadCIRepoConfig")
 	require.NotNil(t, repoConfig.Config, "expected non-nil config")
 	assert.Equal(t, []string{"claude"}, repoConfig.Config.CI.Agents, "agents")
 	assert.Equal(t, "refs/remotes/origin/main", repoConfig.Ref)
@@ -3100,19 +2646,11 @@ func TestLoadCIRepoConfig_FallsBackWhenNoConfigOnDefaultBranch(t *testing.T) {
 	dir, _ := initGitRepoWithOrigin(t)
 
 	// No .roborev.toml on origin/main, but put one in the working tree
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644), "write .roborev.toml")
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "loadCIRepoConfig: %v", err)
-	}
+	require.NoError(t, err, "loadCIRepoConfig")
 	require.NotNil(t, repoConfig.Config, "expected filesystem fallback config")
 	assert.Equal(t, []string{"codex"}, repoConfig.Config.CI.Agents, "agents from filesystem fallback")
 	assert.Empty(t, repoConfig.Ref)
@@ -3122,45 +2660,25 @@ func TestLoadCIRepoConfig_PropagatesParseError(t *testing.T) {
 	dir, runGit := initGitRepoWithOrigin(t)
 
 	// Commit invalid TOML on main
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("this is not valid toml [[["), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("this is not valid toml [[["), 0o644), "write .roborev.toml")
 	runGit("add", ".roborev.toml")
 	runGit("commit", "-m", "add bad config")
 	runGit("fetch", "origin")
 
 	// Also put valid config in working tree -- should NOT be used
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644), "write .roborev.toml")
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected parse error, got cfg=%+v", repoConfig.Config)
-	}
-	if !config.IsConfigParseError(err) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected ConfigParseError, got: %v", err)
-	}
+	require.Error(t, err, "expected parse error, got cfg=%+v", repoConfig.Config)
+	assert.True(t, config.IsConfigParseError(err), "expected ConfigParseError, got: %v", err)
 	assert.Nil(t, repoConfig.Config)
 	assert.Equal(t, "refs/remotes/origin/main", repoConfig.Ref)
 }
 
 func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	captured := h.CaptureCommitStatuses()
@@ -3168,107 +2686,19 @@ func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 60, HeadRefOid: "status-test-sha", BaseRefName: "main",
 	}, h.Cfg)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "processPR: %v", err)
-	}
+	require.NoError(t, err, "processPR")
 
-	if len(*captured) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 1 status call, got %d", len(*captured))
-	}
+	require.Len(t, *captured, 1, "expected 1 status call, got %d", len(*captured))
 	sc := (*captured)[0]
-	if sc.Repo != "acme/api" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "repo=%q, want acme/api", sc.Repo)
-	}
-	if sc.SHA != "status-test-sha" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "sha=%q, want status-test-sha", sc.SHA)
-	}
-	if sc.State != "pending" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "state=%q, want pending", sc.State)
-	}
-	if sc.Desc != "Review in progress" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "desc=%q, want %q", sc.Desc, "Review in progress")
-	}
-}
-
-func TestFormatAllFailedComment_AllQuotaSkipped(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	comment := review.FormatAllFailedComment(reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Review Skipped",
-		"quota exhaustion",
-		"skipped (quota)",
-	)
-	if strings.Contains(comment, "Check daemon logs") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "all-quota comment should not mention daemon logs")
-	}
-}
-
-func TestFormatRawBatchComment_QuotaSkippedNote(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "Finding A", Status: "done"},
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"skipped (quota)",
-		"1 review skipped",
-		"quota exhausted",
-	)
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "agent quota")
-}
-
-func TestBuildSynthesisPrompt_QuotaSkippedLabel(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "No issues.", Status: "done"},
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-
-	assertContainsAll(t, prompt, "prompt",
-		"[SKIPPED]",
-		"review skipped",
-	)
-	// Should NOT contain [FAILED] for the quota-skipped review
-	// Count occurrences of [FAILED]
-	if strings.Contains(prompt, "[FAILED]") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "quota-skipped review should use [SKIPPED], not [FAILED]")
-	}
+	assert.Equal(t, "acme/api", sc.Repo, "repo=%q, want acme/api", sc.Repo)
+	assert.Equal(t, "status-test-sha", sc.SHA, "sha=%q, want status-test-sha", sc.SHA)
+	assert.Equal(t, "pending", sc.State, "state=%q, want pending", sc.State)
+	assert.Equal(t, "Review in progress", sc.Desc, "desc=%q, want %q", sc.Desc, "Review in progress")
 }
 
 func TestToReviewResults(t *testing.T) {
 	brs := []storage.BatchReviewResult{
-		{
-			JobID:      1,
-			Agent:      "codex",
-			ReviewType: "security",
-			Output:     "All clear.",
-			Status:     "done",
-			Error:      "",
-		},
+		{JobID: 1, Agent: "codex", ReviewType: "security", Output: "All clear.", Status: "done", Error: ""},
 		{
 			JobID:                 2,
 			Agent:                 "gemini",
@@ -3281,31 +2711,15 @@ func TestToReviewResults(t *testing.T) {
 	}
 
 	rrs := toReviewResults(brs)
-	if len(rrs) != 2 {
-		require.Condition(t, func() bool {
-			return false
-		}, "len=%d, want 2", len(rrs))
-	}
+	require.Len(t, rrs, 2, "len=%d, want 2", len(rrs))
 
 	// First result
-	if rrs[0].Agent != "codex" || rrs[0].Status != "done" ||
-		rrs[0].Output != "All clear." {
-		assert.Condition(t, func() bool {
-			return false
-		}, "rrs[0] mismatch: %+v", rrs[0])
-	}
+	assert.False(t, rrs[0].Agent != "codex" || rrs[0].Status != "done" ||
+		rrs[0].Output != "All clear.", "rrs[0] mismatch: %+v", rrs[0])
 
 	// Second result — quota failure should be detected
-	if !review.IsQuotaFailure(rrs[1]) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected quota failure for converted result")
-	}
-	if rrs[1].Agent != "gemini" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "rrs[1].Agent=%q, want gemini", rrs[1].Agent)
-	}
+	assert.True(t, review.IsQuotaFailure(rrs[1]), "expected quota failure for converted result")
+	assert.Equal(t, "gemini", rrs[1].Agent, "rrs[1].Agent=%q, want gemini", rrs[1].Agent)
 	assert.True(t, rrs[1].AllowFailure)
 }
 
@@ -3350,14 +2764,8 @@ func TestCIPollerDeferredStatusRepublishesWhenNeeded(t *testing.T) {
 
 func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3422,14 +2830,8 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 
 func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3466,14 +2868,8 @@ func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *t
 
 func TestCIPollerProcessPR_LegacyCIReviewDoesNotSuppressPanel(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3496,15 +2892,9 @@ func TestCIPollerProcessPR_LegacyCIReviewDoesNotSuppressPanel(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_ThrottleBypassUser(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
 	h.Cfg.CI.ThrottleBypassUsers = []string{"wesm"}
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3536,14 +2926,8 @@ func TestCIPollerProcessPR_ThrottleBypassUser(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_ThrottleDisabled(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3652,144 +3036,96 @@ func TestResolveCIMatrixMembersUsesPassedRepoConfigForAgentModelAndEvidence(t *t
 	assert.True(t, members[0].BinaryEvidence)
 }
 
-func TestResolveCIMatrixMembersUsesCustomTypeReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.DefaultAgent = "global-agent"
-	h.Poller.agentResolverFn = func(name string) (string, error) {
-		return name, nil
+func TestResolveCIMatrixMembersCustomTypeReasoning(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, ciReasoning, want string
+	}{
+		{"custom type reasoning applies", "", "", "maximum"},
+		{"invalid ci reasoning uses fallback", "codex", "invalid", "thorough"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			h.Cfg.DefaultAgent = "global-agent"
+			h.Poller.agentResolverFn = func(name string) (string, error) {
+				return name, nil
+			}
+			repoCfg := &config.RepoConfig{
+				Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
+					"thermonuclear": {Template: "review.tmpl", Reasoning: "maximum"},
+				}},
+				CI: config.RepoCIConfig{
+					Agents:      []string{tc.agent},
+					ReviewTypes: []string{"thermonuclear"},
+					Reasoning:   tc.ciReasoning,
+				},
+			}
+
+			members, _, err := h.Poller.resolveCIMatrixMembers(
+				h.Repo, repoCfg, map[string]any{
+					"ci": map[string]any{
+						"agents": []any{tc.agent}, "review_types": []any{"thermonuclear"},
+					},
+				}, h.Cfg, "acme/api",
+			)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.want, members[0].Reasoning)
+		})
 	}
-	repoCfg := &config.RepoConfig{
-		Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
-			"thermonuclear": {
-				Template:  "review.tmpl",
-				Reasoning: "maximum",
-			},
+}
+
+func TestResolveMatrixMemberAgentBlankAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// setup prepares PATH, agents and config; it returns the expected
+		// agent, or "" when resolution must fail.
+		setup func(t *testing.T, cfg *config.Config) string
+	}{
+		{"auto-detects an available agent", func(t *testing.T, _ *config.Config) string {
+			t.Setenv("PATH", "")
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-daemon"})
+			return "ci-auto-daemon"
 		}},
-		CI: config.RepoCIConfig{
-			Agents:      []string{""},
-			ReviewTypes: []string{"thermonuclear"},
-		},
-	}
-
-	members, _, err := h.Poller.resolveCIMatrixMembers(
-		h.Repo, repoCfg, map[string]any{
-			"ci": map[string]any{
-				"agents": []any{""}, "review_types": []any{"thermonuclear"},
-			},
-		}, h.Cfg, "acme/api",
-	)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "maximum", members[0].Reasoning)
-}
-
-func TestResolveCIMatrixMembersInvalidCIReasoningUsesFallback(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Poller.agentResolverFn = func(name string) (string, error) {
-		return name, nil
-	}
-	repoCfg := &config.RepoConfig{
-		Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
-			"thermonuclear": {
-				Template:  "review.tmpl",
-				Reasoning: "maximum",
-			},
+		{"honors a configured command override", func(t *testing.T, cfg *config.Config) string {
+			if runtime.GOOS == "windows" {
+				t.Skip("shell fake command uses POSIX permissions")
+			}
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "ci-codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			t.Setenv("PATH", binDir)
+			cfg.CodexCmd = "ci-codex"
+			return "codex"
 		}},
-		CI: config.RepoCIConfig{
-			Agents:      []string{"codex"},
-			ReviewTypes: []string{"thermonuclear"},
-			Reasoning:   "invalid",
-		},
+		{"explicit backup stays strict", func(t *testing.T, cfg *config.Config) string {
+			t.Setenv("PATH", "")
+			cfg.ReviewBackupAgent = "claude-code"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-daemon"})
+			return ""
+		}},
+		{"explicit primary stays strict", func(t *testing.T, cfg *config.Config) string {
+			t.Setenv("PATH", "")
+			cfg.ReviewAgent = "claude-code"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-primary"})
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			want := tc.setup(t, h.Cfg)
+			resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
+				h.Repo, nil, h.Cfg,
+				config.AgentReviewType{Agent: "", ReviewType: "default"},
+				"thorough",
+			)
+			if want == "" {
+				require.ErrorContains(t, err, "no configured agent available")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, want, resolvedAgent)
+			assert.Empty(t, resolvedModel)
+		})
 	}
-
-	members, _, err := h.Poller.resolveCIMatrixMembers(
-		h.Repo, repoCfg, map[string]any{
-			"ci": map[string]any{
-				"agents": []any{"codex"}, "review_types": []any{"thermonuclear"},
-			},
-		}, h.Cfg, "acme/api",
-	)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "thorough", members[0].Reasoning)
-}
-
-func TestResolveMatrixMemberAgentBlankAgentAutoDetectsAvailableAgent(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-daemon"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "ci-auto-daemon", resolvedAgent)
-	assert.Empty(t, resolvedModel)
-}
-
-func TestResolveMatrixMemberAgentBlankAgentHonorsConfiguredCommandOverride(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fake command uses POSIX permissions")
-	}
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	binDir := t.TempDir()
-	cmdPath := filepath.Join(binDir, "ci-codex")
-	require.NoError(t, os.WriteFile(cmdPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir)
-	h.Cfg.CodexCmd = "ci-codex"
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", resolvedAgent)
-	assert.Empty(t, resolvedModel)
-}
-
-func TestResolveMatrixMemberAgentBlankAgentWithExplicitBackupStaysStrict(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	h.Cfg.ReviewBackupAgent = "claude-code"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-daemon"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.Error(t, err)
-	assert.Empty(t, resolvedAgent)
-	assert.Empty(t, resolvedModel)
-	assert.Contains(t, err.Error(), "no configured agent available")
-}
-
-func TestResolveMatrixMemberAgentBlankAgentWithExplicitPrimaryStaysStrict(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	h.Cfg.ReviewAgent = "claude-code"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-primary"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.Error(t, err)
-	assert.Empty(t, resolvedAgent)
-	assert.Empty(t, resolvedModel)
-	assert.Contains(t, err.Error(), "no configured agent available")
 }
 
 func TestResolveMatrixMemberAgentUsesPassedRepoConfigForACPAvailability(t *testing.T) {
@@ -4031,15 +3367,8 @@ func TestCIPollerProcessPR_RepoReviewsMapOverride(
 func TestCIPollerProcessPR_RepoEmptyReviewsDisables(
 	t *testing.T,
 ) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	// Global config has reviews
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git") // global config has reviews
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -4047,14 +3376,10 @@ func TestCIPollerProcessPR_RepoEmptyReviewsDisables(
 	// Repo config with empty [ci.reviews] disables reviews
 	repoConfig := "[ci]\n" +
 		"[ci.reviews]\n"
-	if err := os.WriteFile(
+	require.NoError(t, os.WriteFile(
 		filepath.Join(h.RepoPath, ".roborev.toml"),
 		[]byte(repoConfig), 0o644,
-	); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	), "write .roborev.toml")
 
 	err := h.Poller.processPR(
 		t.Context(), "acme/api",
@@ -4104,14 +3429,8 @@ func TestCIPollerProcessPR_EmptyMatrixSkipsRun(t *testing.T) {
 // will be re-covered when panel supersede lands.
 
 func TestCIPollerProcessPR_AgentFailureSetsErrorStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -4145,11 +3464,7 @@ func TestCIPollerProcessPR_AgentFailureSetsErrorStatus(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_TransientEnqueueFailureDoesNotSetConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.gitFetchFn = func(context.Context, string, []string) error {
 		return errors.New("temporary fetch failure")
 	}
@@ -4194,11 +3509,7 @@ func TestCIPollerProcessPR_ExperimentValidationFailureSetsConfigurationStatus(t 
 }
 
 func TestCIPollerProcessPR_UndefinedPanelSetsConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.loadRepoConfigFn = func(string) (ciRepoConfigSource, error) {
 		return ciRepoConfigSource{Config: &config.RepoConfig{CI: config.RepoCIConfig{Panel: "missing"}}}, nil
 	}
@@ -4216,11 +3527,7 @@ func TestCIPollerProcessPR_UndefinedPanelSetsConfigurationStatus(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_RepoExperimentValidationFailureSetsConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	enabled := true
 	ratio := 1.0
 	validationErr := config.ValidateExperimentConfigs(&config.Config{
@@ -4527,56 +3834,48 @@ func TestProcessPRAutoDesignUsesCIModelOverride(t *testing.T) {
 	assert.Equal("ci-model-override", design.Model)
 }
 
-func TestResolveCIAutoDesignAgentBlankAgentAutoDetectsAvailableAgent(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design"})
-
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, config.DefaultConfig())
-
-	assert.Equal(t, "ci-auto-design", designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentExplicitDesignAgentStaysStrict(t *testing.T) {
-	t.Setenv("PATH", "")
-	const primaryAgent = "ci-explicit-design-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-explicit-design-primary",
-	})
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-available"})
-
-	cfg := config.DefaultConfig()
-	cfg.DesignAgent = primaryAgent
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, cfg)
-
-	assert.Equal(t, primaryAgent, designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentGenericDefaultAgentCanAutoDetect(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-generic"})
-
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "claude-code"
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, cfg)
-
-	assert.Equal(t, "ci-auto-design-generic", designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentRepoGenericShadowsGlobalDesignAgent(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-shadowed"})
-
-	repoCfg := &config.RepoConfig{Agent: "claude-code"}
-	cfg := config.DefaultConfig()
-	cfg.DesignAgent = "gemini"
-	designAgent, designModel := resolveCIAutoDesignAgent(repoCfg, cfg)
-
-	assert.Equal(t, "ci-auto-design-shadowed", designAgent)
-	assert.Empty(t, designModel)
+func TestResolveCIAutoDesignAgent(t *testing.T) {
+	const unavailable = "ci-explicit-design-primary"
+	for _, tc := range []struct {
+		name      string
+		repoCfg   *config.RepoConfig
+		setGlobal func(*config.Config)
+		want      string
+	}{
+		{name: "blank agent auto-detects", want: "ci-auto-design"},
+		{
+			name:      "explicit design agent stays strict",
+			setGlobal: func(c *config.Config) { c.DesignAgent = unavailable },
+			want:      unavailable,
+		},
+		{
+			name:      "generic default agent can auto-detect",
+			setGlobal: func(c *config.Config) { c.DefaultAgent = "claude-code" },
+			want:      "ci-auto-design",
+		},
+		{
+			name:      "repo generic agent shadows global design agent",
+			repoCfg:   &config.RepoConfig{Agent: "claude-code"},
+			setGlobal: func(c *config.Config) { c.DesignAgent = "gemini" },
+			want:      "ci-auto-design",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
+				name:    unavailable,
+				command: "roborev-missing-explicit-design-primary",
+			})
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design"})
+			cfg := config.DefaultConfig()
+			if tc.setGlobal != nil {
+				tc.setGlobal(cfg)
+			}
+			designAgent, designModel := resolveCIAutoDesignAgent(tc.repoCfg, cfg)
+			assert.Equal(t, tc.want, designAgent)
+			assert.Empty(t, designModel)
+		})
+	}
 }
 
 // TestProcessPRSynthesisAndMembersUseSeparateMinSeverity verifies the CI
@@ -5133,10 +4432,7 @@ func TestRetryDueReviewAttemptDeletesAdvancedHead(t *testing.T) {
 
 func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 	h.CaptureCommitStatuses()
 
 	const headSHA = "offpage00000001"
@@ -5184,56 +4480,17 @@ func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	assert.Equal("feature/retry", synth.Branch)
 }
 
-func TestRetryDueReviewAttemptSkipsConfiguredLabel(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.SkipLabels = []string{"skip-review"}
-	statuses := h.CaptureCommitStatuses()
-	skippedChecks := h.CaptureSkippedChecks()
-
-	const headSHA = "labeleddeferred01"
-	const prNum = 133
-	now := time.Now()
-	created, err := h.DB.ReserveReviewAttempt(
-		"acme/api", prNum, headSHA, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.True(t, created)
-	require.NoError(t, h.DB.DeferReviewAttempt(
-		"acme/api", prNum, headSHA, "transient", "provider unavailable",
-		testUUIDPtr("old-run"), now.Add(-time.Minute), false))
-
-	h.Poller.prPostTargetFn = func(
-		context.Context, string, int,
-	) (panelPostTarget, error) {
-		return panelPostTarget{
-			Open: true, HeadSHA: headSHA, BaseRefName: "main",
-			Labels: []string{"Skip-Review"},
-		}, nil
-	}
-	require.NoError(t, h.Poller.retryDueReviewAttempts(
-		t.Context(), "acme/api", nil, h.Cfg))
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", prNum, headSHA)
-	require.NoError(t, err)
-	assert.Nil(t, attempt)
-	assert.False(t, h.hasPanel(t, "acme/api", prNum, headSHA))
-	assert.Equal(t, []capturedStatus{{
-		Repo: "acme/api", SHA: headSHA, State: "success",
-		Desc: "Review skipped: label Skip-Review",
-	}}, *statuses)
-	assert.Equal(t, []capturedSkippedCheck{{
-		Repo: "acme/api", SHA: headSHA,
-		Summary: "Review skipped: label Skip-Review",
-	}}, *skippedChecks)
-}
-
-// TestRetryDueReviewAttemptAppliesPRFilters checks that a deferred retry whose
-// PR is fetched directly still sees the author association and head branch.
 func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		target   panelPostTarget
 		wantSkip string // expected skip description; empty means retried
 	}{
+		{
+			name:     "configured label skipped",
+			target:   panelPostTarget{AuthorAssociation: "MEMBER", Labels: []string{"Skip-Review"}},
+			wantSkip: "Review skipped: label Skip-Review",
+		},
 		{
 			name:   "member retried",
 			target: panelPostTarget{AuthorLogin: "bob", AuthorAssociation: "MEMBER", HeadRefName: "feature/retry"},
@@ -5251,12 +4508,10 @@ func TestRetryDueReviewAttemptAppliesPRFilters(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
-			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 			h.Cfg.CI.AllowedAuthorAssociations = []string{"MEMBER"}
 			h.Cfg.CI.ExcludeBranches = []string{"renovate/*"}
-			h.Cfg.CI.ReviewTypes = []string{"security"}
-			h.Cfg.CI.Agents = []string{"codex"}
-			h.stubProcessPRGit()
+			h.Cfg.CI.SkipLabels = []string{"skip-review"}
 			statuses := h.CaptureCommitStatuses()
 			skippedChecks := h.CaptureSkippedChecks()
 
@@ -5436,12 +4691,15 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	p.buildReviewPromptFn = func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error) {
 		return "prebuilt prompt", nil
 	}
+	frozenCommand, err := os.Executable()
+	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.ACP = config.ACPAgentConfigs{
 		"owl":    {Command: "global-owl"},
 		"unused": {Command: "global-unused"},
 	}
 	repoCfg := &config.RepoConfig{ACP: config.ACPAgentConfigs{
+		"extra": {Command: frozenCommand},
 		"goose": {Command: "default-branch-goose", Args: []string{"acp"}},
 	}}
 
@@ -5452,11 +4710,13 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		ghRepo:  "acme/widgets",
 		gitRef:  "base..head",
 		members: []config.ResolvedMember{{
-			Name: "reviewer", Agent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Name:      "reviewer", Agent: "acp.goose",
 			BackupAgent: "acp.owl", BackupModel: "owl-backup-model",
 		}},
 		synth: config.SynthesisSpec{
-			Agent: "acp.owl", BackupAgent: "acp.goose",
+			Fallbacks: []config.FallbackTarget{{Agent: "acp.extra"}},
+			Agent:     "acp.owl", BackupAgent: "acp.goose",
 			Instructions: "Label each finding.",
 		},
 	})
@@ -5472,6 +4732,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(memberOpts[0].PanelMemberConfigJSON), &memberSnapshot))
 	assert.Equal(t, "default-branch-goose", memberSnapshot.ACP["goose"].Command)
 	assert.Equal(t, "global-owl", memberSnapshot.ACP["owl"].Command)
+	assert.Equal(t, frozenCommand, memberSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, memberSnapshot.ACP, "unused")
 
 	var synthSnapshot struct {
@@ -5480,6 +4741,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(synthOpts.PanelMemberConfigJSON), &synthSnapshot))
 	assert.Equal(t, "global-owl", synthSnapshot.ACP["owl"].Command)
 	assert.Equal(t, "default-branch-goose", synthSnapshot.ACP["goose"].Command)
+	assert.Equal(t, frozenCommand, synthSnapshot.ACP["extra"].Command)
 	assert.NotContains(t, synthSnapshot.ACP, "unused")
 	assert.Equal(t, "acp.owl", synthOpts.Agent)
 	assert.Equal(t, "acp.goose", synthOpts.BackupAgent)
@@ -5489,6 +4751,7 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 		JobType: storage.JobTypeSynthesis, Source: storage.JobSourceCI,
 		PanelMemberConfigJSON: synthOpts.PanelMemberConfigJSON,
 	}
+	assert.Equal(t, []config.FallbackTarget{{Agent: "acp.extra"}}, jobFallbacks(synthJob).Fallbacks)
 	instructions, err := synthesisInstructions(synthJob)
 	require.NoError(t, err)
 	assert.Equal(t, "Label each finding.", instructions)
@@ -5496,6 +4759,25 @@ func TestBuildPanelOptsSnapshotsEffectiveACPExecutionConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, snapshotted)
 	assert.Equal(t, "global-owl", acpRepoCfg.ACP["owl"].Command)
+
+	for _, opts := range []storage.EnqueueOpts{memberOpts[0], synthOpts} {
+		tc := newWorkerTestContext(t, 1)
+		opts.RepoID, opts.ClaimBlocked = tc.Repo.ID, false
+		job, err := tc.DB.EnqueueJob(opts)
+		require.NoError(t, err)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		tc.Pool.failoverOrFailNonRetryableAgentLocked(testWorkerID, claimed, claimed.Agent, "unavailable")
+		next, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		require.Equal(t, "acp.extra", next.Agent)
+		configured, err := resolveReviewJobAgent(next, config.DefaultConfig())
+		require.NoError(t, err)
+		acp, ok := configured.(*agent.ACPAgent)
+		require.True(t, ok)
+		assert.Equal(t, frozenCommand, acp.CommandName())
+	}
 }
 
 func TestBuildPanelOptsRejectsACPReferencesMissingFromDefaultBranch(t *testing.T) {
@@ -5630,11 +4912,11 @@ func TestCIPromptPrebuildNeverIncludesKataContext(t *testing.T) {
 	cfg.KataContext.Mode = config.KataModeOpen
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
 
-	out, err := p.callBuildReviewPrompt(t.Context(), repo.Path(), sha, 0, 0, "test", "", "", "", prompt.PullRequest{}, nil, "", cfg)
+	out, err := p.callBuildReviewPromptResult(t.Context(), repo.Path(), sha, 0, 0, "test", "", "", "", prompt.PullRequest{}, nil, "", cfg)
 	require.NoError(t, err)
-	assert.NotContains(t, out, "Task Context (kata)",
+	assert.NotContains(t, out.Prompt, "Task Context (kata)",
 		"CI prompt prebuilds must never include kata task-ledger content")
-	assert.NotContains(t, out, "Secret kata body.",
+	assert.NotContains(t, out.Prompt, "Secret kata body.",
 		"fake kata output must never reach the prompt")
 }
 
@@ -5698,6 +4980,14 @@ func TestFormatPanelReviewerStatusLabelsNoVerdict(t *testing.T) {
 		Status: string(storage.JobStatusFailed),
 		Error:  review.QuotaErrorPrefix + "exhausted",
 	}))
+	assert.Equal("too large", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status: string(storage.JobStatusFailed),
+		Error:  review.TooLargeErrorPrefix + "too big",
+	}))
+	assert.Equal("split", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status:     string(storage.JobStatusSkipped),
+		SkipReason: splitReviewReason,
+	}))
 }
 
 func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
@@ -5710,4 +5000,134 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 	for _, comment := range comments {
 		assert.Contains(t, context, comment.Body)
 	}
+}
+
+func TestCIPollerReloadFirstEnableUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	synctest.Test(t, func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(db, cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+		p.repoResolver.canonicalRepoFn = nil
+		var requests []string
+		p.prListHTTP.Transport = handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.URL.Host+r.URL.Path)
+			assert.NoError(t, json.NewEncoder(w).Encode([]any{}))
+		})}
+		server.SetCIPoller(p)
+
+		writeTestFile(t, path, `[ci]
+enabled = true
+github_api_url = "https://github.example.com/api/v3"
+repos = ["acme/api"]
+`)
+		require.NoError(t, server.configWatcher.reloadConfig())
+		synctest.Wait()
+		require.Equal(t, []string{"github.example.com/api/v3/repos/acme/api/pulls"}, requests)
+	})
+}
+
+// Workers authenticate git through the poller even when it never starts.
+func TestCIPollerNeverStartedUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = false
+	cfg.CI.GitHubAPIURL = "https://github.example.com/api/v3"
+	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+
+	env := strings.Join(p.gitEnvForRepo("acme/api"), "\n")
+
+	assert.Contains(t, env, "=http.https://github.example.com/.extraheader")
+}
+
+type configGetterFunc func() *config.Config
+
+func (f configGetterFunc) Config() *config.Config { return f() }
+
+func TestCIPollerDisabledBeforeFirstPollDoesNotPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		disabled := *h.Cfg
+		disabled.CI.Enabled = false
+		p := h.Poller
+		p.repoResolver.canonicalRepoFn = nil
+		// Only Start sees CI on: it goes off before the poll loop first looks.
+		var reads atomic.Int32
+		p.cfgGetter = configGetterFunc(func() *config.Config {
+			if reads.Add(1) == 1 {
+				return h.Cfg
+			}
+			return &disabled
+		})
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+
+		require.NoError(t, p.Start())
+		defer p.Stop()
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		assert.Zero(t, polls)
+	})
+}
+
+func TestCIPollerReloadEnabled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := h.Poller
+		p.broadcaster = server.Broadcaster()
+		comments := h.CaptureComments()
+		p.cfgGetter = server.ConfigWatcher()
+		p.repoResolver.canonicalRepoFn = nil
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+		server.SetCIPoller(p)
+		reload := func(enabled bool) {
+			writeTestFile(t, path, fmt.Sprintf(`[ci]
+enabled = %t
+repos = ["acme/api"]
+poll_interval = "30s"
+`, enabled))
+			require.NoError(t, server.configWatcher.reloadConfig())
+			synctest.Wait()
+		}
+
+		reload(true)
+		require.Equal(t, 1, polls)
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "headrec111", "base..headrec111",
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding R"}})
+		reload(false)
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		for _, component := range health.Components {
+			assert.NotEqual(t, "ci", component.Name)
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding R.")
+		server.Broadcaster().Broadcast(ciEvent(synth.ID, "review.completed"))
+		synctest.Wait()
+		assert.Len(t, *comments, 1)
+		assert.True(t, h.panelPostedAt(t, panel.ID))
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 1, polls)
+		reload(true)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, polls)
+	})
 }

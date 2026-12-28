@@ -78,7 +78,7 @@ func (r Review) Verdict() Verdict {
 // non-empty review output exists; callers that skip hydrating the output for
 // rows with a stored verdict pass the existence flag from SQL instead.
 func applyJobVerdict(job *ReviewJob, verdictBool sql.NullInt64, output string, hasReview bool) {
-	if !hasReview || job.Error != "" || job.IsTaskJob() || (requiresReviewDocument(job.JobType) && !verdictBool.Valid) {
+	if !hasReview || job.Error != "" || job.IsTaskJob() || job.IsFixJob() || (requiresReviewDocument(job.JobType) && !verdictBool.Valid) {
 		return
 	}
 	verdict := verdictFromBoolOrParse(verdictBool, output)
@@ -156,24 +156,10 @@ func ClassifyOutput(output string) OutputKind {
 	return OutputReviewed
 }
 
-// NoReviewLikeClauses returns SQL predicates that prefilter review rows whose
-// output may classify as anything other than OutputReviewed. The caller ORs
-// them and binds args in order; ClassifyOutput makes the final call.
-func NoReviewLikeClauses(column string) (string, []any) {
-	phrases := append([]string{strings.ToLower(NoReviewOutputPlaceholder)}, unreadableInputPhrases...)
-	clauses := make([]string, 0, len(phrases))
-	args := make([]any, 0, len(phrases))
-	for _, phrase := range phrases {
-		clauses = append(clauses, "lower("+column+") LIKE '%' || ? || '%'")
-		args = append(args, phrase)
-	}
-	return strings.Join(clauses, " OR "), args
-}
-
 // isFreeFormJobType reports whether a job's output is free-form prose that
-// never carries a verdict (task and insights jobs).
+// never carries a verdict (task, insights, and fix jobs).
 func isFreeFormJobType(jobType string) bool {
-	return jobType == JobTypeTask || jobType == JobTypeInsights
+	return jobType == JobTypeFix || jobType == JobTypeTask || jobType == JobTypeInsights
 }
 
 // verdictBoolFromOutput returns the verdict_bool column value for review

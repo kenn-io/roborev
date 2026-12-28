@@ -15,7 +15,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPublicClassifierSkipReason(t *testing.T) {
@@ -65,16 +64,12 @@ func TestWorkerPoolResolveDesignFollowUpGenericDefaultAgentCanAutoDetect(t *test
 func TestProcessClassifyJob_DesignPromotionUsesThoroughDesignAgentConfig(t *testing.T) {
 	tc := newWorkerTestContext(t, 0)
 
-	const primaryAgent = "classify-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-classify-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "classify-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tc.Repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "classify-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "classify-thorough-model"
 `), 0o644))
 
@@ -141,61 +136,6 @@ func TestClassifyAgentDefaulted(t *testing.T) {
 
 		assert.False(t, classifyAgentDefaulted(repoPath, &config.Config{}))
 	})
-}
-
-func TestResolveClassifyDiff_UsesDiffContentWhenSet(t *testing.T) {
-	prebuilt := "+already here\n"
-	job := &storage.ReviewJob{
-		ID:          1,
-		GitRef:      "abc",
-		RepoPath:    "/nonexistent",
-		DiffContent: &prebuilt,
-	}
-	got := resolveClassifyDiff(t.Context(), "worker-1", job)
-	assert.Equal(t, prebuilt, got,
-		"DiffContent must take precedence over the git fallback")
-}
-
-func TestResolveClassifyDiff_FetchesFromGitWhenEmpty(t *testing.T) {
-	// Auto-design classify rows are enqueued without diff_content.
-	// resolveClassifyDiff must fetch via git so the classifier sees
-	// the actual change instead of an empty diff.
-	repo := testutil.InitTestRepo(t)
-	sha := repo.CommitFile("src/x.go", "package x\n\nfunc X() int { return 42 }\n",
-		"feat: add X")
-
-	job := &storage.ReviewJob{
-		ID:       2,
-		GitRef:   sha,
-		RepoPath: repo.Path(),
-		// DiffContent intentionally nil — this is the auto-design
-		// classify row's enqueue-time state.
-	}
-	got := resolveClassifyDiff(t.Context(), "worker-2", job)
-	require.NotEmpty(t, got, "diff must be fetched from git when DiffContent is nil")
-	assert.Contains(t, got, "+package x")
-	assert.Contains(t, got, "+func X()")
-}
-
-func TestResolveClassifyDiff_SkipsFetchForDirty(t *testing.T) {
-	// "dirty" is the synthetic ref used for uncommitted reviews — git
-	// can't diff that as a single ref, so the fallback must short-
-	// circuit instead of producing a misleading error log per call.
-	job := &storage.ReviewJob{
-		ID:       3,
-		GitRef:   "dirty",
-		RepoPath: "/somewhere",
-	}
-	assert.Empty(t, resolveClassifyDiff(t.Context(), "worker-3", job))
-}
-
-func TestResolveClassifyDiff_SkipsFetchForEmptyRef(t *testing.T) {
-	job := &storage.ReviewJob{
-		ID:       4,
-		GitRef:   "",
-		RepoPath: "/somewhere",
-	}
-	assert.Empty(t, resolveClassifyDiff(t.Context(), "worker-4", job))
 }
 
 func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
@@ -332,7 +272,7 @@ func TestApplyClassifyVerdict_SkipBroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip", claimed, false, "trivial diff")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-skip", claimed, false, "trivial diff")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classify skip")
@@ -362,7 +302,7 @@ func TestApplyClassifyVerdict_PromoteDoesNotBroadcast(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote", claimed, true, "worth reviewing")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote", claimed, true, "worth reviewing")
 
 	_, ok := waitForEvent(t, ch, 200*time.Millisecond) //nolint:kennlint // deadlinetest: bounded absence check; promoting a job must emit no terminal event
 	assert.False(t, ok, "promote path must not broadcast a terminal event")
@@ -390,7 +330,7 @@ func TestCompleteClassifyAsSkip_BroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.completeClassifyAsSkip("worker-fail", claimed, "classifier timed out", "exec: timeout")
+	tc.Pool.completeClassifyAsSkipContext(t.Context(), "worker-fail", claimed, "classifier timed out", "exec: timeout")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classifier failure skip")
@@ -437,7 +377,7 @@ func TestApplyClassifyVerdict_PromoteFailureMarksJobFailed(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote-fail", claimed, true, "")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote-fail", claimed, true, "")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.failed broadcast after promote DB failure")
@@ -452,71 +392,90 @@ func TestApplyClassifyVerdict_PromoteFailureMarksJobFailed(t *testing.T) {
 		"job must transition out of running to failed")
 }
 
-func TestApplyClassifyVerdict_SkipMarkFailureMarksJobFailed(t *testing.T) {
-	// Same recovery contract on the clean-skip path: if
-	// MarkClassifyAsSkippedDesign fails, the row is marked 'failed'
-	// rather than left stranded in 'running'.
-	tc := newWorkerTestContext(t, 1)
+func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
+	// Both skip paths recover from a DB failure on Mark: the row is marked
+	// 'failed' rather than left stranded in 'running'.
+	for _, tc := range []struct {
+		name    string
+		skip    func(*WorkerPool, context.Context, string, *storage.ReviewJob)
+		wantErr string
+	}{
+		{"clean verdict", func(p *WorkerPool, ctx context.Context, worker string, job *storage.ReviewJob) {
+			p.applyClassifyVerdictContext(ctx, worker, job, false, "trivial diff")
+		}, "mark classify as skipped"},
+		{"classifier failure", func(p *WorkerPool, ctx context.Context, worker string, job *storage.ReviewJob) {
+			p.completeClassifyAsSkipContext(ctx, worker, job, "classifier timed out", "exec: timeout after 30s")
+		}, "mark classify as skipped (failure path)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wc := newWorkerTestContext(t, 1)
 
-	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "eeee", "Author", "s", time.Now())
-	require.NoError(t, err)
-	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     tc.Repo.ID,
-		GitRef:     "eeee",
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob("worker-skip-fail")
-	require.NoError(t, err)
+			_, err := wc.DB.GetOrCreateCommit(wc.Repo.ID, "eeee", "Author", "s", time.Now())
+			require.NoError(t, err)
+			jobID, err := wc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
+				RepoID:     wc.Repo.ID,
+				GitRef:     "eeee",
+				JobType:    storage.JobTypeClassify,
+				ReviewType: "design",
+			})
+			require.NoError(t, err)
+			claimed, err := wc.DB.ClaimJob("worker-skip-fail")
+			require.NoError(t, err)
 
-	breakClassifySource(t, tc, claimed.ID)
+			breakClassifySource(t, wc, claimed.ID)
 
-	_, ch := tc.Broadcaster.Subscribe("")
+			_, ch := wc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip-fail", claimed, false, "trivial diff")
+			tc.skip(wc.Pool, t.Context(), "worker-skip-fail", claimed)
 
-	ev, ok := waitForEvent(t, ch, 1*time.Second)
-	require.True(t, ok, "expected review.failed broadcast after skip-mark DB failure")
-	assert.Equal(t, "review.failed", ev.Type)
-	assert.Contains(t, ev.Error, "mark classify as skipped")
+			ev, ok := waitForEvent(t, ch, 1*time.Second)
+			require.True(t, ok, "expected review.failed broadcast after skip-mark DB failure")
+			assert.Equal(t, "review.failed", ev.Type)
+			assert.Contains(t, ev.Error, tc.wantErr)
 
-	got, err := tc.DB.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, got.Status)
+			got, err := wc.DB.GetJobByID(jobID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusFailed, got.Status)
+		})
+	}
 }
 
-func TestCompleteClassifyAsSkip_MarkFailureMarksJobFailed(t *testing.T) {
-	// The classifier-failure skip path must also recover from a DB
-	// failure on Mark — otherwise a transient error during the
-	// degrade-to-skip step strands the row.
+func TestProcessClassifyJobLinkedWorktree(t *testing.T) {
+	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
-
-	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "ffff", "Author", "s", time.Now())
+	classifier := &fakeSchemaAgent{name: "linked-classifier"}
+	agent.RegisterForTest(t, classifier)
+	linked := filepath.Join(t.TempDir(), "linked")
+	tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+	tc.GitRepo.WriteFile(".roborev.toml", `classify_model = "main-model"`)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+classify_model = "linked-model"
+design_agent = "test"
+design_model = "linked-design-model"
+`), 0o644))
+	cfg := config.DefaultConfig()
+	cfg.ClassifyAgent = classifier.Name()
+	tc.reconfigurePool(cfg)
+	srv := &Server{db: tc.DB}
+	require.NoError(t, srv.enqueueClassifyJob(&storage.ReviewJob{
+		RepoID: tc.Repo.ID, GitRef: tc.GitRepo.HeadSHA(), WorktreePath: linked,
+	}))
+	job, err := tc.DB.ClaimJob(testWorkerID)
 	require.NoError(t, err)
-	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     tc.Repo.ID,
-		GitRef:     "ffff",
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
-	})
+	require.NotNil(t, job)
+	classifier.classifyFn = func(context.Context) (jsontext.Value, error) {
+		running, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "linked-model", running.Model)
+		return []byte(`{"design_review":true,"reason":"new package"}`), nil
+	}
+	tc.Pool.processClassifyJob(t.Context(), testWorkerID, job)
+	after, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob("worker-classifier-fail")
-	require.NoError(t, err)
-
-	breakClassifySource(t, tc, claimed.ID)
-
-	_, ch := tc.Broadcaster.Subscribe("")
-
-	tc.Pool.completeClassifyAsSkip("worker-classifier-fail", claimed,
-		"classifier timed out", "exec: timeout after 30s")
-
-	ev, ok := waitForEvent(t, ch, 1*time.Second)
-	require.True(t, ok, "expected review.failed broadcast after failure-skip DB failure")
-	assert.Equal(t, "review.failed", ev.Type)
-	assert.Contains(t, ev.Error, "mark classify as skipped (failure path)")
-
-	got, err := tc.DB.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, got.Status)
+	assert := assert.New(t)
+	require.Equal(t, storage.JobStatusQueued, after.Status, "%s: %s", after.SkipReason, after.Error)
+	assert.Equal(storage.JobTypeReview, after.JobType)
+	assert.Equal("test", after.Agent)
+	assert.Equal("linked-design-model", after.Model)
+	assert.Equal(linked, after.WorktreePath)
 }

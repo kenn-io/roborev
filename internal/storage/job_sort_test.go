@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +56,7 @@ func seedSortJobs(t *testing.T, db *DB, base time.Time) []int64 {
 			alpha, "main", "claude-code", JobTypeReview, "security", "", "done", at(time.Hour),
 			at(0), at(300 * time.Second), `{"has_cost":true,"cost_usd":0.1}`, &review{0, 0, "High: broken", sortDoc("high", "medium")},
 		},
-		// Legacy timestamp text without a zone, and a free-form job whose
-		// verdict comes from its review text.
+		// Legacy timestamp text without a zone, and an unrated fix.
 		{
 			alpha, "dev", "codex", JobTypeFix, "", "", "done", base.Add(2 * time.Hour).Format(time.DateTime),
 			at(0), at(100 * time.Second), nil, &review{0, nil, "No issues found.", sortDoc("critical")},
@@ -125,7 +125,6 @@ func pagedSortJobs(t *testing.T, db *DB, count int, sort, members ListJobsOption
 func TestListJobsSortOrderAndPaging(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ids := seedSortJobs(t, db, base)
 	asOf := base.Add(10 * time.Hour)
@@ -145,7 +144,7 @@ func TestListJobsSortOrderAndPaging(t *testing.T) {
 		{JobSortReviewType, []int{0, 3, 4, 2, 5, 1}, []int{1, 5, 2, 4, 3, 0}},
 		{JobSortStatus, []int{0, 1, 2, 5, 4, 3}, []int{3, 4, 5, 2, 1, 0}},
 		// '' < F < P
-		{JobSortVerdict, []int{3, 4, 1, 5, 0, 2}, []int{2, 0, 5, 1, 4, 3}},
+		{JobSortVerdict, []int{2, 3, 4, 1, 5, 0}, []int{0, 5, 1, 4, 3, 2}},
 		// no review (-1) < open < closed
 		{JobSortClosed, []int{4, 1, 2, 3, 0, 5}, []int{5, 0, 3, 2, 1, 4}},
 		// -1, 50 (running to asOf), 100, 100, 300, 400 (panel from member start)
@@ -189,7 +188,6 @@ func TestListJobsSortOrderAndPaging(t *testing.T) {
 func TestListJobsVerdictSortKeyMatchesListedVerdict(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 
 	jobs, err := db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict}))
@@ -207,7 +205,6 @@ func TestListJobsVerdictSortKeyMatchesListedVerdict(t *testing.T) {
 func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/sort/findings")
 
 	tests := []struct {
@@ -266,7 +263,6 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 func TestListJobsRejectsSortPositionForAnotherColumn(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// A repo position has two keys; an agent sort takes one.
 	_, err := db.ListJobs("", "", 10, 0,
@@ -278,7 +274,6 @@ func TestListJobsRejectsSortPositionForAnotherColumn(t *testing.T) {
 func TestListJobsElapsedPagesKeepJobsThatChangeBetweenPages(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ids := seedSortJobs(t, db, base)
 	asOf := base.Add(10 * time.Hour)
@@ -309,7 +304,6 @@ func TestListJobsElapsedPagesKeepJobsThatChangeBetweenPages(t *testing.T) {
 func TestListJobsElapsedPagesKeepJobStartedInTheSameSecondAsReference(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/sort/same-second", 3)
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	asOf := base.Add(500 * time.Millisecond)
@@ -339,7 +333,6 @@ func TestListJobsElapsedPagesKeepJobStartedInTheSameSecondAsReference(t *testing
 func TestListJobsElapsedPagesKeepJobCompletedInTheSameSecondAsReference(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/sort/complete-same-second", 2)
 	asOf := time.Now()
 	// As of asOf, the running job has run 10s and the done job ran 9.5s.
@@ -371,7 +364,6 @@ func TestListJobsElapsedPagesKeepJobCompletedInTheSameSecondAsReference(t *testi
 func TestJobSortKeysAvoidUnrelatedParentRefresh(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 	require.NoError(t, err)
@@ -394,7 +386,6 @@ func TestJobSortKeysAvoidUnrelatedParentRefresh(t *testing.T) {
 func TestJobSortKeysFollowWrites(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	check := func() {
 		t.Helper()
@@ -490,7 +481,6 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ids := seedSortJobs(t, db, base)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = NULL, finished_at = ? WHERE id = ?`, preciseTimestampAt(base.Add(time.Minute)), ids[5])
@@ -566,32 +556,9 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			require.NoError(t, err)
 			check("", -1)
 		}},
-		{"free-form verdict", func(t *testing.T, db *DB, id int64) {
-			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='fix' WHERE id=?`, id)
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done' WHERE id=?`, id)
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
-			require.NoError(t, err)
-			_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
-			require.NoError(t, err)
-			var initial string
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
-			assert.Equal(t, "P", initial)
-			for _, verdict := range []struct{ output, want string }{{"High: token written to the log", "F"}, {"", ""}} {
-				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, verdict.output, id)
-				require.NoError(t, err)
-				_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
-				require.NoError(t, err)
-				var key string
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
-				assert.Equal(t, verdict.want, key)
-			}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			_, jobs := seedJobs(t, db, "/tmp/sort-content", 1)
 			tc.run(t, db, jobs[0].ID)
 		})
@@ -601,7 +568,6 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 func TestJobSortKeysOnPanelInserts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/sort/panel-inserts")
 	for _, parentFirst := range []bool{true, false} {
 		run := testUUID(fmt.Sprintf("panel-%t", parentFirst))
@@ -630,7 +596,6 @@ func TestJobSortKeysOnPanelInserts(t *testing.T) {
 func TestJobSortRefreshFailureAndRecovery(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 	require.NoError(t, err)
@@ -658,7 +623,6 @@ func TestJobSortRefreshFailureAndRecovery(t *testing.T) {
 func TestJobSortRefreshRespectsFilters(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	alphaRepo, alpha := seedJobs(t, db, "/tmp/sort-filter/alpha", 2)
 	_, beta := seedJobs(t, db, "/tmp/sort-filter/beta", 1)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = 'main' WHERE id IN (?, ?)`, alpha[0].ID, beta[0].ID)
@@ -681,7 +645,6 @@ func TestJobSortRefreshRespectsFilters(t *testing.T) {
 func TestPulledJobSortKeysOnFirstRead(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/sort/pulled")
 	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := started.Add(time.Minute)
@@ -696,4 +659,29 @@ func TestPulledJobSortKeysOnFirstRead(t *testing.T) {
 		require.Len(t, jobs, 1)
 		assert.InDelta(t, tc.want, jobs[0].SortKey[0], 0.00001)
 	}
+}
+
+func TestJobSortPanelResultAgent(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	ids := seedSortJobs(t, db, time.Now().UTC())
+	parentID := ids[len(ids)-1]
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET agent = 'alpha', structured_output = json_set(structured_output, '$.source_labels', json_array('alpha')) WHERE job_id = ?`, parentID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'synth-model', panel_member_config_json = '' WHERE id = ?`, parentID)
+	require.NoError(t, err)
+	sort := WithSort(JobSort{Column: JobSortAgent, Ascending: true})
+	jobs, err := db.ListJobs("", "", 0, 0, sort)
+	require.NoError(t, err)
+	require.NotEmpty(t, jobs)
+	assert.Equal(t, parentID, jobs[0].ID)
+
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_member_config_json = '{"instructions":"Verify findings"}' WHERE id = ?`, parentID)
+	require.NoError(t, err)
+	jobs, err = db.ListJobs("", "", 0, 0, sort)
+	require.NoError(t, err)
+	i := slices.IndexFunc(jobs, func(job ReviewJob) bool { return job.ID == parentID })
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "codex", jobs[i].Agent)
+	assert.Equal(t, "synth-model", jobs[i].Model)
 }

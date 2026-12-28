@@ -53,21 +53,17 @@ func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
 
 	repo.CommitFile("two.txt", "two", "two")
 	second := repo.Run("rev-parse", "HEAD")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	require.Len(t, schedules, 1)
 	assert.Equal(t, second, (<-schedules).Head)
 	// A timer for the first commit must not flush the newer batch.
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", first)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", first)
 	assert.Empty(t, requests)
 	// The current timer flushes the entire accumulated range exactly once.
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", second)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", second)
 	require.Len(t, requests, 1)
 	assert.Equal(t, base+".."+second, (<-requests).GitRef)
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", second)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", schedule.Branch, "--quiet-head", second)
 	assert.Empty(t, requests)
 }
 
@@ -93,18 +89,16 @@ func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 			repo.CommitFile("base.txt", "base", "base")
 			base := repo.Run("rev-parse", "HEAD")
 			repo.CommitFile("one.txt", "one", "one")
-			_, _, err := executePostCommitCmd("--repo", repo.Dir)
-			require.NoError(t, err)
+			runPostCommit(t, "--repo", repo.Dir)
 			assert.Empty(t, requests)
 			if trigger == "count" {
 				repo.CommitFile("two.txt", "two", "two")
-				_, _, err = executePostCommitCmd("--repo", repo.Dir)
+				runPostCommit(t, "--repo", repo.Dir)
 			} else {
 				branch := repo.Run("branch", "--show-current")
 				head := repo.Run("rev-parse", "HEAD")
 				flushPushedBranch(t.Context(), repo.Dir, branch, head)
 			}
-			require.NoError(t, err)
 			require.Len(t, requests, 1)
 			assert.Equal(t, base+".."+repo.Run("rev-parse", "HEAD"), (<-requests).GitRef)
 		})
@@ -179,19 +173,17 @@ func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	branch := repo.Run("branch", "--show-current")
 
 	// The daemon runs the quiet flush and reads its exit status: an error
 	// tells it to retry, since the range stays pending.
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", branch, "--quiet-head", head)
+	_, _, err := executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", branch, "--quiet-head", head)
 	require.Error(t, err)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 
 	fail.Store(false)
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", branch, "--quiet-head", head)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", branch, "--quiet-head", head)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef, "the retry flushes the same pending range")
 }
 
@@ -203,8 +195,7 @@ func TestPostCommitQuietFlushReportsBusyBatchLock(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
 	repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	branch := repo.Run("branch", "--show-current")
 
 	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)

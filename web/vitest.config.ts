@@ -21,6 +21,7 @@ export default defineConfig({
         ]
       : ["default"],
     exclude: ["tests/e2e/**", "node_modules/**"],
+    css: { include: [/ReviewContent\.svelte/] },
     environment: "jsdom",
     environmentOptions: {
       jsdom: { url: "http://127.0.0.1/" },

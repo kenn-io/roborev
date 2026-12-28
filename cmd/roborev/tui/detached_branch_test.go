@@ -100,6 +100,11 @@ func TestDetachedBranchLabel(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "non-ASCII ref is cut between characters",
+			job:  storage.ReviewJob{JobType: storage.JobTypeReview, GitRef: "релиз", CommitID: &commitID},
+			want: detachedLabelPrefix + "рел)",
+		},
+		{
 			name: "empty ref",
 			job:  storage.ReviewJob{JobType: storage.JobTypeReview},
 			want: "",

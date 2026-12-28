@@ -56,7 +56,7 @@ func TestWaitForJobCompletionReturnsNotFoundImmediately(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/jobs":
 			jobCalls++
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+			writeJobs(w, nil)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -96,7 +96,7 @@ func TestAuthJobPollingStopsOnTerminalDenial(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.URL.Path == "/api/jobs" && tc.status != "" {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 23, Status: tc.status}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 23, Status: tc.status}})
 					return
 				}
 				w.WriteHeader(http.StatusUnauthorized)
@@ -137,7 +137,7 @@ func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/jobs":
 				jobCalls++
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}}})
+				writeJobs(w, []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}})
 			case "/api/review":
 				reviewCalls++
 				writeJSON(w, storage.Review{JobID: 123, Output: "completed"})

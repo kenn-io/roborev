@@ -81,6 +81,43 @@ func TestHealthCIPollerRepositoryFailureAndRecovery(t *testing.T) {
 	assert.NotEmpty(t, health.RecentErrors, "recovery preserves error history")
 }
 
+func TestHealthCIPollerSkippedCheckPermission(t *testing.T) {
+	h, server := newCIHealthHarness(t)
+	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
+	h.Cfg.CI.SkipLabels = []string{"skip-review"}
+	h.Poller.errorLog.LogError("worker", "earlier error", 0)
+	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+		var prs []ghPR
+		for n := 1; n <= 12; n++ {
+			prs = append(prs, ghPR{Number: n, HeadRefOid: fmt.Sprintf("head-%d", n), Labels: []string{"skip-review"}})
+		}
+		return prs, nil
+	}
+	checks := 0
+	h.Poller.setSkippedCheckFn = func(string, string, string) error {
+		checks++
+		return fmt.Errorf("create skipped check run: %w", githubIntegrationDenied())
+	}
+	statuses := h.CaptureCommitStatuses()
+	assert := assert.New(t)
+	for range 2 {
+		h.Poller.poll(t.Context())
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.True(health.Healthy)
+		assert.True(health.Ready)
+		assert.Equal(3, health.ErrorCount)
+		require.Len(t, health.RecentErrors, 3)
+		assert.Contains(health.RecentErrors[0].Message, "acme/web")
+		assert.Contains(health.RecentErrors[1].Message, "acme/api")
+		assert.Equal("earlier error", health.RecentErrors[2].Message)
+		assert.Equal("ci", health.RecentErrors[0].Component)
+		assert.Contains(health.RecentErrors[0].Message, "Checks: Read and write")
+		assert.Equal(24, checks)
+		assert.Len(*statuses, 24)
+		assert.Contains(*statuses, capturedStatus{Repo: "acme/api", SHA: "head-1", State: "success", Desc: "Review skipped: label skip-review"})
+	}
+}
+
 func TestHealthCIPollerPRFailureContinuesPolling(t *testing.T) {
 	h, server := newCIHealthHarness(t)
 	h.stubProcessPRGit()
@@ -1174,6 +1211,7 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 			require.NoError(t, os.WriteFile(
 				filepath.Join(upstream.Root, "objects", "info", "alternates"),
 				[]byte(filepath.Join(fork.Root, "objects")+"\n"), 0o644))
+			require.NoError(t, os.Remove(filepath.Join(h.RepoPath, ".git"))) // clone needs an empty folder
 			dev.Run("clone", "--quiet", "--no-local", upstream.Root, h.RepoPath)
 			require.Equal(t, oldHead,
 				strings.Fields(dev.Run("ls-remote", upstream.Root, "refs/pull/7/head"))[0])

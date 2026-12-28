@@ -118,3 +118,59 @@ func TestCapabilityProbeRefreshesResolvedExecutable(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilityProbeSeparatesSymlinkedDispatchers(t *testing.T) {
+	// One dispatcher picks its backend by invocation name, so two symlinks to
+	// it can support different flags.
+	dispatcher := writeTempCommand(t, `#!/bin/sh
+case "$(basename "$0")" in
+json-agent) echo '--output-format' ;;
+*) echo 'usage' ;;
+esac
+`)
+	dir := t.TempDir()
+	jsonAgent := filepath.Join(dir, "json-agent")
+	plainAgent := filepath.Join(dir, "plain-agent")
+	require.NoError(t, os.Symlink(dispatcher, jsonAgent))
+	require.NoError(t, os.Symlink(dispatcher, plainAgent))
+
+	supported, err := copilotSupportsJSONOutput(t.Context(), jsonAgent)
+	require.NoError(t, err)
+	assert.True(t, supported)
+	supported, err = copilotSupportsJSONOutput(t.Context(), plainAgent)
+	require.NoError(t, err)
+	assert.False(t, supported)
+}
+
+func TestCapabilityProbeCachesAcceptedNonzeroHelp(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "probes")
+	flags := "--allow-all-tools --stream --output-format --disable-builtin-mcps --available-tools --dangerously-bypass-approvals-and-sandbox --ignore-user-config"
+	command := writeTempCommand(t, fmt.Sprintf("#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho probe >> %q\necho %q\nexit 1\n", marker, flags))
+
+	for range 2 {
+		for name, probe := range map[string]func(context.Context, string) (bool, error){
+			"copilot tools":           copilotSupportsAllowAllTools,
+			"copilot stream":          copilotSupportsStreamOff,
+			"copilot json":            copilotSupportsJSONOutput,
+			"copilot mcp":             copilotSupportsDisableBuiltInMCPs,
+			"copilot available tools": copilotSupportsAvailableTools,
+		} {
+			supported, err := probe(t.Context(), command)
+			require.NoError(t, err, name)
+			assert.True(t, supported, name)
+		}
+	}
+	// The permissive probe accepts the nonzero exit; the strict probe sharing
+	// its cache entry must still reject it.
+	supported, err := codexSupportsDangerousFlag(t.Context(), command, true)
+	require.NoError(t, err)
+	assert.True(t, supported)
+	supported, err = codexSupportsIgnoreUserConfig(t.Context(), command)
+	require.NoError(t, err)
+	assert.False(t, supported)
+
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(data), "probe\n"),
+		"one probe for --help and one for codex exec --ignore-user-config --help")
+}

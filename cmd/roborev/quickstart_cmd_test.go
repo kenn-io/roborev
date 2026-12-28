@@ -3,17 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/githook"
 )
 
 func TestCheckConfiguredAgentRequiresNonEmptyGlobalDefault(t *testing.T) {
@@ -167,24 +168,6 @@ func TestCheckSkillsAcceptsAgentFixAndRefine(t *testing.T) {
 	}
 }
 
-func TestAgentsWithRequiredQuickstartSkills_UnknownAgentNoBlankLabel(t *testing.T) {
-	// Unknown agent enum still produces a non-empty label (never "for ").
-	statuses := []skills.AgentStatus{
-		{
-			Agent:     skills.Agent("future-agent"),
-			Available: true,
-			Skills: map[string]skills.SkillState{
-				"roborev-fix":    skills.SkillCurrent,
-				"roborev-refine": skills.SkillCurrent,
-			},
-		},
-	}
-	got := agentsWithRequiredQuickstartSkills(statuses)
-	require.Len(t, got, 1)
-	assert.Equal(t, "future-agent", got[0])
-	assert.NotContains(t, strings.Join(got, " and "), "  ")
-}
-
 func TestQuickstartCheckIDsStableNine(t *testing.T) {
 	assert.Equal(t, []string{
 		"daemon_running",
@@ -261,6 +244,57 @@ func newTempGitRepo(t *testing.T) string {
 	cmd.Dir = dir
 	require.NoError(t, cmd.Run())
 	return dir
+}
+
+func TestDetectStateMissingHookOnExcludedBranch(t *testing.T) {
+	setupFastPolling(t)
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	repo := newTempGitRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`excluded_branch_patterns = ["*"]`), 0o600))
+	got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
+	assert.Equal(t, statusMissing, got.Status)
+	assert.Equal(t, "roborev install-hook", got.FixCommand)
+	assert.Contains(t, got.Details, "commits are not auto-reviewed; branch")
+	assert.Contains(t, got.Details, "excluded")
+}
+
+func TestDetectStateAutomaticReviews(t *testing.T) {
+	setupFastPolling(t)
+	for _, tc := range []struct{ name, cfg, state string }{
+		{"pattern", `excluded_branch_patterns = ["ma*"]`, ""},
+		{"removed", "", "removed"},
+		{"paused", "", "paused"},
+		{"paused and excluded", `excluded_branches = ["main"]`, "paused"},
+		{"removed and excluded", `excluded_branches = ["main"]`, "removed"},
+		{"offline", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := newTempGitRepo(t)
+			require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/main").Run())
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.cfg), 0o600))
+			require.NoError(t, githook.Install(filepath.Join(repo, ".git", "hooks"), "post-commit", false))
+			if tc.name != "offline" {
+				newMockDaemonBuilder(t).WithHandler("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"tracked":true,"repo":{"review_state":%q}}`, tc.state)
+				}).Build()
+			}
+			got := quickstartCheckByID(t, detectState(t.Context(), repo, true), "post_commit_hook")
+			if tc.state == "" && tc.cfg == "" {
+				assert.Equal(t, statusOK, got.Status)
+				assert.Equal(t, "post-commit hook installed", got.Details)
+			} else {
+				assert.Equal(t, checkStatus("disabled"), got.Status)
+				if tc.cfg != "" {
+					assert.Contains(t, got.Details, "excluded")
+				}
+				if tc.state != "" {
+					assert.Contains(t, got.Details, tc.state)
+				}
+			}
+		})
+	}
 }
 
 func TestDetectStateSchema(t *testing.T) {

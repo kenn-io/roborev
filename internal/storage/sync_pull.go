@@ -3,21 +3,14 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"time"
 )
 
-// A queued foreground write waits at most one budget plus the current row
-// and its commit before the pull yields the write gate.
-const pullTxBudget = 500 * time.Microsecond
-
-// pullSession reuses one connection and its compiled statements across pages.
+// pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
 	db      *DB
 	conn    *sql.Conn
-	stmts   statementCache
-	started time.Time
-	budget  time.Duration
+	active  bool
 	jobs    bool
 	changed bool
 	cancels []func()
@@ -29,7 +22,7 @@ func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pullSession{db: db, conn: conn, budget: pullTxBudget}, nil
+	return &pullSession{db: db, conn: conn}, nil
 }
 
 // pullOne runs one row in its own transaction for callers outside the sync worker.
@@ -54,12 +47,11 @@ func pullOne[T any](db *DB, jobs bool, row func(context.Context, *pullSession) (
 
 func (s *pullSession) close() {
 	s.rollback()
-	_ = s.stmts.close()
 	_ = s.conn.Close()
 }
 
 func (s *pullSession) begin(ctx context.Context, jobs bool) error {
-	if !s.started.IsZero() {
+	if s.active {
 		return nil
 	}
 	// Attempt changes always lock attempts before entering the write gate.
@@ -69,8 +61,6 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		}
 	}
 	if _, err := s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		// Finalize statements while their driver connection is still alive.
-		_ = s.stmts.close()
 		discardConn(s.conn)
 		if jobs {
 			s.db.attempts.mu.Unlock()
@@ -78,7 +68,7 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		return err
 	}
 	s.jobs = jobs
-	s.started = time.Now()
+	s.active = true
 	return nil
 }
 
@@ -87,22 +77,21 @@ func (s *pullSession) reset() {
 		s.db.attempts.mu.Unlock()
 	}
 	s.jobs = false
-	s.started = time.Time{}
+	s.active = false
 	s.changed = false
 	s.cancels = nil
 }
 
 func (s *pullSession) rollback() {
-	if !s.started.IsZero() {
+	if s.active {
 		// rollbackConn discards the connection if SQLite cannot roll back.
-		_ = s.stmts.close()
 		_ = rollbackConn(s.conn)
 		s.reset()
 	}
 }
 
 func (s *pullSession) commit(ctx context.Context) error {
-	if s.started.IsZero() {
+	if !s.active {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -125,38 +114,23 @@ func (s *pullSession) commit(ctx context.Context) error {
 	return nil
 }
 
-func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) error {
+func (s *pullSession) finishRow(changed bool, err error) error {
 	if err != nil {
 		s.rollback()
 		return err
 	}
 	s.changed = s.changed || changed
-	if time.Since(s.started) >= s.budget {
-		return s.commit(ctx)
-	}
 	return nil
 }
 
 func (s *pullSession) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query)
-	if err != nil {
-		return nil, err
-	}
-	return stmt.ExecContext(ctx, args...)
+	return s.conn.ExecContext(ctx, query, args...)
 }
 
 func (s *pullSession) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query)
-	if err != nil {
-		return nil, err
-	}
-	return stmt.QueryContext(ctx, args...)
+	return s.conn.QueryContext(ctx, query, args...)
 }
 
 func (s *pullSession) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	if stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query); err == nil {
-		return stmt.QueryRowContext(ctx, args...)
-	}
-	// Unprepared, the same query reports its failure from Scan.
 	return s.conn.QueryRowContext(ctx, query, args...)
 }

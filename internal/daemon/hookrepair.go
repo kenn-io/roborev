@@ -14,10 +14,10 @@ import (
 )
 
 // repairRegisteredHooks reconciles roborev-managed git hooks in registered
-// repos against the running binary. Upgrades performed by older updaters or
-// outside `roborev update` (install scripts, manual downloads) leave hooks
-// pointing at a stale binary; repairing at daemon startup self-heals them
-// because the post-upgrade daemon always runs the new binary.
+// repos at daemon startup. It updates outdated hook scripts but keeps the
+// program a hook names while that program can run, even an older roborev. A
+// hook whose program is missing, or sits in a mise or Homebrew version folder,
+// gets the path from daemonHookBinary instead.
 func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
 	binary, err := daemonHookBinary()
 	if errors.Is(err, errEphemeralDaemon) {
@@ -62,20 +62,23 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		}
 		return
 	}
-	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath); err != nil {
+	if _, err := githook.RepairRepoHooks(ctx, root, binaryPath, true); err != nil {
 		log.Printf("Warning: failed to repair hooks in %s: %v", root, err)
 	}
-	if githook.Missing(ctx, root, "post-rewrite") {
-		log.Printf("Warning: missing post-rewrite hook in %s -- run 'roborev init' to install", root)
-	}
-	if githook.Missing(ctx, root, "pre-push") {
-		log.Printf("Warning: missing pre-push hook in %s -- run 'roborev init' to install", root)
+	for _, name := range githook.HookNames[1:] {
+		if inactiveCompanion(ctx, root, name) {
+			log.Printf("Warning: missing or inactive %s hook in %s -- run 'roborev init' to install", name, root)
+		}
 	}
 }
 
+func inactiveCompanion(ctx context.Context, root, name string) bool {
+	return !githook.NotInstalled(ctx, root, "post-commit") && !githook.HookActive(ctx, root, name)
+}
+
 // ReadOnlyHookWarnings collects hook diagnostics without writing anything:
-// outdated version markers, hooks baked with a binary other than binaryPath,
-// and missing companion hooks. The daemon logs them for repos whose hooks
+// outdated version markers, hooks whose binary needs replacing,
+// and inactive companion hooks. The daemon logs them for repos whose hooks
 // directory it must not write; the doctor command reports them for the
 // current repo.
 func ReadOnlyHookWarnings(ctx context.Context, root, binaryPath string) []string {
@@ -87,21 +90,12 @@ func ReadOnlyHookWarnings(ctx context.Context, root, binaryPath string) []string
 		warnings = append(warnings,
 			fmt.Sprintf("Warning: post-commit hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
 	}
-	if githook.NeedsUpgrade(ctx, root, "post-rewrite", githook.PostRewriteVersionMarker) ||
-		githook.Missing(ctx, root, "post-rewrite") {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: missing or outdated post-rewrite hook in %s -- run 'roborev init' to install", root))
-	} else if githook.HookBinaryStale(ctx, root, "post-rewrite", binaryPath) {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: post-rewrite hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
-	}
-	if githook.NeedsUpgrade(ctx, root, "pre-push", githook.PrePushVersionMarker) ||
-		githook.Missing(ctx, root, "pre-push") {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: missing or outdated pre-push hook in %s -- run 'roborev init' to install", root))
-	} else if githook.HookBinaryStale(ctx, root, "pre-push", binaryPath) {
-		warnings = append(warnings,
-			fmt.Sprintf("Warning: pre-push hook in %s points at a stale roborev binary -- run 'roborev init' to update it", root))
+	for _, name := range githook.HookNames[1:] {
+		if githook.NeedsUpgrade(ctx, root, name, githook.VersionMarker(name)) || inactiveCompanion(ctx, root, name) {
+			warnings = append(warnings, fmt.Sprintf("Warning: missing, inactive, or outdated %s hook in %s -- run 'roborev init' to install", name, root))
+		} else if githook.HookBinaryStale(ctx, root, name, binaryPath) {
+			warnings = append(warnings, fmt.Sprintf("Warning: %s hook in %s points at a stale roborev binary -- run 'roborev init' to update it", name, root))
+		}
 	}
 	return warnings
 }

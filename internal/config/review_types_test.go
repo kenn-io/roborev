@@ -124,6 +124,13 @@ func TestReviewTypeDefinitionsValidateNamesAndTemplates(t *testing.T) {
 			wantErr: "reserved",
 		},
 		{
+			name: "goal command reserved",
+			types: map[string]ReviewTypeSpec{
+				"goal": {Template: "review.md"},
+			},
+			wantErr: "reserved",
+		},
+		{
 			name: "missing template",
 			types: map[string]ReviewTypeSpec{
 				"api-contract": {},
@@ -224,9 +231,15 @@ func TestCustomReviewTypeWorkflowOverrides(t *testing.T) {
 	repoCfg.Review.Types["thermonuclear"] = ReviewTypeSpec{
 		Template: "repo.tmpl",
 	}
-	assert.True(t, HasWorkflowAgentOverrideFromConfig(
-		repoCfg, globalCfg, "thermonuclear", "thorough",
-	))
+	globalCfg.DefaultAgent = "default-agent"
+	globalCfg.DefaultModel = "default-model"
+	assert.False(t, HasWorkflowAgentOverrideFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Empty(t, ResolveWorkflowModelFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Equal(t, "default-agent", ResolveAgentForWorkflowFromConfig("", repoCfg, globalCfg, "thermonuclear", "thorough"))
+	assert.Equal(t, "default-model", ResolveModelForWorkflowFromConfig("", repoCfg, globalCfg, "thermonuclear", "thorough"))
+
+	delete(repoCfg.Review.Types, "thermonuclear")
+	assert.True(t, HasWorkflowAgentOverrideFromConfig(repoCfg, globalCfg, "thermonuclear", "thorough"))
 	assert.Equal(t, "global-model", ResolveWorkflowModelFromConfig(
 		repoCfg, globalCfg, "thermonuclear", "thorough",
 	))

@@ -15,17 +15,12 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestGoalReviewIsNotCodeFixCandidate(t *testing.T) {
-	failed := "F"
-	assert.False(t, isFixCandidateJob(storage.ReviewJob{JobType: storage.JobTypeGoalReview, Verdict: &failed}))
-}
-
 func TestFixSingleGoalReviewRejected(t *testing.T) {
 	var reviews atomic.Int64
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}})
 		case "/api/review":
 			reviews.Add(1)
 			http.Error(w, "unexpected review fetch", http.StatusBadRequest)
@@ -37,12 +32,12 @@ func TestFixSingleGoalReviewRejected(t *testing.T) {
 	patchServerAddr(t, ts.URL)
 	cmd, _ := newTestCmd(t)
 	tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
-	err := fixSingleJob(cmd, t.TempDir(), 99, fixOptions{agentName: "test"}, tracker)
+	err := fixSingleJob(cmd, singleCheckoutRoots(t.TempDir()), 99, fixOptions{agentName: "test"}, tracker)
 	require.ErrorContains(t, err, "goal reviews")
 	assert.Zero(t, reviews.Load(), "reject intent reviews before entering the code-fix flow")
 }
 
-func TestFixBatchRejectsGoalReviewsBeforeProcessing(t *testing.T) {
+func TestFixBatchSkipsGoalReviews(t *testing.T) {
 	for _, verdict := range []string{"P", "F"} {
 		for _, tc := range []struct {
 			name string
@@ -66,7 +61,7 @@ func TestFixBatchRejectsGoalReviewsBeforeProcessing(t *testing.T) {
 							job.JobType = storage.JobTypeGoalReview
 							job.Verdict = &verdict
 						}
-						writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+						writeJobs(w, []storage.ReviewJob{job})
 					case "/api/review":
 						reviews.Add(1)
 						review := storage.Review{Output: "No issues found.", VerdictBool: new(1)}
@@ -89,12 +84,13 @@ func TestFixBatchRejectsGoalReviewsBeforeProcessing(t *testing.T) {
 				cmd, _ := newTestCmd(t)
 				tester := agent.NewTestAgent()
 				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+				tracker := &fixSessionTracker{base: tester, out: io.Discard}
 				err := processFixBatch(t.Context(), cmd, roots, tc.ids, 0,
-					fixOptions{agentName: "test", quiet: true},
-					&fixSessionTracker{base: tester, out: io.Discard})
-				require.ErrorContains(t, err, "goal reviews cannot be fixed as code")
-				assert.Zero(reviews.Load())
-				assert.Zero(mutations.Load())
+					fixOptions{agentName: "test", quiet: true}, tracker)
+				require.NoError(t, err)
+				require.ErrorContains(t, tracker.firstFailure, "goal reviews cannot be fixed as code")
+				assert.Equal(int64(len(tc.ids)-1), reviews.Load())
+				assert.Equal(int64(len(tc.ids)-1), mutations.Load())
 				assert.Empty(tester.Calls())
 			})
 		}

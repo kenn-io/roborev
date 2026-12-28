@@ -51,7 +51,6 @@ func storedJobEnqueuedAt(t *testing.T, db *DB, jobID int64) time.Time {
 
 func newSyncTestHelper(t *testing.T) *syncTestHelper {
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "Failed to get machine ID")

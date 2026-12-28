@@ -87,7 +87,7 @@ func TestVimNavigationPagesAndEnds(t *testing.T) {
 			content := strings.Repeat("line\n", 100)
 			m.currentReview = &storage.Review{Output: content, Prompt: content}
 			m.commitMsgContent, m.patchText = content, content
-			m.logLines = make([]logLine, 100)
+			m.fullLog.lines = make([]logLine, 100)
 			m.releaseNotes = []storage.ReleaseNote{{Name: "Release", Body: content}}
 			m.mdCache = nil // navigation must also work before a cached render
 			scroll := func(m model) int {

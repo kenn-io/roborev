@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -34,10 +35,16 @@ func (g *writeGate) acquire(ctx context.Context) error {
 type writeGateConnector struct {
 	driver.Connector
 	gate *writeGate
+	// stmtCacheSize caps each connection's statement cache. Tests lower it.
+	stmtCacheSize int
 }
 
 func newWriteGateConnector(base driver.Connector) *writeGateConnector {
-	return &writeGateConnector{Connector: base, gate: &writeGate{queue: semaphore.NewWeighted(1)}}
+	return &writeGateConnector{
+		Connector:     base,
+		gate:          &writeGate{queue: semaphore.NewWeighted(1)},
+		stmtCacheSize: stmtCacheSize,
+	}
 }
 
 // sqliteGateConn lists the interfaces provided by modernc's connections.
@@ -57,13 +64,65 @@ func (c *writeGateConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &writeGateConn{sqliteGateConn: conn.(sqliteGateConn), gate: c.gate}, nil
+	stmts, err := simplelru.NewLRU[string, sqliteStmt](c.stmtCacheSize, nil)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return &writeGateConn{sqliteGateConn: conn.(sqliteGateConn), gate: c.gate, stmts: stmts, stmtCacheSize: c.stmtCacheSize}, nil
 }
 
+// stmtCacheSize bounds each connection's statement cache. It is the default
+// statement_cache_capacity of pgx v5.13.0 (conn.go:172), the PostgreSQL
+// driver this package also uses.
+const stmtCacheSize = 512
+
+// sqliteStmt lists the interfaces provided by modernc's statements.
+type sqliteStmt interface {
+	driver.Stmt
+	driver.StmtExecContext
+	driver.StmtQueryContext
+}
+
+// writeGateConn gates writes and reuses compiled statements. modernc compiles
+// every connection-level Exec and Query from scratch, and SQL parsing took
+// about a sixth of an idle daemon's CPU. database/sql never uses a connection
+// from two goroutines at once, so the cache needs no lock.
 type writeGateConn struct {
 	sqliteGateConn
 	gate    *writeGate
 	holding bool
+	// stmts holds idle statements. A statement leaves the cache while it
+	// runs, so a nested use of the same query prepares its own.
+	stmts         *simplelru.LRU[string, sqliteStmt]
+	stmtCacheSize int
+}
+
+// takeStmt removes query's statement from the cache, preparing it on a miss.
+func (c *writeGateConn) takeStmt(ctx context.Context, query string) (sqliteStmt, error) {
+	if stmt, ok := c.stmts.Peek(query); ok {
+		c.stmts.Remove(query)
+		return stmt, nil
+	}
+	stmt, err := c.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.(sqliteStmt), nil
+}
+
+// putStmt returns an idle statement to the cache, closing whichever statement
+// the cache no longer keeps.
+func (c *writeGateConn) putStmt(query string, stmt sqliteStmt) {
+	if _, ok := c.stmts.Peek(query); ok {
+		_ = stmt.Close()
+		return
+	}
+	if c.stmts.Len() == c.stmtCacheSize {
+		if _, oldest, ok := c.stmts.RemoveOldest(); ok {
+			_ = oldest.Close()
+		}
+	}
+	c.stmts.Add(query, stmt)
 }
 
 func (c *writeGateConn) release() {
@@ -151,11 +210,29 @@ func (c *writeGateConn) gatedQuery(ctx context.Context, query string, run func()
 }
 
 func (c *writeGateConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	return c.gatedExec(ctx, query, func() (driver.Result, error) { return c.sqliteGateConn.ExecContext(ctx, query, args) })
+	return c.gatedExec(ctx, query, func() (driver.Result, error) {
+		stmt, err := c.takeStmt(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		defer c.putStmt(query, stmt)
+		return stmt.ExecContext(ctx, args)
+	})
 }
 
 func (c *writeGateConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	return c.gatedQuery(ctx, query, func() (driver.Rows, error) { return c.sqliteGateConn.QueryContext(ctx, query, args) })
+	return c.gatedQuery(ctx, query, func() (driver.Rows, error) {
+		stmt, err := c.takeStmt(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := stmt.QueryContext(ctx, args)
+		if err != nil {
+			c.putStmt(query, stmt)
+			return nil, err
+		}
+		return &cachedStmtRows{RowsColumnScanner: rows.(driver.RowsColumnScanner), done: func() { c.putStmt(query, stmt) }}, nil
+	})
 }
 
 func (c *writeGateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
@@ -176,9 +253,14 @@ func (c *writeGateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (dri
 }
 
 func (c *writeGateConn) Close() error {
-	err := c.sqliteGateConn.Close()
+	var errs []error
+	for _, stmt := range c.stmts.Values() {
+		errs = append(errs, stmt.Close())
+	}
+	c.stmts.Purge()
+	errs = append(errs, c.sqliteGateConn.Close())
 	c.release()
-	return err
+	return errors.Join(errs...)
 }
 
 func (c *writeGateConn) endTx(err error) error {
@@ -193,6 +275,19 @@ type writeGateTx struct {
 
 func (t *writeGateTx) Commit() error   { return t.conn.endTx(t.Tx.Commit()) }
 func (t *writeGateTx) Rollback() error { return t.conn.endTx(t.Tx.Rollback()) }
+
+// cachedStmtRows returns its statement to the cache once the rows close, and
+// keeps the RowsColumnScanner path database/sql prefers.
+type cachedStmtRows struct {
+	driver.RowsColumnScanner
+	done func()
+}
+
+func (r *cachedStmtRows) Close() error {
+	err := r.RowsColumnScanner.Close()
+	r.done()
+	return err
+}
 
 // database/sql closes driver rows once.
 type writeGateRows struct {

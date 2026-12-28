@@ -28,6 +28,11 @@ var (
 		`^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$`)
 )
 
+// AllowedAgentNames lists valid workflow agents for help and error messages.
+func AllowedAgentNames() string {
+	return strings.Join(allowedAgents, ", ")
+}
+
 // WorkflowConfig holds the parameters for generating a GitHub
 // Actions workflow.
 type WorkflowConfig struct {
@@ -74,7 +79,7 @@ func (c *WorkflowConfig) Validate() error {
 		if !contains(allowedAgents, ag) {
 			return fmt.Errorf(
 				"invalid agent %q (valid: %s)",
-				ag, strings.Join(allowedAgents, ", "))
+				ag, AllowedAgentNames())
 		}
 	}
 	if c.RoborevVersion != "" &&
@@ -383,7 +388,6 @@ jobs:
           roborev ci review \
             --agent "{{ .AgentCSV }}" \
             --synthesis-agent "{{ .SynthesisAgent }}" \
-            --ref "${{"{{"}} github.event.pull_request.base.sha {{"}}"}}..${{"{{"}} github.event.pull_request.head.sha {{"}}"}}" \
             --comment \
             --gh-repo "${{"{{"}} github.repository {{"}}"}}" \
             --pr "${{"{{"}} github.event.pull_request.number {{"}}"}}"

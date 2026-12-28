@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"html"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +25,7 @@ import (
 
 func TestServiceSearchModesAndCoverage(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -63,7 +62,7 @@ func TestServiceSearchModesAndCoverage(t *testing.T) {
 
 func TestServiceReportsUnavailableVectorLegAndAutoDegrades(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -91,7 +90,7 @@ func TestServiceReportsUnavailableVectorLegAndAutoDegrades(t *testing.T) {
 
 func TestServiceCoverageMarksAnIncompleteMirrorPartial(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -110,7 +109,7 @@ func TestServiceCoverageMarksAnIncompleteMirrorPartial(t *testing.T) {
 
 func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	longOutput := strings.Repeat("x", 2100) + " semantic-target \x1b[31mcolored\x1b[0m \x01end"
 	matching := queryTestDocument(1, "match", longOutput, queryDocOptions{})
 	belowFloor := queryTestDocument(2, "below", "unrelated", queryDocOptions{})
@@ -141,10 +140,10 @@ func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 	assert.LessOrEqual(t, utf8.RuneCountInString(hit.Excerpt), excerptRuneLimit)
 }
 
-func TestServiceLexicalExcerptIsEscapedSanitizedAndRuneBounded(t *testing.T) {
+func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
-	output := "<script>alert(1)</script> needle \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
+	index := openGenerationTestIndex(t)
+	output := `if a < b && name != "x" needle` + " \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
 	doc := queryTestDocument(1, "group", output, queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -155,65 +154,108 @@ func TestServiceLexicalExcerptIsEscapedSanitizedAndRuneBounded(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Hits, 1)
 	excerpt := result.Hits[0].Excerpt
-	assert.NotContains(t, excerpt, "<script>")
-	assert.Contains(t, excerpt, "&lt;script&gt;")
+	assert.Contains(t, excerpt, `if a < b && name != "x" needle`)
 	assert.NotContains(t, excerpt, "\x1b")
 	assert.NotContains(t, excerpt, "\x02")
-	assert.LessOrEqual(t, lexicalExcerptContentRunes(excerpt), excerptRuneLimit)
+	assert.LessOrEqual(t, utf8.RuneCountInString(excerpt), excerptRuneLimit)
 }
 
-func TestSanitizeLexicalExcerptTruncatesContentBeforeExpandingMarkers(t *testing.T) {
-	tests := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "match ending at content boundary",
-			raw:  strings.Repeat("a", 599) + "\ue000b\ue001tail",
-			want: strings.Repeat("a", 599) + "<mark>b</mark>",
-		},
-		{
-			name: "content boundary inside match",
-			raw:  "\ue000" + strings.Repeat("界", 601) + "\ue001",
-			want: "<mark>" + strings.Repeat("界", 600) + "</mark>",
-		},
-		{
-			name: "controls ANSI and HTML remain sanitized",
-			raw:  "\ue000" + strings.Repeat("x", 590) + "\x1b[31m<script>\x02\ue001tail",
-			want: "<mark>" + strings.Repeat("x", 590) + "&lt;script&gt;</mark>ta",
-		},
-		{
-			name: "unbalanced private markers are normalized",
-			raw:  "\ue001x\ue000" + strings.Repeat("y", 700),
-			want: "x<mark>" + strings.Repeat("y", 599) + "</mark>",
-		},
-	}
+func TestServiceLexicalExcerptKeepsTheReviewsSpelling(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "long",
+		strings.Repeat("filler ", 200)+"Müller and café超时 end "+strings.Repeat("after ", 100), queryDocOptions{})
+	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	model := testSpace("spelling", 2)
+	seedActiveGeneration(t, index, model, map[string][]vector.ChunkVector{
+		doc.DocKey: {{ChunkIndex: 0, Vector: vector.Vector{0, 1}}},
+	})
+	service := NewService(newServiceStore(doc), index,
+		&serviceEmbedder{space: model, query: vector.Vector{1, 0}}, activeServiceRuntime(model))
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			excerpt := sanitizeLexicalExcerpt(tc.raw)
-			assert.Equal(t, tc.want, excerpt)
-			assert.Equal(t, excerptRuneLimit, lexicalExcerptContentRunes(excerpt))
-			assert.Equal(t, strings.Count(excerpt, "<mark>"), strings.Count(excerpt, "</mark>"))
-			assert.NotContains(t, excerpt, "\ue000")
-			assert.NotContains(t, excerpt, "\ue001")
-			assert.NotContains(t, excerpt, "\x1b")
-			assert.NotContains(t, excerpt, "\x02")
-			assert.NotContains(t, excerpt, "<script>")
+	for _, mode := range []SearchMode{ModeLexical, ModeHybrid} {
+		for query, want := range map[string]string{"muller": "Müller", "cafe超时": "café超时"} {
+			result, err := service.Search(ctx, SearchParams{Query: query, Mode: mode, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1, "%s %s", mode, query)
+			excerpt := result.Hits[0].Excerpt
+			assert.Contains(t, excerpt, want, "%s %s", mode, query)
+			assert.Contains(t, excerpt, "… ", "%s %s", mode, query)
+		}
+	}
+}
+
+// Unspaced scripts are cut in SQL, which can end inside a two-part emoji.
+func TestServiceUnspacedExcerptKeepsFlagsWhole(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "group", "検索x"+strings.Repeat("🇺🇸", excerptRuneLimit), queryDocOptions{})
+	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	service := NewService(newServiceStore(doc), index, nil,
+		&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+	result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, result.Hits, 1)
+	assert.True(t, strings.HasSuffix(result.Hits[0].Excerpt, "🇺🇸"), "excerpt: %q", result.Hits[0].Excerpt)
+}
+
+// Folding and control removal can shrink the SQL cut below the rune limit.
+func TestServiceUnspacedExcerptKeepsFlagsWholeWhenTextShrinks(t *testing.T) {
+	for name, padding := range map[string]string{
+		"folded": "x" + strings.Repeat("ß", 100), "carriage returns": strings.Repeat("a\r\n", 51),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "検索x"+padding+strings.Repeat("🇺🇸", excerptRuneLimit),
+				queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt := result.Hits[0].Excerpt
+			assert.True(t, strings.HasSuffix(excerpt, "🇺🇸"), "excerpt: %q", excerpt)
 		})
 	}
 }
 
-func lexicalExcerptContentRunes(excerpt string) int {
-	withoutMarkers := strings.ReplaceAll(excerpt, "<mark>", "")
-	withoutMarkers = strings.ReplaceAll(withoutMarkers, "</mark>", "")
-	return utf8.RuneCountInString(html.UnescapeString(withoutMarkers))
+// The index splits words at marks, so a snippet can end inside a character.
+func TestServiceWordExcerptKeepsLettersAndTheirMarksWhole(t *testing.T) {
+	for name, word := range map[string]string{"hindi": "क्ष", "thai": "น้ำ"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "needle "+strings.Repeat(word+" ", 100), queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "needle", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt, cut := strings.CutSuffix(result.Hits[0].Excerpt, " … ")
+			assert.True(t, cut, "excerpt: %q", excerpt)
+			assert.True(t, strings.HasSuffix(strings.TrimSpace(excerpt), word), "excerpt: %q", excerpt)
+		})
+	}
+}
+
+func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
+	want := strings.Repeat("界", excerptRuneLimit)
+	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))
 }
 
 func TestServiceHybridGroupsPanelMembersBeforeFusionAndFiltersMembers(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	panel := "00000000-0000-4000-8000-000000009999"
 	lexicalMember := queryTestDocument(1, panel, "retry-safe lexical winner", queryDocOptions{verdict: "pass"})
 	semanticMember := queryTestDocument(2, panel, "wording independent match", queryDocOptions{verdict: "pass"})
@@ -278,10 +320,13 @@ func TestServicePageDropsReviewsThatNoLongerMatchCanonically(t *testing.T) {
 			source.Verdict = "fail"
 			store.docs[base.DocKey] = source
 		},
+		"missing repository": func(store *serviceStore) {
+			delete(store.repos, base.Source.RepoID)
+		},
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
-			index := openQueryTestIndex(t)
+			index := openGenerationTestIndex(t)
 			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{base}, nil)
 			require.NoError(t, err)
 			store := newServiceStore(base)
@@ -294,7 +339,12 @@ func TestServicePageDropsReviewsThatNoLongerMatchCanonically(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Empty(t, result.Hits)
-			assert.Equal(t, 1, runtime.wakes)
+			assert.Equal(t, map[int64]struct{}{base.Source.JobID: {}}, runtime.wokenJobs)
+			if name == "missing repository" {
+				assert.Equal(t, 1, runtime.changeWakes)
+			} else {
+				assert.Zero(t, runtime.changeWakes)
+			}
 		})
 	}
 }
@@ -306,7 +356,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 	newer := queryTestDocument(2, panel, "newer panel member", queryDocOptions{})
 
 	t.Run("lexical", func(t *testing.T) {
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{older, newer}, nil)
 		require.NoError(t, err)
 		store := newServiceStore(older, newer)
@@ -321,7 +371,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 	})
 
 	t.Run("semantic", func(t *testing.T) {
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{older, newer}, nil)
 		require.NoError(t, err)
 		model := testSpace("panel-alternate", 2)
@@ -345,7 +395,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 
 func TestServiceSemanticCandidateCeiling(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	const deepLimit = 5
 	const count = deepLimit + 1
 	docs := make([]searchdoc.Document, 0, count)
@@ -400,7 +450,7 @@ func TestServiceSemanticCandidateCeiling(t *testing.T) {
 
 func TestServiceSemanticRefillsAfterCanonicalDeletions(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	target := candidateTarget(1)
 	stale := make([]searchdoc.Document, 0, target)
 	all := make([]searchdoc.Document, 0, target+1)
@@ -434,7 +484,12 @@ func TestServiceSemanticRefillsAfterCanonicalDeletions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Hits, 1)
 	assert.Equal(t, fresh.Source.ReviewID, result.Hits[0].ReviewID)
-	assert.Positive(t, runtime.wakes, "deleted reviews still in the sidecar wake the reconciler")
+	wantJobs := make(map[int64]struct{}, len(stale))
+	for _, doc := range stale {
+		wantJobs[doc.Source.JobID] = struct{}{}
+	}
+	assert.Equal(t, wantJobs, runtime.wokenJobs, "deleted reviews still in the sidecar wake their reconciler jobs")
+	assert.Zero(t, runtime.changeWakes)
 }
 
 func TestSemanticCeilingRequiresShortPageAndAboveFloorProbe(t *testing.T) {
@@ -449,7 +504,7 @@ func TestSemanticCeilingRequiresShortPageAndAboveFloorProbe(t *testing.T) {
 func TestServiceQueryEmbeddingHasIndependentThreeSecondTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 		require.NoError(t, err)
@@ -515,9 +570,10 @@ func (s *serviceStore) GetRepoByID(id int64) (*storage.Repo, error) {
 }
 
 type serviceRuntime struct {
-	mu     sync.Mutex
-	health HealthSnapshot
-	wakes  int
+	mu          sync.Mutex
+	health      HealthSnapshot
+	wokenJobs   map[int64]struct{}
+	changeWakes int
 }
 
 func (r *serviceRuntime) Health() HealthSnapshot {
@@ -526,10 +582,19 @@ func (r *serviceRuntime) Health() HealthSnapshot {
 	return cloneHealth(r.health)
 }
 
-func (r *serviceRuntime) Wake() {
+func (r *serviceRuntime) WakeJob(jobID int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.wakes++
+	if r.wokenJobs == nil {
+		r.wokenJobs = map[int64]struct{}{}
+	}
+	r.wokenJobs[jobID] = struct{}{}
+}
+
+func (r *serviceRuntime) WakeChanges() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.changeWakes++
 }
 
 type serviceEmbedder struct {
@@ -596,7 +661,7 @@ func TestSemanticLegIgnoresVectorsForReplacedContent(t *testing.T) {
 	for _, reembed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reembed=%t", reembed), func(t *testing.T) {
 			ctx := t.Context()
-			index := openQueryTestIndex(t)
+			index := openGenerationTestIndex(t)
 			original := queryTestDocument(1, "group", "original matching content", queryDocOptions{})
 			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{original}, nil)
 			require.NoError(t, err)
@@ -633,7 +698,7 @@ func TestSemanticLegIgnoresVectorsForReplacedContent(t *testing.T) {
 
 func TestServiceHybridBreaksEqualFusedScoresByRecencyAndLoadsThePageOnce(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	older := queryTestDocument(1, "older-group", "lexical needle only", queryDocOptions{
 		finished: time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC),
 	})
@@ -659,12 +724,12 @@ func TestServiceHybridBreaksEqualFusedScoresByRecencyAndLoadsThePageOnce(t *test
 	assert.Equal(t, older.Source.ReviewID, result.Hits[1].ReviewID)
 	assert.Equal(t, []string{MatchLexical}, result.Hits[1].MatchedIn)
 	assert.InDelta(t, result.Hits[0].Score, result.Hits[1].Score, 1e-15)
-	assert.Contains(t, result.Hits[1].Excerpt, "<mark>needle</mark>")
+	assert.Contains(t, result.Hits[1].Excerpt, "lexical needle only")
 	assert.Equal(t, 1, store.lookups, "one canonical query loads the whole page")
 }
 
 func TestServiceHybridWidensLexicalWithoutRepeatingSemanticQuery(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	var docs []searchdoc.Document
 	vectors := make(map[string][]vector.ChunkVector)
 	for i := range 13 {
@@ -709,7 +774,7 @@ func TestServiceHybridWidensLexicalWithoutRepeatingSemanticQuery(t *testing.T) {
 
 func TestServiceSinceFilterIsExactWithinOneSecondOnBothLegs(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	second := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	// RFC3339Nano stores these as "...12:00:00Z" and "...12:00:00.9Z"; as
 	// text the later one sorts first.
@@ -750,7 +815,7 @@ func TestServiceSinceFilterIsExactWithinOneSecondOnBothLegs(t *testing.T) {
 }
 
 func TestServiceCredentialRejectedReasonAndRecovery(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -781,7 +846,7 @@ func TestServiceCredentialRejectedReasonAndRecovery(t *testing.T) {
 
 func TestServiceHybridDeletedReviewContributesNoEvidence(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	panel := "00000000-0000-4000-8000-000000009999"
 	deleted := queryTestDocument(1, panel, "needle needle needle", queryDocOptions{})
 	survivor := queryTestDocument(2, panel, "unrelated wording", queryDocOptions{})
@@ -813,5 +878,6 @@ func TestServiceHybridDeletedReviewContributesNoEvidence(t *testing.T) {
 	for _, hit := range result.Hits {
 		assert.NotEqual(t, deleted.Source.ReviewID, hit.ReviewID)
 	}
-	assert.Positive(t, runtime.wakes)
+	assert.Equal(t, map[int64]struct{}{deleted.Source.JobID: {}}, runtime.wokenJobs)
+	assert.Zero(t, runtime.changeWakes)
 }

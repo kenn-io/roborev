@@ -25,6 +25,19 @@ async function left(element: Locator): Promise<number | undefined> {
   return (await element.boundingBox())?.x;
 }
 
+async function expectOverlayScrollbar(
+  frame: Locator,
+  scroller: Locator,
+  { hover = true }: { hover?: boolean } = {},
+): Promise<void> {
+  await expect.poll(() => overflows(scroller)).toBe(true);
+  expect(await scrollbarWidth(scroller)).toBe(0);
+  if (hover) await scroller.hover();
+  await expect(
+    frame.locator('.kit-scrollbar--y[data-visible="true"]'),
+  ).toBeVisible();
+}
+
 test("keeps the centered release notes column in place when a longer release scrolls", async ({
   page,
 }) => {
@@ -66,13 +79,7 @@ test("keeps the centered release notes column in place when a longer release scr
   const shortX = await left(heading);
 
   await page.getByRole("button", { name: /Long release/ }).click();
-  await expect.poll(() => overflows(copy)).toBe(true);
-  expect(await scrollbarWidth(copy)).toBe(0);
-  await copy.hover();
-  await expect(
-    copyFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
-  ).toBeVisible();
-
+  await expectOverlayScrollbar(copyFrame, copy);
   expect(await left(heading)).toBe(shortX);
 });
 
@@ -116,12 +123,7 @@ test("keeps repository counts in place when expanding branches makes the picker 
 
   await row.locator(".expand-btn").click();
   await expect(page.locator(".branch-item").first()).toBeVisible();
-  expect(await overflows(list)).toBe(true);
-  expect(await scrollbarWidth(list)).toBe(0);
-  await expect(
-    dropdown.locator('.kit-scrollbar--y[data-visible="true"]'),
-  ).toBeVisible();
-
+  await expectOverlayScrollbar(dropdown, list, { hover: false });
   expect(await left(count)).toBe(collapsedX);
 });
 
@@ -156,13 +158,7 @@ test("keeps job table columns in place when opening a review makes the table scr
   await expect(
     page.getByRole("region", { name: "Review details" }),
   ).toBeVisible();
-  await expect.poll(() => overflows(table)).toBe(true);
-  expect(await scrollbarWidth(table)).toBe(0);
-  await table.hover();
-  await expect(
-    frame.locator('.kit-scrollbar--y[data-visible="true"]'),
-  ).toBeVisible();
-
+  await expectOverlayScrollbar(frame, table);
   expect(await headerPositions()).toEqual(closedPositions);
 });
 
@@ -185,13 +181,10 @@ test("keeps a rich review expanded inside the dock without triggering a root scr
   expect(await overflows(reviewContent)).toBe(false);
 
   const dockFrame = page.locator(".kit-bottom-dock__body-frame");
-  const dockBody = dockFrame.locator(".kit-bottom-dock__body");
-  await expect.poll(() => overflows(dockBody)).toBe(true);
-  expect(await scrollbarWidth(dockBody)).toBe(0);
-  await dockBody.hover();
-  await expect(
-    dockFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
-  ).toBeVisible();
+  await expectOverlayScrollbar(
+    dockFrame,
+    dockFrame.locator(".kit-bottom-dock__body"),
+  );
 });
 
 test("keeps the login card in place when it makes a short window scroll, then returns the width", async ({
@@ -218,12 +211,7 @@ test("keeps the login card in place when it makes a short window scroll, then re
   releaseSession();
   const login = page.getByLabel("Daemon token");
   await expect(login).toBeVisible();
-  expect(await overflows(scroller)).toBe(true);
-  expect(await scrollbarWidth(scroller)).toBe(0);
-  await scroller.hover();
-  await expect(
-    appFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
-  ).toBeVisible();
+  await expectOverlayScrollbar(appFrame, scroller);
   expect(await left(brand)).toBe(checkingX);
 
   await login.fill(process.env.ROBOREV_E2E_TOKEN ?? "");
@@ -335,12 +323,7 @@ test.describe("recorded command in the Prompt tab", () => {
       expect(
         (await drawer.locator(".prompt-frame").boundingBox())?.height,
       ).toBeGreaterThanOrEqual(40);
-      expect(await overflows(row)).toBe(true);
-      expect(await scrollbarWidth(row)).toBe(0);
-      await row.hover();
-      await expect(
-        commandFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
-      ).toBeVisible();
+      await expectOverlayScrollbar(commandFrame, row);
 
       const handle = drawer.getByRole("separator");
       await handle.focus();

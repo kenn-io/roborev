@@ -46,7 +46,7 @@ func planLocalRemoval(agent kitagenthook.Agent, opts InstallOptions, preview *[]
 }
 
 func removeLocalHooks(root map[string]any, path string, agent kitagenthook.Agent, preview *[]string) (bool, error) {
-	hooks, err := hooksObject(root, path, profileDisplayName(agent))
+	hooks, err := objectField(root, "hooks", path, profileDisplayName(agent))
 	if err != nil {
 		return false, err
 	}

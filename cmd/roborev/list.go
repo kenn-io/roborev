@@ -6,17 +6,16 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -61,7 +60,7 @@ Examples:
 			if status.count > 1 {
 				return usageErr(cmd, fmt.Errorf("--status accepts one status; pass it once"))
 			}
-			if status.value != "" && !storage.JobStatus(status.value).Valid() {
+			if status.count > 0 && !storage.JobStatus(status.value).Valid() {
 				return validationErr(cmd, fmt.Errorf("unknown --status %q; use one of %s",
 					status.value, strings.Join(storage.JobStatusNames(), ", ")))
 			}
@@ -81,8 +80,8 @@ Examples:
 			// Use worktree root for branch detection, main repo root for API queries
 			// (daemon stores jobs under the main repo path).
 			localRepoPath := repoPath
-			if localRepoPath == "" && !ep.IsRemote() {
-				if root, err := gitrepo.Root(ctx, "."); err == nil {
+			if !ep.IsRemote() && (repoPath == "" || len(analysisFiles) > 0) {
+				if root, err := gitrepo.Root(ctx, cmp.Or(repoPath, ".")); err == nil {
 					localRepoPath = root
 				}
 			}
@@ -91,11 +90,11 @@ Examples:
 					repoPath = root
 				}
 			} else if repoPath != "" {
-				// Normalize explicit --repo to main repo root so worktree
-				// paths match the daemon's stored repo path.
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
 				}
+				repoPath = root
 			}
 			// Auto-resolve branch from the target repo when not specified.
 			if branch == "" && !allBranches && localRepoPath != "" {
@@ -152,19 +151,12 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
-				return fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-			}
-
-			var jobsResp struct {
+			jobsResp, err := decodeDaemonResponse[struct {
 				Jobs    []storage.ReviewJob `json:"jobs"`
 				HasMore bool                `json:"has_more"`
-			}
-			if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
-				return fmt.Errorf("failed to parse response: %w", err)
+			}](resp, "list jobs")
+			if err != nil {
+				return err
 			}
 
 			if jsonOutput {
@@ -187,7 +179,7 @@ Examples:
 				return nil
 			}
 
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+			w := texttable.NewWriter(os.Stdout)
 			showFiles := false
 			for _, j := range jobsResp.Jobs {
 				if len(j.AnalysisFiles) > 0 {
@@ -211,11 +203,11 @@ Examples:
 				}
 				if showFiles {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed, strings.Join(j.AnalysisFiles, ", "))
 				} else {
 					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
+						j.ID, git.ShortRef(j.GitRef), j.RepoName, j.Agent, j.Status,
 						pointerText(j.Verdict, "-"), elapsed)
 				}
 			}
@@ -269,7 +261,7 @@ func normalizeListFile(repoRoot, file string) string {
 			path = filepath.Join(repoRoot, path)
 		}
 		if abs, err := filepath.Abs(path); err == nil {
-			if rel, err := filepath.Rel(repoRoot, abs); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if rel, err := analysisFileRel(repoRoot, abs); err == nil && rel != "." && filepath.IsLocal(rel) {
 				clean = rel
 			}
 		}

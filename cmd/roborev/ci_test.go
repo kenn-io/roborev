@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gittest "go.kenn.io/kit/git/test"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -100,24 +103,16 @@ synthesis_reasoning = %q
 			} else {
 				args = append(args, "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false")
 			}
-			posted := make(chan string, 1)
+			var posted <-chan githubPublication
 			if tt.host == "github.com" {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
-					posted <- r.Header.Get("Authorization")
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusCreated)
-					_, _ = w.Write([]byte(`{"id":1}`))
-				}))
-				t.Cleanup(server.Close)
-				t.Setenv("GITHUB_API_URL", server.URL)
+				posted = captureGitHubPublication(t)
 			}
 			cmd := ciCmd()
 			cmd.SetArgs(args)
 			output := captureOutput(t, cmd.Execute)
 			if tt.host == "github.com" {
 				require.Len(t, posted, 1, "parent publishes after the agent completes")
-				assert.Equal(t, "Bearer publisher-sentinel", <-posted)
+				assert.Equal(t, "Bearer publisher-sentinel", (<-posted).authorization)
 			}
 			assert.Contains(t, output, "Combined test reviews")
 			assert.Contains(t, output, "Minor naming issue.", "stdout keeps below-threshold findings")
@@ -166,7 +161,7 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 	var synthesisCall invocation
 	synthesizer := &agent.FakeAgent{NameStr: "ci-moving-head-synthesizer", ReviewFn: func(_ context.Context, _, gitRef, prompt string, _ io.Writer) (string, error) {
 		synthesisCall = invocation{gitRef, prompt}
-		return `{"schema_version":4,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
+		return `{"schema_version":4,"summary":"Ch\u202eeck the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
 	}}
 	agent.RegisterForTest(t, reviewer)
 	agent.RegisterForTest(t, synthesizer)
@@ -191,6 +186,7 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 	}
 	assert.Equal(base+".."+head, synthesisCall.ref)
 	assert.Equal(2, strings.Count(synthesisCall.prompt, "tracked.go:3-5"), "both member findings keep their line ranges")
+	assert.Contains(output, "Check the original lines.")
 	assert.Contains(output, "tracked.go:3-5", "synthesis keeps the original location")
 	assert.Contains(output, "`"+head[:7]+"`", "the comment names the reviewed commit")
 }
@@ -315,66 +311,99 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Helper()
 	eventFile := filepath.Join(t.TempDir(), "event.json")
 	data, _ := json.Marshal(event)
-	if err := os.WriteFile(eventFile, data, 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(eventFile, data, 0o644))
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 
-func TestDetectGitRef(t *testing.T) {
+func setupGitHubPRRange(t *testing.T, base, head string) {
+	t.Helper()
 	setupFakeGitHubEvent(t, map[string]any{
 		"pull_request": map[string]any{
-			"base": map[string]string{
-				"sha": "aaa111",
-			},
-			"head": map[string]string{
-				"sha": "bbb222",
-			},
+			"base": map[string]string{"sha": base},
+			"head": map[string]string{"sha": head},
 		},
 	})
+}
 
-	ref, err := detectGitRef()
+func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip string) {
+	t.Helper()
+	repo = testutil.NewTestRepoWithCommit(t)
+	base = repo.HeadSHA()
+	branch := strings.TrimSpace(repo.RevParse("--abbrev-ref", "HEAD"))
+	repo.CheckoutNewBranch("feature")
+	head = repo.CommitFile("feature.txt", "feature", "feature work")
+	repo.CheckoutBranch(branch)
+	tip = repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "update review policy")
+	return repo, base, head, tip
+}
+
+func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo, _, head, tip := divergedCIRepo(t)
+	repo.CheckoutBranch("feature")
+	t.Chdir(repo.Path())
+	setupGitHubPRRange(t, tip, head)
+
+	reviewer := &agent.FakeAgent{NameStr: "ci-policy-reviewer", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+	}}
+	agent.RegisterForTest(t, reviewer)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	err := runCIReview(t.Context(), ciReviewOpts{agents: reviewer.Name(), reviewTypes: "default", synthesisAgent: reviewer.Name()})
 	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "ci_min_severity=critical")
+}
 
-	assert.Equal(t, "aaa111..bbb222", ref)
+func TestDetectGitRef(t *testing.T) {
+	repo, base, head, tip := divergedCIRepo(t)
+	setupGitHubPRRange(t, tip, head)
+	ref, configRef, err := detectGitRef(repo.Path())
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+head, ref)
+	require.Equal(t, tip, configRef)
+
+	missing := strings.Repeat("a", 40)
+	setupGitHubPRRange(t, missing, head)
+	_, _, err = detectGitRef(repo.Path())
+	require.ErrorContains(t, err, "fetch-depth: 0")
+	require.ErrorContains(t, err, missing)
+	require.ErrorContains(t, err, head)
 }
 
 func TestDetectGitRef_NoEnv(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_PATH", "")
 
-	_, err := detectGitRef()
+	_, _, err := detectGitRef(t.TempDir())
 	require.Error(t, err)
 }
 
-func TestDetectPRNumber_EventJSON(t *testing.T) {
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"number": 42,
-		},
+func TestDetectPRNumber(t *testing.T) {
+	t.Run("event JSON", func(t *testing.T) {
+		setupFakeGitHubEvent(t, map[string]any{
+			"pull_request": map[string]any{"number": 42},
+		})
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 42, pr)
 	})
 
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
+	t.Run("GITHUB_REF", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "refs/pull/123/merge")
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 123, pr)
+	})
 
-	assert.Equal(t, 42, pr)
-}
-
-func TestDetectPRNumber_GitHubRef(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "refs/pull/123/merge")
-
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
-
-	assert.Equal(t, 123, pr)
-}
-
-func TestDetectPRNumber_NoEnv(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "")
-
-	_, err := detectPRNumber()
-	require.Error(t, err)
+	t.Run("no env", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "")
+		_, err := detectPRNumber()
+		require.Error(t, err)
+	})
 }
 
 func TestDetectCIPullRequest(t *testing.T) {
@@ -389,6 +418,7 @@ func TestDetectCIPullRequest(t *testing.T) {
 			}{
 				{name: "environment request", want: want},
 				{name: "matching request", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source"}, want: want},
+				{name: "repository case", opts: ciReviewOpts{pr: 42, ghRepo: "Acme/Source", glRepo: "Acme/Source"}, want: want},
 				{name: "different request", opts: ciReviewOpts{pr: 7}},
 				{name: "different repository with same number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/other", glRepo: "acme/other"}},
 				{name: "different host with same repository and number", opts: ciReviewOpts{pr: 42, ghRepo: "acme/source", glRepo: "acme/source", glHost: "https://other.example.com"}, env: map[string]string{"GITHUB_API_URL": "https://other.example.com/api/v3/"}},
@@ -695,22 +725,30 @@ func TestDetectGitLabGitRef(t *testing.T) {
 
 func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	clearForgeCIEnv(t)
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"base": map[string]string{"sha": "ghbase"},
-			"head": map[string]string{"sha": "ghhead"},
-		},
-	})
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	setupGitHubPRRange(t, base, head)
 	t.Setenv("CI_COMMIT_SHA", "glhead")
 	t.Setenv("CI_MERGE_REQUEST_DIFF_BASE_SHA", "glbase")
 
-	ghRef, err := detectGitRefForForge(ciForgeGitHub, t.TempDir())
+	ghRef, _, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
 	require.NoError(t, err)
-	assert.Equal(t, "ghbase..ghhead", ghRef)
+	assert.Equal(t, base+".."+head, ghRef)
 
-	glRef, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
+	glRef, _, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "glbase..glhead", glRef)
+}
+
+func TestTrustedCIRepoConfigRefSHA256Root(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	tree := repo.Run("rev-parse", "HEAD^{tree}")
+
+	got, err := trustedCIRepoConfigRef(t.Context(), repo.Root, "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, tree, got)
 }
 
 func TestTrustedCIRepoConfigRefUsesPreReviewCommit(t *testing.T) {
@@ -744,20 +782,7 @@ func TestDetectGitLabGitRef_DivergedBranches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 
-			repo := testutil.NewTestRepoWithCommit(t)
-			mergeBase := repo.HeadSHA()
-			defaultBranch := strings.TrimSpace(
-				repo.RevParse("--abbrev-ref", "HEAD"))
-
-			// Source branch: one commit on top of the merge base.
-			repo.CheckoutNewBranch("feature")
-			head := repo.CommitFile("feature.txt", "feature", "feature work")
-
-			// Target branch advances after the divergence.
-			repo.CheckoutBranch(defaultBranch)
-			targetTip := repo.CommitFile("target.txt", "target", "target work")
-			assert.NotEqual(mergeBase, targetTip)
-
+			repo, mergeBase, head, targetTip := divergedCIRepo(t)
 			clearForgeCIEnv(t)
 			t.Setenv("CI_COMMIT_SHA", head)
 			t.Setenv(tt.baseEnv, targetTip)
@@ -962,16 +987,8 @@ func TestDetectGitLabGitRef_FirstPushWithoutDefaultBranchErrors(t *testing.T) {
 		defaultBranch string
 		wantSubstring string
 	}{
-		{
-			name:          "Unset",
-			defaultBranch: "",
-			wantSubstring: "CI_DEFAULT_BRANCH",
-		},
-		{
-			name:          "NotInClone",
-			defaultBranch: "no-such-branch",
-			wantSubstring: "could not be resolved",
-		},
+		{name: "Unset", defaultBranch: "", wantSubstring: "CI_DEFAULT_BRANCH"},
+		{name: "NotInClone", defaultBranch: "no-such-branch", wantSubstring: "could not be resolved"},
 	}
 
 	for _, tt := range tests {
@@ -1399,33 +1416,27 @@ func TestPostGitLabCIComment_CreatesNewNote(t *testing.T) {
 	assert.Contains(t, api.createdBodies[0], "review body")
 }
 
-func TestPostGitLabCIComment_UpsertUpdatesExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
+func TestPostGitLabCIComment_ExistingNote(t *testing.T) {
+	for _, upsert := range []bool{true, false} {
+		t.Run(fmt.Sprintf("upsert=%v", upsert), func(t *testing.T) {
+			api := &stubGitLabNotesAPI{
+				existingNotes: []map[string]any{
+					{"id": 42, "body": glpkg.CommentMarker + "\nold"},
+				},
+			}
+			api.start(t)
+
+			require.NoError(t, postGitLabCIComment(
+				t.Context(), ciReviewOpts{}, "review body", upsert, "", stubMRRef))
+			written, untouched := api.createdBodies, api.updatedBodies
+			if upsert {
+				written, untouched = api.updatedBodies, api.createdBodies
+			}
+			require.Len(t, written, 1)
+			assert.Empty(t, untouched)
+			assert.Contains(t, written[0], "review body")
+		})
 	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", true, "", stubMRRef))
-	require.Len(t, api.updatedBodies, 1)
-	assert.Empty(t, api.createdBodies)
-	assert.Contains(t, api.updatedBodies[0], "review body")
-}
-
-func TestPostGitLabCIComment_WithoutUpsertIgnoresExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
-	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", false, "", stubMRRef))
-	require.Len(t, api.createdBodies, 1)
-	assert.Empty(t, api.updatedBodies)
 }
 
 func TestPostGitLabCIComment_UsesExplicitFlagsOverEnv(t *testing.T) {
@@ -1554,132 +1565,6 @@ func TestExtractHeadSHA(t *testing.T) {
 	}
 }
 
-func TestResolveAgentList(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		agents := config.ResolveCIAgents(
-			"codex,gemini", nil, nil)
-		assert.False(t, len(agents) != 2 ||
-			agents[0] != "codex" ||
-			agents[1] != "gemini")
-	})
-
-	t.Run("default", func(t *testing.T) {
-		agents := config.ResolveCIAgents("", nil, nil)
-		assert.False(t, len(agents) != 1 || agents[0] != "")
-	})
-}
-
-func TestResolveReviewTypes(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes(
-			"security,design", nil, nil)
-		assert.Len(t, types, 2)
-	})
-
-	t.Run("default", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes("", nil, nil)
-		assert.False(t, len(types) != 1 || types[0] != "security")
-	})
-}
-
-func TestResolveAgentList_EmptyFlag(t *testing.T) {
-	// Comma-only flag should resolve to empty list.
-	agents := config.ResolveCIAgents(",", nil, nil)
-	assert.Empty(t, agents)
-}
-
-func TestResolveReviewTypes_EmptyFlag(t *testing.T) {
-	// Whitespace-comma flag should resolve to empty list.
-	types := config.ResolveCIReviewTypes(" , ", nil, nil)
-	assert.Empty(t, types)
-}
-
-func TestResolveCIUpsertComments(t *testing.T) {
-	tests := []struct {
-		name   string
-		repo   *config.RepoConfig
-		global *config.Config
-		want   bool
-	}{
-		{
-			name: "nil/nil defaults to false",
-			repo: nil, global: nil, want: false,
-		},
-		{
-			name:   "global true",
-			repo:   nil,
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   true,
-		},
-		{
-			name:   "global false",
-			repo:   nil,
-			global: &config.Config{CI: config.CIConfig{UpsertComments: false}},
-			want:   false,
-		},
-		{
-			name: "repo true overrides global false",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: new(true)},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: false}},
-			want:   true,
-		},
-		{
-			name: "repo false overrides global true",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: new(false)},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   false,
-		},
-		{
-			name: "repo nil falls through to global",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: nil},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := config.ResolveCIUpsertComments(tt.repo, tt.global)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestResolveCIReasoning(t *testing.T) {
-	t.Run("explicit flag wins", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("high", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "high", got)
-	})
-
-	t.Run("legacy explicit flag is unchanged", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("thorough", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "thorough", got)
-	})
-
-	t.Run("repo override wins", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("", &config.RepoConfig{
-			CI: config.RepoCIConfig{Reasoning: "medium"},
-		}, &config.Config{})
-		require.NoError(t, err)
-		assert.Equal(t, "medium", got)
-	})
-
-	t.Run("invalid repo config falls back to default", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("", &config.RepoConfig{
-			CI: config.RepoCIConfig{Reasoning: "nope"},
-		}, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "thorough", got)
-	})
-}
-
 func TestCIGitHubClient_UsesGHAuthTokenFallback(t *testing.T) {
 	installFakeGHAuthToken(t, "gh-auth-token")
 	t.Setenv("GH_TOKEN", "")
@@ -1706,46 +1591,6 @@ func TestCIGitHubClient_UsesGitHubAPIURLForHostname(t *testing.T) {
 	assert.Equal(t, "auth token --hostname ghe.example.com", strings.TrimSpace(string(args)))
 }
 
-func TestResolveCIMinSeverity(t *testing.T) {
-	t.Run("explicit flag wins", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("HIGH", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "high", got)
-	})
-
-	t.Run("repo override beats global", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("", &config.RepoConfig{
-			CI: config.RepoCIConfig{MinSeverity: "medium"},
-		}, &config.Config{
-			CI: config.CIConfig{MinSeverity: "high"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "medium", got)
-	})
-
-	t.Run("invalid repo config falls through to valid global", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("", &config.RepoConfig{
-			CI: config.RepoCIConfig{MinSeverity: "bogus"},
-		}, &config.Config{
-			CI: config.CIConfig{MinSeverity: "critical"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "critical", got)
-	})
-}
-
-func TestResolveCISynthesisAgent(t *testing.T) {
-	got := config.ResolveCISynthesisAgent("", &config.RepoConfig{}, &config.Config{
-		CI: config.CIConfig{SynthesisAgent: "gemini"},
-	})
-	assert.Equal(t, "gemini", got)
-
-	got = config.ResolveCISynthesisAgent("codex", nil, &config.Config{
-		CI: config.CIConfig{SynthesisAgent: "gemini"},
-	})
-	assert.Equal(t, "codex", got)
-}
-
 // TestResolveCIAnthropicAPIKey must not run in parallel: it mutates
 // ANTHROPIC_API_KEY in the process environment.
 func TestResolveCIAnthropicAPIKey(t *testing.T) {
@@ -1755,30 +1600,10 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		envKey    string
 		want      string
 	}{
-		{
-			name:      "config key wins over env",
-			configKey: "sk-config",
-			envKey:    "sk-env",
-			want:      "sk-config",
-		},
-		{
-			name:      "env used when config empty",
-			configKey: "",
-			envKey:    "sk-env",
-			want:      "sk-env",
-		},
-		{
-			name:      "blank config falls through to env",
-			configKey: "   ",
-			envKey:    " sk-env ",
-			want:      "sk-env",
-		},
-		{
-			name:      "empty when neither is set",
-			configKey: "",
-			envKey:    "",
-			want:      "",
-		},
+		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
+		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
+		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
+		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1820,24 +1645,9 @@ func TestResolveCIReviewMinSeverity(t *testing.T) {
 		repoSetting string
 		want        string
 	}{
-		{
-			name:        "FlagBeatsRepoConfig",
-			flag:        "medium",
-			repoSetting: "critical",
-			want:        "medium",
-		},
-		{
-			name:        "RepoConfigAppliesWithoutFlag",
-			flag:        "",
-			repoSetting: "critical",
-			want:        "critical",
-		},
-		{
-			name:        "EmptyWhenNeitherIsSet",
-			flag:        "",
-			repoSetting: "",
-			want:        "",
-		},
+		{name: "FlagBeatsRepoConfig", flag: "medium", repoSetting: "critical", want: "medium"},
+		{name: "RepoConfigAppliesWithoutFlag", flag: "", repoSetting: "critical", want: "critical"},
+		{name: "EmptyWhenNeitherIsSet", flag: "", repoSetting: "", want: ""},
 	}
 
 	for _, tt := range tests {
@@ -2246,4 +2056,142 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
 			"an absolute path that resolves into the checkout is still the checkout")
 	})
+}
+
+type githubPublication struct {
+	authorization, body string
+}
+
+func captureGitHubPublication(t *testing.T) <-chan githubPublication {
+	t.Helper()
+	posted := make(chan githubPublication, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
+		var payload struct{ Body string }
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		posted <- githubPublication{r.Header.Get("Authorization"), payload.Body}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GITHUB_API_URL", server.URL)
+	return posted
+}
+
+func TestCIReviewPostsBeforeFailing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{"required failure", fmt.Errorf("review crashed"), "failed"},
+		{"quota skip", agent.WithLimitClassification(fmt.Errorf("exhausted"), agent.LimitClassification{Kind: agent.LimitKindQuota}), "skipped (quota)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearForgeCIEnv(t)
+			testenv.SetDataDir(t)
+			repo := testutil.NewTestRepoWithCommit(t)
+			t.Chdir(repo.Path())
+			t.Setenv("GH_TOKEN", "test-token")
+			posted := captureGitHubPublication(t)
+			clean := &agent.FakeAgent{NameStr: "ci-clean", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+			}}
+			other := &agent.FakeAgent{NameStr: "ci-other", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { return "", tc.err }}
+			agent.RegisterForTest(t, clean)
+			agent.RegisterForTest(t, other)
+			cmd := ciCmd()
+			cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "ci-clean,ci-other", "--review-types", "default", "--synthesis-agent", clean.Name(), "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false"})
+			err := cmd.Execute()
+			require.Len(t, posted, 1)
+			body := (<-posted).body
+			assert.Contains(t, body, "ci-clean completed")
+			assert.Contains(t, body, "ci-other "+tc.status)
+			if tc.status == "failed" {
+				require.ErrorContains(t, err, "a required reviewer failed")
+				assert.Contains(t, body, "**Verdict:** Review incomplete; a required reviewer failed.")
+				assert.NotContains(t, body, "**Verdict:** No ")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCIReviewBackupAgent(t *testing.T) {
+	kiro, err := agent.Get("kiro")
+	require.NoError(t, err)
+	t.Cleanup(func() { agent.Register(kiro) })
+	agent.Register(&agent.FakeAgent{NameStr: "kiro", ReviewFn: agent.NewTestAgent().Review})
+	clearForgeCIEnv(t)
+	dir := testenv.SetDataDir(t)
+	t.Chdir(testutil.NewTestRepoWithCommit(t).Path())
+	for _, name := range []string{"test", "kiro"} {
+		cfg := fmt.Sprintf("[ci]\nsynthesis_backup_agent = \" %s \"\n", name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600))
+		cmd := ciCmd()
+		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "test", "--review-types", "default,security", "--synthesis-agent", "missing-synth"})
+		output := captureOutput(t, cmd.Execute)
+		if name == "kiro" {
+			assert.Contains(t, output, "Synthesis unavailable")
+			continue
+		}
+		assert.Contains(t, output, "Test review output")
+		assert.NotContains(t, output, "Synthesis unavailable")
+	}
+}
+
+func TestCIReviewRepoMatrix(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo := testutil.NewTestRepoWithCommit(t)
+	t.Chdir(repo.Path())
+	for _, reviews := range []string{`test = ["default", "security"]`, ""} {
+		repo.CommitFile(".roborev.toml", "[ci]\nagents = [\"test\"]\n[ci.reviews]\n"+reviews+"\n", "configure reviews")
+		repo.CommitFile("example.go", "package example\n// "+reviews+"\n", "review change")
+		cmd := ciCmd()
+		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--synthesis-agent", "missing-synth"})
+		var err error
+		output := captureOutput(t, func() error { err = cmd.Execute(); return err })
+		require.NoError(t, err)
+		if reviews == "" {
+			assert.Equal(t, "roborev: skipped: [ci.reviews] lists no reviews", strings.TrimSpace(output))
+		} else {
+			assert.Equal(t, 2, strings.Count(output, "Test review output"))
+		}
+	}
+}
+
+func TestCIReviewMatrixFlags(t *testing.T) {
+	type pair = config.AgentReviewType
+	cfg := &config.Config{CI: config.CIConfig{Agents: []string{"droid"}, Reviews: map[string][]string{
+		"claude-code": {"design"}, "droid": {"default", "security"},
+	}}}
+	for _, tc := range []struct {
+		agents, types string
+		want          []pair
+	}{
+		{"", "", []pair{{Agent: "claude-code", ReviewType: "design"}, {Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
+		{"claude", "", []pair{{Agent: "claude", ReviewType: "design"}}},
+		{"test,test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
+		{"", "review", []pair{{Agent: "droid", ReviewType: "default"}}},
+		{"droid", "", []pair{{Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
+		{"test,droid", "design", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "droid", ReviewType: "design"}}},
+	} {
+		got, err := ciReviewMatrix(ciReviewOpts{agents: tc.agents, reviewTypes: tc.types}, nil, nil, cfg)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+	cfg.CI.Reviews["claude"] = []string{"design"}
+	got, err := ciReviewMatrix(ciReviewOpts{agents: "claude"}, nil, nil, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []pair{{Agent: "claude", ReviewType: "design"}}, got)
+	got, err = ciReviewMatrix(ciReviewOpts{}, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []pair{{ReviewType: "security"}}, got)
+	for _, opts := range []ciReviewOpts{{agents: ","}, {reviewTypes: ","}} {
+		_, err := ciReviewMatrix(opts, nil, nil, cfg)
+		require.Error(t, err)
+	}
 }

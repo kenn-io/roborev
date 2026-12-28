@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -34,8 +35,6 @@ import (
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 )
-
-const hookOutputWaitDelay = time.Second
 
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
@@ -49,6 +48,7 @@ type HookRunner struct {
 	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
 	cancelShell   context.CancelFunc
 	shutdownGrace time.Duration
+	outputGrace   time.Duration // how long shutdown waits for a stopped hook's output
 	newKataClient func(workdir string) kata.Client
 	onKataPublish func(ctx context.Context, hook config.HookConfig, event Event, workdir string)
 }
@@ -71,6 +71,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		shellCtx:      shellCtx,
 		cancelShell:   cancelShell,
 		shutdownGrace: 5 * time.Second,
+		outputGrace:   time.Second,
 	}
 	hr.newKataClient = hr.defaultKataClient
 
@@ -189,7 +190,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 			continue
 		}
 
-		if event.PanelFailureSummary && hook.Type != "kata" {
+		if event.PanelFailureSummary && hook.Type != "kata" && hook.Type != "beads" {
 			continue
 		}
 
@@ -297,18 +298,28 @@ func selectKataPublicationHook(hooks []config.HookConfig, branch, source string)
 	return chosen, true, nil
 }
 
-// HookEvents are the event types the daemon broadcasts to [[hooks]]. Add an
+// reviewEvents are the event types the daemon broadcasts to [[hooks]]. Add an
 // event here when the daemon starts publishing it, so configuration checks
 // such as roborev doctor accept hooks that subscribe to it.
-var HookEvents = []string{
+var reviewEvents = []string{
 	"review.started", "review.completed", "review.failed", "review.canceled",
 	"review.closed", "review.reopened", "review.commented", "review.remapped",
 }
 
+// HookEvents lists the events delivered to this hook type.
+func HookEvents(kind string) []string {
+	if kind == "kata" || kind == "beads" {
+		return []string{"review.completed", "review.failed"}
+	}
+	return append(reviewEvents, "goal_review.enqueued", "goal_review.started", "goal_review.completed",
+		"goal_review.failed", "goal_review.canceled", "goal_review.closed", "goal_review.reopened",
+		"goal_review.commented", "goal_review.watch_error")
+}
+
 // HookEventFires reports whether a hook's event pattern matches any event the
 // daemon broadcasts.
-func HookEventFires(pattern string) bool {
-	return slices.ContainsFunc(HookEvents, func(event string) bool {
+func HookEventFires(pattern, kind string) bool {
+	return slices.ContainsFunc(HookEvents(kind), func(event string) bool {
 		return matchEvent(pattern, event)
 	})
 }
@@ -379,26 +390,22 @@ func resolveCommand(hook config.HookConfig, event Event) string {
 
 // beadsCommand generates a bd create command for the beads built-in hook.
 func beadsCommand(event Event) string {
+	if !shouldFileIssue(event) {
+		return ""
+	}
 	repoName := event.RepoName
 	if repoName == "" {
 		repoName = filepath.Base(event.Repo)
 	}
 
-	shortSHA := gitpkg.ShortSHA(event.SHA)
+	shortSHA := gitpkg.ShortSHA(reviewedHead(event.SHA))
 
-	switch event.Type {
-	case "review.failed":
+	if event.Type == "review.failed" {
 		title := fmt.Sprintf("Review failed for %s (%s): run roborev show %d", repoName, shortSHA, event.JobID)
 		return fmt.Sprintf("bd create %s -p 1", ShellEscape(title))
-	case "review.completed":
-		if event.Verdict == "F" {
-			title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
-			return fmt.Sprintf("bd create %s -p 2", ShellEscape(title))
-		}
-		return "" // No issue for passing reviews
-	default:
-		return ""
 	}
+	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
+	return fmt.Sprintf("bd create %s -p 2", ShellEscape(title))
 }
 
 // interpolate replaces {var} template variables in a command string.
@@ -499,7 +506,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 	case <-hr.shellCtx.Done():
 		select {
 		case output = <-outputDone:
-		case <-time.After(hookOutputWaitDelay):
+		case <-time.After(hr.outputGrace):
 			_ = reader.Close()
 			output = <-outputDone
 		}
@@ -545,9 +552,9 @@ func (hr *HookRunner) postWebhook(webhookURL string, event Event) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024+utf8.UTFMax))
 		if len(body) > 0 {
-			hr.logger.Printf("Webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(string(body)))
+			hr.logger.Printf("Webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(textcut.PrefixBytes(string(body), 1024)))
 			return
 		}
 		hr.logger.Printf("Webhook error (url=%q): status %s", safeURL, resp.Status)
@@ -596,9 +603,9 @@ type kataCommit struct {
 	RepoIdentity string
 }
 
-// kataEventFiles reports whether an event should open an issue: a failed
+// shouldFileIssue reports whether an event should open an issue: a failed
 // review, or a completed review with findings.
-func kataEventFiles(event Event) bool {
+func shouldFileIssue(event Event) bool {
 	// The synthesis review carries the panel's result; filing for each member
 	// too would open duplicate issues for the same findings.
 	if event.PanelRole == storage.PanelRoleMember {
@@ -616,7 +623,7 @@ func kataEventFiles(event Event) bool {
 // kataCreateRequest builds the kata issue for an event, or ok=false when no
 // issue should be filed (e.g. a passing review).
 func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (kata.CreateReq, bool) {
-	if !kataEventFiles(event) {
+	if !shouldFileIssue(event) {
 		return kata.CreateReq{}, false
 	}
 	repoName := event.RepoName
@@ -741,7 +748,7 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 	if workdir == "" || !gitpkg.LooksLikeSHA(commit.SHA) {
 		return commit
 	}
-	if out, err := gitOutput(ctx, workdir, "log", "-1", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
+	if out, err := gitOutput(ctx, workdir, "log", "-1", "--encoding=UTF-8", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
 		if sha, subject, ok := strings.Cut(strings.TrimSpace(string(out)), "\x00"); ok {
 			commit.SHA, commit.Subject = sha, subject
 		}
@@ -787,11 +794,7 @@ func capBody(body string, jobID int64) string {
 		return body
 	}
 	marker := fmt.Sprintf("\n\n_[truncated; see roborev show %d]_", jobID)
-	keep := max(kataHookMaxBodyBytes-len(marker), 0)
-	for keep > 0 && !utf8.RuneStart(body[keep]) {
-		keep--
-	}
-	return body[:keep] + marker
+	return textcut.PrefixBytes(body, kataHookMaxBodyBytes-len(marker)) + marker
 }
 
 func dedupeStrings(in []string) []string {
@@ -819,7 +822,7 @@ func (hr *HookRunner) defaultKataClient(workdir string) kata.Client {
 // visibly because the hook is explicitly configured.
 func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir string) {
 	defer hr.wg.Done()
-	if !kataEventFiles(event) {
+	if !shouldFileIssue(event) {
 		return
 	}
 

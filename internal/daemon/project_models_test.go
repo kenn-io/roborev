@@ -3,7 +3,6 @@ package daemon
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -157,11 +156,9 @@ func TestEnqueueProjectModelFromBareWorktrees(t *testing.T) {
 			if explicit != "" {
 				explicitReasoning, wantReasoning = "high", "high"
 			}
-			request := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 				RepoPath: wt, GitRef: "HEAD", Agent: "test", Model: explicit, Reasoning: explicitReasoning,
-			})
-			response := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(response, request)
+			}))
 			require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 			var job storage.ReviewJob
 			testutil.DecodeJSON(t, response, &job)

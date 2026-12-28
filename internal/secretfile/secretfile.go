@@ -31,6 +31,18 @@ func Resolve(path string) (secretref.Secret, error) {
 	return secretref.Ref{File: path}.Resolve()
 }
 
+// ExpandHome expands ~ and ~/ without cleaning .. before the trusted walker inspects it.
+func ExpandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return home + strings.TrimPrefix(path, "~"), nil
+}
+
 // ReadOwnerOnly reads a secret file under Resolve's policy, and on macOS and
 // Linux also refuses one that group or others can access. Resolve accepts a
 // world-readable file owned by root, which would let any local user copy a
@@ -42,13 +54,9 @@ func ReadOwnerOnly(path string) (string, error) {
 	if err := CheckPath(path); err != nil {
 		return "", err
 	}
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return refuse("file home directory is unavailable")
-		}
-		// Joining would clean .. before the trusted walker inspects it.
-		path = home + strings.TrimPrefix(path, "~")
+	path, err := ExpandHome(path)
+	if err != nil {
+		return refuse("file home directory is unavailable")
 	}
 	if runtime.GOOS != "windows" && !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,16 +39,53 @@ func TestHandleEnqueueRejectsStrictToolsWithUnsupportedAgent(t *testing.T) {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	server := NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir, GitRef: "HEAD", Agent: agentName, ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "does not support strict review tools")
 	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 	assert.Zero(t, queued)
+}
+
+func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
+	server, db, repoDir := newTestServer(t)
+	const current, unsupported, supported = "strict-rerun-current", "strict-rerun-unsupported", "strict-rerun-supported"
+	agent.RegisterForTest(t, &strictWorkerTestAgent{structuredWorkerTestAgent: &structuredWorkerTestAgent{name: current}})
+	agent.RegisterForTest(t, &structuredWorkerTestAgent{name: unsupported})
+	agent.RegisterForTest(t, &strictWorkerTestAgent{structuredWorkerTestAgent: &structuredWorkerTestAgent{name: supported}})
+	testutil.InitTestGitRepo(t, repoDir)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(strictCustomTypeConfig), 0o644))
+
+	repo, err := db.GetOrCreateRepo(repoDir)
+	require.NoError(t, err)
+	sha := testutil.GetHeadSHA(t, repoDir)
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: current, ReviewType: "custom",
+	})
+	require.NoError(t, err)
+	_, err = db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, current, "prompt", "the stored findings"))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: unsupported}))
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "does not support strict review tools")
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, review.Output, "the stored findings")
+
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID, Agent: supported}))
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	rerun, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, supported, rerun.Agent)
+	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
 }
 
 func TestProcessJobRejectsStrictToolsBeforeInvokingAgent(t *testing.T) {
@@ -98,7 +134,7 @@ func TestPanelRerunKeepsFrozenToolPolicy(t *testing.T) {
 	_, rerunMembers := rerunAndLoadNewRun(t, server, db, oldRunUUID, synth.ID)
 	require.Len(t, rerunMembers, 1)
 	cfg := config.DefaultConfig()
-	settings, err := reviewJobSettings(&rerunMembers[0], member.RepoPath, cfg)
+	settings, err := reviewJobSettings(t.Context(), &rerunMembers[0], member.RepoPath, cfg)
 	require.NoError(t, err)
 	assert.Equal(t, &config.ReviewToolPolicy{Mode: "read-only", MCP: map[string][]string{}}, settings.Tools)
 }

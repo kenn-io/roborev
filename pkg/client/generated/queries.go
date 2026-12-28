@@ -14,6 +14,9 @@ type ListActivityQuery struct {
 }
 
 type ListBranchesQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Filter to branches in these repo paths
 	Repo []string `json:"repo,omitempty"`
 }
@@ -30,6 +33,9 @@ type ListCommentsQuery struct {
 }
 
 type GetCostQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Repo Repo root paths (repeatable)
 	Repo []string `json:"repo,omitempty"`
 
@@ -139,7 +145,7 @@ type ExportReviewsQuery struct {
 	// UpdatedSince Inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD). A filter that combines with since, until, cursor, and the other filters; ordering stays on completed_at.
 	UpdatedSince *string `json:"updated_since,omitempty"`
 
-	// Repo Exact exported repo identifier filter
+	// Repo Repository as exported in repo, or its HTTPS, ssh://, or git@host:org/repo remote address
 	Repo *string `json:"repo,omitempty"`
 
 	// Project Exact project display-name filter
@@ -193,6 +199,9 @@ type GetJobPatchQuery struct {
 }
 
 type ListJobsQuery struct {
+	// RangeFallback With shared_history=true, include ranges ending at the commit only when it has no exact review
+	RangeFallback *bool `json:"range_fallback,omitempty"`
+
 	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
 	SharedHistory *bool `json:"shared_history,omitempty"`
 
@@ -399,6 +408,9 @@ type ResolveRepoQuery struct {
 }
 
 type GetReviewQuery struct {
+	// RangeFallback Include ranges ending at the commit only when it has no exact review
+	RangeFallback *bool `json:"range_fallback,omitempty"`
+
 	// Repo Scope SHA lookup to the review history of this local repository path
 	Repo *string `json:"repo,omitempty"`
 
@@ -478,6 +490,9 @@ type StreamEventsQuery struct {
 }
 
 type GetSummaryQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// Findings Include finding outcomes
 	Findings *GetSummaryQueryFindings `json:"findings,omitempty"`
 

@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,8 +17,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/update"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -66,7 +68,7 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error { return nil }
 	updateSkillsForUpdateCommand = func(context.Context, string) error { return nil }
 	installedSkillsForUpdateCommand = func() bool { return true }
-	waitLegacyDaemonExitForCommand = func(context.Context, int) error { return nil }
+	waitLegacyDaemonExitForCommand = func(context.Context, *daemon.RuntimeInfo) error { return nil }
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
 	return info
 }
@@ -332,24 +334,21 @@ func TestUpdateCommandCancelDuringHookRepairSuppressesSuccess(t *testing.T) {
 
 func TestDiscoverDaemonForUpdateRemovesDeadRuntime(t *testing.T) {
 	stubUpdateCommand(t)
-	oldAlive := isPIDAliveForUpdate
-	t.Cleanup(func() { isPIDAliveForUpdate = oldAlive })
-	runtimePath := filepath.Join(t.TempDir(), "daemon.json")
-	require.NoError(t, os.WriteFile(runtimePath, []byte("{}"), 0o600))
+	testenv.SetDataDir(t)
+	path, err := daemon.RuntimeStore().Write(kitdaemon.RuntimeRecord{
+		PID: math.MaxInt32, Network: "tcp", Address: "127.0.0.1:1",
+	})
+	require.NoError(t, err)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return nil, errors.New("probe failed")
 	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: 42, SourcePath: runtimePath}}, nil
-	}
-	isPIDAliveForUpdate = func(int) bool { return false }
+	listAllRuntimes = daemon.ListAllRuntimes
 
 	info, err := discoverDaemonForUpdate()
 
 	require.NoError(t, err)
 	assert.Nil(t, info)
-	_, err = os.Stat(runtimePath)
-	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.NoFileExists(t, path)
 }
 
 func TestUpdateCommandCancelAfterInstallReleasesLease(t *testing.T) {
@@ -455,9 +454,9 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 	}))
 	runtimeInfo := &daemon.RuntimeInfo{PID: 42, Network: endpoint.Network, Address: endpoint.Address}
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return runtimeInfo, nil }
-	waitLegacyDaemonExitForCommand = func(_ context.Context, pid int) error {
+	waitLegacyDaemonExitForCommand = func(_ context.Context, previous *daemon.RuntimeInfo) error {
 		waitCalls.Add(1)
-		assert.Equal(t, runtimeInfo.PID, pid)
+		assert.Same(t, runtimeInfo, previous)
 		return nil
 	}
 	restartUpdatedDaemonForCommand = func(

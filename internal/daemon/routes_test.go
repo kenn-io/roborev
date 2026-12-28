@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +27,18 @@ import (
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
+
+func TestAPIRegistrationIsQuiet(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	old := os.Stderr
+	defer func() { os.Stderr = old; f.Close() }()
+	os.Stderr = f
+	specAPI()
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.Zero(t, info.Size())
+}
 
 // serveHuma sends a request through the server's mux (which
 // includes Huma-registered routes) and returns the recorder.
@@ -40,6 +55,11 @@ func serveHuma(
 	} else {
 		req = httptest.NewRequestWithContext(t.Context(), method, path, nil)
 	}
+	return serve(srv, req)
+}
+
+// serve sends req through the server's handler and returns the recorder.
+func serve(srv *Server, req *http.Request) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(rr, req)
 	return rr
@@ -586,41 +606,52 @@ func TestHumaExportReviewsValidation(t *testing.T) {
 	}
 }
 
-func TestHumaExportReviewsDefaultLimitIsBounded(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	seedHumaExportReviews(t, db, repo.ID, 501)
-
-	rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews", nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	var body struct {
-		Truncated  bool                   `json:"truncated"`
-		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
-	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Len(t, body.Reviews, 500)
-	assert.True(t, body.Truncated)
+// seedManyExportReviews adds the same kind of rows as seedHumaExportReviews, but
+// lets SQLite make them: one statement per table instead of three per review.
+func seedManyExportReviews(t *testing.T, db *storage.DB, repoID int64, count int) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `
+		CREATE TEMP TABLE seed AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+			SELECT i, printf('%040x', i) AS sha, strftime('%Y-%m-%dT%H:%M:%SZ', '2026-06-29', i || ' seconds') AS at FROM n;
+		INSERT INTO commits (id, repo_id, sha, author, subject, timestamp)
+			SELECT i, ?2, sha, 'Test User', 'test commit', at FROM seed;
+		INSERT INTO review_jobs (id, repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type)
+			SELECT i, ?2, i, printf('00000000-0000-4000-8000-%012d', i), sha, 'test-agent', 'done', at, at, at, 'review' FROM seed;
+		INSERT INTO reviews (job_id, uuid, agent, output, created_at, updated_at, verdict_bool)
+			SELECT i, printf('00000000-0000-4000-9000-%012d', i), 'test-agent', 'No issues found.', at, at, 1 FROM seed;
+		DROP TABLE seed;`, count, repoID)
+	require.NoError(t, err)
 }
 
-func TestHumaExportReviewsMaxLimitIsClamped(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	seedHumaExportReviews(t, db, repo.ID, 5001)
+func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		seed  int
+		query string
+		want  int
+	}{
+		{"default", 501, "", 500},
+		{"clamped", 5001, "?limit=999999", 5000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.CreateTestRepo(t, db)
+			seedManyExportReviews(t, db, repo.ID, tc.seed)
 
-	rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews?limit=999999", nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews"+tc.query, nil)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
-	var body struct {
-		Truncated  bool                   `json:"truncated"`
-		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+			var body struct {
+				Truncated  bool                   `json:"truncated"`
+				NextCursor *string                `json:"next_cursor"`
+				Reviews    []storage.ExportReview `json:"reviews"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+			assert.Len(t, body.Reviews, tc.want)
+			assert.True(t, body.Truncated)
+			assert.NotNil(t, body.NextCursor)
+		})
 	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Len(t, body.Reviews, 5000)
-	assert.True(t, body.Truncated)
-	assert.NotNil(t, body.NextCursor)
 }
 
 func TestHumaExportCIMetrics(t *testing.T) {
@@ -826,116 +857,82 @@ func TestHumaBackfillTokensUpdatesMatchingEligibleJob(t *testing.T) {
 	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
 }
 
-func TestHumaBackfillTokensSkipsReusedSession(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	first := testutil.CreateCompletedReview(
-		t, db, repo.ID, "reuse-1", "test-agent", "review text",
-	)
-	second := testutil.CreateCompletedReview(
-		t, db, repo.ID, "reuse-2", "test-agent", "review text",
-	)
-	_, err := db.ExecContext(t.Context(),
-		`UPDATE review_jobs SET session_id = ? WHERE id IN (?, ?)`,
-		"reused-session", first.ID, second.ID,
-	)
-	require.NoError(t, err)
-
-	body, err := json.Marshal(map[string]any{
-		"sessions": []map[string]any{
-			{
-				"session_id":          "reused-session",
-				"has_token_data":      true,
-				"total_output_tokens": 100,
-				"peak_context_tokens": 200,
-				"has_cost":            true,
-				"cost_usd":            0.10,
+func TestHumaBackfillTokensSkipsIneligibleSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session string
+		// seed creates the completed jobs that carry the session.
+		seed    func(t *testing.T, db *storage.DB, repoID int64) []int64
+		payload map[string]any
+	}{
+		{
+			name:    "session reused by two jobs",
+			session: "reused-session",
+			seed: func(t *testing.T, db *storage.DB, repoID int64) []int64 {
+				first := testutil.CreateCompletedReview(t, db, repoID, "reuse-1", "test-agent", "review text")
+				second := testutil.CreateCompletedReview(t, db, repoID, "reuse-2", "test-agent", "review text")
+				_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id IN (?, ?)`,
+					"reused-session", first.ID, second.ID)
+				require.NoError(t, err)
+				return []int64{first.ID, second.ID}
+			},
+			payload: map[string]any{
+				"has_token_data": true, "total_output_tokens": 100, "peak_context_tokens": 200,
+				"has_cost": true, "cost_usd": 0.10,
 			},
 		},
-	})
-	require.NoError(t, err)
-
-	rr := serveHuma(
-		t, srv, http.MethodPost, "/api/tokens/backfill", body,
-	)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	var resp struct {
-		Total   int `json:"total"`
-		Updated int `json:"updated"`
-		Skipped int `json:"skipped"`
-		Failed  int `json:"failed"`
-		Results []struct {
-			SessionID string `json:"session_id"`
-			Status    string `json:"status"`
-			Reason    string `json:"reason"`
-		} `json:"results"`
-	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.Equal(t, 1, resp.Total)
-	assert.Zero(t, resp.Updated)
-	assert.Equal(t, 1, resp.Skipped)
-	assert.Zero(t, resp.Failed)
-	require.Len(t, resp.Results, 1)
-	assert.Equal(t, "reused-session", resp.Results[0].SessionID)
-	assert.Equal(t, "skipped", resp.Results[0].Status)
-	assert.Equal(t, "no eligible job", resp.Results[0].Reason)
-
-	firstUpdated, err := db.GetJobByID(first.ID)
-	require.NoError(t, err)
-	secondUpdated, err := db.GetJobByID(second.ID)
-	require.NoError(t, err)
-	assert.Empty(t, firstUpdated.TokenUsage)
-	assert.Empty(t, secondUpdated.TokenUsage)
-}
-
-func TestHumaBackfillTokensSkipsJobWithoutAgentRunEvidence(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	job := testutil.CreateCompletedReview(
-		t, db, repo.ID, "pre-agent-failure", "test-agent", "review text",
-	)
-	_, err := db.ExecContext(t.Context(),
-		`UPDATE review_jobs SET session_id = ?, token_usage = NULL, agent_invoked = 0 WHERE id = ?`,
-		"uninvoked-session", job.ID,
-	)
-	require.NoError(t, err)
-
-	body, err := json.Marshal(map[string]any{
-		"sessions": []map[string]any{
-			{
-				"session_id":     "uninvoked-session",
-				"has_token_data": false,
-				"has_cost":       true,
-				"cost_usd":       0.42,
+		{
+			name:    "job without agent run evidence",
+			session: "uninvoked-session",
+			seed: func(t *testing.T, db *storage.DB, repoID int64) []int64 {
+				job := testutil.CreateCompletedReview(t, db, repoID, "pre-agent-failure", "test-agent", "review text")
+				_, err := db.ExecContext(t.Context(),
+					`UPDATE review_jobs SET session_id = ?, token_usage = NULL, agent_invoked = 0 WHERE id = ?`,
+					"uninvoked-session", job.ID)
+				require.NoError(t, err)
+				return []int64{job.ID}
 			},
+			payload: map[string]any{"has_token_data": false, "has_cost": true, "cost_usd": 0.42},
 		},
-	})
-	require.NoError(t, err)
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.CreateTestRepo(t, db)
+			jobIDs := tc.seed(t, db, repo.ID)
+			tc.payload["session_id"] = tc.session
+			body, err := json.Marshal(map[string]any{"sessions": []map[string]any{tc.payload}})
+			require.NoError(t, err)
 
-	rr := serveHuma(
-		t, srv, http.MethodPost, "/api/tokens/backfill", body,
-	)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			rr := serveHuma(t, srv, http.MethodPost, "/api/tokens/backfill", body)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
-	var resp struct {
-		Updated int `json:"updated"`
-		Skipped int `json:"skipped"`
-		Results []struct {
-			Status string `json:"status"`
-			Reason string `json:"reason"`
-		} `json:"results"`
+			var resp struct {
+				Total   int `json:"total"`
+				Updated int `json:"updated"`
+				Skipped int `json:"skipped"`
+				Failed  int `json:"failed"`
+				Results []struct {
+					SessionID string `json:"session_id"`
+					Status    string `json:"status"`
+					Reason    string `json:"reason"`
+				} `json:"results"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			assert.Equal(t, 1, resp.Total)
+			assert.Zero(t, resp.Updated)
+			assert.Equal(t, 1, resp.Skipped)
+			assert.Zero(t, resp.Failed)
+			require.Len(t, resp.Results, 1)
+			assert.Equal(t, tc.session, resp.Results[0].SessionID)
+			assert.Equal(t, "skipped", resp.Results[0].Status)
+			assert.Equal(t, "no eligible job", resp.Results[0].Reason)
+			for _, id := range jobIDs {
+				job, err := db.GetJobByID(id)
+				require.NoError(t, err)
+				assert.Empty(t, job.TokenUsage, "job %d", id)
+			}
+		})
 	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.Zero(t, resp.Updated)
-	assert.Equal(t, 1, resp.Skipped)
-	require.Len(t, resp.Results, 1)
-	assert.Equal(t, "skipped", resp.Results[0].Status)
-	assert.Equal(t, "no eligible job", resp.Results[0].Reason)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Empty(t, updated.TokenUsage)
 }
 
 func TestHumaOpenAPISpec(t *testing.T) {
@@ -1072,6 +1069,35 @@ func TestHumaOpenAPISpec(t *testing.T) {
 	assert.Contains(t, createdRefs, "#/components/schemas/EnqueueSkippedResponse")
 }
 
+// The mux routes by method, so one walk over the registered operations pins
+// the 405 contract for every route.
+func TestRoutesRejectUnregisteredMethods(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	paths := maps.Clone((&Server{}).registerHumaAPI(http.NewServeMux()).OpenAPI().Paths)
+	require.NotEmpty(t, paths)
+	// Agent-hook operations live on their own Huma API.
+	hookAPI := humago.New(http.NewServeMux(), humaConfig("roborev-agent-hook"))
+	(&Server{}).registerAgentHookOperations(hookAPI)
+	require.NotEmpty(t, hookAPI.OpenAPI().Paths)
+	maps.Copy(paths, hookAPI.OpenAPI().Paths)
+	for path, item := range paths {
+		method, registered := http.MethodDelete, item.Delete
+		switch {
+		case item.Get == nil:
+			method = http.MethodGet
+		case item.Post == nil:
+			method = http.MethodPost
+		}
+		t.Run(method+" "+path, func(t *testing.T) {
+			if method == http.MethodDelete {
+				require.Nil(t, registered, "no unregistered method to try")
+			}
+			target := strings.NewReplacer("{", "", "}", "").Replace(path)
+			assert.Equal(t, http.StatusMethodNotAllowed, serveHuma(t, srv, method, target, nil).Code)
+		})
+	}
+}
+
 func TestMutationOpenAPIDocumentsHandlerErrorResponses(t *testing.T) {
 	api := (&Server{}).registerHumaAPI(http.NewServeMux())
 	for _, path := range []string{"/api/comment", "/api/review/close", "/api/rebuttal"} {
@@ -1152,4 +1178,33 @@ func TestHumaListComments(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 	assert.Len(t, resp.Responses, 1)
 	assert.Equal(t, "alice", resp.Responses[0].Responder)
+}
+
+func TestReportsSharedHistory(t *testing.T) {
+	srv, db, _ := newTestServer(t)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	synced, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, synced.ID, "abc123", "test", "bug")
+	testutil.CreateCompletedReview(t, db, synced.ID, "dirty", "test", "local changes")
+	testutil.CreateCompletedReview(t, db, testutil.CreateTestRepo(t, db).ID, "other", "test", "unrelated")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 1")
+	require.NoError(t, err)
+
+	query := "?repo=" + url.QueryEscape(clone.RootPath) + "&shared_history=true"
+	rr := serveHuma(t, srv, http.MethodGet, "/api/summary"+query+"&findings=true", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var summary storage.Summary
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
+	assert.Equal(t, 1, summary.Overview.Total)
+	require.NotNil(t, summary.Findings)
+	assert.Equal(t, 1, summary.Findings.LogicalReviews)
+	assert.Equal(t, 1, summary.Cost.JobsTotal)
+
+	rr = serveHuma(t, srv, http.MethodGet, "/api/cost"+query, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var cost storage.CostAggregate
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cost))
+	assert.Equal(t, 1, cost.JobsTotal)
 }

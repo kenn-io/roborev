@@ -148,6 +148,14 @@ func TestBuildPromptEmptyFiles(t *testing.T) {
 	assert.Contains(t, prompt, "**Files:** \n", "prompt should have empty files list")
 }
 
+func TestBuildPromptWithPathsPreservesFilenameBytes(t *testing.T) {
+	prompt, err := TestFixtures.BuildPromptWithPaths("/repo", []string{"/repo/b\xe9.go", "/repo/b�.go"})
+	require.NoError(t, err)
+	assert.Contains(t, prompt, `**Files:** "/repo/b\xe9.go", /repo/b�.go`)
+	assert.Contains(t, prompt, "- `\"/repo/b\\xe9.go\"`")
+	assert.Contains(t, prompt, "- `/repo/b�.go`")
+}
+
 func TestBuildPromptWithPaths(t *testing.T) {
 	repoRoot := t.TempDir()
 	filePaths := []string{

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,20 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+// waitsForMutex reports whether a goroutine running the named method is blocked
+// in Mutex.Lock.
+func waitsForMutex(method string) bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(stack, ")."+method+"(") {
+			return true
+		}
+	}
+	return false
+}
 
 func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 	for _, action := range []string{"merge", "delete", "move"} {
@@ -69,11 +85,16 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 				}
 			}()
 			var early bool
-			select {
-			case err = <-done:
-				early = true
-			case <-time.After(2 * time.Second):
-			}
+			handler := map[string]string{"merge": "humaMergeRepos", "delete": "humaDeleteRepo", "move": "humaMoveRepo"}[action]
+			// Wall-clock wait: a goroutine that waits for a mutex is not idle to synctest.
+			require.Eventually(t, func() bool {
+				select {
+				case err = <-done:
+					early = true
+				default:
+				}
+				return early || waitsForMutex(handler)
+			}, workerStartTimeout, time.Millisecond, "%s neither finished nor waited for the registration lock", action)
 			close(release)
 			released = true
 			require.NoError(t, testutil.ReceiveWithTimeout(t, enqueued, workerStartTimeout))
@@ -125,9 +146,7 @@ func TestRepoManagementDetailsAndRename(t *testing.T) {
 	job := createTestJob(t, db, dir, "repo-management-details", "test")
 	repo, err := db.GetRepoByID(job.RepoID)
 	require.NoError(t, err)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(repo.Name), nil)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serveHuma(t, server, http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(repo.Name), nil)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	var details storage.RepoStats
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &details))
@@ -245,9 +264,7 @@ func TestRepoManagementNameDoesNotResolveAgainstDaemonDirectory(t *testing.T) {
 	_, err = db.RenameRepo(namedRepo.RootPath, name)
 	require.NoError(t, err)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(name), nil)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serveHuma(t, server, http.MethodGet, "/api/repos/detail?identifier="+url.QueryEscape(name), nil)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	var details storage.RepoStats
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &details))
@@ -299,9 +316,7 @@ func TestRepoManagementPathDoesNotFallBackToName(t *testing.T) {
 	_, err = db.RenameRepo(repo.RootPath, untracked)
 	require.NoError(t, err)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/detail?by_path=true&identifier="+url.QueryEscape(untracked), nil)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serveHuma(t, server, http.MethodGet, "/api/repos/detail?by_path=true&identifier="+url.QueryEscape(untracked), nil)
 	assert.Equal(http.StatusNotFound, recorder.Code, recorder.Body.String())
 
 	renamed := postRepoManagement(t, server, "rename", map[string]any{
@@ -333,9 +348,7 @@ func TestRepoManagementAmbiguousName(t *testing.T) {
 		require.NoError(t, err)
 		repos = append(repos, repo)
 	}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/detail?identifier=widgets", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/repos/detail?identifier=widgets", nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	for _, repo := range repos {
 		assert.Contains(t, w.Body.String(), repo.RootPath)
@@ -351,9 +364,7 @@ func TestRepoManagementAmbiguousName(t *testing.T) {
 		}
 	}
 	// These registered paths never existed on disk; paths still select exactly one.
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/detail?by_path=true&identifier="+url.QueryEscape(repos[1].RootPath), nil)
-	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w = serveHuma(t, server, http.MethodGet, "/api/repos/detail?by_path=true&identifier="+url.QueryEscape(repos[1].RootPath), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var details storage.RepoStats
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &details))

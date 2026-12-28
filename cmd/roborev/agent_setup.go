@@ -71,6 +71,9 @@ func agentSetupCmd() *cobra.Command {
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		check, _ := cmd.Flags().GetBool("check")
 		printOnly, _ := cmd.Flags().GetBool("print")
+		if err := rejectBlank(cmd, "agent"); err != nil && !check && !printOnly {
+			return err
+		}
 		if approveCodexHooks && (check || printOnly) {
 			return errors.New("--approve-new-codex-hooks cannot be combined with --check or --print")
 		}

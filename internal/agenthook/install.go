@@ -43,6 +43,7 @@ type InstallOptions struct {
 	Timeout           time.Duration
 	DryRun            bool
 	ReplaceForeign    bool
+	ReplaceMoved      bool
 	// StopForm registers ZCode's lifecycle-control hook form (Stop,
 	// PreToolUse, PostToolUse) instead of the scheduled-event form. ZCode
 	// does not dispatch those events on the versions tested; the switch
@@ -302,7 +303,7 @@ func agentHookSkillsDir(agent kitagenthook.Agent, configPath string) string {
 // localAgentConfigRoot maps a hook config directory to the agent's config
 // root that also holds its skills and MCP configuration. Grok Build and
 // Copilot keep hooks in a hooks subdirectory; ZCode keeps its config file in
-// a cli subdirectory; omp keeps its extension in an extensions subdirectory.
+// a cli subdirectory; omp and Pi keep extensions in an extensions subdirectory.
 func localAgentConfigRoot(agent kitagenthook.Agent, configDir string) string {
 	base := strings.EqualFold(filepath.Base(configDir), "hooks")
 	if (agent == AgentGrok || agent == kitagenthook.AgentCopilot) && base {
@@ -311,7 +312,7 @@ func localAgentConfigRoot(agent kitagenthook.Agent, configDir string) string {
 	if agent == AgentZcode && strings.EqualFold(filepath.Base(configDir), "cli") {
 		return filepath.Dir(configDir)
 	}
-	if agent == kitagenthook.AgentOmp && strings.EqualFold(filepath.Base(configDir), "extensions") {
+	if (agent == kitagenthook.AgentOmp || agent == kitagenthook.AgentPi) && strings.EqualFold(filepath.Base(configDir), "extensions") {
 		return filepath.Dir(configDir)
 	}
 	return configDir
@@ -366,6 +367,7 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 	kitOpts := kitagenthook.InstallOptions{
 		ConfigPath:     opts.ConfigPath,
 		ReplaceForeign: opts.ReplaceForeign,
+		ReplaceMoved:   opts.ReplaceMoved,
 		Executable:     opts.Executable,
 		Command:        command,
 		Marker:         agentHookMarker,

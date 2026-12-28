@@ -3,10 +3,13 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
 
 func TestTUIFilterSearch(t *testing.T) {
@@ -47,6 +50,28 @@ func TestTUIFilterSearch(t *testing.T) {
 	}
 }
 
+func TestTUIFilterSearchMatchesLettersHoweverTyped(t *testing.T) {
+	t.Parallel()
+	listed := func(node treeFilterNode, query string, row func(flatFilterEntry) bool) bool {
+		m := initFilterModel([]treeFilterNode{node})
+		m.filterSearch = query
+		m.rebuildFilterFlatList()
+		return slices.ContainsFunc(m.filterFlatList, row)
+	}
+	repoRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 }
+
+	assert.True(t, listed(treeFilterNode{name: "Müller"}, "muller", repoRow), "repository name")
+	assert.True(t, listed(treeFilterNode{rootPaths: []string{"/repos/Müller"}}, "muller", repoRow), "folder name")
+
+	// The repo has no name, so only its branch can match.
+	for _, example := range textmatchtest.Examples() {
+		node := treeFilterNode{children: []branchFilterItem{{name: example.Text}}}
+		branchRow := func(e flatFilterEntry) bool { return e.repoIdx == 0 && e.branchIdx == 0 }
+		assert.Equal(t, example.Match, listed(node, example.Query, branchRow),
+			"query %+q in %+q", example.Query, example.Text)
+	}
+}
+
 func TestTUIFilterTypingSearch(t *testing.T) {
 	t.Parallel()
 	m := initTestModel(
@@ -55,31 +80,18 @@ func TestTUIFilterTypingSearch(t *testing.T) {
 		withFilterSelectedIdx(1),
 	)
 
-	steps := []struct {
-		action func(m model) (model, tea.Cmd)
-		assert func(t *testing.T, m model)
-	}{
-		{
-			action: func(m model) (model, tea.Cmd) { return pressKey(m, 'a') },
-			assert: func(t *testing.T, m model) {
-				assertSearch(t, m, "a")
-				assert.Equal(t, 0, m.filterSelectedIdx)
-			},
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressKey(m, 'b') },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "ab") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a") },
-		},
-	}
+	m, _ = pressKey(m, 'a')
+	assert.Equal(t, "a", m.filterSearch)
+	assert.Equal(t, 0, m.filterSelectedIdx, "typing resets the selection")
 
-	for _, step := range steps {
-		m, _ = step.action(m)
-		step.assert(t, m)
-	}
+	// Backspace removes one whole rune, not one byte of a multi-byte one.
+	m, _ = pressKeys(m, []rune("\xf0\x9f\x98\x8a"))
+	m, _ = pressKey(m, 'b')
+	assert.Equal(t, "a\xf0\x9f\x98\x8ab", m.filterSearch)
+	m, _ = pressSpecial(m, tea.KeyBackspace)
+	assert.Equal(t, "a\xf0\x9f\x98\x8a", m.filterSearch)
+	m, _ = pressSpecial(m, tea.KeyBackspace)
+	assert.Equal(t, "a", m.filterSearch)
 }
 
 func TestTUIFilterTypingHAndL(t *testing.T) {
@@ -124,22 +136,6 @@ func TestTUIFilterTypingJKQ(t *testing.T) {
 	}
 }
 
-func TestTUIFilterSearchByRepoPath(t *testing.T) {
-	t.Parallel()
-	m := initFilterModel([]treeFilterNode{
-		{name: "backend", rootPaths: []string{"/path/to/backend-dev", "/path/to/backend-prod"}, count: 2},
-		{name: "frontend", rootPaths: []string{"/path/to/frontend"}, count: 1},
-	})
-
-	m.filterSearch = "backend-dev"
-	m.rebuildFilterFlatList()
-
-	assert.Len(t, m.filterFlatList, 1)
-	if len(m.filterFlatList) > 0 && m.filterFlatList[0].repoIdx != 0 {
-		assert.Equal(t, 0, m.filterFlatList[0].repoIdx, "Expected to find 'backend' group at repoIdx 0")
-	}
-}
-
 func TestTUIFilterSearchByDisplayName(t *testing.T) {
 	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
@@ -164,42 +160,8 @@ func TestTUIFilterSearchByDisplayName(t *testing.T) {
 
 	m.filterSearch = "api-server"
 	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 1)
-}
-
-func TestTUIFilterBackspaceMultiByte(t *testing.T) {
-	t.Parallel()
-	m := initTestModel(
-		withCurrentView(viewFilter),
-		withFilterTree([]treeFilterNode{makeNode("repo-a", 10)}),
-	)
-
-	steps := []struct {
-		action func(m model) (model, tea.Cmd)
-		assert func(t *testing.T, m model)
-	}{
-		{
-			action: func(m model) (model, tea.Cmd) {
-				m, _ = pressKey(m, 'a')
-				m, _ = pressKeys(m, []rune("\xf0\x9f\x98\x8a"))
-				return pressKey(m, 'b')
-			},
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a\xf0\x9f\x98\x8ab") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a\xf0\x9f\x98\x8a") },
-		},
-		{
-			action: func(m model) (model, tea.Cmd) { return pressSpecial(m, tea.KeyBackspace) },
-			assert: func(t *testing.T, m model) { assertSearch(t, m, "a") },
-		},
-	}
-
-	for _, step := range steps {
-		m, _ = step.action(m)
-		step.assert(t, m)
-	}
+	require.Len(t, m.filterFlatList, 1)
+	assert.Equal(t, 2, m.filterFlatList[0].repoIdx, "a path match selects its group")
 }
 
 func TestTUIRightArrowDuringSearchLoad(t *testing.T) {

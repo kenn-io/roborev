@@ -11,10 +11,9 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
-	"go.kenn.io/roborev/internal/storage"
 )
 
 var clientConfigWarnings sync.Map
@@ -22,21 +21,26 @@ var clientConfigWarnings sync.Map
 // cliWarningOut follows lifecycle diagnostics when JSON errors are buffered.
 var cliWarningOut io.Writer
 
+// cliWarningWriter returns cliWarningOut when set, otherwise fallback.
+func cliWarningWriter(fallback io.Writer) io.Writer {
+	if cliWarningOut != nil {
+		return cliWarningOut
+	}
+	return fallback
+}
+
 func loadClientConfig() (*config.Config, error) {
 	cfg, err := config.LoadGlobal()
 	if err == nil {
+		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 		for _, warning := range cfg.DaemonConfigWarnings() {
 			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
 			if _, loaded := clientConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {
-				out := cliWarningOut
-				if out == nil {
-					out = os.Stderr
-				}
-				fmt.Fprint(out, message)
+				fmt.Fprint(cliWarningWriter(os.Stderr), message)
 			}
 		}
 	}
-	return cfg, err
+	return cfg, withHint(err, "fix "+config.GlobalConfigPath()+" and try again")
 }
 
 // exitError carries a process status and optional CLI recovery metadata.
@@ -47,6 +51,7 @@ type exitError struct {
 	hint   string
 	kind   string
 	silent bool
+	noHelp bool
 }
 
 func (e *exitError) Error() string {
@@ -106,27 +111,6 @@ func quietExit(cmd *cobra.Command, err error) error {
 	return &exitError{code: 1, cause: err}
 }
 
-func shortRef(ref string) string {
-	return git.ShortRef(ref)
-}
-
-// shortJobRef returns a display-friendly ref for a job, handling special job types.
-// Task jobs (no CommitID, no DiffContent) display their GitRef directly (run, analyze, or custom label).
-// Regular review jobs display their GitRef shortened.
-func shortJobRef(job storage.ReviewJob) string {
-	// Task jobs are identified by: no CommitID, no DiffContent
-	// (Note: Prompt field is set for ALL jobs after worker starts, so can't use that)
-	if job.CommitID == nil && job.DiffContent == nil {
-		// Map legacy "prompt" to "run" for display consistency
-		if job.GitRef == "prompt" {
-			return "run"
-		}
-		// Return GitRef directly as the display label (run, analyze, or custom)
-		return job.GitRef
-	}
-	return shortRef(job.GitRef)
-}
-
 // resolveReasoningWithFast returns the effective reasoning value, applying
 // the --fast shorthand only when --reasoning wasn't explicitly set.
 func resolveReasoningWithFast(reasoning string, fast bool, reasoningExplicitlySet bool) string {
@@ -150,11 +134,11 @@ func autoInstallHooks(ctx context.Context, repoPath string) {
 	if err != nil {
 		return
 	}
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range githook.HookNames {
 		marker := githook.VersionMarker(name)
 		if githook.NeedsUpgradeInDir(hooksDir, name, marker) ||
 			githook.MissingInDir(hooksDir, name) {
-			if err := githook.Install(hooksDir, name, false); err != nil {
+			if err := githook.InstallWithOptions(hooksDir, name, githook.InstallOptions{KeepWorking: true}); err != nil {
 				// Non-shell hooks are a persistent condition;
 				// don't warn on every invocation.
 				if !errors.Is(err, githook.ErrNonShellHook) {

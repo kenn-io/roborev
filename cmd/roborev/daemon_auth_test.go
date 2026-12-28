@@ -199,8 +199,8 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 		wantWaits  int
 	}{
 		{name: "first probe", denyAt: 1, wantProbes: 1},
-		{name: "final probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
-		{name: "enqueue", denyAt: 3, wantProbes: 2, wantPosts: 1, wantWaits: 1},
+		{name: "retry probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
+		{name: "enqueue", wantProbes: 1, wantPosts: 1},
 		{name: "config", badConfig: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +220,10 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 				case "/api/jobs":
 					if probes.Add(1) == tc.denyAt {
 						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					if tc.denyAt > 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					_, _ = w.Write([]byte(`{"jobs":[]}`))
@@ -285,8 +289,7 @@ func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 		return original(endpoint, timeout)
 	}
 	t.Cleanup(func() { hookHTTPClient = original })
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.True(t, received.Load())
 }
 
@@ -329,7 +332,7 @@ func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
 				if mode == "batch" {
 					err = processFixBatch(t.Context(), cmd, currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}, []int64{23}, 0, fixOptions{agentName: "test", quiet: true}, tracker)
 				} else {
-					err = fixSingleJob(cmd, repo.Dir, 23, fixOptions{agentName: "test", quiet: true}, tracker)
+					err = fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 23, fixOptions{agentName: "test", quiet: true}, tracker)
 				}
 				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
 				assert.Empty(t, tester.Calls())

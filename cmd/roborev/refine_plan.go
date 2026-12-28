@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -25,12 +26,28 @@ func refineReviewIncludes(ctx context.Context, repoPath string, review *storage.
 	if !ok {
 		return false
 	}
-	resolved, err := gitrepo.Resolve(ctx, repoPath, endpoint)
+	resolved, err := resolveReviewEndpoint(ctx, repoPath, endpoint)
 	if err != nil {
 		return false
 	}
+	if sha == resolved {
+		return true // usually the re-review of exactly this fix
+	}
 	includes, err := gitrepo.IsAncestor(ctx, repoPath, sha, resolved)
 	return err == nil && includes
+}
+
+// resolveReviewEndpoint is Git's rev-parse without a process for a full commit ID,
+// which reviews almost always hold.
+func resolveReviewEndpoint(ctx context.Context, repoPath, endpoint string) (string, error) {
+	resolved, err := git.ResolveSHAsCtx(ctx, repoPath, []string{endpoint})
+	if err != nil {
+		return "", err
+	}
+	if resolved[endpoint] == "" {
+		return "", fmt.Errorf("unknown revision %q", endpoint)
+	}
+	return resolved[endpoint], nil
 }
 
 // runRefinePlanOnly takes one snapshot without closing or queueing reviews.
@@ -75,19 +92,14 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	}
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 	// Select by commit ancestry below; recorded branch names can outlive a rename.
-	jobs, err := queryRefineFailures(ctx, repoPath, "")
+	jobs, err := queryRefineFailures(ctx, refineRoots(ctx, repoPath), "")
 	if err != nil {
 		return err
 	}
-	if len(jobs) == 0 {
-		cmd.Println("No failed reviews to plan.")
-		return nil
-	}
 	if !opts.newestFirst {
-		for i, j := 0, len(jobs)-1; i < j; i, j = i+1, j-1 {
-			jobs[i], jobs[j] = jobs[j], jobs[i]
-		}
+		slices.Reverse(jobs)
 	}
+	failed := make(map[string]bool)
 	planned := 0
 	for _, job := range jobs {
 		target := "HEAD"
@@ -99,26 +111,12 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 			if target == "" {
 				continue
 			}
-		}
-		if !opts.allBranches {
-			endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
-			if !ok {
-				continue
+		} else {
+			include, err := inRefinePlanRange(ctx, repoPath, mergeBase, job)
+			if err != nil {
+				return err
 			}
-			sha, e := git.ResolveCommitCtx(ctx, repoPath, endpoint)
-			if e != nil {
-				continue
-			}
-			// Match mergeBase..HEAD, including side branches merged after the base.
-			inBase, e := gitrepo.IsAncestor(ctx, repoPath, sha, mergeBase)
-			if e != nil {
-				return e
-			}
-			onBranch, e := gitrepo.IsAncestor(ctx, repoPath, sha, "HEAD")
-			if e != nil {
-				return e
-			}
-			if inBase || !onBranch {
+			if !include {
 				continue
 			}
 		}
@@ -132,7 +130,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 		if e != nil {
 			return e
 		}
-		e = planRefineReviewAtTarget(ctx, cmd, repoPath, target, opts, cfg, reasoning, minSev, job, review, comments)
+		e = planRefineReviewAtTarget(ctx, cmd, repoPath, target, opts, cfg, reasoning, minSev, job, review, comments, failed)
 		if e != nil {
 			return e
 		}
@@ -142,6 +140,28 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 		cmd.Println("No failed reviews to plan.")
 	}
 	return nil
+}
+
+// Match mergeBase..HEAD, including side branches merged after the base.
+func inRefinePlanRange(ctx context.Context, repoPath, mergeBase string, job storage.ReviewJob) (bool, error) {
+	var endpoint string
+	if job.Source == storage.JobSourceCIBranch {
+		endpoint = defaultReviewEndpoint(ctx, repoPath, job)
+	} else {
+		endpoint, _ = refinePlanReviewEndpoint(job.GitRef)
+	}
+	if endpoint == "" {
+		return false, nil
+	}
+	sha, err := git.ResolveCommitCtx(ctx, repoPath, endpoint)
+	if err != nil {
+		return false, nil
+	}
+	inBase, err := gitrepo.IsAncestor(ctx, repoPath, sha, mergeBase)
+	if err != nil || inBase {
+		return false, err
+	}
+	return gitrepo.IsAncestor(ctx, repoPath, sha, "HEAD")
 }
 
 func planRefineReviewAtTarget(
@@ -154,7 +174,10 @@ func planRefineReviewAtTarget(
 	job storage.ReviewJob,
 	review *storage.Review,
 	comments []storage.Response,
+	failed map[string]bool,
 ) (err error) {
+	ctx, release := holdSignals(ctx)
+	defer release()
 	planningRepoPath := repoPath
 	if opts.allBranches {
 		worktree, createErr := gitworktree.Create(ctx, repoPath, target, gitworktree.Options{
@@ -198,6 +221,18 @@ func planRefineReviewAtTarget(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, planningRepoPath, cfg, "refine", reasoning,
 	)
+	failover := func() agent.Agent {
+		backup := foregroundBackup(ctx, cmd.ErrOrStderr(), resolution, a.Name())
+		if backup != nil {
+			failed[a.Name()] = true
+		}
+		return backup
+	}
+	if failed[a.Name()] {
+		if backup := failover(); backup != nil {
+			a = backup
+		}
+	}
 	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), &job, review)
 	planningPrompt, err := prompt.NewBuilderWithConfig(nil, cfg).
 		ForRepo(planningRepoPath, 0).
@@ -209,7 +244,7 @@ func planRefineReviewAtTarget(
 	}
 	_, err = planFixAtRevision(
 		ctx, cmd, planningRepoPath, target, a, planningPrompt, "", []int64{job.ID},
-		fixOptions{planOnly: true, quiet: opts.quiet}, cfg,
+		fixOptions{planOnly: true, quiet: opts.quiet}, cfg, failover,
 	)
 	return err
 }

@@ -322,36 +322,59 @@ func TestBuildSynthesisPrompt_InstructionsAllowRepositoryReads(t *testing.T) {
 	}
 }
 
-func TestBuildSynthesisPrompt_QuotaAndFailed(t *testing.T) {
-	reviews := []ReviewResult{
+func TestBuildSynthesisPrompt_NonDoneResults(t *testing.T) {
+	tests := []struct {
+		name           string
+		reviews        []ReviewResult
+		wantContains   []string
+		wantNotContain []string
+	}{
 		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "looks good",
+			name: "quota and failed",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "looks good"},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: QuotaErrorPrefix + "exhausted"},
+				{Agent: "droid", ReviewType: "security", Status: "failed", Error: "agent crashed"},
+			},
+			wantContains:   []string{"[SKIPPED]", "[FAILED]", "quota exhausted", "(no output — review failed)"},
+			wantNotContain: []string{"agent quota", "agent crashed"},
 		},
 		{
-			Agent:      "gemini",
-			ReviewType: "security",
-			Status:     "failed",
-			Error: QuotaErrorPrefix +
-				"exhausted",
+			name: "quota only",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "No issues."},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: QuotaErrorPrefix + "quota exhausted"},
+			},
+			wantContains:   []string{"[SKIPPED]", "review skipped"},
+			wantNotContain: []string{"[FAILED]"},
 		},
 		{
-			Agent:      "droid",
-			ReviewType: "security",
-			Status:     "failed",
-			Error:      "agent crashed",
+			name: "explicitly skipped",
+			reviews: []ReviewResult{
+				{Agent: "claude-code", ReviewType: "design", Output: "## Findings\n\n- Add type for foo\n", Status: ResultDone},
+				{Agent: "auto", ReviewType: "design", Status: ResultSkipped, Skipped: true, SkipReason: "trivial diff"},
+			},
+			wantContains:   []string{"Add type for foo", "Review skipped: trivial diff", "trivial diff", "[SKIPPED]"},
+			wantNotContain: []string{"Auto-design-review", "design"},
+		},
+		{
+			name: "transient outage skipped",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "default", Status: ResultFailed, Error: OutageErrorPrefix + "429"},
+			},
+			wantContains: []string{"[SKIPPED]", "provider unavailable"},
 		},
 	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
 
-	assertContainsAll(t, prompt, []string{
-		"[SKIPPED]",
-		"[FAILED]",
-		"quota exhausted",
-	})
-	assert.NotContains(t, prompt, "agent quota")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prompt := BuildSynthesisPrompt(tt.reviews, false, "")
+			assertContainsAll(t, prompt, tt.wantContains)
+			for _, unwanted := range tt.wantNotContain {
+				assert.NotContains(t, prompt, unwanted)
+			}
+		})
+	}
 }
 
 func TestBuildSynthesisPrompt_PreservesFullReviews(t *testing.T) {
@@ -405,8 +428,8 @@ func TestFormatSingleResult_TruncationUTF8Safe(t *testing.T) {
 
 func TestFormatSynthesizedComment(t *testing.T) {
 	reviews := []ReviewResult{
-		{Agent: "codex", ReviewType: "security"},
-		{Agent: "gemini", ReviewType: "design"},
+		{Agent: "codex", ReviewType: "security", Status: ResultDone, Output: "No issues found."},
+		{Agent: "gemini", ReviewType: "design", Status: ResultDone, Output: "No issues found."},
 	}
 	comment := FormatSynthesizedComment(
 		"Combined findings here", reviews,
@@ -463,6 +486,12 @@ func TestFormatRawBatchComment(t *testing.T) {
 			Status:     "failed",
 			Error:      "crashed",
 		},
+		{
+			Agent:      "droid",
+			ReviewType: "security",
+			Status:     "failed",
+			Error:      QuotaErrorPrefix + "quota exhausted",
+		},
 	}
 	comment := FormatRawBatchComment(CommentConfig{},
 		reviews, "def456789012")
@@ -473,14 +502,37 @@ func TestFormatRawBatchComment(t *testing.T) {
 		"### Review 1 (done)",
 		"Found issue X",
 		"### Review 2 (failed)",
-		"Review failed",
+		"gemini (security) failed",
+		"A required reviewer failed, so this review does not pass.",
+		"**Error:** Review failed. Check CI logs for details.",
+		"skipped (quota)",
+
 		"---",
 	})
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
+	assert.Equal(t, 1, strings.Count(comment, "quota"))
+	for _, hidden := range []string{"crashed", "agent quota"} {
+		assert.NotContains(t, comment, hidden)
+	}
 
 	assert.NotContains(t, comment, "<details>", "raw batch comment should not use <details> blocks")
+}
+
+func TestFormatCommentsNameTooLargeFailures(t *testing.T) {
+	tooLarge := ReviewResult{Status: ResultFailed, Error: TooLargeErrorPrefix + "too big"}
+	ok := ReviewResult{Status: ResultDone, Output: "Found issue X"}
+
+	raw := FormatRawBatchComment(CommentConfig{}, []ReviewResult{ok, tooLarge}, "def456789012")
+	assert.Contains(t, raw, "the change was too large for this reviewer to read in full")
+	assert.NotContains(t, raw, "Check CI logs")
+	tooLarge.UnreadFiles = []string{"data.json", "big.go"}
+	secondReviewer := tooLarge
+	secondReviewer.UnreadFiles = []string{"big.go"}
+	raw = FormatRawBatchComment(CommentConfig{}, []ReviewResult{ok, tooLarge, secondReviewer}, "def456789012")
+	assert.Contains(t, TruncateComment(raw), "`big.go`, `data.json`")
+	assert.Equal(t, 1, strings.Count(raw, "`big.go`"))
+
+	allFailed := FormatAllFailedComment([]ReviewResult{tooLarge}, "def456789012")
+	assert.Contains(t, allFailed, "- review 1: failed (change too large to read)")
 }
 
 func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
@@ -492,22 +544,34 @@ func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
 }
 
 func TestFormatAllFailedComment(t *testing.T) {
+	t.Run("failure with explicit skips", func(t *testing.T) {
+		comment := FormatAllFailedComment([]ReviewResult{
+			{Agent: "first", Status: ResultSkipped},
+			{Agent: "second", Skipped: true},
+			{Agent: "third", Status: ResultFailed},
+		}, "abc1234")
+		assertContainsAll(t, comment, []string{"No review completed.", "first: skipped", "second: skipped", "third: failed"})
+		assert.NotContains(t, comment, "All review jobs")
+	})
+
 	t.Run("real failures", func(t *testing.T) {
 		reviews := []ReviewResult{
-			{
-				Agent:      "codex",
-				ReviewType: "security",
-				Status:     "failed",
-				Error:      "crashed",
-			},
+			{Agent: "codex", ReviewType: "security", Status: "failed", Error: "crashed"},
+			{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "api error"},
 		}
 		comment := FormatAllFailedComment(
 			reviews, "aaa111222333")
 
 		assertContainsAll(t, comment, []string{
-			"Review Failed",
-			"Check CI logs",
+			"## roborev: Review Failed (`aaa1112`)",
+			"All review jobs in this batch failed",
+			"codex (security): failed",
+			"gemini: failed",
+			"Check CI logs for error details.",
 		})
+		for _, hidden := range []string{"crashed", "api error"} {
+			assert.NotContains(t, comment, hidden)
+		}
 	})
 
 	t.Run("all quota", func(t *testing.T) {
@@ -523,7 +587,11 @@ func TestFormatAllFailedComment(t *testing.T) {
 		comment := FormatAllFailedComment(
 			reviews, "bbb222333444")
 
-		assertContainsAll(t, comment, []string{"Review Skipped"})
+		assertContainsAll(t, comment, []string{
+			"## roborev: Review Skipped (`bbb2223`)",
+			"quota exhaustion",
+			"codex (security): skipped (quota)",
+		})
 		assert.NotContains(t, comment, "Check CI logs", "all-quota should not mention CI logs")
 	})
 
@@ -592,51 +660,7 @@ func TestFormatAllFailedComment(t *testing.T) {
 		assert.Contains(comment, "Check CI logs")
 		// The transient member is still labelled as a skip, the genuine one as failed.
 		assert.Contains(comment, "skipped (provider unavailable)")
-		assert.Contains(comment, "Review 2: failed")
-		assert.NotContains(comment, "**gemini** (default): failed")
-	})
-}
-
-func TestSkippedAgentNote(t *testing.T) {
-	t.Run("no skips", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{Status: "done"},
-		}
-		assert.Empty(t, SkippedAgentNote(reviews))
-	})
-
-	t.Run("one skip", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{
-				Agent:  "gemini",
-				Status: "failed",
-				Error: QuotaErrorPrefix +
-					"exhausted",
-			},
-		}
-		note := SkippedAgentNote(reviews)
-		assertContainsAll(t, note, []string{"1 review skipped", "quota exhausted"})
-		assert.NotContains(t, note, "gemini")
-		assert.NotContains(t, note, "agent quota")
-	})
-
-	t.Run("multiple skips", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{
-				Agent:  "codex",
-				Status: "failed",
-				Error:  QuotaErrorPrefix + "x",
-			},
-			{
-				Agent:  "gemini",
-				Status: "failed",
-				Error:  QuotaErrorPrefix + "y",
-			},
-		}
-		note := SkippedAgentNote(reviews)
-		assertContainsAll(t, note, []string{"2 reviews skipped", "quota exhausted"})
-		assert.NotContains(t, note, "codex")
-		assert.NotContains(t, note, "gemini")
+		assert.Contains(comment, "gemini: failed")
 	})
 }
 
@@ -648,49 +672,6 @@ func TestTransientMemberRendersSkipped(t *testing.T) {
 	out := FormatRawBatchComment(CommentConfig{}, []ReviewResult{r}, "abc1234def")
 	assert.Contains(t, out, "provider unavailable")
 	assert.NotContains(t, out, "Review failed. Check CI logs")
-}
-
-func TestBuildSynthesisPrompt_IncludesSkipped(t *testing.T) {
-	reviews := []ReviewResult{
-		{
-			Agent:      "claude-code",
-			ReviewType: "design",
-			Output:     "## Findings\n\n- Add type for foo\n",
-			Status:     ResultDone,
-		},
-		{
-			Agent:      "auto",
-			ReviewType: "design",
-			Status:     ResultSkipped,
-			Skipped:    true,
-			SkipReason: "trivial diff",
-		},
-	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
-	assertContainsAll(t, prompt, []string{
-		"Add type for foo",
-		"Review skipped: trivial diff",
-		"trivial diff",
-		"[SKIPPED]",
-	})
-	assert.NotContains(t, prompt, "Auto-design-review")
-	assert.NotContains(t, prompt, "design")
-}
-
-func TestBuildSynthesisPrompt_TransientSkipped(t *testing.T) {
-	reviews := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     ResultFailed,
-			Error:      OutageErrorPrefix + "429",
-		},
-	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
-	assertContainsAll(t, prompt, []string{
-		"[SKIPPED]",
-		"provider unavailable",
-	})
 }
 
 func TestBuildSynthesisPromptRendersStructuredMembersWithoutThreshold(t *testing.T) {
@@ -754,5 +735,21 @@ func TestParseLocation(t *testing.T) {
 			assert.Equal(t, tt.start, start)
 			assert.Equal(t, tt.end, end)
 		})
+	}
+}
+
+func TestRequiredFailureKeepsFindings(t *testing.T) {
+	doc := StructuredReview{Verdict: "pass", Findings: []StructuredFinding{{Severity: "low", Kind: "improvement", Confidence: .9, Nit: true, Problem: "Unclear name", Fix: "Rename it"}}}
+	reviews := []ReviewResult{{Status: ResultDone, Output: doc.Markdown(""), Structured: &doc}, {Status: ResultFailed}}
+	for _, showAll := range []bool{true, false} {
+		comment := FormatRawBatchComment(CommentConfig{MinSeverity: "high", ShowAll: showAll}, reviews, "abc1234")
+		header, members, found := strings.Cut(comment, "### Review 1")
+		require.True(t, found)
+		assert.Contains(t, header, "**Verdict:** Review incomplete; a required reviewer failed.")
+		assert.NotContains(t, members, "Review incomplete")
+		assert.Contains(t, members, "**Verdict:** No ")
+		if showAll {
+			assert.Contains(t, comment, "Unclear name")
+		}
 	}
 }

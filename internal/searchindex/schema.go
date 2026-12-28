@@ -177,7 +177,7 @@ func upgradeSidecar(ctx context.Context, db *sql.DB) error {
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM review_fts;
 		INSERT INTO review_fts(rowid, doc_key, content, identifiers)
-		SELECT rowid, doc_key, content, identifiers FROM review_mirror;
+		SELECT rowid, doc_key, roborev_fold(content), roborev_fold(identifiers) FROM review_mirror;
 		CREATE INDEX review_mirror_job_id ON review_mirror(job_id);
 		UPDATE search_meta SET value = '3' WHERE key = 'schema_version';`); err != nil {
 		return fmt.Errorf("upgrade search sidecar: %w", err)

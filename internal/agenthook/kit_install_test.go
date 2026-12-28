@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestKitInstallOptionsUseProfileSpecificRunArguments(t *testing.T) {
@@ -48,6 +51,13 @@ func TestClaudeKitInstallOptionsKeepExecutableAndArguments(t *testing.T) {
 
 	assert.Equal(t, executable, opts.Executable)
 	assert.Equal(t, []string{"agent-hook", "run", "--agent", "claude", agentHookMarker}, opts.Arguments)
+}
+
+func TestRunInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
+	for _, profile := range []string{"", "all", "grok", "zcode"} {
+		err := RunInstall(InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
+		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
+	}
 }
 
 func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
@@ -136,8 +146,8 @@ func TestRunInstallUsesKitForQwen(t *testing.T) {
 	require.NoError(t, err)
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(body), "agent-hook run --agent qwen")
-	assert.Contains(t, string(body), agentHookMarker)
+	testutil.AssertQwenHookCommands(t, body, "/opt/bin/custom-hook",
+		"agent-hook", "run", "--agent", "qwen", agentHookMarker)
 	assert.Contains(t, stdout.String(), "installed Qwen Code agent hooks")
 }
 
@@ -206,27 +216,30 @@ func TestRunInstallOmpFollowsProfileDirectory(t *testing.T) {
 	assert.FileExists(t, filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"))
 }
 
-func TestRunInstallRejectsCommandForOmp(t *testing.T) {
-	control := filepath.Join(t.TempDir(), "extensions", "agenthook-omp.js")
-	require.NoError(t, RunInstall(InstallOptions{
-		Agent: "omp", Executable: "/opt/bin/roborev", ConfigPath: control,
-	}, &bytes.Buffer{}))
+func TestRunInstallRejectsCommandForExtensionProfiles(t *testing.T) {
+	for agent, module := range map[string]string{"omp": "agenthook-omp.js", "pi": "agenthook.js"} {
+		t.Run(agent, func(t *testing.T) {
+			control := filepath.Join(t.TempDir(), "extensions", module)
+			require.NoError(t, RunInstall(InstallOptions{
+				Agent: agent, Executable: "/opt/bin/roborev", ConfigPath: control,
+			}, &bytes.Buffer{}))
+			path := filepath.Join(t.TempDir(), "extensions", module)
 
-	path := filepath.Join(t.TempDir(), "extensions", "agenthook-omp.js")
+			err := RunInstall(InstallOptions{
+				Agent:      agent,
+				Command:    "roborev agent-hook run --agent " + agent,
+				ConfigPath: path,
+			}, &bytes.Buffer{})
 
-	err := RunInstall(InstallOptions{
-		Agent:      "omp",
-		Command:    "roborev agent-hook run --agent omp",
-		ConfigPath: path,
-	}, &bytes.Buffer{})
-
-	require.ErrorContains(t, err, "omp hooks need Executable and Arguments")
-	_, statErr := os.Stat(path)
-	assert.ErrorIs(t, statErr, os.ErrNotExist)
+			require.ErrorContains(t, err, "hooks need Executable and Arguments")
+			_, statErr := os.Stat(path)
+			assert.ErrorIs(t, statErr, os.ErrNotExist)
+		})
+	}
 }
 
 func TestRunDumpRefusesProfilesInstallRefuses(t *testing.T) {
-	for _, agent := range []string{"muse", "pi", "opencode", "agy"} {
+	for _, agent := range []string{"muse", "opencode", "agy"} {
 		t.Run(agent, func(t *testing.T) {
 			var stdout bytes.Buffer
 			err := RunDump(InstallOptions{Agent: agent, Executable: "/opt/bin/roborev"}, &stdout)
@@ -289,7 +302,8 @@ func TestRunDumpWritesCompleteNativeConfig(t *testing.T) {
 	}, &stdout)
 
 	require.NoError(t, err)
-	assert.Contains(t, stdout.String(), "agent-hook run --agent qwen")
+	testutil.AssertQwenHookCommands(t, stdout.Bytes(), "/opt/bin/roborev",
+		"agent-hook", "run", "--agent", "qwen", agentHookMarker)
 	_, statErr := os.Stat(path)
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
@@ -317,7 +331,7 @@ func TestRunInstallMCPMergesSharedSettingsAndInstallsSkill(t *testing.T) {
 }
 
 func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
-	for _, agent := range []string{"gemini", "qwen", "hermes", "codex", "omp"} {
+	for _, agent := range []string{"gemini", "qwen", "hermes", "codex", "omp", "pi"} {
 		t.Run(agent, func(t *testing.T) {
 			root := t.TempDir()
 			name := "settings.json"
@@ -329,6 +343,9 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			}
 			if agent == "omp" {
 				name = filepath.Join("extensions", "agenthook-omp.js")
+			}
+			if agent == "pi" {
+				name = filepath.Join("extensions", "agenthook.js")
 			}
 			path := filepath.Join(root, name)
 			opts := InstallOptions{Agent: agent, ConfigPath: path, MCP: true, DryRun: true, Executable: "/opt/bin/roborev"}
@@ -343,7 +360,7 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			if agent == "codex" {
 				mcpPath = filepath.Join(root, "config.toml")
 			}
-			if agent == "omp" {
+			if agent == "omp" || agent == "pi" {
 				mcpPath = filepath.Join(root, "mcp.json")
 			}
 			installed, err := os.ReadFile(mcpPath)

@@ -5,18 +5,59 @@ if [ -n "${ROBOREV_ACP_ADAPTER_COMMAND:-}" ]; then
 	exec "${ROBOREV_ACP_ADAPTER_COMMAND}" "$@"
 fi
 
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+missing_adapter() {
+	label="$1"
+	checked="$2"
+	install_hint="$3"
+	cat >&2 <<EOF
+error: no $label was found.
+
+Checked:
+  1. $checked on PATH
+
+Fix options:
+$install_hint
+  - Or override directly:
+      make test-acp-integration ACP_TEST_COMMAND=/path/to/your/acp-wrapper
+  - Or set:
+      export ROBOREV_ACP_ADAPTER_COMMAND=/path/to/your/acp-wrapper
+EOF
+	exit 127
+}
+
 adapter="${ROBOREV_ACP_ADAPTER:-codex}"
 
 case "$adapter" in
 codex)
-	exec "$script_dir/acp-agent-codex" "$@"
+	if command -v codex-acp >/dev/null 2>&1; then
+		exec codex-acp "$@"
+	fi
+	missing_adapter \
+		"Codex ACP wrapper command" \
+		"codex-acp" \
+		"  - Install codex-acp and rerun: make test-acp-integration-codex"
 	;;
 claude)
-	exec "$script_dir/acp-agent-claude" "$@"
+	if command -v claude-agent-acp >/dev/null 2>&1; then
+		exec claude-agent-acp "$@"
+	fi
+	missing_adapter \
+		"Claude ACP wrapper command" \
+		"claude-agent-acp" \
+		"  - Install it:
+      npm install -g @zed-industries/claude-agent-acp
+  - Then rerun: make test-acp-integration-claude"
 	;;
 gemini)
-	exec "$script_dir/acp-agent-gemini" "$@"
+	if command -v gemini >/dev/null 2>&1; then
+		exec gemini --experimental-acp "$@"
+	fi
+	missing_adapter \
+		"Gemini ACP command" \
+		"gemini --experimental-acp" \
+		"  - Install it:
+      npm install -g @google/gemini-cli
+  - Then rerun: make test-acp-integration-gemini"
 	;;
 *)
 	cat >&2 <<EOF

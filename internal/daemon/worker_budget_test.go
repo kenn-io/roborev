@@ -599,13 +599,13 @@ func TestBudgetRoutingInvalidatesSpendAfterClassifierSkip(t *testing.T) {
 		{
 			name: "clean verdict",
 			transition: func(tc *workerTestContext, job *storage.ReviewJob) {
-				tc.Pool.applyClassifyVerdict(testWorkerID, job, false, "no design review needed")
+				tc.Pool.applyClassifyVerdictContext(t.Context(), testWorkerID, job, false, "no design review needed")
 			},
 		},
 		{
 			name: "classifier failure",
 			transition: func(tc *workerTestContext, job *storage.ReviewJob) {
-				tc.Pool.completeClassifyAsSkip(testWorkerID, job, "classifier failed", "provider error")
+				tc.Pool.completeClassifyAsSkipContext(t.Context(), testWorkerID, job, "classifier failed", "provider error")
 			},
 		},
 	} {

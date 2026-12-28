@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -195,6 +194,7 @@ func agentHookInstallCmd() *cobra.Command {
 					return fmt.Errorf("resolve roborev binary: %w", err)
 				}
 				opts.Executable = resolution.Path
+				opts.ReplaceMoved = strings.TrimSpace(hookBinary) != ""
 				if name := strings.TrimSpace(hookBinary); name == "roborev" || name == "roborev.exe" {
 					opts.Executable = name
 				}
@@ -217,7 +217,7 @@ func agentHookInstallCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Command, "command", opts.Command, "hook command to install; defaults to this binary plus 'agent-hook run'")
 	cmd.Flags().StringVar(&hookBinary, "binary", "", "roborev binary for agent hooks: bare roborev/roborev.exe is checked on PATH and kept as given; other values are saved as absolute paths")
 	cmd.Flags().StringVar(&opts.ConfigPath, "config", opts.ConfigPath, "hook config path for a single selected agent")
-	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
+	cmd.Flags().Var(&agenthook.TimeoutFlag{Value: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
 	cmd.Flags().BoolVar(&opts.StopForm, "stop-form", opts.StopForm, "register ZCode's Stop/PreToolUse/PostToolUse hooks instead of UserPromptSubmit/SessionStart (ZCode does not dispatch those events yet)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", opts.DryRun, "print what would change without writing files")
 	cmd.Flags().BoolVar(&opts.ReplaceForeign, "replace", false, "take over foreign roborev hooks for one explicit Kit agent profile")
@@ -228,7 +228,7 @@ func agentHookDumpCmd() *cobra.Command {
 	opts := agenthook.InstallOptions{Timeout: 10 * time.Second}
 	cmd := &cobra.Command{
 		Use:                   "dump",
-		Short:                 "Print an agent's hook config as JSON",
+		Short:                 "Print an agent's hook config in its native format",
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -252,7 +252,7 @@ func agentHookDumpCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.RoborevServerAddr, "roborev-server", "", "daemon address for the installed hook and MCP connection")
 	cmd.Flags().StringVar(&opts.Command, "command", opts.Command, "hook command to install; defaults to this binary plus 'agent-hook run'")
 	cmd.Flags().StringVar(&opts.ConfigPath, "config", opts.ConfigPath, "config path to read and merge into; defaults to the agent's standard path")
-	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
+	cmd.Flags().Var(&agenthook.TimeoutFlag{Value: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
 	cmd.Flags().BoolVar(&opts.StopForm, "stop-form", opts.StopForm, "dump ZCode's Stop/PreToolUse/PostToolUse hook form instead of UserPromptSubmit/SessionStart")
 	return cmd
 }
@@ -294,7 +294,7 @@ func agentHookCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.ConfigPath, "config", "", "hook config path for a single selected agent")
 	cmd.Flags().BoolVar(&opts.MCP, "mcp", false, "expect hooks installed with MCP tools")
 	cmd.Flags().StringVar(&opts.RoborevServerAddr, "roborev-server", "", "daemon address expected in the installed hook")
-	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "expected hook timeout (duration or seconds)")
+	cmd.Flags().Var(&agenthook.TimeoutFlag{Value: &opts.Timeout}, "timeout", "expected hook timeout (duration or seconds)")
 	return cmd
 }
 
@@ -339,6 +339,9 @@ func agentHookResetCmd() *cobra.Command {
 			if len(args) > 0 {
 				sessionID = args[0]
 			}
+			if opts.All && len(args) > 0 {
+				return usageErr(cmd, fmt.Errorf("cannot specify a session id with --all"))
+			}
 			return runAgentHookReset(opts, sessionID, cmd.OutOrStdout())
 		},
 	}
@@ -347,15 +350,6 @@ func agentHookResetCmd() *cobra.Command {
 }
 
 func runAgentHook(
-	agent kitagenthook.Agent,
-	opts agenthook.Options,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-) error {
-	return runHook(agent, opts, stdin, stdout, stderr)
-}
-
-func runHook(
 	agent kitagenthook.Agent,
 	opts agenthook.Options,
 	stdin io.Reader,
@@ -402,37 +396,6 @@ func agentHookFlagChanges(cmd *cobra.Command) map[string]bool {
 		changed[name] = flags.Changed(name)
 	}
 	return changed
-}
-
-type agentHookSecondsOrDuration struct {
-	d *time.Duration
-}
-
-func (s *agentHookSecondsOrDuration) String() string {
-	if s.d == nil {
-		return time.Duration(0).String()
-	}
-	return s.d.String()
-}
-
-func (s *agentHookSecondsOrDuration) Set(v string) error {
-	if n, err := strconv.Atoi(v); err == nil {
-		*s.d = time.Duration(n) * time.Second
-		return nil
-	}
-	parsed, err := time.ParseDuration(v)
-	if err != nil {
-		return err
-	}
-	if parsed%time.Second != 0 {
-		return fmt.Errorf("timeout must be a whole number of seconds, got %s", v)
-	}
-	*s.d = parsed
-	return nil
-}
-
-func (s *agentHookSecondsOrDuration) Type() string {
-	return "duration"
 }
 
 // printStaleDaemonNotice warns when a running daemon is older than this

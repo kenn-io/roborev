@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"uuid"
 
 	tea "charm.land/bubbletea/v2"
@@ -109,24 +108,9 @@ func convertAndReflowHelpRows(rows [][]helplayout.HelpItem, width int) [][]helpl
 // fullSHAPattern matches a 40-character hex git SHA (not ranges or branch names)
 var fullSHAPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
 
-// ansiEscapePattern matches ANSI escape sequences (colors, cursor movement, etc.)
-// Handles CSI sequences (\x1b[...X) and OSC sequences terminated by BEL (\x07) or ST (\x1b\\)
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]([^\x07\x1b]|\x1b[^\\])*(\x07|\x1b\\)`)
-
-// sanitizeForDisplay strips ANSI escape sequences and control characters from text
-// to prevent terminal injection when displaying untrusted content (e.g., commit messages).
+// sanitizeForDisplay prepares untrusted multiline text for the terminal.
 func sanitizeForDisplay(s string) string {
-	// Strip ANSI escape sequences
-	s = ansiEscapePattern.ReplaceAllString(s, "")
-	// Strip control characters except newline (\n) and tab (\t)
-	var result strings.Builder
-	result.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			result.WriteRune(r)
-		}
-	}
-	return result.String()
+	return streamfmt.SanitizeBlock(s)
 }
 
 type model struct {
@@ -284,21 +268,12 @@ type model struct {
 	helpScroll   int      // Scroll position in help view
 
 	// Log view state
-	logJobID          int64                // Job being viewed
-	logLines          []logLine            // Buffer of output lines
-	logScroll         int                  // Scroll position
-	logStreaming      bool                 // True if job is still running
-	logFromView       viewKind             // View to return to
-	logReviewAnchored bool                 // Opened from a review-rooted context
-	logFollow         bool                 // True if auto-scrolling to bottom (follow mode)
-	logOffset         int64                // Byte offset for next incremental fetch
-	logPending        string               // Unterminated raw suffix shown as the last live row
-	logPendingRows    int                  // Rendered rows currently occupied by logPending
-	logFmtr           *streamfmt.Formatter // Persistent formatter across polls
-	logAgent          string               // Agent protocol identity retained across formatter rebuilds
-	logSource         string               // Job source retained for legacy mixed-log compatibility
-	logLoading        bool                 // True while a fetch is in-flight
-	logFetchSeq       uint64               // Monotonic seq to drop stale responses
+	fullLog           logStream // Stream of the job being viewed
+	logScroll         int       // Scroll position
+	logFromView       viewKind  // View to return to
+	logReviewAnchored bool      // Opened from a review-rooted context
+	logFollow         bool      // True if auto-scrolling to bottom (follow mode)
+	logLoading        bool      // True while a fetch is in-flight
 
 	// Command-line header expansion is independent by view. Prompt defaults to
 	// expanded so long invocations remain readable; Log retains its compact
@@ -376,6 +351,8 @@ type model struct {
 
 	worktreeConfirmJobID  int64  // Job ID pending worktree-apply confirmation
 	worktreeConfirmBranch string // Branch name for worktree confirmation prompt
+	worktreeConfirmDir    string // Folder the patch would be applied in
+	worktreeConfirmTemp   bool   // Applying needs a temporary worktree
 
 	// Column options modal
 	colOptionsIdx        int            // Cursor in modal
@@ -511,19 +488,11 @@ type model struct {
 	panelRerunInFlight map[int64]bool
 
 	// Live log tail for a running job in the split detail pane.
-	// Independent of the full-screen log view's log* fields above so the
-	// two can't stomp on each other's offset/formatter/seq state.
-	paneLogJobID       int64                // job whose log is being tailed
-	paneLogLines       []logLine            // buffered rendered lines (capped, see paneLogMaxLines)
-	paneLogOffset      int64                // byte offset for next incremental fetch
-	paneLogPending     string               // unterminated raw suffix shown as the last live row
-	paneLogPendingRows int                  // rendered rows currently occupied by paneLogPending
-	paneLogFmtr        *streamfmt.Formatter // persistent formatter across polls
-	paneLogAgent       string               // agent protocol identity retained across formatter rebuilds
-	paneLogSource      string               // job source retained for legacy mixed-log compatibility
-	paneLogSeq         uint64               // monotonic seq; drops stale responses
-	paneLogStreaming   bool                 // true while the tailed job is still running
-	paneLogPaused      bool                 // tail invalidated while a transient view hid the pane; resume on return
+	// Independent of the full-screen log view's fullLog so the two can't
+	// stomp on each other's offset/formatter/seq state. Its lines are
+	// capped, see paneLogMaxLines.
+	paneLog       logStream
+	paneLogPaused bool // tail invalidated while a transient view hid the pane; resume on return
 
 	// splitDetailErr records a failure that struck the split detail pane
 	// while it awaited content in the background (a follow fetchReview
@@ -854,8 +823,19 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			splitListWidth = cfg.TUI.SplitListWidth
 			layoutPref = cfg.TUI.Layout
 
+			hidden, order, version := cfg.HiddenColumns, cfg.ColumnOrder, cfg.ColumnConfigVersion
 			if migrateColumnConfig(cfg) {
-				if err := config.SaveGlobal(cfg); err != nil {
+				if err := config.EditGlobal(func(doc map[string]any) {
+					if !slices.Equal(hidden, cfg.HiddenColumns) {
+						setColumnNames(doc, "hidden_columns", cfg.HiddenColumns)
+					}
+					if !slices.Equal(order, cfg.ColumnOrder) {
+						setColumnNames(doc, "column_order", cfg.ColumnOrder)
+					}
+					if version != cfg.ColumnConfigVersion {
+						setSetting(doc, "column_config_version", cfg.ColumnConfigVersion)
+					}
+				}); err != nil {
 					log.Printf("warning: failed to save migrated config: %v", err)
 				}
 			}
@@ -1222,9 +1202,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mdCache.releaseNotesWidth = -1
 		if m.currentView == viewHelp && m.helpFromView == viewLog {
 			// Hidden log responses are discarded. Rebuild after closing help.
-			m.logFmtr = nil
+			m.fullLog.fmtr = nil
 		}
-		if m.currentView == viewLog || m.paneLogStreaming {
+		if m.currentView == viewLog || m.paneLog.streaming {
 			// Rebuild logs just as on resize; an in-flight fetch may still
 			// own the old formatter, so do not change it in place.
 			result, cmd = m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -1282,8 +1262,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result, cmd = m.handlePaneLogOutputMsg(msg)
 	case paneLogTickMsg:
 		result, cmd = m.handlePaneLogTickMsg(msg)
-	case closedMsg:
-		result, cmd = m.handleClosedToggleMsg(msg)
 	case closedResultMsg:
 		result, cmd = m.handleClosedResultMsg(msg)
 	case cancelResultMsg:
@@ -1349,10 +1327,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case controlSocketReadyMsg:
 		m.controlSocket = msg.socketPath
 		result = m
-	case controlQueryMsg:
-		result, cmd = m.handleControlQuery(msg)
-	case controlMutationMsg:
-		result, cmd = m.handleControlMutation(msg)
+	case controlMsg:
+		result, cmd = m.handleControlMsg(msg)
 	default:
 		// Unknown message types cannot change the view, so no mouse
 		// toggle is needed. If a new message type is added that can
@@ -1400,7 +1376,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = tea.Batch(cmd, rm.postScreen(screen))
 			}
 		}
-		if m.currentView == viewHelp && rm.currentView == viewLog && rm.logFmtr == nil {
+		if m.currentView == viewHelp && rm.currentView == viewLog && rm.fullLog.fmtr == nil {
 			refreshed, refreshCmd := rm.handleWindowSizeMsg(tea.WindowSizeMsg{Width: rm.width, Height: rm.height})
 			return refreshed, tea.Batch(cmd, refreshCmd)
 		}
@@ -1477,7 +1453,10 @@ type Config struct {
 	NoQuit        bool   // Suppress keyboard quit (for managed TUI instances)
 }
 
-func programOptionsForModel(m model) []tea.ProgramOption {
+func programOptions() []tea.ProgramOption {
+	if strings.EqualFold(os.Getenv("ROBOREV_COLOR_MODE"), "none") {
+		return []tea.ProgramOption{tea.WithEnvironment(append(os.Environ(), "NO_COLOR=1"))}
+	}
 	return nil
 }
 
@@ -1516,7 +1495,7 @@ func Run(ctx context.Context, cfg Config) error {
 	m := newModel(cfg.Endpoint, opts...)
 	p := tea.NewProgram(
 		m,
-		programOptionsForModel(m)...,
+		programOptions()...,
 	)
 
 	// Start the control listener after the event loop is running

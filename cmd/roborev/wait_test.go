@@ -7,11 +7,14 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -44,10 +47,7 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 		if jobs == nil {
 			jobs = []storage.ReviewJob{}
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     jobs,
-			"has_more": false,
-		})
+		writeJobs(w, jobs)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Review != nil {
@@ -123,28 +123,17 @@ func TestWaitArgValidation(t *testing.T) {
 			args:    []string{"not-a-ref-or-number"},
 			wantErr: "not a valid git ref or job ID",
 		},
-		{
-			name:    "positional zero is invalid",
-			args:    []string{"0"},
-			wantErr: "not a valid git ref or job ID",
-		},
-		{
-			name:    "invalid sha ref",
-			args:    []string{"--sha", "not-a-valid-ref"},
-			wantErr: "invalid git ref",
-		},
-		{
-			name:    "job flag rejects non-positive ID",
-			args:    []string{"--job", "0"},
-			wantErr: "invalid job ID",
-		},
+		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
+		{name: "empty sha conflicts with positional arg", args: []string{"--sha=", "HEAD"}, wantErr: "cannot use both"},
+		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
+		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			newWaitEnv(t, newWaitMockHandler(mockConfig{}))
 			_, err := runWait(t, tc.args...)
-			assertErrorContains(t, err, tc.wantErr)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }
@@ -157,13 +146,14 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "0")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 
 	_, err = runWait(t, "--sha", "not-a-valid-ref")
-	assertErrorContains(t, err, "invalid git ref")
+	require.ErrorContains(t, err, "invalid git ref")
 }
 
 func TestWait_Scenarios(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
 	setupFastPolling(t)
 
 	cases := []struct {
@@ -175,12 +165,32 @@ func TestWait_Scenarios(t *testing.T) {
 		expectOut     string
 	}{
 		{
+			name:          "Missing local commit as positional argument",
+			args:          []string{sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
+		{
+			name:          "Missing local commit with --sha",
+			args:          []string{"--sha", sha},
+			expectErr:     true,
+			expectErrCode: 1,
+			expectOut:     "No job found for " + sha,
+		},
+		{
 			name:          "No job for SHA",
 			args:          []string{"--sha", "HEAD"},
 			mock:          mockConfig{}, // No jobs
 			expectErr:     true,
 			expectErrCode: 1,
 			expectOut:     "No job found",
+		},
+		{
+			name:          "Quiet mode rejects empty sha",
+			args:          []string{"--quiet", "--sha="},
+			expectErr:     true,
+			expectErrCode: 4,
 		},
 		{
 			name:          "Quiet mode suppresses output",
@@ -252,6 +262,25 @@ func TestWait_Scenarios(t *testing.T) {
 	}
 }
 
+func TestWaitFinishedFix(t *testing.T) {
+	setupFastPolling(t)
+	for _, status := range []storage.JobStatus{storage.JobStatusApplied, storage.JobStatusRebased} {
+		t.Run(string(status), func(t *testing.T) {
+			polls := 0
+			newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:        []storage.ReviewJob{{ID: 7, Status: status}},
+				Review:      &storage.Review{JobID: 7, Agent: "test", Output: "No issues found.", VerdictBool: new(1)},
+				OnJobsQuery: func(*http.Request) { polls++ },
+			}))
+
+			stdout, err := runWait(t, "--job", "7")
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "No issues found.")
+			assert.Equal(t, 1, polls)
+		})
+	}
+}
+
 func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
@@ -259,18 +288,47 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	}))
 
 	_, err := runWait(t, "--job", "42")
-	assertErrorContains(t, err, "400")
+	require.ErrorContains(t, err, "400")
+}
+
+func TestWaitSkippedRange(t *testing.T) {
+	setupFastPolling(t)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: "aaaaaaa..bbbbbbb", Status: storage.JobStatusSkipped, SkipReason: "empty diff"}},
+	}))
+	out, err := runWait(t, "--job", "1")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Skipped: empty diff\nRange: aaaaaaa..bbbbbbb\n")
+	out, err = runWait(t, "--job", "1", "--quiet")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+}
+
+func TestWaitNamesReviewedRange(t *testing.T) {
+	setupFastPolling(t)
+	ref := strings.Repeat("a", 40) + ".." + strings.Repeat("b", 40)
+	newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs: []storage.ReviewJob{{ID: 1, GitRef: ref, Agent: "test", Status: "done"}},
+		Review: &storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 1, Agent: "test", Output: "No issues found.",
+			Job: &storage.ReviewJob{ID: 1, GitRef: ref},
+		},
+	}))
+
+	out, err := runWait(t, "--job", "1")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "Review (by test)\nRange: aaaaaaa..bbbbbbb\n")
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {
 	setupFastPolling(t)
 
 	repo := newTestGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.CommitFile("subdir/42", "content", "initial commit")
 
 	// "42" is not a valid git ref, so the wait command should fall back to
 	// treating it as a numeric job ID and query by id (not git_ref).
-	var lastJobsQuery string
 	mock := mockConfig{
 		Jobs: []storage.ReviewJob{{ID: 42, GitRef: "abc", Agent: "test", Status: "done"}},
 		Review: &storage.Review{
@@ -278,17 +336,16 @@ func TestWaitNumericFallbackToJobID(t *testing.T) {
 			ID:          1, JobID: 42, Agent: "test", Output: "No issues found.",
 		},
 		OnJobsQuery: func(r *http.Request) {
-			lastJobsQuery = r.URL.RawQuery
+			assert.Equal(t, "42", r.URL.Query().Get("id"))
 		},
 	}
 
 	daemonFromHandler(t, newWaitMockHandler(mock))
 	chdir(t, repo.Dir)
+	t.Chdir("subdir")
 
 	_, err := runWait(t, "42", "--quiet")
 	require.NoError(t, err)
-	// The final poll should query by id=42, not git_ref=42
-	assert.Contains(t, lastJobsQuery, "id=42")
 }
 
 func TestWaitMultipleJobIDs(t *testing.T) {
@@ -308,6 +365,21 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 
 	_, err := runWait(t, "--job", "10", "20")
 	require.NoError(t, err)
+}
+
+func TestWaitMultipleSkippedJobs(t *testing.T) {
+	newWaitEnv(t, newMultiJobMockHandler(map[int64]mockJobResult{
+		10: {job: storage.ReviewJob{ID: 10, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+		20: {job: storage.ReviewJob{ID: 20, Status: storage.JobStatusSkipped, SkipReason: "excluded files"}},
+	}))
+
+	stdout, err := runWait(t, "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Equal(t, "Job 20: skipped: excluded files\nJob 10: skipped: no changes\n", stdout)
+
+	stdout, err = runWait(t, "--quiet", "--job", "20", "10")
+	require.NoError(t, err)
+	assert.Empty(t, stdout)
 }
 
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
@@ -437,10 +509,10 @@ func TestWaitMultipleValidationBeforeDaemon(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "10", "abc")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 
 	_, err = runWait(t, "--job", "10", "0")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 }
 
 func TestWaitMultipleJobIDsValidation(t *testing.T) {
@@ -450,7 +522,7 @@ func TestWaitMultipleJobIDsValidation(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--sha", "HEAD", "10", "20")
-	assertErrorContains(t, err, "cannot use both")
+	require.ErrorContains(t, err, "cannot use both")
 }
 
 // mockJobResult holds per-job mock data for multi-job tests.
@@ -468,18 +540,12 @@ func newMultiJobMockHandler(jobs map[int64]mockJobResult) http.HandlerFunc {
 			id, _ := strconv.ParseInt(idStr, 10, 64)
 			if result, ok := jobs[id]; ok {
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]any{
-					"jobs":     []storage.ReviewJob{result.job},
-					"has_more": false,
-				})
+				writeJobs(w, []storage.ReviewJob{result.job})
 				return
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     []storage.ReviewJob{},
-			"has_more": false,
-		})
+		writeJobs(w, nil)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		jobIDStr := r.URL.Query().Get("job_id")
@@ -514,6 +580,24 @@ func TestWaitReviewFetchErrorExposesCauseInQuietMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "review", "underlying cause should remain accessible")
 }
 
+func TestWaitBareRepository(t *testing.T) {
+	env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+		Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+		Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+	}))
+	bare := t.TempDir()
+	env.repo.Run("clone", "--bare", env.repo.Dir, bare)
+	t.Chdir(bare)
+	for _, args := range [][]string{{}, {"HEAD"}, {"HEAD", "1"}, {"--sha", "HEAD"}} {
+		_, err := runWait(t, args...)
+		require.NoError(t, err, "args: %v", args)
+	}
+	for _, args := range [][]string{{"missing"}, {"missing", "1"}, {"--sha", "missing"}} {
+		_, err := runWait(t, args...)
+		require.ErrorContains(t, err, "git ref", "args: %v", args)
+	}
+}
+
 func TestWaitLookupNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
@@ -521,7 +605,7 @@ func TestWaitLookupNon200Response(t *testing.T) {
 	}))
 
 	_, err := runWait(t, "--sha", "HEAD")
-	assertErrorContains(t, err, "500 Internal Server Error")
+	require.ErrorContains(t, err, "500 Internal Server Error")
 }
 
 // setupRepoWithWorktree creates a repo, a worktree, and commits in both.
@@ -538,7 +622,7 @@ func setupRepoWithWorktree(t *testing.T) (repoDir, wtDir, mainSHA, wtSHA string)
 	repo.Run("worktree", "add", "-b", "wt-branch", wtDir)
 
 	// Make a new commit in the worktree so HEAD differs from main
-	wtRepo := &TestGitRepo{Dir: wtDir, t: t}
+	wtRepo := &TestGitRepo{Dir: wtDir, T: t}
 	wtSHA = wtRepo.CommitFile("wt-file.txt", "worktree content", "commit in worktree")
 
 	assert.NotEqual(t, mainSHA, wtSHA)
@@ -622,4 +706,77 @@ func TestWaitFoldedFindings(t *testing.T) {
 			assert.Contains(t, out, "rare problem")
 		})
 	}
+}
+
+func TestWaitAnnotatedTags(t *testing.T) {
+	for _, tags := range [][]string{{"v1"}, {"v1", "v2"}} {
+		t.Run(tags[len(tags)-1], func(t *testing.T) {
+			setupFastPolling(t)
+			var lookups []string
+			env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+				Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+				OnJobsQuery: func(r *http.Request) {
+					if ref := r.URL.Query().Get("git_ref"); ref != "" {
+						lookups = append(lookups, ref)
+					}
+				},
+			}))
+			env.repo.Run("tag", "-a", "v1", "-m", "first")
+			want := []string{env.sha}
+			if len(tags) == 2 {
+				want = append(want, env.repo.CommitFile("second.txt", "second", "second"))
+				env.repo.Run("tag", "-a", "v2", "-m", "second")
+			}
+
+			_, err := runWait(t, tags...)
+			require.NoError(t, err)
+			assert.Equal(t, want, lookups)
+		})
+	}
+}
+
+func TestWaitIgnoresAutomaticDesignReview(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	stored, err := db.GetOrCreateRepo(repo.Dir)
+	require.NoError(t, err)
+	completeRefineReview(t, db, storage.EnqueueOpts{
+		RepoID: stored.ID, GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview,
+		ReviewType: "design", Source: storage.JobSourceAutoDesign,
+	}, "No issues found.")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+
+	out, err := runWait(t, "HEAD")
+
+	require.Error(t, err)
+	assert.Contains(t, out, "No job found for HEAD")
+}
+
+func TestWaitOutsideRepositoryWithServer(t *testing.T) {
+	chdir(t, t.TempDir())
+	patchServerAddr(t, "127.0.0.1:7374")
+	cmd := waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "roborev --server '127.0.0.1:7374' wait 42")
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	require.Contains(t, exit.hint, "roborev --server '127.0.0.1:7374' wait --job 42")
+}
+
+func TestWaitOutsideRepository(t *testing.T) {
+	chdir(t, t.TempDir())
+	cmd := waitCmd()
+	cmd.SetArgs([]string{})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+	cmd = waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+	cmd = waitCmd()
+	cmd.SetArgs([]string{"HEAD", "abc"})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
 }

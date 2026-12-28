@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -141,9 +144,9 @@ func postDiscordWebhook(ctx context.Context, webhookURL string, payload discordW
 		return true
 	}
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024+utf8.UTFMax))
 	if len(respBody) > 0 {
-		logf("Discord webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(string(respBody)))
+		logf("Discord webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(textcut.PrefixBytes(string(respBody), 1024)))
 		return false
 	}
 	logf("Discord webhook error (url=%q): status %s", safeURL, resp.Status)
@@ -222,7 +225,7 @@ func trimDiscordField(s string) string {
 	if len(s) <= discordFieldLimit {
 		return s
 	}
-	return reviewpkg.TrimPartialRune(s[:discordFieldLimit-3]) + "..."
+	return textcut.PrefixBytes(s, discordFieldLimit-3) + "..."
 }
 
 func firstNonEmpty(values ...string) string {

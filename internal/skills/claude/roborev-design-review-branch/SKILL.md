@@ -79,7 +79,7 @@ roborev review --from-skill --branch --wait --type design --base "$branch" [--pa
 
 Launch a background task that runs the command. This lets the user continue working while the review runs.
 
-Use the `Task` tool with `run_in_background: true` and `subagent_type: "Bash"`:
+Run the command directly with the `Bash` tool, using `run_in_background: true` and `timeout: 7200000` (two hours, in milliseconds). Do not delegate it to a subagent:
 
 If no base branch is specified, run:
 
@@ -101,7 +101,7 @@ Tell the user that the design review has been submitted and they can continue wo
 
 ### 4. Present the results
 
-When the background task completes, read the output.
+When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
 If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
 
@@ -112,15 +112,14 @@ Otherwise, present the review to the user:
 
 #### Panels (multi-reviewer reviews)
 
-If you pass `--panel <name>`, or a `default_panel` is configured for explicit
-reviews, the review fans out to a panel of reviewers. In that case the
-`Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
+If you pass `--panel <name>`, the review fans out to a panel of reviewers, whose
+members use their own review types. In that case the `Enqueued job <id>` is the **synthesis (parent)** job that aggregates them, and
 its verdict and findings are the synthesized result across the whole panel.
 Present that synthesized verdict/findings, and offer fix on that parent id —
 never an individual reviewer. `roborev job show` prints a one-line reviewers summary
-(e.g. `3 reviewers: bug P, security F`) for a synthesis job. `--panel none`
-forces a single-agent review, and automatic post-commit hook reviews stay
-single-agent regardless of `default_panel`.
+(e.g. `3 reviewers: bug P, security F`) for a synthesis job. Without
+`--panel`, the requested type runs as a single-agent review, even when
+`default_panel` is configured.
 
 ### 5. Offer next steps
 

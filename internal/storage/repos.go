@@ -20,7 +20,7 @@ func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
 }
 
 func normalizeRepoPath(rootPath string) (string, error) {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return normalizeStoredRepoPath(rootPath), nil
 	}
 
@@ -32,10 +32,17 @@ func normalizeRepoPath(rootPath string) (string, error) {
 }
 
 func normalizeStoredRepoPath(rootPath string) string {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return rootPath
+}
+
+func normalizeReportRepoPath(path string) string {
+	if filepath.IsAbs(path) {
+		return normalizeRepoPathBestEffort(path)
+	}
+	return normalizeStoredRepoPath(path)
 }
 
 func normalizeRepoPathBestEffort(rootPath string) string {
@@ -43,7 +50,7 @@ func normalizeRepoPathBestEffort(rootPath string) string {
 	if err == nil {
 		return normalized
 	}
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return filepath.ToSlash(rootPath)
@@ -56,7 +63,8 @@ func normalizeRepoPathPrefix(prefix string) string {
 	return strings.TrimRight(normalizeRepoPathBestEffort(prefix), "/")
 }
 
-func isWindowsAbsPath(p string) bool {
+// IsWindowsAbsPath recognizes absolute drive paths even on non-Windows hosts.
+func IsWindowsAbsPath(p string) bool {
 	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
@@ -165,12 +173,18 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 // GetRepoByPath returns a repo by its path
 func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
+	// Synced repositories can have an identity instead of an absolute path.
+	const query = "SELECT " + repoColumns + " FROM repos WHERE root_path = ?"
+	repo, err := scanRepo(db.QueryRow(query, rootPath))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return repo, err
+	}
 	absPath, err := normalizeRepoPath(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	return scanRepo(db.QueryRow("SELECT "+repoColumns+" FROM repos WHERE root_path = ?", absPath))
+	return scanRepo(db.QueryRow(query, absPath))
 }
 
 // RepoWithCount represents a repo with its total job count
@@ -309,46 +323,25 @@ type BranchListResult struct {
 
 // ListBranchesWithCounts returns all branches with their job counts
 // If repoPaths is non-empty, filters to jobs in those repos only
-func (db *DB) ListBranchesWithCounts(repoPaths []string) (*BranchListResult, error) {
-	var rows *sql.Rows
-	var err error
-
-	if len(repoPaths) == 0 {
-		// No repo filter - count branches across all repos
-		rows, err = db.Query(`
-			SELECT COALESCE(NULLIF(branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`)
-	} else if len(repoPaths) == 1 {
-		// Single repo filter
-		rows, err = db.Query(`
-			SELECT COALESCE(NULLIF(rj.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs rj
-			INNER JOIN repos r ON rj.repo_id = r.id
-			WHERE r.root_path = ?
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`, repoPaths[0])
-	} else {
-		// Multiple repo paths - build IN clause with placeholders
+func (db *DB) ListBranchesWithCounts(ctx context.Context, repoPaths []string, history *CheckoutHistory) (*BranchListResult, error) {
+	scope := ""
+	var args []any
+	if history != nil {
+		clause, values := history.filter()
+		scope, args = " WHERE "+clause, values
+	} else if len(repoPaths) > 0 {
 		placeholders := make([]string, len(repoPaths))
-		args := make([]any, len(repoPaths))
-		for i, p := range repoPaths {
+		for i, path := range repoPaths {
 			placeholders[i] = "?"
-			args[i] = p
+			args = append(args, path)
 		}
-		query := fmt.Sprintf(`
-			SELECT COALESCE(NULLIF(rj.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
-			FROM review_jobs rj
-			INNER JOIN repos r ON rj.repo_id = r.id
-			WHERE r.root_path IN (%s)
-			GROUP BY branch_name
-			ORDER BY job_count DESC, branch_name
-		`, strings.Join(placeholders, ","))
-		rows, err = db.Query(query, args...)
+		scope = " JOIN repos r ON j.repo_id = r.id WHERE r.root_path IN (" + strings.Join(placeholders, ",") + ")"
 	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT COALESCE(NULLIF(j.branch, ''), '(none)') as branch_name, COUNT(*) as job_count
+		FROM review_jobs j`+scope+`
+		GROUP BY branch_name
+		ORDER BY job_count DESC, branch_name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +361,7 @@ func (db *DB) ListBranchesWithCounts(repoPaths []string) (*BranchListResult, err
 	}
 
 	// Count actual NULL branches (not empty string or "(none)" sentinel)
-	if err := db.QueryRow("SELECT COUNT(*) FROM review_jobs WHERE branch IS NULL").Scan(&result.NullsRemaining); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM review_jobs WHERE branch IS NULL").Scan(&result.NullsRemaining); err != nil {
 		return nil, err
 	}
 
@@ -572,25 +565,6 @@ func readRepoByName(rows *sql.Rows, name string) (*Repo, error) {
 		return nil, sql.ErrNoRows
 	}
 	return found, nil
-}
-
-// FindRepo finds a repo by path or name (tries path first, then name)
-func (db *DB) FindRepo(identifier string) (*Repo, error) {
-	// Try by path first
-	repo, err := db.GetRepoByPath(identifier)
-	if err == nil {
-		return repo, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	// Try by name
-	repo, err = db.GetRepoByName(identifier)
-	if err != nil {
-		return nil, err
-	}
-	return repo, nil
 }
 
 // RepoStats contains statistics for a single repo
@@ -879,10 +853,25 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 		return 0, err
 	}
 
-	// Move all commits from source to target
-	// Note: commits.sha is UNIQUE, so this will fail if both repos have
-	// commits with the same SHA (which shouldn't happen for the same git repo)
-	// Commit-based responses (legacy) are tied to commit_id which remains valid
+	// Keep the target's commit for shared SHAs. Legacy comments reference
+	// commits directly, while job comments follow their existing job IDs.
+	for _, table := range []string{"review_jobs", "responses"} {
+		_, err = conn.ExecContext(ctx, `
+			UPDATE `+table+` SET commit_id = dst.id
+			FROM commits AS src JOIN commits AS dst ON dst.sha = src.sha
+			WHERE src.repo_id = ? AND dst.repo_id = ? AND commit_id = src.id`, sourceRepoID, targetRepoID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, err = conn.ExecContext(ctx, `
+		DELETE FROM commits WHERE repo_id = ?
+		AND sha IN (SELECT sha FROM commits WHERE repo_id = ?)`, sourceRepoID, targetRepoID)
+	if err != nil {
+		return 0, err
+	}
+
+	// Source-only commits keep their IDs.
 	_, err = conn.ExecContext(ctx, `UPDATE commits SET repo_id = ? WHERE repo_id = ?`, targetRepoID, sourceRepoID)
 	if err != nil {
 		return 0, err

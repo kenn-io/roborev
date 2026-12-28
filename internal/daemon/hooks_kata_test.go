@@ -142,6 +142,16 @@ func runKataHookFor(t *testing.T, event Event, repoDir string) []kata.CreateReq 
 	return fake.CreateReqs
 }
 
+func TestRunKataHookPreservesUTF8Subject(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("app.txt", "one\n", "Actualiser le café")
+	repo.Run("config", "i18n.logOutputEncoding", "ISO-8859-1")
+
+	reqs := runKataHookFor(t, Event{Type: "review.completed", Verdict: "F", JobID: 9, RepoName: "api", SHA: sha}, repo.Path())
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "Review findings for api ("+sha[:7]+"): Actualiser le café", reqs[0].Title)
+}
+
 func TestRunKataHookLinksLandedCommitAndPullRequest(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	parent := repo.CommitFile("app.txt", "one\n", "initial")
@@ -242,9 +252,17 @@ func TestRunKataHookFilesPanelResultOnce(t *testing.T) {
 	assert.Contains(t, reqs[0].Title, missing[:7], "the issue still names the reviewed commit")
 }
 
-func TestPanelFailureSummaryReachesOnlyKataHooks(t *testing.T) {
+func TestPanelFailureSummaryReachesOnlyIssueHooks(t *testing.T) {
+	beadsLog := filepath.Join(t.TempDir(), "beads.log")
+	t.Setenv("BEADS_LOG", beadsLog)
+	script := "#!/bin/sh\necho \"$@\" >> \"$BEADS_LOG\"\n"
+	if runtime.GOOS == "windows" {
+		script = "@echo %* >> \"%BEADS_LOG%\"\r\n"
+	}
+	t.Cleanup(testutil.MockBinaryInPath(t, "bd", script))
 	marker := filepath.Join(t.TempDir(), "command-hook-fired")
 	cfg := &config.Config{Hooks: []config.HookConfig{
+		{Event: "review.failed", Type: "beads"},
 		{Event: "review.failed", Type: "kata", Project: "p"},
 		{Event: "review.failed", Command: touchCmd(marker)},
 	}}
@@ -261,6 +279,10 @@ func TestPanelFailureSummaryReachesOnlyKataHooks(t *testing.T) {
 
 	require.Len(t, fake.CreateReqs, 1, "Kata hooks skip reviewer failures, so the panel failure is their issue")
 	assert.Contains(t, fake.CreateReqs[0].Body, "all review agents failed")
+	calls, err := os.ReadFile(beadsLog)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(calls), "create "))
+	assert.Contains(t, string(calls), "roborev show 8")
 	assert.NoFileExists(t, marker, "command hooks already ran for each reviewer's failure")
 }
 

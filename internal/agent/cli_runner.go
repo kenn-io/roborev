@@ -170,11 +170,15 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	}
 	// A descendant-held descriptor is not an agent failure when the direct
 	// process exited successfully and all available output was consumed.
-	if errors.Is(result.WaitErr, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
+	if successfulExitWithHeldPipe(cmd, result.WaitErr) {
 		result.WaitErr = nil
 	}
 
 	return result, nil
+}
+
+func successfulExitWithHeldPipe(cmd *exec.Cmd, err error) bool {
+	return errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success()
 }
 
 func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
@@ -185,4 +189,61 @@ func parsePlainTextOutput(r io.Reader, sw *syncWriter) (string, error) {
 	}
 	_, err := io.Copy(io.MultiWriter(&buf, sw), r)
 	return strings.TrimSpace(buf.String()), err
+}
+
+type bufferedCLISpec struct {
+	Command        string
+	Args           []string
+	Dir            string
+	Env            []string
+	Stdin          io.Reader
+	Output         io.Writer
+	StreamStdout   bool
+	StreamStderr   bool
+	SubprocessOpts []subprocessOption
+}
+
+type bufferedCLIResult struct {
+	Stdout string
+	Stderr string
+	RunErr error
+	CtxErr error
+}
+
+func runBufferedCLI(ctx context.Context, spec bufferedCLISpec) bufferedCLIResult {
+	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
+	cmd.Dir = spec.Dir
+	if spec.Env != nil {
+		cmd.Env = append([]string(nil), spec.Env...)
+	}
+	cmd.Stdin = spec.Stdin
+	tracker := configureSubprocess(ctx, cmd, spec.SubprocessOpts...)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	if sw := newSyncWriter(spec.Output); sw != nil {
+		if spec.StreamStdout {
+			cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
+		}
+		if spec.StreamStderr {
+			cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
+		}
+	}
+
+	runErr := proctrack.Run(ctx, cmd)
+	var ctxErr error
+	if runErr != nil {
+		ctxErr = contextProcessError(ctx, tracker, runErr, nil)
+		// A descendant can keep the output pipes open after a successful exit.
+		if ctxErr == nil && successfulExitWithHeldPipe(cmd, runErr) {
+			runErr = nil
+		}
+	}
+	return bufferedCLIResult{
+		Stdout: stdoutBuf.String(),
+		Stderr: stderrBuf.String(),
+		RunErr: runErr,
+		CtxErr: ctxErr,
+	}
 }

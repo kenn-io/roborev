@@ -83,7 +83,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					node.loading = true
 					node.fetchFailed = false
 					return m, m.fetchBranchesForRepo(
-						node.rootPaths, entry.repoIdx, true, m.filterSearchSeq,
+						node.branchScope(), entry.repoIdx, true, m.filterSearchSeq,
 					)
 				} else {
 					// Load in-flight (search-triggered); mark
@@ -142,7 +142,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Repo node -- filter by repo only
 			node := m.filterTree[entry.repoIdx]
 			if !m.lockedRepoFilter {
-				m.activeRepoFilter = node.rootPaths
+				m.activeRepoFilter = node.branchScope()
 				m.autoRepoFilter = false
 				m.pushFilter(filterTypeRepo)
 			}
@@ -155,7 +155,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			node := m.filterTree[entry.repoIdx]
 			branch := node.children[entry.branchIdx]
 			if !m.lockedRepoFilter {
-				m.activeRepoFilter = node.rootPaths
+				m.activeRepoFilter = node.branchScope()
 				m.autoRepoFilter = false
 				m.pushFilter(filterTypeRepo)
 			}
@@ -238,7 +238,7 @@ func (m *model) fetchUnloadedBranches() tea.Cmd {
 		if node.children == nil && !node.loading && !node.fetchFailed {
 			node.loading = true
 			cmds = append(cmds, m.fetchBranchesForRepo(
-				node.rootPaths, i, false, m.filterSearchSeq,
+				node.branchScope(), i, false, m.filterSearchSeq,
 			))
 			if len(cmds) >= slots {
 				break
@@ -258,10 +258,10 @@ func (m model) handleLogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "ctrl+d", "esc", "q":
 		m.currentView = m.logFromView
-		m.logStreaming = false
+		m.fullLog.streaming = false
 		return m, nil
 	case "x":
-		if m.logJobID > 0 && m.logStreaming {
+		if m.fullLog.jobID > 0 && m.fullLog.streaming {
 			if job := m.logViewLookupJob(); job != nil &&
 				job.Status == storage.JobStatusRunning {
 				oldStatus := job.Status
@@ -269,7 +269,7 @@ func (m model) handleLogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				job.Status = storage.JobStatusCanceled
 				now := time.Now()
 				job.FinishedAt = &now
-				m.logStreaming = false
+				m.fullLog.streaming = false
 				return m, m.cancelJob(
 					job.ID, oldStatus, oldFinishedAt,
 					false,
@@ -330,11 +330,14 @@ func (m model) handleWorktreeConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.worktreeConfirmBranch = ""
 		return m, nil
 	case "enter", "y":
-		jobID := m.worktreeConfirmJobID
+		jobID, dir := m.worktreeConfirmJobID, m.worktreeConfirmDir
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
-		return m, m.applyFixPatchInWorktree(jobID)
+		if m.worktreeConfirmTemp {
+			return m, m.applyFixPatchInWorktree(jobID, dir)
+		}
+		return m, m.applyFixPatch(jobID, dir)
 	}
 	return m, nil
 }
@@ -472,7 +475,7 @@ func (m model) handleTasksKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.fixJobs) > 0 && m.fixSelectedIdx < len(m.fixJobs) {
 			job := m.fixJobs[m.fixSelectedIdx]
 			if job.Status == storage.JobStatusDone {
-				return m, m.applyFixPatch(job.ID)
+				return m, m.applyFixPatch(job.ID, "")
 			}
 		}
 		return m, nil

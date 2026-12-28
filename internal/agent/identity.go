@@ -81,21 +81,6 @@ func clearIdentityProbeCache() {
 	identityProbeCache = map[string]identityProbeCacheEntry{}
 }
 
-// commandLooksLikeGrok reports whether command is the Grok Build CLI
-// (or a symlink/copy of it). Used so Cursor's "agent" command is not
-// claimed when only Grok's agent alias is installed.
-//
-// Resolution order:
-//  1. LookPath / absolute path existence
-//  2. SameFile against a resolved "grok" binary (Unix symlinks)
-//  3. Bounded version probe for Windows copies and ambiguous paths
-//
-// Does not hash the binary. False when command is unavailable or identity
-// is inconclusive.
-func commandLooksLikeGrok(command string) bool {
-	return resolveCommandIdentity(command) == identityGrok
-}
-
 // commandIsUsableCursorCandidate reports whether command can be treated as a
 // Cursor agent candidate: it exists, answers a version flag with non-empty
 // short output, and that output is not Grok. It does not prove the binary is
@@ -179,12 +164,6 @@ func versionProbeIdentity(command string) commandIdentity {
 		identityProbeCacheMu.Unlock()
 	}
 	return id
-}
-
-// versionOutputLooksLikeGrok is kept for tests that assert the probe path
-// without going through resolveCommandIdentity's SameFile short-circuit.
-func versionOutputLooksLikeGrok(command string) bool {
-	return versionProbeIdentity(command) == identityGrok
 }
 
 func probeVersionIdentity(command string) commandIdentity {

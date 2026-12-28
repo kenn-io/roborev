@@ -25,21 +25,9 @@ func TestTUIEscapeFromReviewTriggersRefreshWithHideClosed(t *testing.T) {
 	// Press escape to return to queue view
 	m2, cmd := pressSpecial(m, tea.KeyEscape)
 
-	if m2.currentView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to queue view")
-	}
-	if !m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected loadingJobs to be true when escaping with hideClosed active")
-	}
-	if cmd == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected a command to be returned for refresh")
-	}
+	assert.Equal(t, viewQueue, m2.currentView)
+	assert.True(t, m2.loadingJobs, "Expected loadingJobs to be true when escaping with hideClosed active")
+	assert.NotNil(t, cmd)
 }
 
 func TestTUIEscapeFromReviewNoRefreshWithoutHideClosed(t *testing.T) {
@@ -57,16 +45,8 @@ func TestTUIEscapeFromReviewNoRefreshWithoutHideClosed(t *testing.T) {
 	// Press escape to return to queue view
 	m2, cmd := pressSpecial(m, tea.KeyEscape)
 
-	if m2.currentView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to queue view")
-	}
-	if m2.loadingJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Should not trigger refresh when hideClosed is not active")
-	}
+	assert.Equal(t, viewQueue, m2.currentView)
+	assert.False(t, m2.loadingJobs, "Should not trigger refresh when hideClosed is not active")
 	// cmd may be non-nil (mouse re-enable on view transition) but
 	// the important assertion is that no job refresh was triggered
 	// (loadingJobs stays false above).
@@ -87,25 +67,13 @@ func TestTUICommitMsgViewNavigationFromQueue(t *testing.T) {
 	// Simulate receiving commit message content (sets view to CommitMsg)
 	m2, _ := updateModel(t, m, commitMsgMsg{jobID: 1, content: "test message"})
 
-	if m2.currentView != viewCommitMsg {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected viewCommitMsg, got %d", m2.currentView)
-	}
+	assert.Equal(t, viewCommitMsg, m2.currentView)
 
 	// Press escape to go back
 	m3, _ := pressSpecial(m2, tea.KeyEscape)
 
-	if m3.currentView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to viewQueue, got %d", m3.currentView)
-	}
-	if m3.commitMsgContent != "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected commitMsgContent to be cleared")
-	}
+	assert.Equal(t, viewQueue, m3.currentView)
+	assert.Empty(t, m3.commitMsgContent)
 }
 
 func TestTUICommitMsgViewNavigationFromReview(t *testing.T) {
@@ -123,11 +91,7 @@ func TestTUICommitMsgViewNavigationFromReview(t *testing.T) {
 	// Press escape to go back
 	m2, _ := pressSpecial(m, tea.KeyEscape)
 
-	if m2.currentView != viewReview {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to viewReview, got %d", m2.currentView)
-	}
+	assert.Equal(t, viewReview, m2.currentView)
 }
 
 func TestTUICommitMsgViewNavigationWithQ(t *testing.T) {
@@ -145,11 +109,7 @@ func TestTUICommitMsgViewNavigationWithQ(t *testing.T) {
 	// Press 'q' to go back
 	m2, _ := pressKey(m, 'q')
 
-	if m2.currentView != viewReview {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to viewReview after 'q', got %d", m2.currentView)
-	}
+	assert.Equal(t, viewReview, m2.currentView)
 }
 
 func TestTUICtrlDQuitsFromQueueView(t *testing.T) {
@@ -158,11 +118,7 @@ func TestTUICtrlDQuitsFromQueueView(t *testing.T) {
 
 	_, cmd := pressCtrl(m, 'd')
 
-	if cmd == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected quit command")
-	}
+	require.NotNil(t, cmd)
 	assertMsgType[tea.QuitMsg](t, cmd())
 }
 
@@ -190,21 +146,9 @@ func TestTUICtrlDNoOpInCommentModal(t *testing.T) {
 	got, cmd := pressCtrl(m, 'd')
 
 	assertView(t, got, viewKindComment)
-	if got.commentText != "draft comment" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected comment text preserved, got %q", got.commentText)
-	}
-	if got.commentJobID != 42 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected comment job ID preserved, got %d", got.commentJobID)
-	}
-	if cmd != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected no command from Ctrl-D in comment modal")
-	}
+	assert.Equal(t, "draft comment", got.commentText)
+	assert.Equal(t, int64(42), got.commentJobID)
+	require.Nil(t, cmd)
 }
 
 func TestFetchCommitMsgJobTypeDetection(t *testing.T) {
@@ -325,37 +269,17 @@ func TestFetchCommitMsgJobTypeDetection(t *testing.T) {
 			msg := cmd()
 
 			result, ok := msg.(commitMsgMsg)
-			if !ok {
-				require.Condition(t, func() bool {
-					return false
-				}, "Expected commitMsgMsg, got %T", msg)
-			}
+			require.True(t, ok, "Expected commitMsgMsg, got %T", msg)
 
 			if tt.expectError != "" {
-				if result.err == nil {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Expected error %q, got nil", tt.expectError)
-				} else if result.err.Error() != tt.expectError {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Expected error %q, got %q", tt.expectError, result.err.Error())
-				}
+				assert.EqualError(t, result.err, tt.expectError)
 			} else {
 				// For valid commits, we expect a git error (repo doesn't exist in test)
 				// but NOT the "task jobs" or "uncommitted changes" error
 				if result.err != nil {
 					errMsg := result.err.Error()
-					if errMsg == "no commit message for task jobs" {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Regular commit with Prompt should not be detected as task job")
-					}
-					if errMsg == "no commit message for uncommitted changes" {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Regular commit should not be detected as uncommitted changes")
-					}
+					assert.NotEqual(t, "no commit message for task jobs", errMsg, "Regular commit with Prompt should not be detected as task job")
+					assert.NotEqual(t, "no commit message for uncommitted changes", errMsg, "Regular commit should not be detected as uncommitted changes")
 					// Other errors (like git errors) are expected in test environment
 				}
 			}
@@ -372,25 +296,13 @@ func TestTUIHelpViewToggleFromQueue(t *testing.T) {
 	// Press '?' to open help
 	m2, _ := pressKey(m, '?')
 
-	if m2.currentView != viewHelp {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected viewHelp, got %d", m2.currentView)
-	}
-	if m2.helpFromView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected helpFromView to be viewQueue, got %d", m2.helpFromView)
-	}
+	assert.Equal(t, viewHelp, m2.currentView)
+	assert.Equal(t, viewQueue, m2.helpFromView)
 
 	// Press '?' again to close help
 	m3, _ := pressKey(m2, '?')
 
-	if m3.currentView != viewQueue {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to viewQueue, got %d", m3.currentView)
-	}
+	assert.Equal(t, viewQueue, m3.currentView)
 }
 
 func TestTUIHelpViewToggleFromReview(t *testing.T) {
@@ -404,23 +316,11 @@ func TestTUIHelpViewToggleFromReview(t *testing.T) {
 	// Press '?' to open help
 	m2, _ := pressKey(m, '?')
 
-	if m2.currentView != viewHelp {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected viewHelp, got %d", m2.currentView)
-	}
-	if m2.helpFromView != viewReview {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected helpFromView to be viewReview, got %d", m2.helpFromView)
-	}
+	assert.Equal(t, viewHelp, m2.currentView)
+	assert.Equal(t, viewReview, m2.helpFromView)
 
 	// Press escape to close help
 	m3, _ := pressSpecial(m2, tea.KeyEscape)
 
-	if m3.currentView != viewReview {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected to return to viewReview, got %d", m3.currentView)
-	}
+	assert.Equal(t, viewReview, m3.currentView)
 }

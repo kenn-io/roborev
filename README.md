@@ -1,24 +1,20 @@
----
-last_edited: 2026-11-08
----
-
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://roborev.io/docs/assets/static/logo-with-text-dark-bg.svg">
-    <img alt="roborev" src="https://roborev.io/docs/assets/static/logo-with-text-light.svg">
-  </picture>
+  <img src="https://roborev.io/favicon.svg" width="160" height="160" alt="roborev logo">
 </p>
+
+<h1 align="center">roborev</h1>
 
 <p align="center">
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5+"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://roborev.io"><img src="https://img.shields.io/badge/Docs-roborev.io-blue" alt="Docs"></a>
+  <a href="https://discord.gg/nEB7VaAnU9"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">
   <a href="https://roborev.io/docs/">Documentation</a> ·
-  <a href="https://roborev.io/docs/quickstart/">Quick Start</a> ·
-  <a href="https://roborev.io/docs/installation/">Installation</a>
+  <a href="https://roborev.io/docs/quickstart/">Setup Guide</a> ·
+  <a href="https://roborev.io/docs/integrations/tui/">Interactive TUI</a>
 </p>
 
 **Continuous code review for AI coding agents.**
@@ -30,6 +26,44 @@ into your agentic loop while context is fresh.
 <p align="center">
   <img src="https://roborev.io/docs/assets/generated/web-ui.png" alt="Roborev browser application">
 </p>
+
+## What you can do
+
+- **Background Reviews** - Every commit is reviewed automatically via
+  git hooks. No remote review workflow required.
+- **Auto-Fix** - `roborev fix` feeds review findings to an agent that
+  applies fixes and commits. `roborev refine` iterates until reviews pass.
+- **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Factory
+  Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode bring open
+  findings back into the active agent session.
+- **Custom Reviews** - Write your own rubrics and run them as review panels,
+  for code or for documents such as legal drafts. `/roborev-setup-review`
+  interviews you and writes the setup. Reviewers can read PDFs that a commit
+  adds or changes, and strict review types get only read tools plus the MCP
+  tools you grant.
+- **Code Analysis** - Built-in analysis types (duplication, complexity,
+  refactoring, test fixtures, dead code, security) that agents can fix
+  automatically.
+- **Multi-Agent** - Works with Codex, Claude Code, Gemini, Copilot,
+  OpenCode, Cursor, Kiro, Kilo, Droid, Pi, Muse Code, and omp.
+- **Runs Locally** - No hosted service or additional infrastructure.
+  Reviews are orchestrated on your machine using the coding agents
+  you already have configured.
+- **Interactive TUI** - Real-time review queue with vim-style navigation.
+  Large terminals show the queue and selected review in a split-screen layout.
+- **Native Browser UI** - Browse, filter, inspect, comment on, close, cancel,
+  and rerun reviews from the application embedded in the local daemon, explore
+  cost, latency, reliability, and outcomes in Analytics, and configure agents,
+  review instructions, limits, and repositories in Settings.
+- **Review Verification** - `roborev job compact` verifies findings against
+  current code, filters false positives, and consolidates related issues
+  into a single review.
+- **Review History Search** - Search completed reviews across repositories by
+  keyword or meaning. Lexical search stays local and needs no embedding
+  provider; semantic and hybrid modes are optional.
+- **Extensible Hooks** - Run shell commands on review events. Built-in
+  [beads](https://github.com/steveyegge/beads) and [kata](https://github.com/kenn-io/kata)
+  integrations create trackable issues from review failures automatically.
 
 ## How It Works
 
@@ -81,44 +115,6 @@ You can also choose the exact binary path with
 
 ![roborev review](https://roborev.io/docs/assets/generated/tui-review.svg)
 
-## What you can do
-
-- **Background Reviews** - Every commit is reviewed automatically via
-  git hooks. No remote review workflow required.
-- **Auto-Fix** - `roborev fix` feeds review findings to an agent that
-  applies fixes and commits. `roborev refine` iterates until reviews pass.
-- **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode bring
-  open findings back into the active agent session.
-- **Custom Reviews** - Write your own rubrics and run them as review panels,
-  for code or for documents such as legal drafts. `/roborev-setup-review`
-  interviews you and writes the setup. Reviewers can read PDFs that a commit
-  adds or changes, and strict review types get only read tools plus the MCP
-  tools you grant.
-- **Code Analysis** - Built-in analysis types (duplication, complexity,
-  refactoring, test fixtures, dead code, security) that agents can fix
-  automatically.
-- **Multi-Agent** - Works with Codex, Claude Code, Gemini, Copilot,
-  OpenCode, Cursor, Kiro, Kilo, Droid, Pi, Muse Code, and omp.
-- **Runs Locally** - No hosted service or additional infrastructure.
-  Reviews are orchestrated on your machine using the coding agents
-  you already have configured.
-- **Interactive TUI** - Real-time review queue with vim-style navigation.
-  Large terminals show the queue and selected review in a split-screen layout.
-- **Native Browser UI** - Browse, filter, inspect, comment on, close, cancel,
-  and rerun reviews from the application embedded in the local daemon, explore
-  cost, latency, reliability, and outcomes in Analytics, and configure agents,
-  review instructions, limits, and repositories in Settings.
-- **Review Verification** - `roborev job compact` verifies findings against
-  current code, filters false positives, and consolidates related issues
-  into a single review.
-- **Review History Search** - Search completed reviews across repositories by
-  keyword or meaning. Lexical search stays local and needs no embedding
-  provider; semantic and hybrid modes are optional.
-- **Extensible Hooks** - Run shell commands on review events. Built-in
-  [beads](https://github.com/steveyegge/beads) and [kata](https://github.com/kenn-io/kata)
-  integrations create trackable issues from review failures automatically.
-
 ## The Agentic Fix Loop
 
 When reviews find issues, copy-and-paste the reviews into your
@@ -131,7 +127,7 @@ changes and commits. The new commit gets reviewed automatically,
 closing the loop.
 
 `roborev agent hook install` auto-detects installed Claude Code, Codex, Copilot
-CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode
+CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode
 harnesses
 and adds optional hooks after configured turn, commit, or failed-review
 thresholds are met.
@@ -179,9 +175,9 @@ Run targeted analysis across your codebase and optionally auto-fix:
 
 ```bash
 roborev analyze duplication ./...           # Find duplication
-roborev analyze refactor --fix *.go         # Suggest and apply refactors
+roborev analyze refactor --fix "*.go"       # Suggest and apply refactors
 roborev analyze complexity --wait main.go   # Analyze and show results
-roborev analyze test-fixtures *_test.go     # Find test helper opportunities
+roborev analyze test-fixtures "*_test.go"   # Find test helper opportunities
 roborev analyze security ./...              # Find security risks in existing code
 ```
 
@@ -275,7 +271,7 @@ leaving Markdown tables unchanged. Use `make check-renovate-config` to validate
 | `roborev refine` | Auto-fix loop: fix, re-review, repeat |
 | `roborev analyze <type>` | Run code analysis with optional auto-fix |
 | `roborev agent hook install` | Install hooks for detected coding agents |
-| `roborev agent hook install --agent all` | Install all eleven supported integrations |
+| `roborev agent hook install --agent all` | Install all twelve supported integrations |
 | `roborev agent hook snooze` | Silence Agent Hook reminders in the current worktree and branch |
 | `roborev agent hook snooze off` | Resume Agent Hook reminders in the current worktree and branch |
 | `roborev job compact` | Verify and consolidate open review findings |
@@ -443,7 +439,7 @@ for details.
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
 | `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see above) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
-| `EDITOR` | Editor used by `roborev job comment` when no message is supplied |
+| `VISUAL`, `EDITOR` | Editor used by `roborev job comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands |
 | `ROBOREV_COLOR_MODE` | TUI color theme: `auto` (default), `dark`, `light`, `none` |

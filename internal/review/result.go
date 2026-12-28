@@ -4,9 +4,11 @@ package review
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
@@ -22,6 +24,8 @@ type ReviewResult struct {
 	Output     string
 	Status     string // ResultDone, ResultFailed, or ResultSkipped
 	Error      string
+	// UnreadFiles names the files in a part that was too large to read.
+	UnreadFiles []string
 	// Verdict is the canonical pass/fail result. The runner derives prose
 	// verdicts once and takes custom-review verdicts from structured output.
 	// The empty value is reserved for historical or manually assembled results.
@@ -151,7 +155,7 @@ const MaxCommentLen = 60000
 const CommentTruncSuffix = "\n\n...(truncated — comment exceeded size limit)"
 
 // TruncateComment caps a forge comment body at MaxCommentLen, replacing
-// the overflow with CommentTruncSuffix and keeping the cut UTF-8 safe.
+// the overflow with CommentTruncSuffix and keeping each character whole.
 func TruncateComment(body string) string {
 	return TruncateCommentTo(body, nil, MaxCommentLen, CommentTruncSuffix)
 }
@@ -166,7 +170,7 @@ func TruncateCommentTo(body string, fold *CommentFold, limit int, suffix string)
 	if fold != nil && budget > fold.Start {
 		return truncateFold(body, fold, limit, suffix)
 	}
-	return TrimPartialRune(body[:budget]) + suffix
+	return textcut.PrefixBytes(body, budget) + suffix
 }
 
 func truncateFold(body string, fold *CommentFold, limit int, suffix string) string {
@@ -175,56 +179,10 @@ func truncateFold(body string, fold *CommentFold, limit int, suffix string) stri
 		notice += " Full review: `" + fold.FullReviewReference + "`"
 	}
 	if limit < len(notice)+len(suffix) {
-		return TrimPartialRune(body[:min(fold.Start, max(limit-len(suffix), 0))]) + suffix
+		return textcut.PrefixBytes(body, min(fold.Start, max(limit-len(suffix), 0))) + suffix
 	}
 	budget := max(limit-len(suffix)-len(notice), 0)
-	return TrimPartialRune(body[:min(fold.Start, budget)]) + notice + suffix
-}
-
-// OutputTruncSuffix marks a single review's output as cut short. It is
-// deliberately not CommentTruncSuffix: this is one section being capped inside a
-// larger body, not the comment as a whole hitting the forge's size limit.
-const OutputTruncSuffix = "\n\n...(truncated)"
-
-// TruncateOutput caps one review's output at limit, appending OutputTruncSuffix
-// and keeping the cut UTF-8 safe. limit is the budget for the output itself, so
-// the suffix sits outside it — unlike TruncateComment, where the suffix has to
-// fit inside a hard cap.
-func TruncateOutput(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return TrimPartialRune(s[:limit]) + OutputTruncSuffix
-}
-
-// TrimPartialRune removes a trailing incomplete UTF-8 sequence that
-// may result from slicing a string at an arbitrary byte offset. Only
-// the last rune is inspected — pre-existing invalid bytes elsewhere
-// in the string are left untouched.
-func TrimPartialRune(s string) string {
-	if len(s) == 0 {
-		return s
-	}
-	r, size := utf8.DecodeLastRuneInString(s)
-	if r == utf8.RuneError && size == 1 {
-		// Walk back past continuation bytes of the broken
-		// sequence (at most 3 bytes for a 4-byte rune).
-		i := len(s) - 1
-		for i > 0 && !utf8.RuneStart(s[i]) {
-			i--
-		}
-		// i now points at a rune-start byte. If it decodes to a
-		// valid rune, the trailing bytes are orphan continuation
-		// bytes — trim only those, keeping the valid rune.
-		if r2, sz := utf8.DecodeRuneInString(s[i:]); r2 != utf8.RuneError || sz > 1 {
-			return s[:i+sz]
-		}
-		// The rune-start byte itself is part of the broken
-		// sequence (e.g., a multi-byte lead with too few
-		// continuation bytes). Trim from i.
-		return s[:i]
-	}
-	return s
+	return textcut.PrefixBytes(body, min(fold.Start, budget)) + notice + suffix
 }
 
 // QuotaErrorPrefix is prepended to error messages when a review
@@ -256,6 +214,33 @@ func UnavailableError(msg string) string {
 		return msg
 	}
 	return UnavailableErrorPrefix + msg
+}
+
+// TooLargeErrorPrefix is the stored job error code for a review whose agent
+// could not read its whole prompt. Retrying the same prompt with the same
+// agent fails the same way, so such a review is never retried as-is.
+const TooLargeErrorPrefix = "too-large: "
+
+// PromptTooLargeMessage renders the stored job error for an agent that
+// returned unable_to_review for a prompt delivered as a file because it was
+// larger than the inline threshold. size is the prompt length in bytes.
+func PromptTooLargeMessage(size int, err *UnableToReviewError) string {
+	return fmt.Sprintf("%sthe %s review prompt was too large for agent %s to read in full: %s",
+		TooLargeErrorPrefix, formatPromptSize(size), err.Agent, err.Summary)
+}
+
+func formatPromptSize(n int) string {
+	const mb = 1 << 20
+	if n >= mb {
+		return fmt.Sprintf("%.1f MB", float64(n)/mb)
+	}
+	return fmt.Sprintf("%d KB", (n+1023)/1024)
+}
+
+// IsTooLargeFailure reports whether a review failed because its agent could
+// not read the whole prompt.
+func IsTooLargeFailure(r ReviewResult) bool {
+	return r.Status == ResultFailed && strings.HasPrefix(r.Error, TooLargeErrorPrefix)
 }
 
 // NoVerdictErrorPrefix is the stored job error code for an agent that ran to
@@ -297,7 +282,7 @@ func NoVerdict(output string) *NoVerdictError {
 func NoVerdictMessage(err *NoVerdictError) string {
 	output := strings.TrimSpace(err.Output)
 	if len(output) > noVerdictOutputLimit {
-		output = output[:noVerdictOutputLimit] + "\n[truncated]"
+		output = textcut.PrefixBytes(output, noVerdictOutputLimit) + "\n[truncated]"
 	}
 	if output == "" {
 		return NoVerdictErrorPrefix + err.Error()
@@ -316,3 +301,29 @@ func IsNoVerdictFailure(r ReviewResult) bool {
 // is canceled because the batch exceeded its timeout and results were
 // posted with the available reviews.
 const TimeoutErrorPrefix = "timeout: "
+
+type UnreadCoverage struct {
+	Warning, Files string
+}
+
+// UnreadNotice identifies parts that exceeded a reviewer's context.
+func UnreadNotice(results []ReviewResult) UnreadCoverage {
+	var files []string
+	var notice UnreadCoverage
+	for _, r := range results {
+		if IsTooLargeFailure(r) {
+			notice.Warning = "**Not fully reviewed:** part of this change was too large for a reviewer to read.\n\n"
+			files = append(files, r.UnreadFiles...)
+		}
+	}
+	if len(files) == 0 {
+		return notice
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	for i, name := range files {
+		files[i] = "`" + name + "`"
+	}
+	notice.Files = "\n**Files too large for a reviewer to read:** " + strings.Join(files, ", ") + "\n"
+	return notice
+}

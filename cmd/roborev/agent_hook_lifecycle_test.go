@@ -110,7 +110,7 @@ func TestAgentHookRegistrationRejectsAmbiguousTargets(t *testing.T) {
 	for _, action := range []string{"check", "uninstall"} {
 		_, err := runHookCommand(t, action, "--agent", "all", "--config", path)
 		require.ErrorContains(t, err, "--config requires one explicit agent")
-		_, err = runHookCommand(t, action, "--agent", "pi")
+		_, err = runHookCommand(t, action, "--agent", "opencode")
 		require.ErrorContains(t, err, "unsupported agent hook profile")
 		_, err = runHookCommand(t, action, "--agent", "claude", "--replace")
 		require.ErrorContains(t, err, "unknown flag")

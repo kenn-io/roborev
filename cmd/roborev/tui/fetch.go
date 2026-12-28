@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,12 +79,15 @@ type branchListResult struct {
 
 func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 	apiParams := daemonclient.ListJobsRequestOptions{Query: listJobsQuery(params)}
+	if m.sharedCheckout(apiParams.Query.Repo) {
+		apiParams.Query.SharedHistory = new(true)
+	}
 	resp, err := m.api.ListJobsWithResponse(m.apiContext(), &apiParams)
 	if err != nil && resp == nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result jobsPageResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -104,7 +110,7 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 		return nil, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, false, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result repoListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -114,19 +120,16 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 }
 
 func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
-	var query daemonclient.ListBranchesQuery
-	if len(rootPaths) > 0 {
-		query.Repo = append([]string(nil), rootPaths...)
+	query := daemonclient.ListBranchesQuery{Repo: rootPaths}
+	if m.sharedCheckout(rootPaths) {
+		query.SharedHistory = new(true)
 	}
-	resp, err := m.api.ListBranchesWithResponse(
-		m.apiContext(),
-		&daemonclient.ListBranchesRequestOptions{Query: &query},
-	)
+	resp, err := m.api.ListBranchesWithResponse(m.apiContext(), &daemonclient.ListBranchesRequestOptions{Query: &query})
 	if err != nil && resp == nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result branchListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -308,6 +311,9 @@ func (m model) fetchCost() tea.Cmd {
 	var query daemonclient.GetCostQuery
 	if len(m.activeRepoFilter) > 0 {
 		query.Repo = append([]string(nil), m.activeRepoFilter...)
+		if m.sharedCheckout(query.Repo) {
+			query.SharedHistory = new(true)
+		}
 	}
 	if m.activeBranchFilter == branchNone {
 		be := daemonclient.True
@@ -341,7 +347,7 @@ func (m model) fetchStatus() tea.Cmd {
 		}
 		if resp.StatusCode != http.StatusOK {
 			return statusErrMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				err: apiStatusError(resp.StatusCode, resp.Body),
 				gen: gen,
 			}
 		}
@@ -511,7 +517,10 @@ func (m model) fetchRepoNames() tea.Cmd {
 }
 
 func (m model) fetchRepos() tea.Cmd {
-	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
+	var activeBranchFilter string
+	if m.lockedBranchFilter {
+		activeBranchFilter = m.activeBranchFilter
+	}
 
 	return func() tea.Msg {
 		reposResult, filtered, err := m.loadRepoList(activeBranchFilter)
@@ -519,7 +528,6 @@ func (m model) fetchRepos() tea.Cmd {
 			return errMsg(fmt.Errorf("fetch repos: %w", err))
 		}
 
-		// Aggregate repos by display name
 		displayNameMap := make(map[string]*repoFilterItem)
 		identities := make(map[string][]string)
 		var displayNameOrder []string // Preserve order for stable display
@@ -543,11 +551,42 @@ func (m model) fetchRepos() tea.Cmd {
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
 		}
-		repos := make([]repoFilterItem, len(displayNameOrder))
-		for i, name := range displayNameOrder {
-			repos[i] = *displayNameMap[name]
+		msg := reposMsg{identities: identities, branchFiltered: filtered}
+		var checkout *repoFilterItem
+		for _, item := range displayNameMap {
+			if slices.Contains(item.rootPaths, m.cwdRepoRoot) {
+				checkout = item
+			}
 		}
-		return reposMsg{repos: repos, identities: identities, branchFiltered: filtered}
+		if m.cwdRepoRoot != "" && !m.lockedRepoFilter && (checkout == nil || len(checkout.rootPaths) == 1) {
+			paths := []string{m.cwdRepoRoot}
+			// Shared counts are optional; keep the repo list if the lookup fails.
+			if history, err := m.loadBranchList(paths); err == nil {
+				count := history.TotalCount
+				if activeBranchFilter != "" {
+					count = 0
+					for _, b := range history.Branches {
+						if b.Name == activeBranchFilter {
+							count = b.Count
+							break
+						}
+					}
+				}
+				if checkout != nil {
+					checkout.historyCount = &count
+				} else if count > 0 {
+					name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
+					if displayNameMap[name] != nil {
+						name += " (current checkout)"
+					}
+					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: &count}
+				}
+			}
+		}
+		for _, name := range displayNameOrder {
+			msg.repos = append(msg.repos, *displayNameMap[name])
+		}
+		return msg
 	}
 }
 
@@ -587,6 +626,7 @@ func (m model) fetchBranchesForRepo(
 			repoIdx:      repoIdx,
 			rootPaths:    rootPaths,
 			branches:     branches,
+			totalCount:   branchResult.TotalCount,
 			expandOnLoad: expand,
 			searchSeq:    searchSeq,
 		}
@@ -706,7 +746,7 @@ func (m model) loadReview(jobID int64) (*storage.Review, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return nil, fmt.Errorf("no review found")
 		}
@@ -768,7 +808,7 @@ func (m model) loadPatch(jobID int64) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return "", fmt.Errorf("no patch available")
 		}
@@ -793,7 +833,7 @@ func (m model) loadComments(
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return apiStatusError(resp.StatusCode, resp.Body)
 	}
 	return decodeAPIBody(resp.Body, out)
 }
@@ -1097,71 +1137,33 @@ func (m model) fetchPanelMembers(runUUID uuid.UUID) tea.Cmd {
 }
 
 // fetchJobLog fetches raw JSONL from /api/job/log, renders it
-// through streamFormatter, and returns pre-styled logLines.
-// Uses incremental fetching: only new bytes since logOffset are
-// downloaded and rendered, reusing the persistent logFmtr state.
+// through streamFormatter, and returns pre-styled fullLog.lines.
+// Uses incremental fetching: only new bytes since fullLog.offset are
+// downloaded and rendered, reusing the persistent fullLog.fmtr state.
 func (m model) fetchJobLog(jobID int64) tea.Cmd {
-	state := logFetchState{
-		baseURL: m.endpoint.BaseURL(),
-		client:  m.client,
-		width:   m.width,
-		style:   m.glamourStyle,
-		offset:  m.logOffset,
-		pending: m.logPending,
-		fmtr:    m.logFmtr,
-		agent:   m.logAgent,
-		source:  m.logSource,
-	}
-	seq := m.logFetchSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return logOutputMsg{
-			lines:       result.lines,
-			hasMore:     result.hasMore,
-			err:         result.err,
-			newOffset:   result.newOffset,
-			append:      result.append,
-			agent:       result.agent,
-			source:      result.source,
-			seq:         seq,
-			fmtr:        result.fmtr,
-			pending:     result.pending,
-			pendingRows: result.pendingRows,
-		}
-	}
+	state := m.logFetchState(m.fullLog, m.width)
+	return func() tea.Msg { return logOutputMsg(fetchLog(jobID, state)) }
 }
 
 // fetchPaneLog uses the split detail pane's independent stream state while
 // sharing the log-fetch protocol with the full-screen view.
 func (m model) fetchPaneLog(jobID int64) tea.Cmd {
-	state := logFetchState{
+	state := m.logFetchState(m.paneLog, m.paneLogWidth())
+	return func() tea.Msg { return paneLogOutputMsg(fetchLog(jobID, state)) }
+}
+
+func (m model) logFetchState(s logStream, width int) logFetchState {
+	return logFetchState{
 		baseURL: m.endpoint.BaseURL(),
 		client:  m.client,
-		width:   m.paneLogWidth(),
+		width:   width,
 		style:   m.glamourStyle,
-		offset:  m.paneLogOffset,
-		pending: m.paneLogPending,
-		fmtr:    m.paneLogFmtr,
-		agent:   m.paneLogAgent,
-		source:  m.paneLogSource,
-	}
-	seq := m.paneLogSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return paneLogOutputMsg{
-			jobID:       jobID,
-			lines:       result.lines,
-			hasMore:     result.hasMore,
-			err:         result.err,
-			newOffset:   result.newOffset,
-			append:      result.append,
-			agent:       result.agent,
-			source:      result.source,
-			seq:         seq,
-			fmtr:        result.fmtr,
-			pending:     result.pending,
-			pendingRows: result.pendingRows,
-		}
+		offset:  s.offset,
+		pending: s.pending,
+		fmtr:    s.fmtr,
+		agent:   s.agent,
+		source:  s.source,
+		seq:     s.seq,
 	}
 }
 
@@ -1175,9 +1177,14 @@ type logFetchState struct {
 	fmtr    *streamfmt.Formatter
 	agent   string
 	source  string
+	seq     uint64
 }
 
+// logFetchResult is one fetch of a job log. jobID and seq identify the
+// fetch so handlers can drop stale responses.
 type logFetchResult struct {
+	jobID       int64
+	seq         uint64
 	lines       []logLine
 	hasMore     bool
 	err         error
@@ -1190,7 +1197,8 @@ type logFetchResult struct {
 	pendingRows int
 }
 
-func fetchLog(jobID int64, state logFetchState) logFetchResult {
+func fetchLog(jobID int64, state logFetchState) (r logFetchResult) {
+	defer func() { r.jobID, r.seq = jobID, state.seq }()
 	api, err := roborevclient.NewWithHTTPClient(state.baseURL, state.client)
 	if err != nil {
 		return logFetchResult{err: err}
@@ -1418,10 +1426,18 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			}
 		}
 
+		// A review synced before this clone existed records a path that is
+		// not here, but the checkout has its commits. The path can also be a
+		// remote URL, which Windows rejects as an invalid name.
+		repoPath := job.RepoPath
+		if _, err := os.Stat(repoPath); err != nil {
+			repoPath = m.cwdRepoRoot
+		}
+
 		// Check if this is a range (contains "..")
 		if strings.Contains(job.GitRef, "..") {
 			// Fetch all commits in range
-			commits, err := git.GetRangeCommits(job.RepoPath, job.GitRef)
+			commits, err := git.GetRangeCommits(repoPath, job.GitRef)
 			if err != nil {
 				return commitMsgMsg{jobID: jobID, err: err}
 			}
@@ -1437,7 +1453,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 			fmt.Fprintf(&content, "Commits in %s (%d commits):\n\n", job.GitRef, len(commits))
 
 			for i, sha := range commits {
-				info, err := git.GetCommitInfo(job.RepoPath, sha)
+				info, err := git.GetCommitInfo(repoPath, sha)
 				if err != nil {
 					fmt.Fprintf(&content, "%d. %s: (error: %v)\n\n", i+1, gitrepo.ShortSHA(sha), err)
 					continue
@@ -1460,7 +1476,7 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		}
 
 		// Single commit
-		info, err := git.GetCommitInfo(job.RepoPath, job.GitRef)
+		info, err := git.GetCommitInfo(repoPath, job.GitRef)
 		if err != nil {
 			return commitMsgMsg{jobID: jobID, err: err}
 		}

@@ -12,7 +12,6 @@ func TestSearchFeedPagingWithoutPlannerStats(t *testing.T) {
 	t.Parallel()
 	const size = 7
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	seedRangeReviews(t.Context(), t, db, repo.ID, size, "No issues found.")
@@ -47,7 +46,6 @@ func BenchmarkSearchFeedPaging(b *testing.B) {
 	for _, size := range []int{5000, 50000} {
 		b.Run(fmt.Sprintf("reviews=%d", size), func(b *testing.B) {
 			db := openTestDB(b)
-			b.Cleanup(func() { require.NoError(b, db.Close()) })
 			repo, err := db.GetOrCreateRepo(b.TempDir())
 			require.NoError(b, err)
 			seedRangeReviews(b.Context(), b, db, repo.ID, size, "No issues found.")

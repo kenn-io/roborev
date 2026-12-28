@@ -78,28 +78,7 @@ func MergeTokenUsage(existingJSON string, fetched *tokens.Usage) *tokens.Usage {
 		return &merged
 	}
 
-	if merged.OutputTokens == 0 && merged.PeakContextTokens == 0 {
-		merged.OutputTokens = existing.OutputTokens
-		merged.PeakContextTokens = existing.PeakContextTokens
-	}
-	if merged.InputTokens == 0 {
-		merged.InputTokens = existing.InputTokens
-	}
-	if merged.CachedInputTokens == 0 {
-		merged.CachedInputTokens = existing.CachedInputTokens
-	}
-	if merged.CacheCreationTokens == 0 {
-		merged.CacheCreationTokens = existing.CacheCreationTokens
-	}
-	if merged.UsageSource == "" {
-		merged.UsageSource = existing.UsageSource
-	}
-	if merged.ThreadID == "" {
-		merged.ThreadID = existing.ThreadID
-	}
-	if merged.EventOffset == 0 {
-		merged.EventOffset = existing.EventOffset
-	}
+	fillMissingTokenFields(&merged, existing)
 	merged.ProviderSessionIDs = mergeProviderSessionIDs(
 		existing.ProviderSessionIDs, merged.ProviderSessionIDs,
 	)
@@ -161,28 +140,7 @@ func mergeMissingTokenUsage(existingJSON string, fetched *tokens.Usage) *tokens.
 		return &merged
 	}
 
-	if merged.OutputTokens == 0 && merged.PeakContextTokens == 0 {
-		merged.OutputTokens = fetched.OutputTokens
-		merged.PeakContextTokens = fetched.PeakContextTokens
-	}
-	if merged.InputTokens == 0 {
-		merged.InputTokens = fetched.InputTokens
-	}
-	if merged.CachedInputTokens == 0 {
-		merged.CachedInputTokens = fetched.CachedInputTokens
-	}
-	if merged.CacheCreationTokens == 0 {
-		merged.CacheCreationTokens = fetched.CacheCreationTokens
-	}
-	if merged.UsageSource == "" {
-		merged.UsageSource = fetched.UsageSource
-	}
-	if merged.ThreadID == "" {
-		merged.ThreadID = fetched.ThreadID
-	}
-	if merged.EventOffset == 0 {
-		merged.EventOffset = fetched.EventOffset
-	}
+	fillMissingTokenFields(&merged, fetched)
 	if len(merged.ProviderSessionIDs) == 0 {
 		merged.ProviderSessionIDs = append([]string(nil), fetched.ProviderSessionIDs...)
 	}
@@ -194,6 +152,31 @@ func mergeMissingTokenUsage(existingJSON string, fetched *tokens.Usage) *tokens.
 		merged.HasCost = true
 	}
 	return &merged
+}
+
+func fillMissingTokenFields(dst, fallback *tokens.Usage) {
+	if dst.OutputTokens == 0 && dst.PeakContextTokens == 0 {
+		dst.OutputTokens = fallback.OutputTokens
+		dst.PeakContextTokens = fallback.PeakContextTokens
+	}
+	if dst.InputTokens == 0 {
+		dst.InputTokens = fallback.InputTokens
+	}
+	if dst.CachedInputTokens == 0 {
+		dst.CachedInputTokens = fallback.CachedInputTokens
+	}
+	if dst.CacheCreationTokens == 0 {
+		dst.CacheCreationTokens = fallback.CacheCreationTokens
+	}
+	if dst.UsageSource == "" {
+		dst.UsageSource = fallback.UsageSource
+	}
+	if dst.ThreadID == "" {
+		dst.ThreadID = fallback.ThreadID
+	}
+	if dst.EventOffset == 0 {
+		dst.EventOffset = fallback.EventOffset
+	}
 }
 
 // hasRecordedCost reports whether a row carries an actual dollar figure, not
@@ -216,15 +199,7 @@ func NeedsTokenCostBackfill(tokenUsage string) bool {
 
 func NeedsTokenUsageBackfill(tokenUsage string) bool {
 	usage := tokens.ParseJSON(tokenUsage)
-	if usage == nil {
-		return true
-	}
-	hasTokenCounts := usage.InputTokens != 0 ||
-		usage.CachedInputTokens != 0 ||
-		usage.CacheCreationTokens != 0 ||
-		usage.OutputTokens != 0 ||
-		usage.PeakContextTokens != 0
-	return !hasTokenCounts || !hasRecordedCost(tokenUsage)
+	return usage == nil || !hasTokenCounts(*usage) || !usage.HasCost
 }
 
 // CapturedUsage identifies the job attempt a recovered usage payload belongs

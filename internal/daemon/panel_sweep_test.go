@@ -20,22 +20,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-// stuckPanelMember builds an EnqueueOpts for a panel member targeting the
-// given repo/commit, all sharing runUUID.
-func stuckPanelMember(repoID, commitID int64, runUUID *uuid.UUID, index int) storage.EnqueueOpts {
-	return storage.EnqueueOpts{
-		RepoID:           repoID,
-		CommitID:         commitID,
-		GitRef:           "deadbeef",
-		Agent:            "test",
-		JobType:          storage.JobTypeReview,
-		PanelRunUUID:     runUUID,
-		PanelRole:        storage.PanelRoleMember,
-		PanelName:        "sweep-panel",
-		PanelMemberIndex: index,
-	}
-}
-
 func TestPanelSweepReleasesStuck(t *testing.T) {
 	assert := assert.New(t)
 	server, db, tmpDir := newTestServer(t)
@@ -45,20 +29,11 @@ func TestPanelSweepReleasesStuck(t *testing.T) {
 	commit, err := db.GetOrCreateCommit(repo.ID, "deadbeef", "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
-	runUUID := uuid.New()
-	members := []storage.EnqueueOpts{
-		stuckPanelMember(repo.ID, commit.ID, &runUUID, 0),
-		stuckPanelMember(repo.ID, commit.ID, &runUUID, 1),
-	}
-	synthesis := storage.EnqueueOpts{
-		RepoID:       repo.ID,
-		CommitID:     commit.ID,
-		GitRef:       "deadbeef",
-		Agent:        "test",
-		PanelRunUUID: &runUUID,
-		PanelRole:    storage.PanelRoleSynthesis,
-		PanelName:    "sweep-panel",
-	}
+	members, synthesis := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "deadbeef", Agent: "test",
+		JobType: storage.JobTypeReview, PanelName: "sweep-panel",
+	}, 2)
+	runUUID := *synthesis.PanelRunUUID
 	memberJobs, synthJob, err := db.EnqueuePanelRun(members, synthesis)
 	require.NoError(t, err)
 	require.Len(t, memberJobs, 2)
@@ -251,6 +226,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			// A later job on the single worker proves the rejected attempt returned.
 			probe := tc.createJob(t, members[0].GitRef)
 			releaseAgent()
+			tc.Pool.wake() // the probe went straight into the database
 			for {
 				// Wall-clock wait: the worker processes the probe job with git and SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
@@ -280,6 +256,7 @@ func TestPanelSweepRecoversRejectedWorkerFailure(t *testing.T) {
 			require.NotEmpty(t, events, "the sweep announces the failure before returning")
 			event := <-events
 			assert.Equal(job.ID, event.JobID)
+			tc.Pool.wake() // the pool's own check for the released job comes every two seconds
 			for {
 				// Wall-clock wait: the worker runs the released synthesis job with SQLite.
 				event := testutil.ReceiveWithTimeout(t, events, 10*time.Second)
@@ -306,7 +283,7 @@ func TestPanelSweepPreservesReclaimedAttempt(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		stale := claimed
-		changed, err := tc.DB.FailoverJob(stale.ID, stale.WorkerID, "replacement", "")
+		changed, err := tc.DB.FailoverJobToTarget(t.Context(), stale.ID, stale.WorkerID, "replacement", "", "", "")
 		require.NoError(t, err)
 		require.True(t, changed)
 		// Distinct attempts need distinct timestamps even when the host clock has not ticked.

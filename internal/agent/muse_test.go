@@ -27,8 +27,8 @@ func TestMuseBuildArgs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withUnsafeAgents(t, false)
-			a := NewMuseAgent("").WithReasoning(tc.reasoning).WithAgentic(tc.agentic).(*MuseAgent)
-			args := a.buildArgs(a.Agentic, "prompt.md")
+			a := NewMuseAgent("").WithReasoning(tc.reasoning).WithAgentic(tc.agentic).(*cliAgent)
+			args := museBuildArgs(a, a.Agentic, "prompt.md")
 			assert := assert.New(t)
 			assertArgsContainContiguous(t, args, []string{"--prompt-file", "prompt.md"})
 			if tc.agentic {

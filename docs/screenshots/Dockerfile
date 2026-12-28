@@ -53,6 +53,7 @@ COPY --from=builder /roborev /usr/local/bin/roborev
 
 WORKDIR /screenshots
 COPY docs/screenshots/package.json docs/screenshots/package-lock.json ./
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm ci && npx playwright install --with-deps chromium
 COPY docs/screenshots/ ./
 
@@ -61,12 +62,16 @@ COPY docs/screenshots/ ./
 # owner, and git refuses a checkout owned by another user, so trust the copy.
 # Otherwise the daemon finds no usable checkout and the browser shows
 # "No review agent".
-RUN mkdir -p /root/.roborev /repos && \
-    echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml && \
+RUN mkdir -p /home/node/.roborev /repos && \
+    echo 'server_addr = "127.0.0.1:7373"' > /home/node/.roborev/config.toml && \
+    chown -R node:node /home/node/.roborev && \
     git config --system --add safe.directory /repos/roborev
 
 # Mock xclip for clipboard operations (atotto/clipboard uses this on Linux)
 RUN printf '#!/bin/sh\ncat > /dev/null\n' > /usr/local/bin/xclip && \
     chmod +x /usr/local/bin/xclip
+
+# The base image's node user.
+USER 1000:1000
 
 ENTRYPOINT ["/bin/bash"]

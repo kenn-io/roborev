@@ -57,11 +57,6 @@ fi
 "$ROBOREV" enqueue --quiet 2>/dev/null
 `
 
-func assertNotContains(t *testing.T, content, substr, msg string) {
-	t.Helper()
-	assert.NotContains(t, content, substr, msg)
-}
-
 func TestInitCmdCreatesHooksDirectory(t *testing.T) {
 	repo := setupHookTest(t)
 	repo.RemoveHooksDir()
@@ -93,9 +88,9 @@ func TestInitCmdUpgradesOutdatedHook(t *testing.T) {
 
 	contentStr := readHookContent(t, repo.HookPath)
 	assertContains(t, contentStr, githook.PostCommitVersionMarker, "upgraded hook should contain current version marker")
-	assertNotContains(t, contentStr, "hook v2", "upgraded hook should not contain old v2 marker")
+	assert.NotContains(t, contentStr, "hook v2", "upgraded hook should not contain old v2 marker")
 	assertContains(t, contentStr, `"$ROBOREV" post-commit`, "upgraded hook should invoke post-commit command")
-	assertNotContains(t, contentStr, "enqueue --quiet", "upgraded hook should not contain old enqueue invocation")
+	assert.NotContains(t, contentStr, "enqueue --quiet", "upgraded hook should not contain old enqueue invocation")
 }
 
 func TestInitCmdPreservesOtherHooksOnUpgrade(t *testing.T) {
@@ -113,7 +108,7 @@ func TestInitCmdPreservesOtherHooksOnUpgrade(t *testing.T) {
 
 	assertContains(t, contentStr, "echo 'my custom hook'", "upgrade should preserve non-roborev lines")
 	assertContains(t, contentStr, githook.PostCommitVersionMarker, "upgrade should contain current version marker")
-	assertNotContains(t, contentStr, "hook v2", "upgrade should remove old v2 marker")
+	assert.NotContains(t, contentStr, "hook v2", "upgrade should remove old v2 marker")
 }
 
 func TestInitCmdEarlyExitHookStillRunsRoborev(t *testing.T) {

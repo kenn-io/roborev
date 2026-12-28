@@ -46,36 +46,8 @@ func WriteTUIRuntime(info TUIRuntimeInfo) error {
 		return err
 	}
 
-	tmpFile, err := os.CreateTemp(dir, "tui.*.json.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-
-	success := false
-	defer func() {
-		if !success {
-			os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		tmpFile.Close()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-
-	if err := atomicfile.Replace(tmpPath, path); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-
-	success = true
-	return nil
+	// atomicfile writes the file with mode 0600 by default.
+	return atomicfile.WriteFile(path, data)
 }
 
 // RemoveTUIRuntime removes the runtime metadata file for the

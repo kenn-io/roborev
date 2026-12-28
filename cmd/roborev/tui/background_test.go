@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2/styles"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,11 +77,11 @@ func TestBackgroundColorRefreshesOpenLog(t *testing.T) { //nolint:paralleltest /
 			t.Setenv("NO_COLOR", "")
 			m := newModel(testEndpoint, withExternalIODisabled())
 			m.currentView = viewLog
-			m.logJobID = 1
-			m.logOffset = 20
-			m.logLines = []logLine{{text: "old palette"}}
-			m.logFmtr = streamfmt.NewWithWidth(io.Discard, m.width, m.glamourStyle, nil)
-			oldFormatter := m.logFmtr
+			m.fullLog.jobID = 1
+			m.fullLog.offset = 20
+			m.fullLog.lines = []logLine{{text: "old palette"}}
+			m.fullLog.fmtr = streamfmt.NewWithWidth(io.Discard, m.width, m.glamourStyle, nil)
+			oldFormatter := m.fullLog.fmtr
 			t.Setenv("ROBOREV_COLOR_MODE", "auto")
 			if view == "help" {
 				updated, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
@@ -95,10 +96,10 @@ func TestBackgroundColorRefreshesOpenLog(t *testing.T) { //nolint:paralleltest /
 				m = updated.(model)
 			}
 			assert := assert.New(t)
-			assert.Empty(m.logLines)
-			assert.Zero(m.logOffset)
-			assert.Equal(uint64(1), m.logFetchSeq)
-			assert.NotSame(oldFormatter, m.logFmtr)
+			assert.Empty(m.fullLog.lines)
+			assert.Zero(m.fullLog.offset)
+			assert.Equal(uint64(1), m.fullLog.seq)
+			assert.NotSame(oldFormatter, m.fullLog.fmtr)
 			require.NotNil(t, cmd, "refetch the log using the new palette")
 		})
 	}
@@ -151,6 +152,36 @@ func TestBackgroundColorInput(t *testing.T) { //nolint:paralleltest // t.Setenv 
 				}
 				assert.Equal(t, want, result.(model).glamourStyle.Document.Color)
 			})
+		})
+	}
+}
+
+func TestProgramColorModeNone(t *testing.T) { //nolint:paralleltest // t.Setenv
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("ROBOREV_COLOR_MODE", "none")
+	t.Setenv("TTY_FORCE", "1")
+	t.Setenv("COLORTERM", "truecolor")
+	for term, want := range map[string]colorprofile.Profile{
+		"xterm-256color": colorprofile.ASCII,
+		"dumb":           colorprofile.NoTTY,
+	} {
+		t.Run(term, func(t *testing.T) {
+			t.Setenv("TERM", term)
+			m := newModel(testEndpoint, withExternalIODisabled())
+			var profile colorprofile.Profile
+			opts := []tea.ProgramOption{
+				tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler(),
+				tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+					if colors, ok := msg.(tea.ColorProfileMsg); ok {
+						profile = colors.Profile
+						return tea.Quit()
+					}
+					return nil
+				}),
+			}
+			_, err := tea.NewProgram(m, append(opts, programOptions()...)...).Run()
+			require.NoError(t, err)
+			assert.Equal(t, want, profile)
 		})
 	}
 }

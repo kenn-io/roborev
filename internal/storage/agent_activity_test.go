@@ -16,7 +16,6 @@ func TestAgentActivityCorruptStateAndSaturation(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	const day = "2026-01-02"
@@ -61,7 +60,6 @@ func TestAgentActivityCorruptStateAndSaturation(t *testing.T) {
 func TestAgentActivityDatabaseCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(t.Context())
 	require.NoError(t, err)
@@ -86,7 +84,6 @@ func TestAgentActivityDatabaseCancellation(t *testing.T) {
 func TestAgentActivityBusyWriteCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	writer, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { _ = writer.Rollback() }()
@@ -158,7 +155,6 @@ func (c *restoreFailureConn) Close() error {
 func TestAgentActivityFailedRestoreDiscardsConnection(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	var path string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
 	pool := sql.OpenDB(restoreFailureConnector{driver: db.Driver(), dsn: path + "?_pragma=busy_timeout(30000)"})

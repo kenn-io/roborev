@@ -53,9 +53,9 @@ func (m model) renderLogView() string {
 			"Log #%d %s (%s)", job.ID, ref, agentStr,
 		)
 	} else {
-		title = fmt.Sprintf("Log #%d", m.logJobID)
+		title = fmt.Sprintf("Log #%d", m.fullLog.jobID)
 	}
-	if m.logStreaming {
+	if m.fullLog.streaming {
 		title += " " + runningStyle.Render("● live")
 	} else {
 		title += " " + doneStyle.Render("● complete")
@@ -91,7 +91,7 @@ func (m model) renderLogView() string {
 	visibleLines := max(m.height-reservedLines, 1)
 
 	// Clamp scroll
-	maxScroll := max(len(m.logLines)-visibleLines, 0)
+	maxScroll := max(len(m.fullLog.lines)-visibleLines, 0)
 	scroll := max(min(m.logScroll, maxScroll), 0)
 
 	// Separator
@@ -100,8 +100,8 @@ func (m model) renderLogView() string {
 
 	// Render lines (pre-styled by streamFormatter)
 	linesWritten := 0
-	if len(m.logLines) == 0 {
-		if m.logLines == nil {
+	if len(m.fullLog.lines) == 0 {
+		if m.fullLog.lines == nil {
 			b.WriteString(statusStyle.Render("Waiting for output..."))
 		} else {
 			b.WriteString(statusStyle.Render("(no output)"))
@@ -109,9 +109,9 @@ func (m model) renderLogView() string {
 		b.WriteString("\x1b[K\n")
 		linesWritten++
 	} else {
-		end := min(scroll+visibleLines, len(m.logLines))
+		end := min(scroll+visibleLines, len(m.fullLog.lines))
 		for i := scroll; i < end; i++ {
-			b.WriteString(m.logLines[i].text)
+			b.WriteString(m.fullLog.lines[i].text)
 			b.WriteString("\x1b[K\n")
 			linesWritten++
 		}
@@ -125,12 +125,12 @@ func (m model) renderLogView() string {
 
 	// Status line with position and follow mode
 	var status string
-	if len(m.logLines) > visibleLines {
+	if len(m.fullLog.lines) > visibleLines {
 		// Calculate actual displayed range (not including padding)
-		displayEnd := min(scroll+visibleLines, len(m.logLines))
-		status = fmt.Sprintf("[%d-%d of %d lines]", scroll+1, displayEnd, len(m.logLines))
+		displayEnd := min(scroll+visibleLines, len(m.fullLog.lines))
+		status = fmt.Sprintf("[%d-%d of %d lines]", scroll+1, displayEnd, len(m.fullLog.lines))
 	} else {
-		status = fmt.Sprintf("[%d lines]", len(m.logLines))
+		status = fmt.Sprintf("[%d lines]", len(m.fullLog.lines))
 	}
 	if m.logFollow {
 		status += " " + runningStyle.Render("[following]")

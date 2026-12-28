@@ -9,7 +9,6 @@ const (
 	develVersion    = "(devel)"
 	settingRevision = "vcs.revision"
 	settingModified = "vcs.modified"
-	settingVCSTime  = "vcs.time"
 	shortHashLen    = 7
 	dirtySuffix     = "-dirty"
 )
@@ -64,21 +63,6 @@ func getVersionFromVCS() string {
 	}
 
 	return revision
-}
-
-// Full returns the full version string with additional build info
-func Full() string {
-	info, ok := readBuildInfo()
-	if !ok {
-		return Version
-	}
-
-	vcsTime := buildSetting(info, settingVCSTime)
-	if vcsTime == "" {
-		return Version
-	}
-
-	return Version + " " + vcsTime
 }
 
 func buildSetting(info *debug.BuildInfo, key string) string {

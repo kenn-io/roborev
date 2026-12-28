@@ -1,8 +1,8 @@
 package agenthook
 
 import (
+	"bufio"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
+	"mvdan.cc/sh/v3/syntax"
 
 	"go.kenn.io/roborev/internal/config"
 	roborevgit "go.kenn.io/roborev/internal/git"
@@ -32,6 +34,12 @@ var agentHookGit = gitcmd.New()
 // sessions and 1.12 s for 100k. The 30-day window matches Claude Code's default
 // transcript cleanupPeriodDays: https://code.claude.com/docs/en/settings-reference#cleanupperioddays.
 const idleSessionLifetime = 30 * 24 * time.Hour
+
+// lastSeenPersistInterval bounds how often an otherwise unchanged session
+// refreshes LastSeenAt on disk. Idle pruning runs at 30 days (720x this
+// interval), so skipping disk writes for no-op hook events keeps LastSeenAt
+// accurate within an hour without rewriting state.json on every shell command.
+const lastSeenPersistInterval = time.Hour
 
 type hookScope struct {
 	WorktreeRoot        string
@@ -111,6 +119,7 @@ func LoadState(reviews ReviewSource) (*StateStore, error) {
 		s.fixSessions = snap.FixSessions
 	}
 	s.sessions = s.pruneIdleSessionsLocked()
+	s.persisted = true
 	return s, nil
 }
 
@@ -135,10 +144,14 @@ func (s *StateStore) saveLocked() error {
 	}()
 
 	sessions := s.pruneIdleSessionsLocked()
-	enc := jsontext.NewEncoder(tmp, jsontext.WithIndent("  "))
-	if err := json.MarshalEncode(enc, Snapshot{Sessions: sessions, FixSessions: s.fixSessions}); err != nil {
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	if err := json.MarshalWrite(bw, Snapshot{Sessions: sessions, FixSessions: s.fixSessions}); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("encode agent hook state: %w", err)
+	}
+	if err := bw.Flush(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("flush agent hook state: %w", err)
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
@@ -152,12 +165,23 @@ func (s *StateStore) saveLocked() error {
 	}
 	ok = true
 	s.sessions = sessions
+	s.persisted = true
 	return nil
 }
 
 func (s *StateStore) pruneIdleSessionsLocked() map[string]SessionState {
 	cutoff := s.currentTime().Add(-idleSessionLifetime)
-	sessions := map[string]SessionState{}
+	hasIdle := false
+	for _, state := range s.sessions {
+		if state.LastSeenAt.Before(cutoff) {
+			hasIdle = true
+			break
+		}
+	}
+	if !hasIdle {
+		return s.sessions
+	}
+	sessions := make(map[string]SessionState, len(s.sessions))
 	for id, state := range s.sessions {
 		if !state.LastSeenAt.Before(cutoff) {
 			sessions[id] = state
@@ -169,30 +193,29 @@ func (s *StateStore) pruneIdleSessionsLocked() map[string]SessionState {
 // saveSessionLocked publishes a cloned session only when its atomic state-file
 // replacement succeeds. Callers must hold s.mu.
 func (s *StateStore) saveSessionLocked(sessionID string, state SessionState) error {
-	previous, existed := s.sessions[sessionID]
-	state.LastSeenAt = s.currentTime()
-	s.sessions[sessionID] = state
-	if err := s.saveLocked(); err != nil {
-		if existed {
-			s.sessions[sessionID] = previous
-		} else {
-			delete(s.sessions, sessionID)
-		}
-		return err
-	}
-	return nil
+	return s.saveSessionAndFixSessionsLocked(sessionID, state, s.fixSessions)
 }
 
 // saveSessionAndFixSessionsLocked publishes session and worktree ownership
-// together only when the state-file replacement succeeds. Callers must hold s.mu.
+// together only when the state-file replacement succeeds. Unchanged sessions
+// whose persisted LastSeenAt is recent skip the disk rewrite. Callers must hold s.mu.
 func (s *StateStore) saveSessionAndFixSessionsLocked(
 	sessionID string,
 	state SessionState,
 	fixSessions map[string]FixSession,
 ) error {
 	previous, existed := s.sessions[sessionID]
+	now := s.currentTime()
+	if s.persisted &&
+		existed &&
+		!previous.LastSeenAt.IsZero() &&
+		now.Sub(previous.LastSeenAt) < lastSeenPersistInterval &&
+		sessionStateEqualIgnoringLastSeen(previous, state) &&
+		fixSessionsEqual(s.fixSessions, fixSessions) {
+		return nil
+	}
 	previousFixSessions := s.fixSessions
-	state.LastSeenAt = s.currentTime()
+	state.LastSeenAt = now
 	s.sessions[sessionID] = state
 	s.fixSessions = fixSessions
 	if err := s.saveLocked(); err != nil {
@@ -205,6 +228,56 @@ func (s *StateStore) saveSessionAndFixSessionsLocked(
 		return err
 	}
 	return nil
+}
+
+func sessionStateEqualIgnoringLastSeen(a, b SessionState) bool {
+	return a.Count == b.Count &&
+		a.CommitCount == b.CommitCount &&
+		a.FailedReviewCount == b.FailedReviewCount &&
+		a.ReminderPromptCount == b.ReminderPromptCount &&
+		a.LastTurnID == b.LastTurnID &&
+		a.LastCWD == b.LastCWD &&
+		a.LastCommitRepo == b.LastCommitRepo &&
+		a.LastCommitHead == b.LastCommitHead &&
+		a.LastFailedReviewRepo == b.LastFailedReviewRepo &&
+		a.LastFailedReviewBranch == b.LastFailedReviewBranch &&
+		a.TriggeredAt.Equal(b.TriggeredAt) &&
+		a.CommitTriggeredAt.Equal(b.CommitTriggeredAt) &&
+		a.FailedReviewTriggeredAt.Equal(b.FailedReviewTriggeredAt) &&
+		maps.Equal(a.OwnedCommits, b.OwnedCommits) &&
+		maps.Equal(a.StopCountsSincePrompt, b.StopCountsSincePrompt) &&
+		maps.Equal(a.CommitCountsSincePrompt, b.CommitCountsSincePrompt) &&
+		maps.Equal(a.FailedReviewTriggeredCounts, b.FailedReviewTriggeredCounts) &&
+		maps.Equal(a.RepoHeads, b.RepoHeads) &&
+		maps.Equal(a.WorktreeLineageKeys, b.WorktreeLineageKeys) &&
+		maps.EqualFunc(a.CommitSHAsSincePrompt, b.CommitSHAsSincePrompt, slices.Equal) &&
+		maps.EqualFunc(a.AcknowledgedReviewIDs, b.AcknowledgedReviewIDs, maps.Equal) &&
+		maps.EqualFunc(a.PendingReminders, b.PendingReminders, pendingReminderEqual)
+}
+
+func pendingReminderEqual(a, b PendingReminder) bool {
+	return a.TriggeredBy == b.TriggeredBy &&
+		a.Reason == b.Reason &&
+		a.Instruction == b.Instruction &&
+		a.TrackedRepoRoot == b.TrackedRepoRoot &&
+		a.TrackedRepoIdentity == b.TrackedRepoIdentity &&
+		a.WorktreeRoot == b.WorktreeRoot &&
+		a.Branch == b.Branch &&
+		a.Head == b.Head &&
+		a.LineageKey == b.LineageKey &&
+		a.CommitCount == b.CommitCount &&
+		a.FailedReviewCount == b.FailedReviewCount &&
+		a.CreatedAt.Equal(b.CreatedAt)
+}
+
+func fixSessionsEqual(a, b map[string]FixSession) bool {
+	return maps.EqualFunc(a, b, func(x, y FixSession) bool {
+		return x.ID == y.ID &&
+			x.Agent == y.Agent &&
+			x.SessionID == y.SessionID &&
+			x.ExpiresAt.Equal(y.ExpiresAt) &&
+			maps.Equal(x.ReviewIDs, y.ReviewIDs)
+	})
 }
 
 func (s *StateStore) Record(req Request) (Response, error) {
@@ -1763,11 +1836,7 @@ func shortReviewRef(ref string) string {
 }
 
 func shortCommitSHA(sha string) string {
-	sha = strings.TrimSpace(sha)
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
+	return textcut.PrefixBytes(strings.TrimSpace(sha), 12)
 }
 
 // formatReviewJobIDs names the exact daemon-selected reviews in reminder context.
@@ -1819,10 +1888,7 @@ func sanitizeLabel(raw string) string {
 	}, raw)
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
 	const maxRunes = 64
-	if runes := []rune(cleaned); len(runes) > maxRunes {
-		cleaned = strings.TrimSpace(string(runes[:maxRunes]))
-	}
-	return cleaned
+	return strings.TrimSpace(textcut.PrefixRunes(cleaned, maxRunes))
 }
 
 // quotedLabel returns raw sanitized and wrapped in quotes so it renders as a
@@ -1894,10 +1960,6 @@ func repoDisplayName(repoPath string) string {
 		return ""
 	}
 	return base
-}
-
-func currentGitScope(cwd string) (gitScope, bool) {
-	return currentGitScopeContext(context.Background(), cwd)
 }
 
 func currentGitScopeContext(parent context.Context, cwd string) (gitScope, bool) {
@@ -2178,7 +2240,7 @@ func gitInvocation(fields []string, start int) ([]string, int) {
 
 // commandGitDir returns the working directory the commit-producing git invocation
 // in command operates on, honoring that invocation's -C options applied
-// cumulatively and relative to cwd, the way git does. In a chained Bash command it
+// cumulatively after shell directory changes. In a chained Bash command it
 // resolves the same invocation whose subcommand is commit/cherry-pick/revert, not
 // merely the first git token. A -C path is used only when it resolves to an
 // existing directory: shell expansions such as $(...) or ${VAR}, which the hook
@@ -2198,7 +2260,162 @@ func commandGitDir(cwd, command string) string {
 	if !ok {
 		return cwd
 	}
-	return resolveChdirs(cwd, chdirs)
+	return resolveChdirs(commitShellDir(cwd, command), chdirs)
+}
+
+// Use the shell tree only to locate the commit. A syntax error must never
+// prevent the hook from recognizing a command it already tracks.
+func commitShellDir(cwd, command string) string {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return cwd
+	}
+	dirs := shellDirs{dir: cwd}
+	for _, stmt := range file.Stmts {
+		if stmt.Background {
+			continue
+		}
+		var found, unknown, changed bool
+		var visit func(syntax.Node) bool
+		visit = func(node syntax.Node) bool {
+			if found || unknown {
+				return false
+			}
+			switch cmd := node.(type) {
+			case *syntax.Stmt:
+				return !exitsShell(cmd)
+			case *syntax.Subshell, *syntax.Redirect, nil:
+				return false
+			case *syntax.BinaryCmd:
+				if cmd.Op == syntax.Pipe || cmd.Op == syntax.PipeAll {
+					found = pipesCommit(command, cmd.X) || pipesCommit(command, cmd.Y)
+					return false
+				}
+				if cmd.Op == syntax.OrStmt {
+					syntax.Walk(cmd.X, visit)
+					if !found && !exitsShell(cmd.Y) {
+						unknown = true
+					}
+					return false
+				}
+				unknown = cmd.Op != syntax.AndStmt
+				return !unknown
+			case *syntax.CallExpr:
+				if len(cmd.Args) == 0 {
+					return false
+				}
+				switch cmd.Args[0].Lit() {
+				case "cd", "pushd", "popd":
+					if dirs.change(command, cmd) {
+						changed = cmd.Pos() != stmt.Pos()
+						return false
+					}
+				default:
+					_, found = commitInvocationChdirs(shellFields(command[cmd.Pos().Offset():cmd.End().Offset()]))
+					return false
+				}
+			}
+			unknown = true
+			return false
+		}
+		syntax.Walk(stmt, visit)
+		if found {
+			return dirs.dir
+		}
+		// A conditional change may have been skipped before the next list.
+		if unknown || changed {
+			return cwd
+		}
+	}
+	return cwd
+}
+
+// shellDirs is a shell's working directory and pushd stack.
+type shellDirs struct {
+	dir   string
+	stack []string
+}
+
+// change applies a cd, pushd, or popd and reports whether it could follow it. A
+// directory change that fails in the shell leaves the directory and stack alone.
+func (d *shellDirs) change(command string, call *syntax.CallExpr) bool {
+	if call.Args[0].Lit() == "popd" {
+		if len(call.Args) != 1 || len(d.stack) == 0 {
+			return false
+		}
+		d.dir, d.stack = d.stack[len(d.stack)-1], d.stack[:len(d.stack)-1]
+		return true
+	}
+	if len(call.Args) != 2 {
+		return false
+	}
+	path, ok := literalShellPath(command, call.Args[1])
+	if !ok {
+		return false
+	}
+	next, entered := enterDir(d.dir, path)
+	if entered && call.Args[0].Lit() == "pushd" {
+		d.stack = append(d.stack, d.dir)
+	}
+	d.dir = next
+	return true
+}
+
+// exitsShell reports whether stmt ends the shell, like the guard in
+// `cd dir || exit 1`.
+func exitsShell(stmt *syntax.Stmt) bool {
+	if stmt.Background {
+		return false
+	}
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.Block:
+		return len(cmd.Stmts) > 0 && exitsShell(cmd.Stmts[len(cmd.Stmts)-1])
+	case *syntax.CallExpr:
+		return len(cmd.Args) > 0 && cmd.Args[0].Lit() == "exit"
+	}
+	return false
+}
+
+// pipesCommit reports whether a pipeline segment is itself a commit. It runs in
+// the directory established before the pipeline, while directory changes made by
+// other segments stay in their own subshells.
+func pipesCommit(command string, stmt *syntax.Stmt) bool {
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.BinaryCmd:
+		return (cmd.Op == syntax.Pipe || cmd.Op == syntax.PipeAll) &&
+			(pipesCommit(command, cmd.X) || pipesCommit(command, cmd.Y))
+	case *syntax.CallExpr:
+		_, found := commitInvocationChdirs(shellFields(command[cmd.Pos().Offset():cmd.End().Offset()]))
+		return found
+	}
+	return false
+}
+
+func literalShellPath(command string, word *syntax.Word) (string, bool) {
+	literal := true
+	syntax.Walk(word, func(node syntax.Node) bool {
+		switch node.(type) {
+		case nil, *syntax.Word, *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
+		default:
+			literal = false
+		}
+		return literal
+	})
+	// Read the original spelling so Windows backslashes survive.
+	raw := command[word.Pos().Offset():word.End().Offset()]
+	paths := shellFields(raw)
+	if !literal || len(paths) != 1 || strings.HasPrefix(paths[0], "-") {
+		return "", false
+	}
+	path := paths[0]
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		path = filepath.Join(home, path[1:])
+	}
+	return path, true
 }
 
 // resolveChdirs folds -C path arguments into a working directory, each resolved
@@ -2214,17 +2431,23 @@ func resolveChdirs(cwd string, chdirs []string) string {
 // existingDir resolves path against base (absolute paths are used as-is) and
 // returns it only when it names an existing directory; otherwise it returns base.
 func existingDir(base, path string) string {
+	dir, _ := enterDir(base, path)
+	return dir
+}
+
+// enterDir is existingDir that also reports whether path named a directory.
+func enterDir(base, path string) (string, bool) {
 	if path == "" {
-		return base
+		return base, false
 	}
 	resolved := path
 	if !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(base, resolved)
 	}
 	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
-		return resolved
+		return resolved, true
 	}
-	return base
+	return base, false
 }
 
 func shellFields(command string) []string {
@@ -2343,7 +2566,7 @@ func cleanShellToken(token string) string {
 // resolve, and reminding about them sent agents building whatever the design
 // review asked for.
 func countsAsFailedReview(job storage.ReviewJob) bool {
-	if job.ReviewType == config.ReviewTypeDesign {
+	if job.ReviewType == config.ReviewTypeDesign || job.IncompletePanel() {
 		return false
 	}
 	switch job.JobType {
@@ -2353,16 +2576,6 @@ func countsAsFailedReview(job storage.ReviewJob) bool {
 	default:
 		return false
 	}
-}
-
-func countOpenFailedReviews(
-	ctx context.Context,
-	reviews ReviewSource,
-	repoRoot, branch, head string,
-	owned map[string]bool,
-) (int, bool) {
-	ids, ok := findOpenFailedReviewIDs(ctx, reviews, repoRoot, branch, head, owned)
-	return len(ids), ok
 }
 
 func findOpenFailedReviewIDs(

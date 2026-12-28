@@ -232,7 +232,7 @@ func TestRenderJobLogUsesPersistedLogIdentityAfterCanceledFailover(t *testing.T)
 		0o600,
 	))
 	require.NoError(t, daemon.RecordJobLogAgent(job.ID, "codex"))
-	failedOver, err := db.FailoverJob(job.ID, "worker-1", "grok", "")
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
 	require.NoError(t, db.CancelJob(job.ID))
@@ -258,52 +258,26 @@ func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 	assert.Contains(t, err.Error(), "--raw")
 }
 
-func TestLooksLikeJSON(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{`{"type":"assistant"}`, true},
-		{`  {"type":"tool"}`, true},
-		{`not json`, false},
-		{``, false},
-		{`[1,2,3]`, false},
-		{`{invalid}`, false},
-		// Valid JSON but no "type" field — should NOT match
-		{`{"foo":"bar"}`, false},
-		// Empty type — should NOT match
-		{`{"type":""}`, false},
-	}
-	for _, tt := range tests {
-		assert := assert.New(t)
-		got := streamfmt.LooksLikeJSON(tt.input)
-		assert.Equal(tt.want, got, "streamfmt.LooksLikeJSON(%q)", tt.input)
-	}
-}
-
 // The transport supplies the daemon's log bytes and persisted agent identity.
 func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	t.Helper()
 	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/job/log" {
-			return false
-		}
+	md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		_, _ = fmt.Sscan(r.URL.Query().Get("job_id"), &id)
 		w.Header().Set("X-Log-Path", daemon.JobLogPath(id))
 		if r.URL.Query().Get("path") == "true" {
-			return true
+			return
 		}
 		if r.URL.Query().Get("raw") != "true" {
 			if job == nil {
 				http.NotFound(w, r)
-				return true
+				return
 			}
 			identity, err := daemon.ResolveJobLogIdentity(job)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return true
+				return
 			}
 			w.Header().Set("X-Job-Agent", identity.Agent)
 			w.Header().Set("X-Job-Source", identity.Source)
@@ -311,12 +285,11 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 		f, err := os.Open(daemon.JobLogPath(id))
 		if err != nil {
 			http.NotFound(w, r)
-			return true
+			return
 		}
 		defer f.Close()
 		_, _ = io.Copy(w, f)
-		return true
-	}})
+	}}})
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	return newDaemonAPI(md.Server.URL, getDaemonEndpoint().HTTPClient(5*time.Second))
 }
@@ -375,4 +348,17 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 		command.SilenceUsage = true
 		require.ErrorIs(t, command.Execute(), context.DeadlineExceeded)
 	})
+}
+
+func TestLogCmd_MissingRaw(t *testing.T) {
+	setupIsolatedDataDir(t)
+	logTestAPI(t, nil)
+	cmd := logCmd()
+	cmd.SetArgs([]string{"--raw", "99999"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "no log file stored for job 99999")
+	assert.Contains(t, err.Error(), "not have been written yet")
+	assert.Contains(t, err.Error(), "job log clean")
+	assert.Contains(t, err.Error(), "job_log_retention_days")
+	assert.NotContains(t, err.Error(), "--raw")
 }

@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2/table"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 
@@ -232,25 +233,6 @@ func visibleSelectedRowIndex(rows []queueRow, selectedJobID int64) int {
 	for i := range rows {
 		if rows[i].job.ID == selectedJobID {
 			return i
-		}
-	}
-	return -1
-}
-
-func (m model) getVisibleSelectedIdx() int {
-	if m.selectedIdx < 0 {
-		return -1
-	}
-	if len(m.activeRepoFilter) == 0 && m.activeBranchFilter == "" && !m.hideClosed {
-		return m.selectedIdx
-	}
-	count := 0
-	for i, job := range m.jobs {
-		if m.isJobVisible(job) {
-			if i == m.selectedIdx {
-				return count
-			}
-			count++
 		}
 	}
 	return -1
@@ -760,20 +742,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 
 	// Compute column widths: fixed columns get their natural size,
 	// flexible columns (Ref, Branch, Repo) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	// Spacing per column: non-first, non-sel columns get 1 char of spacing
-	// (either PaddingRight or border ▕ + PaddingLeft = 2 chars)
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == colSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: colSel, elapsedCol: colElapsed, bordersOn: m.colBordersOn}
 
 	// Fixed-width columns: exact sizes (content + padding, not counting inter-column spacing)
 	fixedWidth := map[int]int{
@@ -800,7 +769,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	// Compute total fixed consumption
 	totalFixed := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -809,13 +778,6 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
-	// Distribute remaining space among flex columns.
-	// colWidths stores content-only width; StyleFunc adds spacing via
-	// s.Width(w + spacing(col, logicalCol)) so the total column width
-	// on screen = content width + inter-column spacing.
-	colWidths := make(map[int]int, len(visCols))
-	maps.Copy(colWidths, fixedWidth)
-
 	// Build visible-only flex list once. A flex column only absorbs excess
 	// space when it's both user-visible (not in hiddenColumns) and actually
 	// present in visCols — callers such as renderQueuePaneBody may pass a
@@ -833,6 +795,43 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			visFlex = append(visFlex, c)
 		}
 	}
+
+	// In the split view a long skip reason shrinks toward splitStatusWidth,
+	// by no more than the flex columns are short of their contents.
+	if m.keepsVerdictColumns() && slices.Contains(visCols, colStatus) {
+		short := -remaining
+		for _, c := range visFlex {
+			short += contentWidth[c]
+		}
+		if give := min(short, fixedWidth[colStatus]-splitStatusWidth); give > 0 {
+			fixedWidth[colStatus] -= give
+			remaining += give
+		}
+	}
+	// Where the verdict columns are forced to stay, long skip reasons and
+	// reviewer names give up width before Ref truncates the commit hash.
+	keepsVerdict := m.keepsVerdictColumns() &&
+		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
+	if keepsVerdict {
+		const treeAndHash = 3 + 7 // disclosure slot and short SHA
+		short := min(contentWidth[colRef], treeAndHash) - remaining
+		for _, limit := range []struct{ col, width int }{
+			{colStatus, 8},     // "Canceled": only skip reasons are longer
+			{colReviewType, 6}, // enough to tell reviewers apart
+		} {
+			give := min(short, fixedWidth[limit.col]-limit.width)
+			if give > 0 && slices.Contains(visCols, limit.col) {
+				fixedWidth[limit.col] -= give
+				remaining += give
+				short -= give
+			}
+		}
+	}
+	// Distribute remaining space among flex columns.
+	// colWidths stores content-only width; cellStyle adds the
+	// inter-column spacing on top.
+	colWidths := make(map[int]int, len(visCols))
+	maps.Copy(colWidths, fixedWidth)
 
 	if len(visFlex) > 0 && remaining > 0 {
 		// Two-phase distribution: first guarantee each flex
@@ -920,10 +919,8 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	// Compute the selected row index within the visible window
-	selectedWindowIdx := visibleSelectedIdx - start
-
-	// Find the last visible table column index (for padding logic)
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = visibleSelectedIdx - start
 
 	// Group banding: a panel parent and its members share one zebra band so
 	// the nesting reads as a group. Only computed (and applied) when the page
@@ -933,63 +930,10 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		bands = groupBanding(rows)
 	}
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(!compact).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(width).
-		Wrap(false).
+	t := newColumnTable(width, !compact).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			// Map table col index to logical column
-			logicalCol := colSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing: non-sel, non-first columns get border or padding
-			if logicalCol != colSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width for all columns (includes spacing)
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == colElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting — uniform background, no per-cell coloring
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 
@@ -999,7 +943,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			if absIdx := start + row; bands != nil && absIdx < len(bands) && bands[absIdx] {
 				bg := adaptiveColor("254", "236") // subtle zebra band
 				s = s.Background(bg)
-				if bordersOn {
+				if tbl.bordersOn {
 					s = s.BorderBackground(bg)
 				}
 			}
@@ -1104,10 +1048,7 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 		}
 	}
 
-	sessionID := stripControlChars(job.SessionID)
-	if runes := []rune(sessionID); len(runes) > 12 {
-		sessionID = string(runes[:12])
-	}
+	sessionID := textcut.PrefixRunes(stripControlChars(job.SessionID), 12)
 
 	requestedModel := stripControlChars(job.RequestedModel)
 	requestedProvider := stripControlChars(job.RequestedProvider)
@@ -1270,28 +1211,16 @@ func statusLabel(job storage.ReviewJob) string {
 		return "Done"
 	case storage.JobStatusSkipped:
 		if job.SkipReason != "" {
-			return "skipped: " + truncateReason(job.SkipReason, 40)
+			reason := job.SkipReason
+			if textcut.PrefixRunes(reason, 40) != reason {
+				reason = textcut.PrefixRunes(reason, 39) + "…"
+			}
+			return "skipped: " + reason
 		}
 		return "skipped"
 	default:
 		return string(job.Status)
 	}
-}
-
-// truncateReason returns reason truncated to maxLen runes, with an ellipsis
-// appended when it had to be cut.
-func truncateReason(reason string, maxLen int) string {
-	if maxLen <= 0 {
-		return reason
-	}
-	runes := []rune(reason)
-	if len(runes) <= maxLen {
-		return reason
-	}
-	if maxLen <= 1 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-1]) + "…"
 }
 
 // statusColor returns the foreground color for the Status column.
@@ -1354,19 +1283,9 @@ func commandLineForJob(job *storage.ReviewJob) string {
 	return stripControlChars(cmd)
 }
 
-// stripControlChars removes all control characters including C0 (\x00-\x1f),
-// DEL (\x7f), and C1 (\x80-\x9f) from a string to prevent terminal escape
-// injection and line/tab spoofing in single-line display contexts.
+// stripControlChars keeps table cells on one line without tabs.
 func stripControlChars(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return streamfmt.SanitizeCell(s)
 }
 
 // migrateColumnConfig resets stale column_order and hidden_columns
@@ -1616,6 +1535,10 @@ func (m model) visibleColumns() []int {
 	return cols
 }
 
+func (m model) usesDefaultColumnOrder() bool {
+	return slices.Equal(m.columnOrder, toggleableColumns)
+}
+
 // saveColumnOptions persists table preferences and advanced task workflow state.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
@@ -1625,7 +1548,7 @@ func (m model) saveColumnOptions() tea.Cmd {
 	mouseEnabled := m.mouseEnabled
 	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
-	if !slices.Equal(m.columnOrder, toggleableColumns) {
+	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
 	}
 	var taskColOrd []string
@@ -1637,18 +1560,72 @@ func (m model) saveColumnOptions() tea.Cmd {
 		if err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
 		}
-		cfg.HiddenColumns = hidden
-		cfg.ColumnBorders = borders
-		cfg.MouseEnabled = mouseEnabled
-		cfg.ColumnOrder = colOrd
-		cfg.TaskColumnOrder = taskColOrd
-		cfg.Advanced.TasksEnabled = tasksEnabled
-		cfg.ColumnConfigVersion = 1
-		if err := config.SaveGlobal(cfg); err != nil {
+		// Write only what differs from the file, so defaults stay unwritten.
+		if err := config.EditGlobal(func(doc map[string]any) {
+			if !maps.Equal(parseHiddenColumns(cfg.HiddenColumns), parseHiddenColumns(hidden)) {
+				setSetting(doc, "hidden_columns", hidden)
+				setSetting(doc, "column_config_version", 1)
+			}
+			if cfg.ColumnBorders != borders {
+				setSetting(doc, "column_borders", borders)
+			}
+			if cfg.MouseEnabled != mouseEnabled {
+				setSetting(doc, "mouse_enabled", mouseEnabled)
+			}
+			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
+				setColumnNames(doc, "column_order", colOrd)
+			}
+			if !slices.Equal(parseTaskColumnOrder(cfg.TaskColumnOrder), parseTaskColumnOrder(taskColOrd)) {
+				setColumnNames(doc, "task_column_order", taskColOrd)
+			}
+			if cfg.Advanced.TasksEnabled != tasksEnabled {
+				setSetting(configTable(doc, "advanced"), "tasks_enabled", tasksEnabled)
+			}
+		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
 		}
 		return nil
 	}
+}
+
+// settingKey returns the spelling the file already uses for a setting or table,
+// or name when the file has none. The loader ignores capitals, so writing a
+// second spelling would leave which value loads to chance.
+func settingKey(doc map[string]any, name string) string {
+	if _, ok := doc[name]; ok {
+		return name
+	}
+	for key := range doc {
+		if strings.EqualFold(key, name) {
+			return key
+		}
+	}
+	return name
+}
+
+func setSetting(doc map[string]any, name string, value any) {
+	doc[settingKey(doc, name)] = value
+}
+
+// setColumnNames stores a column list, removing the setting when the list is
+// empty so the built-in default applies.
+func setColumnNames(doc map[string]any, key string, names []string) {
+	if len(names) == 0 {
+		delete(doc, settingKey(doc, key))
+		return
+	}
+	setSetting(doc, key, names)
+}
+
+// configTable returns the named table of a decoded config, adding it if absent.
+func configTable(doc map[string]any, name string) map[string]any {
+	name = settingKey(doc, name)
+	table, ok := doc[name].(map[string]any)
+	if !ok {
+		table = map[string]any{}
+		doc[name] = table
+	}
+	return table
 }
 
 // columnOptionsLayout describes where the Table Options menu draws its rows.
@@ -1732,4 +1709,81 @@ func (m model) renderColumnOptionsView() string {
 	b.WriteString(lay.help)
 
 	return b.String()
+}
+
+// columnTable is the column layout the queue and tasks tables share.
+type columnTable struct {
+	visCols     []int       // logical column of each table column
+	widths      map[int]int // content width per logical column
+	selCol      int         // logical column of the selection marker
+	elapsedCol  int         // logical column right-aligned as elapsed time
+	bordersOn   bool        // separate columns with a border instead of padding
+	selectedRow int         // window row of the selection
+}
+
+// spacing is the inter-column spacing a column takes beyond its content:
+// none for the first and selection marker columns, otherwise the border and its
+// padding (2) or a padding column (1).
+func (c columnTable) spacing(tableCol, logicalCol int) int {
+	if logicalCol == c.selCol || tableCol == 0 {
+		return 0
+	}
+	if c.bordersOn {
+		return 2 // ▕ + PaddingLeft(1)
+	}
+	return 1 // PaddingRight(1)
+}
+
+// cellStyle returns the style both tables give a cell: spacing, width,
+// elapsed alignment, header color and selection background. final reports
+// that the style is complete (header or selected row) and gets no
+// per-table coloring.
+func (c columnTable) cellStyle(row, col int) (s lipgloss.Style, logicalCol int, final bool) {
+	s = lipgloss.NewStyle()
+	logicalCol = c.selCol
+	if col >= 0 && col < len(c.visCols) {
+		logicalCol = c.visCols[col]
+	}
+	if logicalCol != c.selCol && col > 0 {
+		if c.bordersOn {
+			s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
+				BorderForeground(adaptiveColor("248", "242")).PaddingLeft(1)
+		} else if col < len(c.visCols)-1 {
+			s = s.PaddingRight(1)
+		}
+	}
+	if w := c.widths[logicalCol]; w > 0 {
+		s = s.Width(w + c.spacing(col, logicalCol))
+	}
+	if logicalCol == c.elapsedCol {
+		s = s.Align(lipgloss.Right)
+	}
+	if row == table.HeaderRow {
+		return s.Foreground(adaptiveColor("242", "246")).MaxHeight(1), logicalCol, true
+	}
+	if row == c.selectedRow {
+		bg := adaptiveColor("153", "24")
+		s = s.Background(bg)
+		if c.bordersOn {
+			s = s.BorderBackground(bg)
+		}
+		return s, logicalCol, true
+	}
+	return s, logicalCol, false
+}
+
+// newColumnTable returns a table with no outer or column borders, a rule
+// under the header when header is set, and no wrapping.
+func newColumnTable(width int, header bool) *table.Table {
+	return table.New().
+		BorderTop(false).
+		BorderBottom(false).
+		BorderLeft(false).
+		BorderRight(false).
+		BorderColumn(false).
+		BorderRow(false).
+		BorderHeader(header).
+		Border(lipgloss.Border{Top: "─", Bottom: "─", Middle: "─"}).
+		Width(width).
+		Wrap(false)
 }

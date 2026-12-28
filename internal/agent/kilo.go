@@ -9,74 +9,26 @@ import (
 	"strings"
 )
 
-// KiloAgent runs code reviews using the Kilo CLI (https://kilo.ai).
-// This implementation is intentionally cloned from OpenCodeAgent rather than
-// sharing a base struct, because kilo may drift from opencode in the future.
-type KiloAgent struct {
-	Command   string         // The kilo command to run (default: "kilo")
-	Model     string         // Model to use (provider/model format, e.g., "anthropic/claude-sonnet-4-20250514")
-	Reasoning ReasoningLevel // Reasoning level mapped to --variant flag
-	Agentic   bool           // Whether agentic mode is enabled (uses --auto)
-	SessionID string         // Existing session ID to resume
+var kiloDriver = &cliDriver{
+	name:           "kilo",
+	defaultCommand: "kilo",
+	commandLine: func(a *cliAgent, agentic, planning bool) string {
+		args := kiloBuildArgs(a, agentic && !planning)
+		if planning {
+			args = append(args, "--agent", "plan")
+		}
+		return a.Command + " " + strings.Join(args, " ")
+	},
+	review: kiloReview,
 }
 
-// NewKiloAgent creates a new Kilo agent
-func NewKiloAgent(command string) *KiloAgent {
-	if command == "" {
-		command = "kilo"
-	}
-	return &KiloAgent{Command: command, Reasoning: ReasoningStandard}
+// NewKiloAgent creates a new Kilo agent.
+func NewKiloAgent(command string) *sessionCLIAgent {
+	return newSessionCLIAgent(kiloDriver, command)
 }
 
-func (a *KiloAgent) clone(opts ...agentCloneOption) *KiloAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &KiloAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-		SessionID: cfg.SessionID,
-	}
-}
-
-func (a *KiloAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-func (a *KiloAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-func (a *KiloAgent) WithModel(model string) Agent {
-	if model == "" {
-		return a
-	}
-	return a.clone(withClonedModel(model))
-}
-
-// WithSessionID returns a copy of the agent configured to resume a prior session.
-func (a *KiloAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
-}
-
-func (a *KiloAgent) Name() string {
-	return "kilo"
-}
-
-func (a *KiloAgent) CommandName() string {
-	return a.Command
-}
-
-// kiloVariant maps ReasoningLevel to kilo's --variant flag values
-func (a *KiloAgent) kiloVariant() string {
-	switch a.Reasoning {
+func kiloVariant(level ReasoningLevel) string {
+	switch level {
 	case ReasoningMaximum, ReasoningThorough:
 		return "high"
 	case ReasoningFast:
@@ -96,11 +48,7 @@ func (a *KiloAgent) kiloVariant() string {
 	}
 }
 
-func (a *KiloAgent) buildArgs() []string {
-	return a.buildArgsForAgentic(a.Agentic || AllowUnsafeAgents())
-}
-
-func (a *KiloAgent) buildArgsForAgentic(agenticMode bool) []string {
+func kiloBuildArgs(a *cliAgent, agenticMode bool) []string {
 	args := []string{"run", "--format", "json"}
 	if a.SessionID != "" {
 		args = append(args, "--session", a.SessionID)
@@ -111,30 +59,21 @@ func (a *KiloAgent) buildArgsForAgentic(agenticMode bool) []string {
 	if agenticMode {
 		args = append(args, "--auto")
 	}
-	if variant := a.kiloVariant(); variant != "" {
+	if variant := kiloVariant(a.Reasoning); variant != "" {
 		args = append(args, "--variant", variant)
 	}
 	return args
 }
 
-func (a *KiloAgent) CommandLine() string {
-	return a.Command + " " + strings.Join(a.buildArgs(), " ")
-}
-
-// PlanningCommandLine returns Kilo's representative read-only planning command.
-func (a *KiloAgent) PlanningCommandLine() string {
-	args := append(a.buildArgsForAgentic(false), "--agent", "plan")
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-// Review runs kilo with --format json and parses the JSONL stream
+// kiloReview runs kilo with --format json and parses the JSONL stream
 // (same envelope as opencode: {"type":"...","part":{"type":"text","text":"..."}}).
-func (a *KiloAgent) Review(
+func kiloReview(
 	ctx context.Context,
-	repoPath, commitSHA, prompt string,
+	a *cliAgent,
+	repoPath, _, prompt string,
 	output io.Writer,
 ) (string, error) {
-	args := a.buildArgs()
+	args := kiloBuildArgs(a, a.Agentic || AllowUnsafeAgents())
 	if planningReadOnly(ctx) {
 		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--auto" })
 		args = append(args, "--agent", "plan")
@@ -176,14 +115,10 @@ func (a *KiloAgent) Review(
 		// a generic "no output" message.
 		errOut := stripTerminalControls(runResult.Stderr)
 		if errOut = strings.TrimSpace(errOut); errOut != "" {
-			return "", fmt.Errorf(
-				"kilo produced no output: %s", errOut,
-			)
+			return "", fmt.Errorf("kilo produced no output: %s", errOut)
 		}
 		if raw := strings.TrimSpace(stripTerminalControls(runResult.Stdout)); raw != "" && hasNonJSONLine(raw) {
-			return "", fmt.Errorf(
-				"kilo produced no output: %s", raw,
-			)
+			return "", fmt.Errorf("kilo produced no output: %s", raw)
 		}
 		return "No review output generated", nil
 	}

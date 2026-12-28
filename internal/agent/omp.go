@@ -64,14 +64,8 @@ func NewOmpAgent(command string) *OmpAgent {
 	return &OmpAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *OmpAgent) clone(opts ...agentCloneOption) *OmpAgent {
-	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, a.SessionID, opts...)
-	return &OmpAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic, SessionID: cfg.SessionID}
-}
-
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *OmpAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *OmpAgent) { c.SessionID = sessionID })
 }
 
 // SessionCLI lets the worker replace the queued session id with the one omp
@@ -83,23 +77,22 @@ func (a *OmpAgent) Name() string        { return "omp" }
 func (a *OmpAgent) CommandName() string { return a.Command }
 
 func (a *OmpAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *OmpAgent) { c.Reasoning = level })
 }
 
 func (a *OmpAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *OmpAgent) { c.Agentic = agentic })
 }
 
 func (a *OmpAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return cloneAgent(a, func(c *OmpAgent) { c.Model = model })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *OmpAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return cloneAgent(a, func(c *OmpAgent) { c.Command = command })
 }
 
 // buildArgs returns the flags for one print-mode run. Non-agentic runs name

@@ -25,7 +25,6 @@ import (
 func TestExportReviewsReportsSourceMachine(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	legacy := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:01", false)
 	// Older enqueue code could store an empty ID when machine ID lookup failed.
@@ -68,7 +67,6 @@ func TestExportReviewsReportsSourceMachine(t *testing.T) {
 func TestExportReviewsOmitsUnknownOrigin(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	review := seedCompletedExportReview(t, db, repo.ID, "4444444444444444444444444444444444444444", "2026-06-29 00:00:01", false)
 	for _, source := range []any{nil, "", uuid.Nil()} {
@@ -88,20 +86,21 @@ func TestExportReviewsOmitsUnknownOrigin(t *testing.T) {
 func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	cursor := &exportCursor{CompletedAt: "2026-06-29 00:00:00", ReviewID: uuid.MustParse("00000000-0000-4000-8000-000000000001")}
 	for _, tc := range []struct {
 		name       string
 		cursor     *exportCursor
 		closedOnly bool
+		repo       string
 		access     string
 	}{
-		{"first", nil, false, "SCAN rv USING INDEX idx_reviews_export_completed"},
-		{"cursor", cursor, false, "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
-		{"closed first", nil, true, "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"first", nil, false, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
+		{"cursor", cursor, false, "", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"repo", cursor, false, "github.com/acme/widgets", "SEARCH rv USING INDEX idx_reviews_export_completed (<expr>>?)"},
+		{"closed first", nil, true, "", "SCAN rv USING INDEX idx_reviews_export_completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly}, tc.cursor)
+			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly, Repo: tc.repo}, tc.cursor, []int64{1, 2})
 			plan := queryPlan(t, db, query, args...)
 			assert := assert.New(t)
 			assert.Contains(plan, tc.access)
@@ -114,7 +113,6 @@ func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 func TestExportReviewsContentProfile(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -179,7 +177,6 @@ func TestExportReviewsContentProfile(t *testing.T) {
 func TestExportReviewsMetadataProfileOmitsContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	commit := createCommit(t, db, repo.ID, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
@@ -221,7 +218,6 @@ const exportTestCanonicalDocument = `{"schema_version":3,"summary":"Two problems
 func TestExportReviewsContentProfileExportsCanonicalDocument(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -257,7 +253,6 @@ func TestExportReviewsContentProfileExportsCanonicalDocument(t *testing.T) {
 func TestExportReviewsDocumentIsNullWithoutStoredDocumentOrInMetadataProfile(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	withDocument := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
@@ -294,7 +289,6 @@ func TestExportReviewsDocumentIsNullWithoutStoredDocumentOrInMetadataProfile(t *
 func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -332,38 +326,60 @@ func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 	assert.Nil(metadata.Reviews[0].Subagents[0].Document)
 }
 
-func TestExportReviewsRepoFilterUsesExportedRepoIdentifier(t *testing.T) {
+func TestExportReviewsRepoMatchesAcrossRemoteForms(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
+	const (
+		name      = "github.com/acme/widgets"
+		https     = "https://github.com/acme/widgets.git"
+		ssh       = "git@github.com:acme/widgets.git"
+		explicit  = "https://example.org/acme/widgets.git"
+		otherUser = "alice@example.com:acme/widgets"
+	)
+	local := createRepo(t, db, filepath.Join(t.TempDir(), "local"))
+	localReview := seedCompletedExportReview(t, db, local.ID, fmt.Sprintf("%040x", 0), "2026-06-29 00:00:00", false)
+	var ids []uuid.UUID
+	for i, repo := range []struct{ identity, source string }{
+		{ssh, "remote"},
+		{https, ""},
+		{explicit, "explicit"},
+		{otherUser, "remote"},
+	} {
+		r, err := db.GetOrCreateRepo(t.TempDir(), repo.identity, repo.source)
+		require.NoError(t, err)
+		review := seedCompletedExportReview(t, db, r.ID, fmt.Sprintf("%040x", i+1), "2026-06-29 00:00:00", false)
+		ids = append(ids, *review.UUID)
+	}
 
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-
-	byRootPath, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.RootPath, Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, byRootPath.Reviews)
-
-	byFallbackName, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, byFallbackName.Reviews, 1)
-	assert.Equal(t, repo.Name, byFallbackName.Reviews[0].Repo)
-
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "github.com/acme/widgets"))
-	byOldFallbackName, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, byOldFallbackName.Reviews)
-
-	byIdentity, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: "github.com/acme/widgets", Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, byIdentity.Reviews, 1)
-	assert.Equal(t, "github.com/acme/widgets", byIdentity.Reviews[0].Repo)
+	for _, tc := range []struct {
+		filter, label string
+		want          []uuid.UUID
+	}{
+		{local.Name, local.Name, []uuid.UUID{*localReview.UUID}},
+		{local.RootPath, "", nil},
+		{"widgets", "", nil},
+		{name, name, ids[:2]},
+		{ssh, name, ids[:2]},
+		{explicit, explicit, ids[2:3]},
+		{otherUser, otherUser, ids[3:4]},
+		{"example.org/acme/widgets", "", nil},
+	} {
+		t.Run(tc.filter, func(t *testing.T) {
+			page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: tc.filter})
+			require.NoError(t, err)
+			var got []uuid.UUID
+			for _, review := range page.Reviews {
+				assert.Equal(t, tc.label, review.Repo)
+				got = append(got, review.ReviewID)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
 }
 
 func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -419,7 +435,6 @@ func TestExportReviewsReportsClosedStateAndUpdatedAt(t *testing.T) {
 	for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
 		t.Run(string(profile), func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 			assert := assert.New(t)
 
 			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -458,7 +473,6 @@ func TestExportReviewsUpdatedAtFallsBackToCompletedAt(t *testing.T) {
 	for name, updatedAt := range map[string]any{"null": nil, "empty": "", "blank": "  "} {
 		t.Run(name, func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 
 			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 			review := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-01-05 00:00:00", false)
@@ -488,7 +502,6 @@ func TestExportReviewsUpdatedAtFallsBackToCompletedAt(t *testing.T) {
 func TestExportReviewsUpdatedSinceReturnsReviewClosedAfterBound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	untouched := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-01-05 00:00:00", false)
@@ -512,7 +525,6 @@ func TestExportReviewsUpdatedSinceReturnsReviewClosedAfterBound(t *testing.T) {
 func TestExportReviewsUpdatedSinceIsInclusiveAndCombinesWithOtherFilters(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -555,7 +567,6 @@ func TestExportReviewsUpdatedSinceIsInclusiveAndCombinesWithOtherFilters(t *test
 func TestExportReviewsCursorPaginationWithUpdatedSinceReturnsEachMatchOnce(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	bound := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -606,7 +617,6 @@ func TestExportReviewsCursorPaginationWithUpdatedSinceReturnsEachMatchOnce(t *te
 func TestExportReviewsPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -638,7 +648,6 @@ func TestExportReviewsPagination(t *testing.T) {
 func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	wantIDs := make([]uuid.UUID, 0, 5)
@@ -676,7 +685,6 @@ func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) 
 func TestExportReviewsDefaultLimitIsBounded(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	const timestamp = "2026-06-29 00:00:00"
@@ -713,7 +721,6 @@ func TestExportReviewsDefaultLimitIsBounded(t *testing.T) {
 func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
 	require.NoError(t, err)
@@ -728,7 +735,6 @@ func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	databaseID, err := db.GetDatabaseID()
 	require.NoError(t, err)
@@ -742,7 +748,6 @@ func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {
 func TestExportReviewsRejectsCorruptCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, err := db.ExportReviews(ExportReviewsOptions{
 		Profile: ExportProfileContent,
@@ -756,7 +761,6 @@ func TestExportReviewsRejectsCorruptCursor(t *testing.T) {
 func TestExportReviewsRejectsCursorFromDifferentDatabaseID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
@@ -771,7 +775,6 @@ func TestExportReviewsRejectsCursorFromDifferentDatabaseID(t *testing.T) {
 func TestExportReviewsRejectsNoLongerResolvableCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	databaseID, err := db.GetDatabaseID()
 	require.NoError(t, err)
@@ -786,7 +789,6 @@ func TestExportReviewsRejectsNoLongerResolvableCursor(t *testing.T) {
 func TestExportReviewsPanelSubagents(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	check := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -867,6 +869,65 @@ func TestExportReviewsPanelSubagents(t *testing.T) {
 	}
 }
 
+// assignExperiment enrolls one review unit in the named experiment.
+func assignExperiment(t *testing.T, db *DB, kind string, unit uuid.UUID, id string) {
+	t.Helper()
+	require.NoError(t, insertExperimentAssignmentTx(t.Context(), db, kind, unit, &ExperimentAssignmentInput{
+		ExperimentID: id, DefinitionHash: "hash", DefinitionJSON: "{}", Arm: "experiment",
+		SubjectHash: "subject", EffectiveConfigHash: "config", EffectiveConfigJSON: "{}",
+	}, testUUID("machine"), time.Now()))
+}
+
+func experimentIDs(assignments []ExperimentAssignment) []string {
+	ids := []string{}
+	for _, assignment := range assignments {
+		ids = append(ids, assignment.ID)
+	}
+	return ids
+}
+
+func TestExportReviewsMatchesSubagentsAndExperimentsToEachReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	first, second, empty := testUUID("run-first"), testUUID("run-second"), testUUID("run-empty")
+	seedPanelExportJob(t, db, repo.ID, first, "member", "first-b", 1, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, second, "member", "second-a", 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, first, "member", "first-a", 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, first, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:02", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, second, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, empty, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:04", "No issues found.")
+	single := seedCompletedExportReview(t, db, repo.ID, "abcdef1", "2026-06-29 00:00:05", false)
+	seedCompletedExportReview(t, db, repo.ID, "abcdef2", "2026-06-29 00:00:06", false)
+	job, err := db.GetJobByID(single.JobID)
+	require.NoError(t, err)
+	assignExperiment(t, db, ReviewUnitPanel, first, "first-exp")
+	assignExperiment(t, db, ReviewUnitPanel, second, "second-exp")
+	assignExperiment(t, db, ReviewUnitJob, *job.UUID, "single-exp")
+
+	// Every page, truncated or not, must release its connection before it
+	// reads anything else.
+	db.SetMaxOpenConns(1)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3})
+	require.NoError(t, err)
+	require.True(t, page.Truncated)
+	rest, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3, Cursor: *page.NextCursor})
+	require.NoError(t, err)
+	require.False(t, rest.Truncated)
+	members, ids := [][]string{}, [][]string{}
+	for _, review := range slices.Concat(page.Reviews, rest.Reviews) {
+		require.NotNil(t, review.Subagents)
+		names := []string{}
+		for _, subagent := range review.Subagents {
+			names = append(names, subagent.Name)
+		}
+		members = append(members, names)
+		ids = append(ids, experimentIDs(review.Experiments))
+	}
+	assert.Equal(t, [][]string{{"first-a", "first-b"}, {"second-a"}, {}, {}, {}}, members)
+	assert.Equal(t, [][]string{{"first-exp"}, {"second-exp"}, {}, {"single-exp"}, {}}, ids)
+}
+
 func FuzzExportSubagentNonVoting(f *testing.F) {
 	f.Add("security", false)
 	f.Add("advisory", true)
@@ -878,16 +939,15 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 			t.Skip()
 		}
 		db := openTestDB(t)
-		defer db.Close()
 		repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 		panelRun := testUUID("fuzz-panel")
 		member := seedPanelExportJob(t, db, repo.ID, panelRun, "member", name, 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
 		_, err := db.Exec(`UPDATE review_jobs SET non_voting = ? WHERE id = ?`, nonVoting, member.JobID)
 		require.NoError(t, err)
-		subagents, err := db.exportSubagents(panelRun, ExportProfileMetadata)
+		subagents, err := db.exportSubagents(t.Context(), []uuid.UUID{panelRun}, ExportProfileMetadata)
 		require.NoError(t, err)
-		require.Len(t, subagents, 1)
-		encoded, err := jsonv2.Marshal(subagents[0])
+		require.Len(t, subagents[panelRun], 1)
+		encoded, err := jsonv2.Marshal(subagents[panelRun][0])
 		require.NoError(t, err)
 		var wire struct {
 			Name      string `json:"name"`
@@ -903,10 +963,41 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 	})
 }
 
+func TestExportReviewsSingleCommitPanelCommitSHA(t *testing.T) {
+	t.Parallel()
+	sha := "cccccccccccccccccccccccccccccccccccccccc"
+	for _, tc := range []struct{ name, gitRef, want string }{
+		{"single commit", sha, sha},
+		{"uncommitted changes", "dirty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+			commit := createCommit(t, db, repo.ID, sha)
+			_, synthesis, err := db.EnqueuePanelRun(
+				[]EnqueueOpts{{RepoID: repo.ID, CommitID: commit.ID, GitRef: tc.gitRef, Agent: "test"}},
+				EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: tc.gitRef, Agent: "test", PanelRunUUID: new(testUUID("single-commit-panel"))},
+			)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0 WHERE id = ?`, synthesis.ID)
+			require.NoError(t, err)
+			markExportJobRunning(t, db, synthesis.ID)
+			require.NoError(t, completeReviewFixture(db, synthesis.ID, "test", "prompt", "No issues found."))
+
+			for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
+				page, err := db.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
+				require.NoError(t, err)
+				require.Len(t, page.Reviews, 1)
+				assert.Equal(t, tc.want, derefString(page.Reviews[0].CommitSHA), profile)
+			}
+		})
+	}
+}
+
 func TestExportReviewsSynthesisWithoutMembersUsesEmptySubagentsArray(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	synthesis := seedPanelExportJob(t, db, repo.ID, testUUID("panel-run-empty"), "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
@@ -926,7 +1017,6 @@ func TestExportReviewsSynthesisWithoutMembersUsesEmptySubagentsArray(t *testing.
 func TestExportReviewsCISynthesisFields(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	panelRun := testUUID("ci-panel-run")
@@ -953,10 +1043,54 @@ func TestExportReviewsCISynthesisFields(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/widgets/pull/42", derefString(got.PRURL))
 }
 
+func TestExportReviewsLinksPullRequestToItsServer(t *testing.T) {
+	t.Parallel()
+	const public = "https://github.com/acme/widgets/pull/42"
+	for _, tt := range []struct{ name, identity, want string }{
+		{"public HTTPS", "https://github.com/acme/widgets.git", public},
+		{"enterprise HTTPS", "https://github.example.com/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise HTTPS port", "https://github.example.com:8443/Acme/Widgets.git", "https://github.example.com:8443/acme/widgets/pull/42"},
+		{"enterprise HTTPS without a domain", "https://github/acme/widgets.git", "https://github/acme/widgets/pull/42"},
+		{"enterprise SSH", "git@github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise SSH without a user", "github.example.com:acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"enterprise SSH port", "ssh://git@github.example.com:2222/acme/widgets.git", "https://github.example.com/acme/widgets/pull/42"},
+		{"SSH alias", "git@github-work:acme/widgets.git", public},
+		{"GitHub SSH over HTTPS port", "ssh://git@ssh.github.com:443/acme/widgets.git", public},
+		{"another repository", "https://gitlab.example.com/mirror/widgets.git", public},
+		{"no remote", "local:///widgets", public},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+			require.NoError(t, db.SetRepoIdentity(repo.ID, tt.identity))
+			panelRun := testUUID("pr-url-run")
+			synthesis := seedPanelExportJob(t, db, repo.ID, panelRun, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "- Medium — synthesized")
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, synthesis_job_id)
+				VALUES ('acme/widgets', 42, 'cccccccccccccccccccccccccccccccccccccccc', ?, ?)`,
+				panelRun, synthesis.JobID)
+			require.NoError(t, err)
+
+			page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+
+			require.NoError(t, err)
+			require.Len(t, page.Reviews, 1)
+			assert.Equal(t, tt.want, derefString(page.Reviews[0].PRURL))
+
+			_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity_source = 'explicit' WHERE id = ?`, repo.ID)
+			require.NoError(t, err)
+			page, err = db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, page.Reviews, 1)
+			assert.Equal(t, public, derefString(page.Reviews[0].PRURL), "a hand-written identity names no server")
+		})
+	}
+}
+
 func TestExportReviewsPreservesLargeContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	commit := createCommit(t, db, repo.ID, "cccccccccccccccccccccccccccccccccccccccc")
@@ -1212,7 +1346,6 @@ const exportTestCheckedDocument = `{"schema_version":4,"summary":"1 finding.","v
 func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -1296,4 +1429,44 @@ func TestExportReviewsUnknownLegacyVerdict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExportReviewsIncompletePanel(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	panel := seedPanelExportJob(t, db, repo.ID, testUUID("incomplete"), "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0, structured_output = '{"schema_version":4,"summary":"No issues found.\n\n**Reviewers:** m0 completed; m1 failed. A required reviewer failed.","verdict":"pass","findings":[]}' WHERE job_id = ?`, panel.JobID)
+	require.NoError(t, err)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	content := derefString(page.Reviews[0].Content)
+	assert.Contains(t, content, "A required reviewer failed.")
+	assert.NotContains(t, content, "No issues found.")
+}
+
+func TestExportReviewsGoalReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, Agent: "test", GitRef: "snapshot-digest", JobType: JobTypeGoalReview})
+	require.NoError(t, err)
+	markExportJobRunning(t, db, job.ID)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: []byte(goalReviewDocument)}))
+
+	opts := ExportReviewsOptions{Profile: ExportProfileContent}
+	page, err := db.ExportReviews(opts)
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	review := page.Reviews[0]
+	assert.Nil(t, review.CommitSHA)
+	assert.Equal(t, "fail", review.Verdict)
+	require.NotNil(t, review.Document)
+	assert.Equal(t, "Goal review complete.", review.Document.Summary)
+	require.NotNil(t, page.NextCursor)
+	opts.Cursor = *page.NextCursor
+	next, err := db.ExportReviews(opts)
+	require.NoError(t, err)
+	assert.Empty(t, next.Reviews)
 }

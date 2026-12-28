@@ -93,7 +93,14 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	}
 	review, err := s.db.GetReviewByJobID(req.JobID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, huma.Error404NotFound("review job not found")
+		job, jobErr := s.db.GetJobByIDContext(ctx, req.JobID)
+		if errors.Is(jobErr, sql.ErrNoRows) {
+			return nil, huma.Error404NotFound("review job not found")
+		}
+		if jobErr != nil {
+			return nil, huma.Error500InternalServerError(jobErr.Error())
+		}
+		return nil, huma.Error400BadRequest(fmt.Sprintf("job %d has no review to rebut: its status is %s", job.ID, job.Status))
 	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())

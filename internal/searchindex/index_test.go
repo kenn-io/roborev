@@ -53,7 +53,7 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	index, err := Open(ctx, path)
 	require.NoError(t, err)
-	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term")}
+	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term ОТЧЁТ Straße")}
 	localSource := docs[0].Source
 	localSource.ReviewUUID = ""
 	local := searchdoc.Render(localSource)
@@ -68,10 +68,19 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
 	require.NoError(t, index.vectors.SaveVectors(ctx, "gen-1", docs[1].DocKey, docs[1].ContentHash,
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
-	_, err = index.db.ExecContext(ctx, `
+	downgrade := `
 		UPDATE review_fts SET rowid = rowid + 100;
 		DROP INDEX review_mirror_job_id;
-		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`)
+		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`
+	_, err = index.db.ExecContext(ctx, downgrade)
+	require.NoError(t, err)
+	// The upgrade itself writes folded text, leaving Open nothing to rewrite.
+	require.NoError(t, upgradeSidecar(ctx, index.db))
+	var upgraded string
+	require.NoError(t, index.db.QueryRowContext(ctx,
+		`SELECT content FROM review_fts WHERE doc_key = ?`, docs[1].DocKey).Scan(&upgraded))
+	assert.Contains(t, upgraded, "отчет strasse")
+	_, err = index.db.ExecContext(ctx, downgrade)
 	require.NoError(t, err)
 	require.NoError(t, index.Close())
 
@@ -114,6 +123,30 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	pending, err := index.vectors.PendingForGeneration(ctx, "gen-1", nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+}
+
+// A row converted by an earlier release or rule matches again before the first
+// search, with no refresh.
+func TestSidecarOpenRefoldsFTSRows(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "reviews.search.db")
+	index, err := Open(ctx, path)
+	require.NoError(t, err)
+	doc := testDocument(1, "ОТЧЁТ")
+	_, err = index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	_, err = index.db.ExecContext(ctx, `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+		SELECT rowid, doc_key, content, identifiers FROM review_mirror`)
+	require.NoError(t, err)
+	require.NoError(t, index.Close())
+
+	index, err = Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	matches, err := flatten(index.SearchLexical(ctx, "ОТЧЁТ", SearchFilters{}, 10))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	assert.Equal(t, doc.DocKey, matches[0].DocKey)
 }
 
 func TestSidecarV3OpenAddsGroupIndex(t *testing.T) {
@@ -219,57 +252,55 @@ func TestRecoveryRecreatesSchemaMismatchAndCleansJournalFiles(t *testing.T) {
 	assertJournalMarkerRemoved(t, path+"-shm", staleJournal)
 }
 
-func TestRecoveryRecreatesStructurallyIncompleteSidecar(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
+// A sidecar whose tables no longer have the expected shape is rebuilt.
+func TestRecoveryRecreatesStructurallyDamagedSidecar(t *testing.T) {
+	for name, damage := range map[string]string{
+		"table missing": `DROP TABLE review_mirror;`,
+		"FTS index is an ordinary table": `
+			DROP TABLE review_fts;
+			CREATE TABLE review_fts(doc_key TEXT, content TEXT, identifiers TEXT);`,
+		"same columns without required keys": `
+			DROP TABLE review_mirror;
+			CREATE TABLE review_mirror (
+			  doc_key TEXT,
+			  review_id INTEGER NOT NULL,
+			  review_uuid TEXT,
+			  job_id INTEGER NOT NULL,
+			  job_uuid TEXT,
+			  group_key TEXT NOT NULL,
+			  repo_id INTEGER NOT NULL,
+			  repo_name TEXT NOT NULL,
+			  branch TEXT,
+			  git_ref TEXT NOT NULL,
+			  commit_sha TEXT,
+			  finished_at TEXT,
+			  verdict TEXT,
+			  closed INTEGER NOT NULL,
+			  panel_role TEXT,
+			  content TEXT NOT NULL,
+			  content_hash TEXT NOT NULL,
+			  embed_gen TEXT
+			);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "reviews.search.db")
+			index, err := Open(ctx, path)
+			require.NoError(t, err)
+			require.NoError(t, index.Close())
 
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_mirror;
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
+			db, err := sql.Open(sidecarDriver, path)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, damage+`CREATE TABLE obsolete_sidecar_data(value TEXT);`)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
 
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-
-	var obsolete int
-	err = index.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE name = 'obsolete_sidecar_data'`).Scan(&obsolete)
-	require.NoError(t, err)
-	assert.Zero(t, obsolete)
-}
-
-func TestRecoveryRecreatesSidecarWhenFTSHasOrdinaryTableShape(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
-
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_fts;
-		CREATE TABLE review_fts(doc_key TEXT, content TEXT, identifiers TEXT);
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-
-	var obsolete int
-	err = index.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE name = 'obsolete_sidecar_data'`).Scan(&obsolete)
-	require.NoError(t, err)
-	assert.Zero(t, obsolete)
+			index, err = Open(ctx, path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, index.Close()) })
+			assertSidecarWasRebuilt(t, index.db)
+		})
+	}
 }
 
 func TestRecoveryRecreatesCorruptSidecarWithoutTouchingCanonicalDatabase(t *testing.T) {
@@ -362,47 +393,6 @@ func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T)
 		require.NoError(t, readErr)
 		assert.Equal(t, want, got)
 	}
-}
-
-func TestRecoveryRecreatesSameColumnTablesMissingRequiredKeys(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
-
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_mirror;
-		CREATE TABLE review_mirror (
-		  doc_key TEXT,
-		  review_id INTEGER NOT NULL,
-		  review_uuid TEXT,
-		  job_id INTEGER NOT NULL,
-		  job_uuid TEXT,
-		  group_key TEXT NOT NULL,
-		  repo_id INTEGER NOT NULL,
-		  repo_name TEXT NOT NULL,
-		  branch TEXT,
-		  git_ref TEXT NOT NULL,
-		  commit_sha TEXT,
-		  finished_at TEXT,
-		  verdict TEXT,
-		  closed INTEGER NOT NULL,
-		  panel_role TEXT,
-		  content TEXT NOT NULL,
-		  content_hash TEXT NOT NULL,
-		  embed_gen TEXT
-		);
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-	assertSidecarWasRebuilt(t, index.db)
 }
 
 func assertSidecarWasRebuilt(t *testing.T, db *sql.DB) {

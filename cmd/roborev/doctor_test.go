@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -85,6 +87,20 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
+}
+
+func TestDoctorNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo := testutil.NewGitRepo(t)
+	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-commit"), 0o644))
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Fix, "executable")
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
@@ -257,6 +273,11 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	checks := checkDoctorIntegrations(env)
 	assert.Len(t, checks, 1)
 	assert.Equal(t, "integrations.usage", checks[0].ID)
+	env.global.Hooks = []config.HookConfig{{Event: "goal_review.*", Command: "true"}, {Event: "goal_review.*", Type: "kata"}}
+	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
+	require.Len(t, got.Details, 1)
+	assert.Contains(t, got.Details[0], `hook 2 (event "goal_review.*"): event never fires`)
+	assert.Contains(t, got.Details[0], "use one of review.completed, review.failed, or review.*")
 }
 
 func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
@@ -565,7 +586,8 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	cmd.SilenceUsage = true // the root command sets this in production
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--json", "--repo", t.TempDir()})
+	t.Chdir(t.TempDir())
+	cmd.SetArgs([]string{"--json"})
 	err = cmd.Execute()
 
 	exitErr, ok := errors.AsType[*exitError](err)
@@ -643,6 +665,45 @@ func TestDoctorDefaultBranchConfig(t *testing.T) {
 	got, ok = checkDoctorDefaultBranchConfig(env)
 	require.True(t, ok)
 	assert.Equal(t, doctorWarn, got.Status)
+}
+
+func TestDoctorDefaultBranchReasoningAgent(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.CommitFile(".roborev.toml", "review_agent_fast = 'codx'\n", "mistyped agent")
+	branch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+	repo.WriteFile(".roborev.toml", "review_agent_fast = 'codex'\n")
+
+	got, ok := checkDoctorDefaultBranchConfig(&doctorEnv{repoPath: repo.Root, repoBranch: branch})
+	require.True(t, ok)
+	assert.Equal(t, doctorFail, got.Status)
+	assert.Equal(t, ".roborev.toml on "+branch+" is invalid", got.Summary)
+	require.NotEmpty(t, got.Details)
+	assert.Contains(t, got.Details[0], "review_agent_fast")
+}
+
+func TestDoctorConfigReasoningAgents(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	badCfg := "review_reasoning = 'fast'\nreview_agent_fast = 'codx'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(badCfg), 0o600))
+
+	repo := testutil.NewTestRepo(t)
+	repo.WriteFile(".roborev.toml", badCfg)
+
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
+	require.NoError(t, env.globalErr)
+	require.NoError(t, env.repoErr)
+
+	globalCheck := findDoctorCheck(t, checkDoctorGlobalConfig(env), "config.global")
+	assert.Equal(t, doctorFail, globalCheck.Status)
+	assert.Contains(t, strings.Join(globalCheck.Details, " "), "review_agent_fast")
+
+	repoCheck := findDoctorCheck(t, checkDoctorRepoConfig(env), "config.repo")
+	assert.Equal(t, doctorFail, repoCheck.Status)
+	assert.Contains(t, strings.Join(repoCheck.Details, " "), "review_agent_fast")
 }
 
 func TestDoctorReviewPanels(t *testing.T) {
@@ -793,6 +854,34 @@ hook_review_panel = "guard"
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorFail, got.Status)
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
+}
+
+func TestDoctorDaemonRefusedKey(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
+	})
+	mux.HandleFunc("/api/doctor/agents", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	daemonFromHandler(t, mux)
+	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
+	checks := checkDoctorDaemon(env)
+	require.Len(t, checks, 1)
+	assert.Contains(t, checks[0].Summary, "refused the key")
+	assert.Contains(t, checks[0].Fix, "auth_key")
+	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
+	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	check := checkDoctorDaemon(env)[0]
+	assert.NotContains(t, check.Summary, "refused the key")
+	assert.NotContains(t, check.Fix, "key")
+	assert.Contains(t, check.Fix, "[daemon_tls]")
+}
+
+func TestDoctorDaemonClientConfig(t *testing.T) {
+	check := findDoctorCheck(t, checkDoctorDaemon(&doctorEnv{pingErr: daemon.ErrClientConfig}), "daemon.running")
+	assert.NotContains(t, check.Summary, "access denied")
+	assert.Contains(t, check.Fix, config.GlobalConfigPath())
 }
 
 func TestDoctorDaemonTLS(t *testing.T) {

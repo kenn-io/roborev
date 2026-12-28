@@ -15,7 +15,6 @@ func TestListSearchDocumentsSeeksPastCursor(t *testing.T) {
 	t.Parallel()
 	// A fresh database has no ANALYZE statistics to guide join ordering.
 	db := openTestDB(t)
-	defer db.Close()
 
 	plan := queryPlan(t, db, listSearchDocumentsQuery, 25, 50)
 	assert.Contains(t, plan, "SEARCH rv USING INTEGER PRIMARY KEY (rowid>?)")
@@ -37,7 +36,6 @@ type searchFeedFixture struct {
 func TestSearchEligibilityAndStablePaging(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	fixtures := []searchFeedFixture{
@@ -112,7 +110,6 @@ func TestSearchEligibilityAndStablePaging(t *testing.T) {
 func TestSearchFeedIncludesGoalReview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	reviewID := seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{
@@ -145,7 +142,6 @@ func TestSearchFeedIncludesGoalReview(t *testing.T) {
 func TestSearchFeedLimitSkipsSemanticallyEmptyStructuredRows(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	firstID := seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{
@@ -179,7 +175,6 @@ func TestSearchFeedLimitSkipsSemanticallyEmptyStructuredRows(t *testing.T) {
 func TestSearchFeedUsesLegacyCommentTargetAndStableResponseOrdering(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	reviewID := seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{
@@ -249,7 +244,6 @@ func TestSearchFeedUsesLegacyCommentTargetAndStableResponseOrdering(t *testing.T
 func TestSearchFeedSelectsOnlyAllowlistedSourceColumns(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	reviewID := seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{
@@ -286,7 +280,6 @@ func TestSearchFeedSelectsOnlyAllowlistedSourceColumns(t *testing.T) {
 func TestSearchDocumentLookupSupportsUUIDAndLegacyLocalKey(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID, commitID := seedSearchFeedBase(t, db)
 	modernID := seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: JobTypeReview, status: JobStatusDone, output: "modern"})
@@ -416,7 +409,6 @@ func TestSearchChangesLogsEveryFeedSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			repoID, commitID := seedSearchFeedBase(t, db)
 			seedSearchFeedReview(t, db, repoID, commitID, 1, searchFeedFixture{jobType: JobTypeReview, status: JobStatusDone, output: "original"})
 			seedSearchFeedReview(t, db, repoID, commitID, 2, searchFeedFixture{jobType: JobTypeReview, status: JobStatusDone, output: "legacy", legacy: true, noCommit: true})
@@ -452,7 +444,6 @@ func TestSearchChangesLogsEveryFeedSource(t *testing.T) {
 func TestSearchChangesPreservesWritesAfterPage(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err := db.ExecContext(t.Context(), `INSERT INTO search_changes(job_id) VALUES (1), (1), (2)`)
 	require.NoError(t, err)
 	jobs, through, err := db.ListSearchChanges(t.Context(), 2)

@@ -17,7 +17,7 @@ func BenchmarkClassify_HeuristicTrigger(b *testing.B) {
 	in := Input{
 		RepoPath:     "/tmp/repo",
 		GitRef:       "abc",
-		Diff:         "+CREATE TABLE foo (id INT);\n",
+		Diff:         "@@ -0,0 +1,1 @@\n+CREATE TABLE foo (id INT);\n",
 		Message:      "feat: add users table",
 		ChangedFiles: []string{"db/migrations/001_users.sql"},
 	}
@@ -32,7 +32,7 @@ func BenchmarkClassify_HeuristicSkip(b *testing.B) {
 	in := Input{
 		RepoPath:     "/tmp/repo",
 		GitRef:       "abc",
-		Diff:         strings.Repeat("+doc line\n", 30),
+		Diff:         "@@ -0,0 +1,30 @@\n" + strings.Repeat("+doc line\n", 30),
 		Message:      "docs: update README",
 		ChangedFiles: []string{"README.md", "docs/intro.md"},
 	}
@@ -47,7 +47,7 @@ func BenchmarkClassify_Ambiguous(b *testing.B) {
 	in := Input{
 		RepoPath:     "/tmp/repo",
 		GitRef:       "abc",
-		Diff:         strings.Repeat("+x := do()\n", 50),
+		Diff:         "@@ -0,0 +1,50 @@\n" + strings.Repeat("+x := do()\n", 50),
 		Message:      "feat: small helper",
 		ChangedFiles: []string{"src/helper.go"},
 	}

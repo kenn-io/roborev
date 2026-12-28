@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,11 +26,14 @@ func TestDoctorEnqueueFailuresDuringScan(t *testing.T) {
 			done <- err
 			return
 		}
-		_, err = fmt.Fprintf(f, "{\"ts\":%q,\"outcome\":\"skip\",\"message\":\"rebase in progress\"}\n", now.Format(time.RFC3339))
-		// The FIFO keeps the scan open until the hook writes the next entry.
-		time.Sleep(2 * time.Second)
+		_, err = fmt.Fprintf(f, "{\"ts\":%q,\"outcome\":\"skip\",\"message\":\"rebase in progress\"}\n", now.Format(time.RFC3339Nano))
+		// Blank lines beyond the FIFO's capacity go through only once the scan is
+		// reading, so the next entry is newer than the scan's start.
 		if err == nil {
-			_, err = fmt.Fprintf(f, "{\"ts\":%q,\"outcome\":\"ok\",\"message\":\"enqueued ref=abc branch=main\"}\n", time.Now().Format(time.RFC3339))
+			_, err = f.WriteString(strings.Repeat("\n", 1<<20))
+		}
+		if err == nil {
+			_, err = fmt.Fprintf(f, "{\"ts\":%q,\"outcome\":\"ok\",\"message\":\"enqueued ref=abc branch=main\"}\n", time.Now().Format(time.RFC3339Nano))
 		}
 		if closeErr := f.Close(); err == nil {
 			err = closeErr

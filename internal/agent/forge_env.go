@@ -138,13 +138,6 @@ func ForgeCredentialEnvKeys() []string {
 	return keys
 }
 
-// StripForgeCredentials returns a copy of env with every forge credential
-// removed. Use it wherever an agent subprocess environment is built outside
-// configureSubprocess.
-func StripForgeCredentials(env []string) []string {
-	return stripForgeCredentials(env, false)
-}
-
 // StripUntrustedEnvLogged behaves like StripUntrustedEnv and, when something
 // was actually present, logs which variables it removed.
 //

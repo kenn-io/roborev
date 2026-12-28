@@ -52,8 +52,8 @@ func checkDoctorIntegrations(env *doctorEnv) []doctorCheck {
 	var hookProblems []string
 	for i, h := range hooks {
 		label := fmt.Sprintf("hook %d (event %q)", i+1, h.Event)
-		if !daemon.HookEventFires(h.Event) {
-			hookProblems = append(hookProblems, fmt.Sprintf("%s: event never fires; use one of %s, or review.*", label, strings.Join(daemon.HookEvents, ", ")))
+		if !daemon.HookEventFires(h.Event, h.Type) {
+			hookProblems = append(hookProblems, fmt.Sprintf("%s: event never fires; use one of %s, or review.*", label, strings.Join(daemon.HookEvents(h.Type), ", ")))
 		}
 		for _, source := range h.Sources {
 			if !slices.Contains(daemon.HookSources, source) {

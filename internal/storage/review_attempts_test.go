@@ -13,7 +13,6 @@ import (
 func openReviewAttemptsTestDB(t *testing.T) *DB {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	return db
 }
 

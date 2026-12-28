@@ -8,85 +8,21 @@ import (
 	"strings"
 )
 
-// CursorAgent runs code reviews using the Cursor agent CLI
-type CursorAgent struct {
-	Command   string         // The agent command to run (default: "agent")
-	Model     string         // Model to use
-	Reasoning ReasoningLevel // Reasoning level
-	Agentic   bool           // Whether agentic mode is enabled
+var cursorDriver = &cliDriver{
+	name:           "cursor",
+	defaultCommand: "agent",
+	commandLine: func(a *cliAgent, agentic, _ bool) string {
+		return a.Command + " " + strings.Join(cursorBuildArgs(a, agentic), " ")
+	},
+	review: cursorReview,
 }
 
-// NewCursorAgent creates a new Cursor agent
-func NewCursorAgent(command string) *CursorAgent {
-	if command == "" {
-		command = "agent"
-	}
-	return &CursorAgent{Command: command, Reasoning: ReasoningStandard}
+// NewCursorAgent creates a new Cursor agent.
+func NewCursorAgent(command string) *cliAgent {
+	return newCLIAgent(cursorDriver, command)
 }
 
-func (a *CursorAgent) clone(opts ...agentCloneOption) *CursorAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		"",
-		opts...,
-	)
-	return &CursorAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-	}
-}
-
-// WithReasoning returns a copy with the reasoning level stored.
-// The agent CLI has no reasoning flag; callers can map reasoning to model selection instead.
-func (a *CursorAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-func (a *CursorAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-func (a *CursorAgent) WithModel(model string) Agent {
-	if model == "" {
-		return a
-	}
-	return a.clone(withClonedModel(model))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *CursorAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
-}
-
-func (a *CursorAgent) Name() string {
-	return "cursor"
-}
-
-func (a *CursorAgent) CommandName() string {
-	return a.Command
-}
-
-func (a *CursorAgent) CommandLine() string {
-	agenticMode := a.Agentic || AllowUnsafeAgents()
-	return a.commandLine(agenticMode)
-}
-
-// PlanningCommandLine returns Cursor's representative read-only planning command.
-func (a *CursorAgent) PlanningCommandLine() string {
-	return a.commandLine(false)
-}
-
-func (a *CursorAgent) commandLine(agenticMode bool) string {
-	args := a.buildArgs(agenticMode)
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *CursorAgent) buildArgs(agenticMode bool) []string {
+func cursorBuildArgs(a *cliAgent, agenticMode bool) []string {
 	// -p enables non-interactive print mode (like Claude Code's -p flag)
 	args := []string{"-p", "--output-format", "stream-json"}
 
@@ -106,10 +42,10 @@ func (a *CursorAgent) buildArgs(agenticMode bool) []string {
 	return args
 }
 
-func (a *CursorAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
 	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
-	args := a.buildArgs(agenticMode)
+	args := cursorBuildArgs(a, agenticMode)
 	env := os.Environ()
 	if untrustedCheckout(ctx) {
 		// Cursor keeps workspace trust grants in its data directory, and a
@@ -135,32 +71,24 @@ func (a *CursorAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 		Output:  output,
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			if sw == nil {
-				return a.parseStreamJSON(r, nil)
+				return parseStreamJSON(r, nil)
 			}
-			return a.parseStreamJSON(r, sw)
+			return parseStreamJSON(r, sw)
 		},
 	})
 	if runErr != nil {
 		return "", runErr
 	}
-
 	if runResult.WaitErr != nil {
 		return "", formatStreamingCLIWaitError("cursor agent", runResult, runResult.Stderr)
 	}
-
 	if runResult.ParseErr != nil {
 		return "", runResult.ParseErr
 	}
-
 	if runResult.Result == "" {
 		return "No review output generated", nil
 	}
-
 	return runResult.Result, nil
-}
-
-func (a *CursorAgent) parseStreamJSON(r io.Reader, output io.Writer) (string, error) {
-	return parseStreamJSON(r, output)
 }
 
 func init() {

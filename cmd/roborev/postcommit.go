@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -63,10 +64,6 @@ func postCommitCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			notQueued := func(root, reason string) {
-				hookLog(root, "fail", reason)
-				warnNotQueued(cmd.ErrOrStderr(), reason, "")
-			}
 			if repoPath == "" {
 				repoPath = "."
 			}
@@ -87,11 +84,19 @@ func postCommitCmd() *cobra.Command {
 				return nil
 			}
 
+			// roborev copies an agent's changes out of its temporary worktree as
+			// a patch, so a commit made there never reaches a branch. A flush
+			// names a real branch, whatever checkout it runs from.
+			if !flush && flushBranch == "" && git.IsAgentWorktree(root) {
+				hookLog(root, "skip", "temporary agent worktree")
+				return nil
+			}
+
 			// The rebase guard suppresses per-commit enqueues while a rebase
 			// replays commits. Pre-push flushes carry an explicit branch and
 			// pushed SHA that a rebase in this worktree cannot corrupt, and
 			// skipping them would push pending commits unreviewed.
-			if flushBranch == "" && git.IsRebaseInProgress(root) {
+			if flushBranch == "" && git.IsRebaseInProgress(root) && !git.IsApplyingPatches(root) {
 				hookLog(root, "skip", "rebase in progress")
 				return nil
 			}
@@ -100,6 +105,7 @@ func postCommitCmd() *cobra.Command {
 			// so linked worktrees resolve hooks correctly.
 			_ = gitrepo.EnsureAbsoluteHooksPath(ctx, root)
 			var batch postCommitBatchDecision
+			var configFailure string
 			batchSize := 0
 			quietPeriod := time.Duration(0)
 			unlock, err := acquirePostCommitBatchLock(ctx, root)
@@ -134,13 +140,13 @@ func postCommitCmd() *cobra.Command {
 				var err error
 				quietPeriod, err = config.ResolvePostCommitQuietPeriod(root)
 				if err != nil {
-					notQueued(root, fmt.Sprintf("load quiet-period config: %v", err))
-					return nil
+					configFailure = fmt.Sprintf("load quiet-period config: %v", err)
+					break
 				}
 				batchSize, err = config.ResolvePostCommitBatchSizeWithError(root)
 				if err != nil {
-					notQueued(root, fmt.Sprintf("load batch config: %v", err))
-					return nil
+					configFailure = fmt.Sprintf("load batch config: %v", err)
+					break
 				}
 				if flushBranch != "" {
 					batch = planStoredPostCommitBatch(
@@ -150,37 +156,6 @@ func postCommitCmd() *cobra.Command {
 					batch = planPostCommitBatch(ctx, root, batchSize, quietPeriod > 0)
 				}
 			}
-			// Compare the planned tip, rather than resolving the branch separately:
-			// git can advance the ref even while its post-commit hook waits on our lock.
-			if quietHead != "" && batch.Head != quietHead {
-				return nil
-			}
-			testHookAfterBatchPlan()
-			if flush && !batch.Enabled {
-				hookLog(root, "skip", "batch flush disabled")
-				return nil
-			}
-			upgradeDeferred := false
-			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
-				hookLog(root, "skip", fmt.Sprintf(
-					"batch pending branch=%s commits=%d threshold=%d",
-					batch.Branch, batch.Pending, batchSize,
-				))
-				if quietPeriod == 0 || batch.Pending == 0 {
-					return nil
-				}
-				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
-					return nil
-				} else {
-					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
-					// If the timer cannot be registered, enqueue the accumulated range
-					// now. The checkpoint still advances only after a successful enqueue.
-					if !upgradeDeferred {
-						hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
-					}
-				}
-			}
-
 			// keepPending runs when the daemon did not accept the review and
 			// returns how the commit will still be reviewed. A planned range
 			// keeps its checkpoint on failure, so the next hook retries it. An
@@ -246,6 +221,40 @@ func postCommitCmd() *cobra.Command {
 				return nil
 			}
 
+			if configFailure != "" {
+				return failed(configFailure, configFailure, flushBranch == "")
+			}
+			// Compare the planned tip, rather than resolving the branch separately:
+			// git can advance the ref even while its post-commit hook waits on our lock.
+			if quietHead != "" && batch.Head != quietHead {
+				return nil
+			}
+			testHookAfterBatchPlan()
+			if flush && !batch.Enabled {
+				hookLog(root, "skip", "batch flush disabled")
+				return nil
+			}
+			upgradeDeferred := false
+			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
+				hookLog(root, "skip", fmt.Sprintf(
+					"batch pending branch=%s commits=%d threshold=%d",
+					batch.Branch, batch.Pending, batchSize,
+				))
+				if quietPeriod == 0 || batch.Pending == 0 {
+					return nil
+				}
+				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
+					return nil
+				} else {
+					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
+					// If the timer cannot be registered, enqueue the accumulated range
+					// now. The checkpoint still advances only after a successful enqueue.
+					if !upgradeDeferred {
+						hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					}
+				}
+			}
+
 			if !upgradeDeferred {
 				if err := ensureDaemonForHook(); err != nil {
 					reason := fmt.Sprintf("daemon unavailable: %v", err)
@@ -281,12 +290,15 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+			reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
 				Branch:   branchName,
 				Source:   "post_commit",
 			})
+			if err != nil {
+				return failed(err.Error(), err.Error(), singleCommit)
+			}
 
 			// Resolve the hook timeout from config (per-repo > global >
 			// platform default). ResolveHookTimeout is strictly filesystem-only
@@ -309,13 +321,19 @@ func postCommitCmd() *cobra.Command {
 				return failed(fmt.Sprintf(
 					"daemon returned %d: %s",
 					resp.StatusCode,
-					truncateBytes(body, 200),
+					shortResponseBody(body),
 				), daemonErrorMessage(resp.StatusCode, body), singleCommit)
 			}
 
-			checkpointErr := advancePostCommitBatch(ctx, root, batch)
 			var skipped daemon.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
+			var checkpointErr error
+			paused := skipped.Skipped && skipped.Reason == daemon.ReviewsPausedReason
+			if paused && (!batch.ClearCheckpoint || batch.hadPending) {
+				keepPending(false)
+			} else {
+				checkpointErr = advancePostCommitBatch(ctx, root, batch)
+			}
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
 			)
@@ -489,9 +507,9 @@ func hookLog(repo, outcome, message string) {
 		Message string `json:"message"`
 	}{
 		TS:      time.Now().Format(time.RFC3339),
-		Repo:    repo,
+		Repo:    strings.ToValidUTF8(repo, "\uFFFD"),
 		Outcome: outcome,
-		Message: message,
+		Message: strings.ToValidUTF8(message, "\uFFFD"),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -513,11 +531,11 @@ func hookLog(repo, outcome, message string) {
 	_, _ = f.Write(data)
 }
 
-func truncateBytes(b []byte, max int) string {
-	if len(b) <= max {
-		return string(b)
+func shortResponseBody(body []byte) string {
+	if len(body) <= 200 {
+		return string(body)
 	}
-	return string(b[:max]) + "..."
+	return textcut.PrefixBytes(string(body), 200) + "..."
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {
@@ -526,7 +544,7 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitB
 	}
 	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})
 	if err != nil {
-		return err
+		return fmt.Errorf("encode schedule request: %w", err)
 	}
 	global, _ := config.LoadGlobal()
 	ep := getDaemonEndpoint()

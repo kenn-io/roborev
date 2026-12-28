@@ -28,9 +28,7 @@ func createRepoWithConfig(t *testing.T, configContent string) string {
 	t.Helper()
 	repoPath := t.TempDir()
 	if configContent != "" {
-		if err := os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644); err != nil {
-			require.NoError(t, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644))
 	}
 	return repoPath
 }
@@ -459,21 +457,10 @@ func TestRunLabelFlag(t *testing.T) {
 		label       string
 		expectedRef string
 	}{
-		{
-			name:        "no label defaults to run",
-			label:       "",
-			expectedRef: "run",
-		},
-		{
-			name:        "custom label is used",
-			label:       "my-task",
-			expectedRef: "my-task",
-		},
-		{
-			name:        "analyze label",
-			label:       "analyze",
-			expectedRef: "analyze",
-		},
+		{name: "no label defaults to run", label: "", expectedRef: "run"},
+		{name: "custom label is used", label: "my-task", expectedRef: "my-task"},
+		{name: "invalid UTF-8 in label", label: "caf\xe9", expectedRef: "caf�"},
+		{name: "analyze label", label: "analyze", expectedRef: "analyze"},
 	}
 
 	for _, tt := range tests {
@@ -525,18 +512,20 @@ func TestWaitForPromptJob(t *testing.T) {
 	review := stubReview(123, "test-agent", "Result")
 
 	tests := []struct {
-		name        string
-		jobs        []storage.ReviewJob
-		review      *storage.Review
-		quiet       bool
-		expectError string
-		expectOut   []string
+		name         string
+		jobs         []storage.ReviewJob
+		review       *storage.Review
+		quiet        bool
+		expectError  string
+		expectResult string
+		expectOut    []string
 	}{
 		{
-			name:      "success",
-			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
-			review:    &review,
-			expectOut: []string{"done!", "Result"},
+			name:         "success",
+			jobs:         []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
+			review:       &review,
+			expectResult: "Result",
+			expectOut:    []string{"done!"},
 		},
 		{
 			name:        "failed job",
@@ -556,6 +545,17 @@ func TestWaitForPromptJob(t *testing.T) {
 			expectError: "not found",
 		},
 		{
+			// No review is served, so fetching one would fail the wait.
+			name:      "skipped job",
+			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			expectOut: []string{"Skipped: no changes"},
+		},
+		{
+			name:  "quiet mode skipped job",
+			jobs:  []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			quiet: true,
+		},
+		{
 			name:      "quiet mode success",
 			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
 			review:    &review,
@@ -567,11 +567,15 @@ func TestWaitForPromptJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := newRunTestServer(t, mockServerConfig{jobs: tt.jobs, review: tt.review})
-			cmd, out := newTestCmd(t)
+			cmd, _ := newTestCmd(t)
+			cmd.SetOut(nil)
 
 			// Use small poll interval for tests
 			patchServerAddr(t, server.URL)
-			err := waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, 1*time.Millisecond)
+			var err error
+			result, output := captureStdoutStderr(t, func() {
+				err = waitForPromptJob(cmd, mustParseEndpoint(t, server.URL), 123, tt.quiet, time.Millisecond)
+			})
 
 			if tt.expectError != "" {
 				require.Error(t, err)
@@ -580,7 +584,11 @@ func TestWaitForPromptJob(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			output := out.String()
+			if tt.expectResult == "" {
+				assert.Empty(t, result)
+			} else {
+				assert.Contains(t, result, tt.expectResult)
+			}
 			if tt.quiet {
 				assert.Empty(t, output)
 			} else {

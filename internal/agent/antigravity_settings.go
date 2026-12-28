@@ -15,7 +15,6 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/atomicfile"
-	"go.kenn.io/kit/pathresolve"
 )
 
 // Official agy settings path. There is no documented --settings flag or env
@@ -103,7 +102,8 @@ func ensureAntigravityReviewPermissions(ctx context.Context, settingsPath string
 	raw, err := os.ReadFile(settingsPath)
 	switch {
 	case err == nil:
-		if trimmed := trimSpaceBytes(raw); len(trimmed) > 0 {
+		// Trim only JSON whitespace so other space characters fail validation.
+		if trimmed := bytes.Trim(raw, " \t\r\n"); len(trimmed) > 0 {
 			decoder := jsontext.NewDecoder(bytes.NewReader(raw))
 			if err := json.UnmarshalDecode(decoder, &doc, json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
 				if dec.PeekKind() != '0' {
@@ -217,77 +217,16 @@ func writeSettingsJSON(path string, doc map[string]any) error {
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	target, mode, err := settingsWriteTarget(path)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := atomicfile.Replace(tmpPath, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
-func settingsWriteTarget(path string) (string, os.FileMode, error) {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return path, 0o644, nil
-	}
-	if err != nil {
-		return "", 0, err
-	}
-	target := path
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err = pathresolve.EvalSymlinks(path)
-		if err != nil {
-			return "", 0, fmt.Errorf("resolve %s: %w", path, err)
-		}
-	}
-	info, err = os.Stat(target)
-	if os.IsNotExist(err) {
-		return target, 0o644, nil
-	}
-	if err != nil {
-		return "", 0, err
-	}
-	return target, info.Mode().Perm(), nil
+	return atomicfile.WriteFile(
+		path,
+		append(data, '\n'),
+		atomicfile.WithFollowLink(),
+		atomicfile.WithPreserveMode(),
+		atomicfile.WithCreatePerm(0o644),
+	)
 }
 
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-func trimSpaceBytes(b []byte) []byte {
-	i, j := 0, len(b)
-	for i < j && (b[i] == ' ' || b[i] == '\n' || b[i] == '\r' || b[i] == '\t') {
-		i++
-	}
-	for j > i && (b[j-1] == ' ' || b[j-1] == '\n' || b[j-1] == '\r' || b[j-1] == '\t') {
-		j--
-	}
-	return b[i:j]
 }

@@ -43,6 +43,7 @@ type OverviewStats struct {
 	Done     int `json:"done"`
 	Failed   int `json:"failed"`
 	Canceled int `json:"canceled"`
+	Skipped  int `json:"skipped"`
 	Applied  int `json:"applied"`
 	Rebased  int `json:"rebased"`
 }
@@ -110,10 +111,14 @@ type FailureStats struct {
 // Task jobs produce freeform analysis and fix jobs produce code edits — neither
 // returns PASS/FAIL output, so ParseVerdict results are not meaningful.
 // NOTE: assumes review_jobs is aliased as "j" in the enclosing query.
-const verdictJobFilter = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+const (
+	verdictJobFilter     = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+	logicalVerdictFilter = verdictJobFilter + " AND COALESCE(j.panel_role, '') != 'member'"
+)
 
 // SummaryOptions configures the summary query.
 type SummaryOptions struct {
+	History    *CheckoutHistory
 	Findings   bool      // Include the additive completion-window finding snapshot.
 	GroupBy    string    // Empty means severity.
 	MinSamples int       // Zero uses DefaultFindingMinSamples; a display threshold only.
@@ -130,9 +135,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	if opts.AsOf.IsZero() {
 		opts.AsOf = time.Now()
 	}
-	if opts.RepoPath != "" {
-		opts.RepoPath = normalizeRepoPathBestEffort(opts.RepoPath)
-	}
+	opts.RepoPath = normalizeReportRepoPath(opts.RepoPath)
 
 	// This storage API has no caller context yet.
 	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
@@ -185,6 +188,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	}
 	s.Cost, err = costAggregate(tx, CostOptions{
 		RepoPaths: costRepos,
+		History:   opts.History,
 		Branch:    opts.Branch,
 		Since:     opts.Since,
 	})
@@ -229,6 +233,13 @@ func aggregateJobScope(hasSince, hasRepo, hasBranch bool) (from, sincePredicate 
 	return from, sincePredicate
 }
 
+func (opts SummaryOptions) repoFilter() (string, []any) {
+	if opts.History != nil {
+		return opts.History.filter()
+	}
+	return "r.root_path = ?", []any{opts.RepoPath}
+}
+
 func summaryWhere(opts SummaryOptions) (string, string, []any) {
 	from, sincePredicate := aggregateJobScope(true, opts.RepoPath != "", opts.Branch != "")
 
@@ -239,8 +250,9 @@ func summaryWhere(opts SummaryOptions) (string, string, []any) {
 	conditions = append(conditions, sincePredicate)
 	args = append(args, sinceStr)
 	if opts.RepoPath != "" {
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, opts.RepoPath)
+		clause, values := opts.repoFilter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
 	}
 	if opts.Branch != "" {
 		conditions = append(conditions, "j.branch = ?")
@@ -257,6 +269,7 @@ func summaryOverview(q querier, from, where string, args []any) (OverviewStats, 
 			COALESCE(SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN j.status = 'skipped' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'applied' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'rebased' THEN 1 ELSE 0 END), 0),
 			COUNT(*)
@@ -266,7 +279,7 @@ func summaryOverview(q querier, from, where string, args []any) (OverviewStats, 
 	var o OverviewStats
 	err := q.QueryRow(query, args...).Scan(
 		&o.Queued, &o.Running, &o.Done, &o.Failed,
-		&o.Canceled, &o.Applied, &o.Rebased, &o.Total,
+		&o.Canceled, &o.Skipped, &o.Applied, &o.Rebased, &o.Total,
 	)
 	return o, err
 }
@@ -282,7 +295,7 @@ func summaryVerdicts(q querier, from, where string, args []any) (VerdictStats, e
 		JOIN reviews rv ON rv.job_id = j.id
 		` + where + ` AND j.status IN ('done', 'applied', 'rebased')
 			AND rv.verdict_bool IS NOT NULL
-			AND ` + verdictJobFilter
+			AND ` + logicalVerdictFilter
 
 	var v VerdictStats
 	err := q.QueryRow(query, args...).Scan(&v.Total, &v.Passed, &v.Failed, &v.Addressed)
@@ -310,7 +323,7 @@ func summaryAgents(q querier, from, where string, args []any) ([]AgentStats, err
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0)
 		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
-		` + where + `
+		` + where + ` AND NOT (` + panelPassthroughExpr + `)
 		GROUP BY j.agent
 		ORDER BY total DESC`
 
@@ -351,7 +364,9 @@ func agentMedianDuration(q querier, from, where string, args []any, agent string
 	query := `
 		SELECT CAST((julianday(j.finished_at) - julianday(j.started_at)) * 86400 AS REAL)
 		` + from + `
-		` + where + ` AND j.agent = ? AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
+		LEFT JOIN reviews rv ON rv.job_id = j.id
+		` + where + ` AND NOT (` + panelPassthroughExpr + `)
+		AND j.agent = ? AND j.started_at IS NOT NULL AND j.finished_at IS NOT NULL
 		ORDER BY 1`
 
 	allArgs := append(append([]any{}, args...), agent)
@@ -465,11 +480,11 @@ func summaryRepos(q querier, from, where string, args []any) ([]RepoSummary, err
 			r.root_path,
 			COUNT(*) as total,
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 1
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.closed = 1 AND rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0)
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0)
 		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
 		` + where + `

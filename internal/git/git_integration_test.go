@@ -16,24 +16,12 @@ func TestGetMainRepoRoot(t *testing.T) {
 		repo := NewTestRepo(t)
 
 		mainRoot, err := GetMainRepoRoot(repo.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot failed")
 
 		repoRoot, err := GetRepoRoot(repo.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetRepoRoot failed: %v", err)
-		}
+		require.NoError(t, err, "GetRepoRoot failed")
 
-		if mainRoot != repoRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot returned %s, expected %s (same as GetRepoRoot)", mainRoot, repoRoot)
-		}
+		assert.Equal(t, repoRoot, mainRoot, "GetMainRepoRoot returned %s, expected %s (same as GetRepoRoot)", mainRoot, repoRoot)
 	})
 
 	t.Run("worktree returns main repo root", func(t *testing.T) {
@@ -44,45 +32,25 @@ func TestGetMainRepoRoot(t *testing.T) {
 
 		// GetRepoRoot from worktree returns the worktree path
 		worktreeRoot, err := GetRepoRoot(wt.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetRepoRoot on worktree failed: %v", err)
-		}
+		require.NoError(t, err, "GetRepoRoot on worktree failed")
 
 		mainRepoRoot, err := GetRepoRoot(repo.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetRepoRoot on main repo failed: %v", err)
-		}
+		require.NoError(t, err, "GetRepoRoot on main repo failed")
 
 		if worktreeRoot == mainRepoRoot {
 			t.Skip("worktree root equals main repo root - older git version")
 		}
 
 		mainRoot, err := GetMainRepoRoot(wt.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on worktree failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on worktree failed")
 
-		if mainRoot != mainRepoRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on worktree returned %s, expected %s", mainRoot, mainRepoRoot)
-		}
+		assert.Equal(t, mainRepoRoot, mainRoot, "GetMainRepoRoot on worktree returned %s, expected %s", mainRoot, mainRepoRoot)
 	})
 
 	t.Run("non-repo returns error", func(t *testing.T) {
 		nonRepo := t.TempDir()
 		_, err := GetMainRepoRoot(nonRepo)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected error for non-repo")
-		}
+		assert.Error(t, err)
 	})
 
 	t.Run("submodule stays distinct from parent", func(t *testing.T) {
@@ -102,34 +70,18 @@ func TestGetMainRepoRoot(t *testing.T) {
 		}
 
 		subRoot, err := GetMainRepoRoot(submoduleDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on submodule failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on submodule failed")
 
 		parentRoot, err := GetMainRepoRoot(parentRepo.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on parent failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on parent failed")
 
-		if subRoot == parentRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "submodule root should be distinct from parent: sub=%s parent=%s", subRoot, parentRoot)
-		}
+		assert.NotEqual(t, parentRoot, subRoot, "submodule root should be distinct from parent: sub=%s parent=%s", subRoot, parentRoot)
 
 		subRootResolved, _ := filepath.EvalSymlinks(subRoot)
 		if subRootResolved == "" {
 			subRootResolved = subRoot
 		}
-		if subRootResolved != submoduleDirResolved {
-			assert.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on submodule returned %s, expected %s", subRoot, submoduleDir)
-		}
+		assert.Equal(t, submoduleDirResolved, subRootResolved, "GetMainRepoRoot on submodule returned %s, expected %s", subRoot, submoduleDir)
 	})
 
 	t.Run("worktree from submodule returns submodule root", func(t *testing.T) {
@@ -151,37 +103,17 @@ func TestGetMainRepoRoot(t *testing.T) {
 		worktreeDir := wt.Dir
 
 		wtRoot, err := GetMainRepoRoot(worktreeDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on submodule worktree failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on submodule worktree failed")
 
 		subRoot, err := GetMainRepoRoot(submoduleDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on submodule failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on submodule failed")
 
-		if wtRoot != subRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "worktree from submodule should return submodule root: wt=%s sub=%s", wtRoot, subRoot)
-		}
+		assert.Equal(t, subRoot, wtRoot, "worktree from submodule should return submodule root: wt=%s sub=%s", wtRoot, subRoot)
 
 		parentRoot, err := GetMainRepoRoot(parentRepo.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot on parent failed: %v", err)
-		}
+		require.NoError(t, err, "GetMainRepoRoot on parent failed")
 
-		if wtRoot == parentRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "worktree from submodule should NOT return parent root: wt=%s parent=%s", wtRoot, parentRoot)
-		}
+		assert.NotEqual(t, parentRoot, wtRoot, "worktree from submodule should NOT return parent root: wt=%s parent=%s", wtRoot, parentRoot)
 
 		if info, err := os.Stat(wtRoot); err != nil || !info.IsDir() {
 			assert.Condition(t, func() bool {
@@ -195,11 +127,7 @@ func TestGetMainRepoRoot(t *testing.T) {
 		mainRepo.CommitFile("file.txt", "v1", "commit1")
 
 		mainHead, err := ResolveSHA(mainRepo.Dir, "HEAD")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ResolveSHA main HEAD failed: %v", err)
-		}
+		require.NoError(t, err, "ResolveSHA main HEAD failed")
 
 		wt := mainRepo.AddWorktree("wt-branch")
 
@@ -207,37 +135,17 @@ func TestGetMainRepoRoot(t *testing.T) {
 		wt.CommitFile("file.txt", "v2", "commit2")
 
 		wtHead, err := ResolveSHA(wt.Dir, "HEAD")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ResolveSHA worktree HEAD failed: %v", err)
-		}
+		require.NoError(t, err, "ResolveSHA worktree HEAD failed")
 
-		if wtHead == mainHead {
-			assert.Condition(t, func() bool {
-				return false
-			}, "worktree HEAD should differ from main HEAD after new commit")
-		}
+		assert.NotEqual(t, mainHead, wtHead, "worktree HEAD should differ from main HEAD after new commit")
 
 		mainHeadAgain, err := ResolveSHA(mainRepo.Dir, "HEAD")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ResolveSHA main HEAD again failed: %v", err)
-		}
-		if mainHeadAgain != mainHead {
-			assert.Condition(t, func() bool {
-				return false
-			}, "main HEAD changed unexpectedly: was %s, now %s", mainHead, mainHeadAgain)
-		}
+		require.NoError(t, err, "ResolveSHA main HEAD again failed")
+		assert.Equal(t, mainHead, mainHeadAgain, "main HEAD changed unexpectedly: was %s, now %s", mainHead, mainHeadAgain)
 
 		mainRoot, _ := GetMainRepoRoot(mainRepo.Dir)
 		wtRoot, _ := GetMainRepoRoot(wt.Dir)
-		if mainRoot != wtRoot {
-			assert.Condition(t, func() bool {
-				return false
-			}, "GetMainRepoRoot should return same root: main=%s wt=%s", mainRoot, wtRoot)
-		}
+		assert.Equal(t, wtRoot, mainRoot, "GetMainRepoRoot should return same root: main=%s wt=%s", mainRoot, wtRoot)
 	})
 }
 
@@ -264,16 +172,8 @@ func TestGetDefaultBranchOriginHead(t *testing.T) {
 		clone.Run("branch", "-D", "main")
 
 		branch, err := GetDefaultBranch(clone.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetDefaultBranch failed: %v", err)
-		}
-		if branch != "origin/main" {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected origin/main, got %s", branch)
-		}
+		require.NoError(t, err, "GetDefaultBranch failed")
+		require.Equal(t, "origin/main", branch)
 	})
 
 	t.Run("stale local branch uses origin ref", func(t *testing.T) {
@@ -286,16 +186,8 @@ func TestGetDefaultBranchOriginHead(t *testing.T) {
 		clone.Run("fetch", "origin")
 
 		branch, err := GetDefaultBranch(clone.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetDefaultBranch failed: %v", err)
-		}
-		if branch != "origin/main" {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected origin/main, got %s", branch)
-		}
+		require.NoError(t, err, "GetDefaultBranch failed")
+		require.Equal(t, "origin/main", branch)
 	})
 
 	t.Run("origin/HEAD points to missing remote ref, falls back to local branch", func(t *testing.T) {
@@ -308,22 +200,10 @@ func TestGetDefaultBranchOriginHead(t *testing.T) {
 
 		// Local main branch should still exist
 		localBranchOut := clone.Run("rev-parse", "--verify", "main")
-		if localBranchOut == "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected local main branch to exist")
-		}
+		require.NotEqual(t, "", localBranchOut)
 
 		branch, err := GetDefaultBranch(clone.Dir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetDefaultBranch failed: %v", err)
-		}
-		if branch != "main" {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected main (local branch fallback), got %s", branch)
-		}
+		require.NoError(t, err, "GetDefaultBranch failed")
+		require.Equal(t, "main", branch)
 	})
 }

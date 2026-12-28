@@ -21,7 +21,6 @@ func TestGoalReviewDocumentStorage(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			db := openTestDB(t)
-			t.Cleanup(func() { db.Close() })
 			repo, err := db.GetOrCreateRepo(t.TempDir())
 			require.NoError(t, err)
 			job, err := db.EnqueueJob(EnqueueOpts{

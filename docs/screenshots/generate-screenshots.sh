@@ -2,7 +2,7 @@
 # Runs inside the Docker container. Drives tmux + freeze to produce SVG screenshots.
 set -euo pipefail
 
-OUTPUT_DIR="${1:-/output}"
+OUTPUT_DIR="${1:-/tmp/output}"
 FREEZE_CFG="/screenshots/freeze.json"
 SESSION="rr"
 CAPTURED=0
@@ -46,11 +46,6 @@ if [[ -z "${ROBOREV_DATA_DIR:-}" ]]; then
 fi
 roborev config set advanced.tasks_enabled false --global
 roborev config set web.listen "127.0.0.1:7374" --global
-# Hide noisy columns so screenshots match the default-ish view. This must be
-# explicit: any "config set" rewrites the file with the hide-nothing sentinel
-# (hidden_columns = ['_']), which would otherwise unhide the default-hidden
-# Session / Req Model / Req Provider columns.
-roborev config set hidden_columns "session_id,requested_model,requested_provider" --global
 
 # --- Start tmux session (large enough for the split-screen hero) ---
 tmux -f /dev/null new-session -d -s "$SESSION" -x 160 -y 50
@@ -223,7 +218,7 @@ fi
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
-npx playwright test --config /screenshots/playwright.config.ts --reporter=list
+npx playwright test --config /screenshots/playwright.config.ts --output /tmp/test-results --reporter=list
 CAPTURED=$((CAPTURED + 3))
 
 # Cleanup

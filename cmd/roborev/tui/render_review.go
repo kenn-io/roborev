@@ -311,22 +311,7 @@ func (m model) renderReviewView() string {
 	start := max(min(m.reviewScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		line := lines[i]
-		if m.width > 0 {
-			line = xansi.Truncate(line, m.width, "")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, m.width)
 
 	// Render inline fix panel when open
 	if m.reviewFixPanelOpen {
@@ -466,22 +451,7 @@ func (m model) renderPromptView() string {
 	start := max(min(m.promptScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		line := lines[i]
-		if m.width > 0 {
-			line = xansi.Truncate(line, m.width, "")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, m.width)
 
 	// Scroll indicator
 	if len(lines) > visibleLines {
@@ -614,18 +584,7 @@ func (m model) renderCommitMsgView() string {
 	start := max(min(m.commitMsgScroll, maxScroll), 0)
 	end := min(start+visibleLines, len(lines))
 
-	linesWritten := 0
-	for i := start; i < end; i++ {
-		b.WriteString(lines[i])
-		b.WriteString("\x1b[K\n") // Clear to end of line before newline
-		linesWritten++
-	}
-
-	// Pad with clear-to-end-of-line sequences to prevent ghost text
-	for linesWritten < visibleLines {
-		b.WriteString("\x1b[K\n")
-		linesWritten++
-	}
+	writeScrollWindow(&b, lines[start:end], visibleLines, 0)
 
 	// Scroll indicator
 	if len(lines) > visibleLines {
@@ -654,4 +613,20 @@ func (m model) foldHint() string {
 		return "collapse"
 	}
 	return "expand"
+}
+
+// writeScrollWindow writes the visible window of lines, each truncated to
+// width when width > 0, and pads it to visible rows. Every row ends with
+// clear-to-end-of-line so no text from the previous frame remains.
+func writeScrollWindow(b *strings.Builder, window []string, visible, width int) {
+	for _, line := range window {
+		if width > 0 {
+			line = xansi.Truncate(line, width, "")
+		}
+		b.WriteString(line)
+		b.WriteString("\x1b[K\n")
+	}
+	for range visible - len(window) {
+		b.WriteString("\x1b[K\n")
+	}
 }

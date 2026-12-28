@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,9 +14,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func TestStatusCmdWarnsAboutInactivePostApplypatch(t *testing.T) {
+	repo := initNoDaemonSetup(t)
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-applypatch"), 0o644))
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version})
+	defer md.Close()
+
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "Warning: post-applypatch hook")
+}
 
 func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 	local, remote := uuid.New(), uuid.New()
@@ -32,7 +43,7 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs, "has_more": false})
+			writeJobs(w, jobs)
 			return true
 		},
 	})
@@ -163,11 +174,21 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 	t.Cleanup(func() { statusDiscover = original })
 }
 
-func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
+func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
+	isolateDaemonSelection(t)
+	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	cmd := statusCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var err error
+	output := captureStdout(t, func() { err = cmd.Execute() })
+	require.ErrorIs(t, err, readErr)
+	assert.NotContains(t, output, "Daemon: not running")
+}
 
+func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		err := cmd.Execute()
@@ -179,14 +200,12 @@ func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	assert.Contains(t, output, "sandbox")
 	assert.Contains(t, output, "loopback or Unix socket")
 	assert.NotContains(t, output, "Daemon: not running")
-	assert.NotContains(t, output, "Start with: roborev daemon start")
+	assert.NotContains(t, output, "roborev daemon start")
 }
 
 func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
-	origEnsure := statusEnsureDaemon
-	statusEnsureDaemon = func() error { return daemon.ErrDaemonAccessDenied }
-	t.Cleanup(func() { statusEnsureDaemon = origEnsure })
-
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
 	output := captureStdout(t, func() {
 		cmd := statusCmd()
 		cmd.SetArgs([]string{"--json"})
@@ -202,6 +221,9 @@ func TestStatusCmdJSONReportsAccessDeniedAsRunning(t *testing.T) {
 }
 
 func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T) {
+	oldTimeout := statusRequestTimeout
+	statusRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { statusRequestTimeout = oldTimeout })
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			<-r.Context().Done()
@@ -272,26 +294,14 @@ func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
 }
 
 func TestStatusCmdJSONIncludesDaemonEndpoint(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version: version.Version,
-				Network: "tcp",
-				Address: "127.0.0.1:7373",
-				Port:    7373,
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version: version.Version,
+		Network: "tcp",
+		Address: "127.0.0.1:7373",
+		Port:    7373,
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -335,27 +345,15 @@ func TestStatusCmdShowsSearchHealthWithoutDegradingDaemon(t *testing.T) {
 	backlog := int64(3)
 	rate := 1.5
 	eta := int64(8)
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true, Version: version.Version,
-				Search: &storage.SearchHealth{
-					Indexed: 12, MirrorComplete: true, MirrorBacklog: &backlog,
-					EmbeddingsConfigured: true, Embedded: 5, Skipped: 2,
-					EmbeddingBacklog: 7, VectorState: "unavailable",
-					RatePerSecond: &rate, ETASeconds: &eta,
-					LastError: "embedding authentication rejected", LastErrorStatus: 401,
-					Credential: "rejected", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "embedding authentication rejected (401)",
-				},
-			})
-			return true
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{
+		Healthy: true, Version: version.Version,
+		Search: &storage.SearchHealth{
+			Indexed: 12, MirrorComplete: true, MirrorBacklog: &backlog,
+			EmbeddingsConfigured: true, Embedded: 5, Skipped: 2,
+			EmbeddingBacklog: 7, VectorState: "unavailable",
+			RatePerSecond: &rate, ETASeconds: &eta,
+			LastError: "embedding authentication rejected", LastErrorStatus: 401,
+			Credential: "rejected", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "embedding authentication rejected (401)",
 		},
 	})
 	defer md.Close()
@@ -382,24 +380,12 @@ func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"version":        version.Version,
-				"active_snoozes": []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, map[string]any{
+		"version":        version.Version,
+		"active_snoozes": []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -429,24 +415,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -464,24 +438,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 }
 
 func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -495,21 +457,9 @@ func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
 }
 
 func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{Healthy: true, Version: version.Version, Search: &storage.SearchHealth{
-				EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
-			}})
-			return true
-		},
-	})
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version, Search: &storage.SearchHealth{
+		EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
+	}})
 	defer md.Close()
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "Health: OK")
@@ -517,100 +467,94 @@ func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
 	assert.Contains(t, output, "no embedding API key (env EMBEDDING_KEY is unset)")
 }
 
-func TestStatusManagedRecoveryFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name                      string
-		responsive, lockFailure   bool
-		exited                    bool
-		webOrigin, disabledReason string
-	}{
-		{name: "responsive after drain failure", responsive: true, webOrigin: "https://reviews.example.com"},
-		{name: "responsive after recovery lock failure", responsive: true, lockFailure: true, disabledReason: daemon.WebDisabledReasonConfig},
-		{name: "absent after recovery lock failure", lockFailure: true, exited: true},
-		{name: "unresponsive live process"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
-			oldEnsure, oldAddr, oldParsed := statusEnsureDaemon, serverAddr, parsedServerEndpoint
-			serverAddr, parsedServerEndpoint = "", nil
-			t.Cleanup(func() { statusEnsureDaemon, serverAddr, parsedServerEndpoint = oldEnsure, oldAddr, oldParsed })
+func TestStatusLeavesOldDaemonRunning(t *testing.T) {
+	md := statusDaemon(t, storage.DaemonStatus{Version: "v-old"}, storage.HealthStatus{Healthy: true})
+	defer md.Close()
+	ep, err := daemon.ParseEndpoint(md.Server.URL)
+	require.NoError(t, err)
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{PID: os.Getpid(), Network: ep.Network, Address: ep.Address, Version: "v-old"}, nil
+	}
+	probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+		t.Fatal("status entered upgrade path")
+		return nil, nil
+	}
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "v-old")
+}
+
+func TestStatusWithoutResponsiveDaemon(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprint(live), func(t *testing.T) {
+			starts, units := managedNoRuntime(t, "example.service")
+			old := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = old })
 			pid := os.Getpid()
-			if tc.exited {
+			if !live {
 				pid = exitedDaemonPID(t)
 			}
-			runtime := &daemon.RuntimeInfo{PID: pid, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1", WebOrigin: tc.webOrigin, WebDisabledReason: tc.disabledReason}
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-				if tc.responsive {
-					return nil, nil
-				}
-				return []*daemon.RuntimeInfo{runtime}, nil
+				return []*daemon.RuntimeInfo{{PID: pid, Network: "tcp", Address: "127.0.0.1:1"}}, nil
 			}
-			withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-				if tc.responsive {
-					return runtime, nil
-				}
-				return nil, os.ErrNotExist
-			})
-			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
-			findDaemonService = func(context.Context, int) (*daemonService, error) { return nil, nil }
-			var recoveryErr error
-			if tc.lockFailure {
-				// A data directory that is a file makes the start lock unusable.
-				dataDir := os.Getenv("ROBOREV_DATA_DIR")
-				blocked := filepath.Join(t.TempDir(), "file")
-				require.NoError(t, os.WriteFile(blocked, nil, 0o600))
-				t.Setenv("ROBOREV_DATA_DIR", blocked)
-				recoveryErr = recoverDaemon(original, nil, false)
-				t.Setenv("ROBOREV_DATA_DIR", dataDir)
-			}
-			cause := "drain rejected"
-			statusEnsureDaemon = func() error {
-				if tc.lockFailure {
-					return recoveryErr
-				}
-				return &managedRecoveryError{"fixture.service", errors.New(cause)}
-			}
-			cmd := statusCmd()
-			cmd.SetArgs([]string{"--json"})
-			var stderr bytes.Buffer
-			cmd.SetErr(&stderr)
-			stdout := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
-			var result statusJSONResult
-			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-			assert.Equal(t, !tc.exited, result.Running, "running must reflect process liveness after recovery fails")
-			if tc.lockFailure {
-				assert.Contains(t, result.Error, "wait for daemon recovery lock")
+			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+			if live {
+				assert.Contains(t, output, "Daemon: running")
+				assert.Contains(t, output, "Status: unavailable")
+				assert.NotContains(t, output, "daemon not running")
+				assert.Contains(t, output, "roborev doctor")
 			} else {
-				assert.Contains(t, result.Error, "fixture.service")
-				assert.Contains(t, result.Error, cause)
+				assert.Contains(t, output, "Daemon: not running")
+				assert.Contains(t, output, "example.service")
 			}
-			assert.Equal(t, tc.webOrigin, result.WebURL)
-			assert.Equal(t, tc.disabledReason, result.WebDisabledReason)
-			assert.Nil(t, result.Daemon)
-			assert.Empty(t, stderr.String())
-			textCmd := statusCmd()
-			var textErr error
-			output := captureStdout(t, func() { textErr = textCmd.Execute() })
-			require.NoError(t, textErr)
-			state := "not running"
-			if !tc.exited {
-				state = "running"
-			}
-			assert.Contains(t, output, "Daemon: "+state+"\n")
-			assert.Contains(t, output, "Status: unavailable: ")
-			if tc.webOrigin != "" {
-				assert.Contains(t, output, "Web UI: https://reviews.example.com\n")
-			}
-			if tc.disabledReason != "" {
-				assert.Contains(t, output, "Web UI: disabled ([web] enabled = false)\n")
-			}
-			if tc.lockFailure {
-				assert.Contains(t, output, "wait for daemon recovery lock")
-			} else {
-				assert.Contains(t, output, cause)
-			}
+			assert.Zero(t, *starts)
+			assert.Empty(t, *units)
 		})
 	}
+}
+
+// statusDaemon serves status at /api/status and health at /api/health.
+func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDaemon {
+	t.Helper()
+	return NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(status)
+			return true
+		},
+		Routes: map[string]http.HandlerFunc{"/api/health": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(health)
+		}},
+	})
+}
+
+func TestStatusIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	md := NewMockDaemon(t, MockRefineHooks{})
+	defer md.Close()
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, global)
+}
+
+func TestStoppedDaemonNamesStartupLog(t *testing.T) {
+	testenv.SetDataDir(t)
+	t.Setenv("ROBOREV_NO_AUTOSTART", "")
+	logPath := daemonStderrLogPath()
+	status := func() string {
+		return captureStdout(t, func() {
+			require.NoError(t, statusCmd().Execute())
+		})
+	}
+
+	assert.NotContains(t, status(), "Startup log:", "no log exists yet")
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
+	require.NoError(t, os.WriteFile(logPath, []byte("Error: synthetic startup failure\n"), 0o600))
+	assert.Contains(t, status(), "Daemon: not running\nStartup log: "+logPath+"\n")
+	checks := checkDoctorDaemon(loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint())))
+	require.Len(t, checks, 1)
+	assert.Contains(t, checks[0].Details, "startup log: "+logPath)
+
+	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
+	assert.NotContains(t, status(), "Startup log:", "a service manager holds its daemon's log")
 }

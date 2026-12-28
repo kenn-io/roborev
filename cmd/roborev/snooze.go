@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -82,12 +80,8 @@ func runSnooze(cmd *cobra.Command, enabled bool, duration time.Duration) error {
 		return fmt.Errorf("update agent hook snooze: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		message, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf(
-			"update agent hook snooze: daemon returned %s: %s",
-			resp.Status, strings.TrimSpace(string(message)),
-		)
+	if err := checkDaemonResponse(resp, "update agent hook snooze"); err != nil {
+		return err
 	}
 
 	label := branch

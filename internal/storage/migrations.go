@@ -65,6 +65,36 @@ var schemaMigrations = []schemaMigration{
 	{25, "rubric digest", migrateRubricDigest},
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
+	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
+	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
+	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
+}
+
+func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
+	// The columns after source_machine_id match the push query's ORDER BY.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_experiment_assignments_sync_pending
+		ON experiment_assignments(source_machine_id, assigned_at, review_unit_kind, review_unit_uuid, experiment_id)
+		WHERE synced_at IS NULL`)
+	return err
+}
+
+func migrateDroppedAttemptCost(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "attempt_dropped")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN attempt_dropped INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	_, err = db.ExecContext(ctx, `DROP INDEX IF EXISTS idx_review_jobs_cost;
+		CREATE INDEX idx_review_jobs_cost
+		ON review_jobs(repo_id, branch, CASE WHEN attempt_dropped = 1 OR started_at IS NOT NULL AND finished_at IS NOT NULL AND status IN ('done','applied','rebased','failed','canceled','skipped') AND (agent_invoked = 1 OR (json_valid(token_usage) AND (json_extract(token_usage, '$.has_cost') OR json_extract(token_usage, '$.total_output_tokens') > 0 OR json_extract(token_usage, '$.peak_context_tokens') > 0 OR json_extract(token_usage, '$.cache_creation_tokens') > 0 OR json_extract(token_usage, '$.cost_usd') > 0))) THEN 1 ELSE 0 END,
+			CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL AND status IN ('done','applied','rebased','failed','canceled','skipped') AND (agent_invoked = 1 OR (json_valid(token_usage) AND (json_extract(token_usage, '$.has_cost') OR json_extract(token_usage, '$.total_output_tokens') > 0 OR json_extract(token_usage, '$.peak_context_tokens') > 0 OR json_extract(token_usage, '$.cache_creation_tokens') > 0 OR json_extract(token_usage, '$.cost_usd') > 0))) AND attempt_dropped = 0 AND json_valid(token_usage) AND COALESCE(json_extract(token_usage, '$.has_cost'), 0) AND json_extract(token_usage, '$.cost_usd') IS NOT NULL AND COALESCE(json_extract(token_usage, '$.expected_provider_sessions'), 0) <= COALESCE(json_array_length(token_usage, '$.provider_session_ids'), 0) THEN 1 ELSE 0 END,
+			CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL AND status IN ('done','applied','rebased','failed','canceled','skipped') AND (agent_invoked = 1 OR (json_valid(token_usage) AND (json_extract(token_usage, '$.has_cost') OR json_extract(token_usage, '$.total_output_tokens') > 0 OR json_extract(token_usage, '$.peak_context_tokens') > 0 OR json_extract(token_usage, '$.cache_creation_tokens') > 0 OR json_extract(token_usage, '$.cost_usd') > 0))) AND json_valid(token_usage) AND COALESCE(json_extract(token_usage, '$.has_cost'), 0) AND json_extract(token_usage, '$.cost_usd') IS NOT NULL THEN json_extract(token_usage, '$.cost_usd') ELSE 0 END, git_ref, job_type
+		)`)
+	return err
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -365,6 +395,14 @@ func migrateReviewExportCompletedIndex(ctx context.Context, db *DB) error {
 	// Export's ORDER BY and cursor must use the same normalized expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_reviews_export_completed
 		ON reviews(`+sqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
+	return err
+}
+
+func migrateCIPanelPostedIndex(ctx context.Context, db *DB) error {
+	// The CI metrics export's ORDER BY and cursor must use the same normalized
+	// expression.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ci_panels_posted
+		ON ci_pr_panels(`+sqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
 	return err
 }
 

@@ -96,6 +96,17 @@ describe("@kenn-io/roborev-ui", () => {
     expect(screen.queryByText("No issues found.")).not.toBeInTheDocument();
   });
 
+  it("shows a ref whose first character is longer than the cut", () => {
+    render(ReviewProjectionView, {
+      projection: {
+        ...projection,
+        job: { ...projection.job, git_ref: "👨‍👩‍👧‍👦 task" },
+      },
+    });
+
+    expect(screen.getByTitle("👨‍👩‍👧‍👦 task")).toHaveTextContent("👨‍👩‍👧‍👦 task");
+  });
+
   it("rejects an unsupported projection schema", () => {
     render(ReviewProjectionView, {
       projection: { ...projection, schema_version: 2 } as ReviewProjection,

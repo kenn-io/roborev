@@ -50,6 +50,7 @@ func TestEnqueueJobStoresExperimentAtomically(t *testing.T) {
 		Experiment: &conflict,
 	})
 	require.ErrorContains(t, err, "experiment definition conflict")
+	require.ErrorContains(t, err, "use a new experiment ID")
 
 	var jobs, definitions, assignments int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))
@@ -159,7 +160,7 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 			SourceMachineID: testUUID("machine-a"),
 		},
 	} {
-		require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+		require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 	}
 
 	original := SyncableExperimentAssignment{
@@ -169,14 +170,22 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt, SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
+	ctx := t.Context()
+	s, err := db.newPullSession(ctx)
+	require.NoError(t, err)
+	defer s.close()
+	require.NoError(t, s.begin(ctx, false))
+	require.NoError(t, s.upsertPulledExperimentAssignment(ctx, original))
+	require.NoError(t, s.upsertPulledExperimentAssignment(ctx, original))
+	require.NoError(t, s.commit(ctx))
 
 	conflicting := original
 	conflicting.ExperimentID = "model-v1"
 	conflicting.SubjectHash = "subject-b"
 	conflicting.EffectiveConfigHash = "config-b"
-	require.Error(t, db.UpsertPulledExperimentAssignment(conflicting))
+	require.NoError(t, s.begin(ctx, false))
+	require.Error(t, s.upsertPulledExperimentAssignment(ctx, conflicting))
+	s.rollback()
 
 	assignments, err := db.GetExperimentAssignments(ReviewUnitJob, original.ReviewUnitUUID)
 	require.NoError(t, err)
@@ -198,7 +207,7 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
 		SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 
 	_, err = db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, GitRef: "review-sha", Agent: "codex",

@@ -13,11 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/pathenv"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -212,7 +215,8 @@ func (u Usage) CostComplete() bool {
 
 func formatCount(n int64) string {
 	switch {
-	case n >= 1_000_000:
+	// 999,950 and up would print as "1000.0k".
+	case n >= 999_950:
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	case n >= 1_000:
 		return fmt.Sprintf("%.1fk", float64(n)/1_000)
@@ -223,15 +227,6 @@ func formatCount(n int64) string {
 
 func resolveAgentsview() (string, error) {
 	return pathenv.LookPath("agentsview")
-}
-
-// FetchForSession queries agentsview for a session's token usage and
-// cost estimate. Returns nil (no error) when agentsview is not installed
-// or the session has no usage data.
-func FetchForSession(
-	ctx context.Context, sessionID string,
-) (*Usage, error) {
-	return FetchForSessionWithConfig(ctx, sessionID, FetchConfig{})
 }
 
 // FetchForSessionWithConfig queries a configured HTTP endpoint when
@@ -332,7 +327,7 @@ func FetchForSessionsWithConfig(
 			return nil, fmt.Errorf("agentsview batch usage omitted usage for session %q", result.RequestedID)
 		} else {
 			results[result.RequestedID] = SessionUsageResult{
-				Err: sessionUsageExitResult(result.ExitCode, result.Error),
+				Err: agentsviewExitResult("usage", result.ExitCode, result.Error),
 			}
 		}
 	}
@@ -371,20 +366,20 @@ func fetchForSessionCLI(
 		"session", "usage", sessionID, "--format", "json", "--no-sync",
 	)
 	// Older CLIs can still report costs, but their usage queries may sync sources.
-	if rejectsNoSync(err) {
+	if exitStderrContains(err, "unknown flag: --no-sync") {
 		out, err = runAgentsviewCommand(
 			ctx, timeout, binPath,
 			"session", "usage", sessionID, "--format", "json",
 		)
 	}
 	if err != nil {
-		if shouldFallbackToTokenUse(err) {
+		if exitStderrContains(err, "unknown command", "unknown subcommand") {
 			out, err = runAgentsviewCommand(ctx, timeout, binPath, "token-use", sessionID)
 			if err != nil {
-				return nil, handleTokenUseError(out, err)
+				return nil, handleAgentsviewCLIError("token-use", out, err, true)
 			}
 		} else {
-			return nil, handleSessionUsageError(err)
+			return nil, handleAgentsviewCLIError("usage", nil, err, false)
 		}
 	}
 
@@ -443,41 +438,38 @@ func runAgentsviewCommand(
 	return out, err
 }
 
-func shouldFallbackToTokenUse(err error) bool {
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || !isUsageSyntaxExitCode(exitErr.ExitCode()) {
-		return false
-	}
-	stderr := strings.ToLower(string(exitErr.Stderr))
-	return strings.Contains(stderr, "unknown command") ||
-		strings.Contains(stderr, "unknown subcommand")
-}
-
 func shouldFallbackFromBatch(err error) bool {
-	return shouldFallbackToTokenUse(err) || rejectsNoSync(err)
+	return exitStderrContains(err, "unknown command", "unknown subcommand", "unknown flag: --no-sync")
 }
 
-func rejectsNoSync(err error) bool {
+func exitStderrContains(err error, substrs ...string) bool {
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || !isUsageSyntaxExitCode(exitErr.ExitCode()) {
+	if !ok || (exitErr.ExitCode() != 1 && exitErr.ExitCode() != 64) {
 		return false
 	}
 	stderr := strings.ToLower(string(exitErr.Stderr))
-	return strings.Contains(stderr, "unknown flag: --no-sync")
-}
-
-func isUsageSyntaxExitCode(code int) bool {
-	return code == 1 || code == 64
-}
-
-func handleSessionUsageError(err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return sessionUsageExitResult(exitErr.ExitCode(), string(exitErr.Stderr))
+	for _, s := range substrs {
+		if strings.Contains(stderr, s) {
+			return true
+		}
 	}
-	return fmt.Errorf("agentsview usage: %w", err)
+	return false
 }
 
-func sessionUsageExitResult(code int, message string) error {
+func handleAgentsviewCLIError(subcmd string, out []byte, err error, allowExit1NotFound bool) error {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return fmt.Errorf("agentsview %s: %w", subcmd, err)
+	}
+	// Earlier token-use versions signalled not-found with exit 1 and
+	// empty output; later versions use the same 2/3 codes as session usage.
+	if allowExit1NotFound && exitErr.ExitCode() == 1 && len(out) == 0 && len(exitErr.Stderr) == 0 {
+		return nil
+	}
+	return agentsviewExitResult(subcmd, exitErr.ExitCode(), string(exitErr.Stderr))
+}
+
+func agentsviewExitResult(subcmd string, code int, message string) error {
 	// Codes 2 and 3 mean a missing session or missing usage data.
 	switch code {
 	case 2:
@@ -485,24 +477,8 @@ func sessionUsageExitResult(code int, message string) error {
 	case 3:
 		return ErrSessionWithoutUsage
 	default:
-		return fmt.Errorf("agentsview usage: exit %d: %s", code, message)
+		return fmt.Errorf("agentsview %s: exit %d: %s", subcmd, code, message)
 	}
-}
-
-func handleTokenUseError(out []byte, err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// Earlier token-use versions signalled not-found with exit 1 and
-		// empty output; later versions use the same 2/3 codes as session usage.
-		if exitErr.ExitCode() == 3 {
-			return ErrSessionWithoutUsage
-		}
-		if exitErr.ExitCode() == 2 ||
-			(exitErr.ExitCode() == 1 && len(out) == 0 && len(exitErr.Stderr) == 0) {
-			return nil
-		}
-		return fmt.Errorf("agentsview token-use: exit %d: %s", exitErr.ExitCode(), exitErr.Stderr)
-	}
-	return fmt.Errorf("agentsview token-use: %w", err)
 }
 
 func fetchForSessionHTTP(
@@ -529,8 +505,8 @@ func fetchForSessionHTTP(
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		detail := strings.TrimSpace(string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048+utf8.UTFMax))
+		detail := strings.TrimSpace(textcut.PrefixBytes(string(body), 2048))
 		if providerOutageStatus(resp.StatusCode) {
 			return nil, fmt.Errorf("%w: usage endpoint HTTP %s: %s", ErrUsageProviderOutage, resp.Status, detail)
 		}
@@ -557,6 +533,12 @@ func foundSessionUsage(payload SessionUsagePayload) (*Usage, error) {
 	return usage, err
 }
 
+// ValidateEndpoint checks the usage URL without making a request.
+func ValidateEndpoint(endpoint string) error {
+	_, err := expandEndpoint(endpoint, "example")
+	return err
+}
+
 func expandEndpoint(template, sessionID string) (string, error) {
 	const placeholder = "{session_id}"
 	if !strings.Contains(template, placeholder) {
@@ -565,10 +547,31 @@ func expandEndpoint(template, sessionID string) (string, error) {
 	endpoint := strings.ReplaceAll(
 		template, placeholder, url.PathEscape(sessionID),
 	)
-	if _, err := url.ParseRequestURI(endpoint); err != nil {
+	if err := checkRequestURL(endpoint); err != nil {
 		return "", fmt.Errorf("usage endpoint URL: %w", err)
 	}
 	return endpoint, nil
+}
+
+// checkRequestURL reports whether an HTTP client can send a request to rawURL.
+func checkRequestURL(rawURL string) error {
+	u, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("must be an http or https URL with a host, got %q", rawURL)
+	}
+	return checkRequestPort(u.Port())
+}
+
+func checkRequestPort(port string) error {
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return fmt.Errorf("invalid port %q: %w", port, err)
+		}
+	}
+	return nil
 }
 
 // UsageFromSessionPayload validates an AgentsView session-usage payload

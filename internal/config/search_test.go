@@ -13,8 +13,7 @@ import (
 )
 
 func TestSearchConfigLoadsKitEmbedderKeys(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[search.embeddings]
+	cfg := loadGlobalTOML(t, `[search.embeddings]
 base_url = "https://api.example.test/v1"
 model = "embed-large"
 dims = 1024
@@ -28,10 +27,7 @@ timeout_seconds = 9
 trust_private_network = true
 document_prefix = "title: none | text: "
 query_prefix = "task: search result | query: "
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	require.NotNil(t, cfg.Search.Embeddings)
 	assert.Equal(t, embedconfig.Embedder{
 		BaseURL:             "https://api.example.test/v1",
@@ -76,7 +72,7 @@ func TestSearchPrefixesAreLiteralGlobalConfigKeys(t *testing.T) {
 		got, err := GetConfigValue(cfg, key)
 		require.NoError(t, err)
 		assert.Equal(" ", got)
-		assert.Contains(ListConfigKeys(cfg), KeyValue{Key: key, Value: " "})
+		assert.Contains(listAllFields(reflect.ValueOf(cfg).Elem(), ""), KeyValue{Key: key, Value: " "})
 	}
 }
 
@@ -123,16 +119,12 @@ func TestSearchEmbeddingAPIKeySurvivesSaveAndLoad(t *testing.T) {
 }
 
 func TestSearchEmbeddingsDeprecatedAPIKeyEnvMigration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[search.embeddings]
+	cfg := loadGlobalTOML(t, `[search.embeddings]
 base_url = "https://api.voyageai.com/v1"
 model = "voyage-3-lite"
 dims = 512
 api_key_env = "VOYAGE_API_KEY"
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	require.NotNil(t, cfg.Search.Embeddings)
 	assert.Equal(t, secretref.Ref{Env: "VOYAGE_API_KEY"}, cfg.Search.Embeddings.APIKey)
 	legacyEnv, legacyNote := cfg.SearchEmbeddingsLegacyAPIKeyEnv()
@@ -143,17 +135,13 @@ api_key_env = "VOYAGE_API_KEY"
 }
 
 func TestSearchEmbeddingsExplicitAPIKeyWinsOverDeprecatedKey(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[search.embeddings]
+	cfg := loadGlobalTOML(t, `[search.embeddings]
 base_url = "https://api.voyageai.com/v1"
 model = "voyage-3-lite"
 dims = 512
 api_key_env = "OLD_KEY"
 api_key = { env = "NEW_KEY" }
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	require.NotNil(t, cfg.Search.Embeddings)
 	assert.Equal(t, secretref.Ref{Env: "NEW_KEY"}, cfg.Search.Embeddings.APIKey)
 	legacyEnv, legacyNote := cfg.SearchEmbeddingsLegacyAPIKeyEnv()
@@ -163,16 +151,12 @@ api_key = { env = "NEW_KEY" }
 }
 
 func TestSearchEmbeddingsEmptyDeprecatedAPIKeyEnvSetsNote(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`[search.embeddings]
+	cfg := loadGlobalTOML(t, `[search.embeddings]
 base_url = "https://api.voyageai.com/v1"
 model = "voyage-3-lite"
 dims = 512
 api_key_env = ""
-`), 0o600))
-
-	cfg, err := LoadGlobalFrom(path)
-	require.NoError(t, err)
+`)
 	legacyEnv, legacyNote := cfg.SearchEmbeddingsLegacyAPIKeyEnv()
 	assert.Empty(t, legacyEnv)
 	assert.Contains(t, legacyNote, `api_key = { env = "NAME" }`)

@@ -2,9 +2,9 @@ package mcpserver
 
 import (
 	_ "embed"
-	"encoding/base64"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/kit/mcpidentity"
 )
 
 // serverIconPNG is the browser app's favicon rendered at 256x256.
@@ -16,18 +16,21 @@ import (
 //go:embed assets/icon.png
 var serverIconPNG []byte
 
-// A data URI lets stdio and HTTP clients load the icon without an external URL.
-var serverIconSource = "data:image/png;base64," + base64.StdEncoding.EncodeToString(serverIconPNG)
+var serverIdentity = mustServerIdentity()
+
+func mustServerIdentity() *mcpidentity.Identity {
+	id, err := mcpidentity.New(mcp.Implementation{
+		Name:       "roborev",
+		WebsiteURL: "https://roborev.io",
+	}, serverIconPNG)
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
 
 func serverImplementation(version string) *mcp.Implementation {
-	return &mcp.Implementation{
-		Name:       "roborev",
-		Version:    version,
-		WebsiteURL: "https://roborev.io",
-		Icons: []mcp.Icon{{
-			Source:   serverIconSource,
-			MIMEType: "image/png",
-			Sizes:    []string{"256x256"},
-		}},
-	}
+	impl := serverIdentity.Implementation()
+	impl.Version = version
+	return impl
 }

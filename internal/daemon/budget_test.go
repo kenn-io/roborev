@@ -186,44 +186,35 @@ func TestBudgetFractionalBoundaries(t *testing.T) {
 	}
 }
 
-func TestBudgetRoutingWithZeroThresholdOnEmptyDay(t *testing.T) {
-	original, err := agent.Get("gemini")
-	require.NoError(t, err)
-	agent.Register(&agent.FakeAgent{NameStr: "gemini"})
-	t.Cleanup(func() { agent.Register(original) })
+func TestBudgetRoutingCheapAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name, cheap           string
+		limitCents, cheapCost int
+		spend                 storage.CostAggregate
+		want                  string
+	}{
+		{"zero threshold on empty day routes to cheaper agent", "gemini", 100, 5, storage.CostAggregate{}, "gemini"},
+		{"does not select test agent", "test", 500, 1, storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1, JobsTotal: 1}, "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original, err := agent.Get(tc.cheap)
+			require.NoError(t, err)
+			agent.Register(&agent.FakeAgent{NameStr: tc.cheap})
+			t.Cleanup(func() { agent.Register(original) })
 
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = "go"
-	cfg.Budget = config.BudgetConfig{
-		Enabled:           true,
-		DailyLimitCents:   100,
-		ReserveFloorCents: 100,
-		AgentCosts:        config.BudgetAgentCosts{"codex": 15, "gemini": 5},
+			cfg := config.DefaultConfig()
+			cfg.CodexCmd = "go"
+			cfg.Budget = config.BudgetConfig{
+				Enabled:           true,
+				DailyLimitCents:   tc.limitCents,
+				ReserveFloorCents: 100,
+				AgentCosts:        config.BudgetAgentCosts{"codex": 15, tc.cheap: tc.cheapCost},
+			}
+			router := NewBudgetRouter(&budgetSpendStub{spend: tc.spend}, nil)
+
+			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Name())
+		})
 	}
-	router := NewBudgetRouter(&budgetSpendStub{}, nil)
-
-	got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "gemini", got.Name())
-}
-
-func TestBudgetRoutingDoesNotSelectTestAgent(t *testing.T) {
-	original, err := agent.Get("test")
-	require.NoError(t, err)
-	agent.Register(&agent.FakeAgent{NameStr: "test"})
-	t.Cleanup(func() { agent.Register(original) })
-
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = "go"
-	cfg.Budget = config.BudgetConfig{
-		Enabled:           true,
-		DailyLimitCents:   500,
-		ReserveFloorCents: 100,
-		AgentCosts:        config.BudgetAgentCosts{"codex": 15, "test": 1},
-	}
-	router := NewBudgetRouter(&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1, JobsTotal: 1}}, nil)
-
-	got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", got.Name())
 }

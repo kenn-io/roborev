@@ -5,6 +5,7 @@
     panelCostUsd,
     panelElapsedStart,
     panelStatusLabel,
+    shortRef,
   } from "../../utils/roborev-panel";
   import {
     displayedJobType,
@@ -12,14 +13,15 @@
     reviewTypeLabel,
   } from "../../utils/roborev-review-type";
   import { formatRelativeTime } from "@kenn-io/kit-ui";
-  import StatusBadge from "./StatusBadge.svelte";
-  import VerdictBadge from "./VerdictBadge.svelte";
+  import StatusBadge from "@kenn-io/roborev-ui/status-badge";
+  import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
 
   interface Props {
     job: ReviewJob;
     selected: boolean;
     highlighted: boolean;
     onclick: () => void;
+    onfocus?: (() => void) | undefined;
     members?: ReviewJob[] | undefined;
     member?: boolean;
     expandable?: boolean;
@@ -31,6 +33,7 @@
     selected,
     highlighted,
     onclick,
+    onfocus,
     members,
     member = false,
     expandable = false,
@@ -43,11 +46,20 @@
   const jobType = $derived(displayedJobType(job.job_type));
   const typeLabel = $derived(reviewTypeColumnLabel(job));
 
-  function formatElapsed(j: ReviewJob): string {
-    const startedAt = panelElapsedStart(j, members);
+  const startedAt = $derived(panelElapsedStart(job, members));
+  let now = $state(Date.now());
+
+  $effect(() => {
+    if (!startedAt || job.finished_at) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+
+  function formatElapsed(): string {
     if (!startedAt) return "--";
     const start = new Date(startedAt).getTime();
-    const end = j.finished_at ? new Date(j.finished_at).getTime() : Date.now();
+    const end = job.finished_at ? new Date(job.finished_at).getTime() : now;
     const secs = Math.floor((end - start) / 1000);
     if (secs < 60) return `${secs}s`;
     const mins = Math.floor(secs / 60);
@@ -62,11 +74,6 @@
     const cost = panelCostUsd(j, members);
     if (cost === null) return "--";
     return `~$${cost.toFixed(2)}`;
-  }
-
-  function shortRef(ref: string): string {
-    if (ref.length > 10) return ref.slice(0, 8);
-    return ref;
   }
 
   // Grouped like the TUI's findings column: critical and high together,
@@ -98,7 +105,10 @@
   role="button"
   tabindex="0"
   {onclick}
+  {onfocus}
   onkeydown={(e) => {
+    // Keys on the expand arrow are the arrow's own.
+    if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") onclick();
   }}
 >
@@ -106,7 +116,11 @@
     <span class="job-id">{job.id}</span>
   </td>
   <td class="col-ref" class:tree-cell={expandable || member}>
-    <span class="ref-line" class:ref-line--member={member}>
+    <span
+      class="ref-line"
+      class:ref-line--member={member}
+      class:ref-line--range={job.git_ref.includes("..")}
+    >
       {#if expandable}
         <button
           class="chevron"
@@ -183,7 +197,7 @@
   </td>
   <td class="col-closed">{closedLabel(job)}</td>
   <td class="col-elapsed">
-    {formatElapsed(job)}
+    {formatElapsed()}
   </td>
   <td class="col-cost">
     {formatCost(job)}
@@ -338,6 +352,19 @@
     flex: 1 6 auto;
     color: var(--text-secondary);
     text-overflow: ellipsis;
+  }
+
+  /* A range is wide, so its subject takes only what the branch leaves,
+     rather than the column growing past the others. */
+  .ref-line--range .commit-subject {
+    min-width: 0;
+    flex-basis: 0;
+  }
+
+  /* It also runs into the cell's right padding, which keeps a short
+     branch whole on a phone without widening the column. */
+  .ref-line--range {
+    margin-right: calc(-1 * var(--space-4));
   }
 
   .panel-status {

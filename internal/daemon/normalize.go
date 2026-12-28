@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/kit/textcut"
 )
 
 // ansiEscapePattern matches ANSI escape sequences (colors, cursor movement, etc.)
@@ -206,11 +208,7 @@ func NormalizeClaudeOutput(line string) *OutputLine {
 		// System messages (e.g., init)
 		if msg.Subtype == "init" {
 			if msg.SessionID != "" {
-				sessionPrefix := msg.SessionID
-				if len(sessionPrefix) > 8 {
-					sessionPrefix = sessionPrefix[:8]
-				}
-				return &OutputLine{Text: "[Session: " + sessionPrefix + "...]", Type: "text"}
+				return &OutputLine{Text: "[Session: " + textcut.PrefixRunes(msg.SessionID, 8) + "...]", Type: "text"}
 			}
 		}
 		return nil

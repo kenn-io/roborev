@@ -9,6 +9,8 @@ import (
 	_ "time/tzdata"
 
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/roborev/cmd/roborev/internal/clihelp"
 )
 
 var (
@@ -113,7 +115,7 @@ func newRootCmd() *cobra.Command {
 
 	applyCommandGrammar(rootCmd)
 	rootCmd.AddCommand(cliSearchCmd(rootCmd))
-	applyRootHelp(rootCmd)
+	clihelp.Apply(rootCmd, stableCommandPath, canonicalCommandText)
 	configureCLIErrors(rootCmd)
 	return rootCmd
 }

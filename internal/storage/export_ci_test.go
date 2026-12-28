@@ -226,7 +226,6 @@ func seedPostedPanel(t *testing.T, db *DB, pr int, sha, outcome string) *CIPanel
 func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	posted := seedPostedPanel(t, db, 1, "sha-posted", PanelOutcomeReviewPosted)
 	assignment := &ExperimentAssignmentInput{
@@ -284,7 +283,6 @@ func TestExportCIMetricsIncludesOnlyPostedPanels(t *testing.T) {
 func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	panel := seedPostedPanel(t, db, 3, "sha-legacy", PanelOutcomeReviewPosted)
 	// Simulate a row finalized before outcome persistence existed.
@@ -310,7 +308,6 @@ func TestExportCIMetricsLegacyRowsAreUnknown(t *testing.T) {
 func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
@@ -346,7 +343,6 @@ func TestExportCIMetricsSurvivesCascadeRepoDeletion(t *testing.T) {
 func TestExportCIMetricsCursorPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	seedPostedPanel(t, db, 10, "sha-a", PanelOutcomeReviewPosted)
 	seedPostedPanel(t, db, 11, "sha-b", PanelOutcomeGiveupPosted)
@@ -364,10 +360,64 @@ func TestExportCIMetricsCursorPagination(t *testing.T) {
 	assert.NotEqual(t, first.Panels[0].HeadSHA, second.Panels[0].HeadSHA)
 }
 
+func TestExportCIMetricsPagesTiedPanelsWithTheirOwnRecords(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	jobs, experiments := map[string][]uuid.UUID{}, map[string][]string{}
+	for i, panel := range []struct{ sha, posted, experiment string }{
+		{"sha-a", "2026-07-01 10:00:00", "exp-a"},
+		{"sha-b", "2026-07-01T10:00:00Z", "exp-b"},
+		{"sha-c", "2026-07-01T12:00:00.5+02:00", ""},
+		{"sha-d", "2026-07-01 09:59:59", "exp-d"},
+	} {
+		seeded := seedPostedPanel(t, db, 10+i, panel.sha, PanelOutcomeReviewPosted)
+		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = ? WHERE id = ?`, panel.posted, seeded.ID)
+		require.NoError(t, err)
+		experiments[panel.sha] = []string{}
+		if panel.experiment != "" {
+			assignExperiment(t, db, ReviewUnitPanel, seeded.PanelRunUUID, panel.experiment)
+			experiments[panel.sha] = []string{panel.experiment}
+		}
+		members, err := db.GetPanelMembers(seeded.PanelRunUUID)
+		require.NoError(t, err)
+		require.NotEmpty(t, members)
+		for _, member := range members {
+			jobs[panel.sha] = append(jobs[panel.sha], *member.UUID)
+		}
+	}
+
+	// Each page must release its connection before it reads anything else.
+	db.SetMaxOpenConns(1)
+	for _, limit := range []int{1, 2} {
+		var shas []string
+		opts := ExportCIMetricsOptions{Limit: limit}
+		for {
+			page, err := db.ExportCIMetrics(opts)
+			require.NoError(t, err)
+			require.Len(t, page.Panels, limit)
+			for _, panel := range page.Panels {
+				shas = append(shas, panel.HeadSHA)
+				assert.Equal(t, experiments[panel.HeadSHA], experimentIDs(panel.Experiments), panel.HeadSHA)
+				var memberIDs []uuid.UUID
+				for _, job := range panel.Jobs {
+					if job.Role == PanelRoleMember {
+						memberIDs = append(memberIDs, job.JobUUID)
+					}
+				}
+				assert.Equal(t, jobs[panel.HeadSHA], memberIDs, panel.HeadSHA)
+			}
+			if !page.Truncated {
+				break
+			}
+			opts.Cursor = *page.NextCursor
+		}
+		assert.Equal(t, []string{"sha-d", "sha-a", "sha-b", "sha-c"}, shas)
+	}
+}
+
 func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	seedPostedPanel(t, db, 20, "sha-c", PanelOutcomeReviewPosted)
 	raw, err := json.Marshal(ciMetricsCursor{
@@ -417,7 +467,6 @@ func seedPanelEraMarker(t *testing.T, db *DB, createdAt string) {
 func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -482,7 +531,6 @@ func TestExportCIMetricsLegacyCombinesPseudopanel(t *testing.T) {
 func TestExportCIMetricsLegacyPartialSuccessUnit(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -540,7 +588,6 @@ func TestExportCIMetricsLegacyPartialSuccessUnit(t *testing.T) {
 func TestExportCIMetricsLegacyExcludesUnfinishedMigrationCancels(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -566,7 +613,6 @@ func TestExportCIMetricsLegacyExcludesUnfinishedMigrationCancels(t *testing.T) {
 func TestExportCIMetricsLegacyUsesRepoIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"),
 		"git@github.com:owner/project.git")
@@ -590,7 +636,6 @@ func TestExportCIMetricsLegacyUsesRepoIdentity(t *testing.T) {
 func TestExportCIMetricsLegacyBoundedToPrePanelEra(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedLegacyCIJob(t, db, repo.ID, "base..head-pre", "codex",
@@ -626,7 +671,6 @@ func TestExportCIMetricsLegacyBoundedToPrePanelEra(t *testing.T) {
 func TestExportCIMetricsLegacyExcludesNonAdjacentReReview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -650,7 +694,6 @@ func TestExportCIMetricsLegacyExcludesNonAdjacentReReview(t *testing.T) {
 func TestExportCIMetricsLegacyPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
@@ -680,7 +723,6 @@ func TestExportCIMetricsLegacyPagination(t *testing.T) {
 func TestExportCIMetricsRejectsCursorModeMismatch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPostedPanel(t, db, 40, "sha-panel", PanelOutcomeReviewPosted)
@@ -709,7 +751,6 @@ func TestExportCIMetricsRejectsCursorModeMismatch(t *testing.T) {
 func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPostedPanel(t, db, 50, "sha-panel-only", PanelOutcomeReviewPosted)
@@ -734,7 +775,6 @@ func TestExportCIMetricsLegacyAndPanelModesAreDisjoint(t *testing.T) {
 func TestExportCIMetricsSuppressedReview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	seedPostedPanel(t, db, 71, "head-suppressed", "review_suppressed")
 	page, err := db.ExportCIMetrics(ExportCIMetricsOptions{})
 	require.NoError(t, err)

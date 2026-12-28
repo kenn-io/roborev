@@ -6,24 +6,64 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/agenthook"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 // runner shells out through kit's defensive git runner so inherited git
 // environment variables do not affect repository discovery.
 var runner = gitcmd.New()
 
+// IgnoredHooksWarning explains how to select the installed hooks when
+// Git uses another directory.
+func IgnoredHooksWarning(ctx context.Context, root string) string {
+	if NotInstalled(ctx, root, "post-commit") {
+		return ""
+	}
+	installed, err := gitrepo.HooksPath(ctx, root)
+	if err != nil {
+		return ""
+	}
+	effective, err := git.EffectiveHooksPath(ctx, root)
+	if err != nil || canonicalizePath(installed) == canonicalizePath(effective) {
+		return ""
+	}
+	return fmt.Sprintf("Warning: Reviews may not run. roborev installed hooks in %s, but core.hooksPath points Git to %s.\n"+
+		"Ignore this warning if the hooks there already run roborev or this repo's hooks.\n"+
+		"To use this repo's own hooks, run: %s\n"+
+		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, root, installed), effective)
+}
+
+// hooksPathCommand builds the command that points core.hooksPath at dir in the
+// repository at root.
+func hooksPathCommand(goos, root, dir string) string {
+	// BuildCommand fails only for a blank executable.
+	commands, _ := agenthook.BuildCommand("git", "-C", root, "config", "--local", "core.hooksPath", dir)
+	if goos != "windows" {
+		return commands.POSIX
+	}
+	// PowerShell expands $ and backticks inside double quotes.
+	if strings.ContainsAny(root+dir, "$`") {
+		return commands.PowerShell
+	}
+	return fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", root, dir)
+}
+
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
-// binaryPath. Only hook files containing roborev marker comments are
-// modified; unmanaged hooks are left alone. Returns whether any managed
-// hooks were found. A repoPath that is not a git repository is not an
-// error: it reports (false, nil) so callers can sweep registered repos
-// that may have been deleted.
-func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, error) {
+// binaryPath. With keepWorking, a hook keeps the path installedWorkingBinary returns.
+// Only hook files containing roborev marker comments are modified; unmanaged
+// hooks are left alone. Returns whether any managed hooks were found. A repoPath
+// that is not a git repository is not an error: it reports (false, nil) so
+// callers can sweep registered repos that may have been deleted.
+func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string, keepWorking bool) (bool, error) {
 	root, err := gitrepo.Root(ctx, repoPath)
 	if err != nil {
 		return false, nil
@@ -35,33 +75,82 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 
 	var found bool
 	var errs []error
-	for _, hookName := range []string{"post-commit", "post-rewrite", "pre-push"} {
-		managed, err := hookFileHasRoborevMarker(filepath.Join(hooksDir, hookName), hookName)
+	for _, hookName := range HookNames {
+		managed, err := repairHook(hooksDir, hookName, binaryPath, keepWorking)
+		found = found || managed
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s hook: %w", hookName, err))
-			continue
-		}
-		if !managed {
-			continue
-		}
-		found = true
-		if err := InstallWithOptions(hooksDir, hookName, InstallOptions{
-			BinaryPath: binaryPath,
-		}); err != nil {
-			errs = append(errs, err)
 		}
 	}
 
 	return found, errors.Join(errs...)
 }
 
+func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
+	path := filepath.Join(dir, name)
+	managed, err := hookFileHasRoborevMarker(path, name)
+	if err != nil {
+		return false, err
+	}
+	migrate := false
+	if isHuskyWrapperDir(dir) {
+		dir = filepath.Dir(dir)
+		migrate = managed
+		if !managed {
+			managed, err = hookFileHasRoborevMarker(filepath.Join(dir, name), name)
+		}
+	}
+	if !managed {
+		return false, err
+	}
+	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary, KeepWorking: keepWorking}); err != nil {
+		return true, err
+	}
+	if migrate {
+		return true, Uninstall(path)
+	}
+	return true, nil
+}
+
+// installedWorkingBinary returns the installed executable to keep during automatic repair.
+// Versioned package directories should give way to a stable shim.
+func installedWorkingBinary(path string) string {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return workingBinary(string(content))
+}
+
+func workingBinary(content string) string {
+	managed := false
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		if !managed {
+			managed = isRoborevMarker(line)
+			continue
+		}
+		if line == roborevHookEndMarker {
+			break
+		}
+		if value, ok := strings.CutPrefix(line, "ROBOREV="); ok {
+			path, err := strconv.Unquote(value)
+			if err == nil && filepath.IsAbs(path) && versionedManagerInstall(path) == "" && isExecutableFile(path) {
+				return path
+			}
+			break
+		}
+	}
+	return ""
+}
+
 // HookBinaryStale reports whether the repo's named hook is roborev-managed
-// but bakes a binary path other than binaryPath. Read-only: callers that
+// but needs a replacement binary. Read-only: callers that
 // cannot rewrite the hook (e.g. the daemon when hooks live inside the
 // working tree) use this to detect and warn about stale hooks that
 // NeedsUpgrade misses because the version marker is current.
 func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -73,7 +162,7 @@ func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string)
 	if !strings.Contains(strings.ToLower(s), "# roborev "+hookName+" hook") {
 		return false
 	}
-	return !hookUsesBinary(s, binaryPath)
+	return !hookUsesBinary(s, binaryPath) && workingBinary(s) == ""
 }
 
 // HooksInsideGitDir reports whether the repo's effective hooks directory and
@@ -84,7 +173,7 @@ func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string)
 // processes and automatic CLI maintenance must only write hooks when this
 // reports true. Explicit installation and repair may opt into other locations.
 func HooksInsideGitDir(ctx context.Context, repoPath string) (bool, error) {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false, fmt.Errorf("get hooks path: %w", err)
 	}
@@ -106,7 +195,7 @@ func HooksInsideGitDir(ctx context.Context, repoPath string) (bool, error) {
 	if !inside(canonicalizePath(hooksDir)) {
 		return false, nil
 	}
-	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+	for _, name := range HookNames {
 		path := filepath.Join(hooksDir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) {

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -32,10 +31,7 @@ func executeKataCmd(t *testing.T, args ...string) (string, string, error) {
 func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 	edited := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/kata/discussion" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "42", r.URL.Query().Get("job_id"))
 			w.Header().Set("Content-Type", "application/json")
@@ -81,8 +77,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 					},
 				}},
 			})
-			return true
-		},
+		}},
 	})
 
 	stdout, _, err := executeKataCmd(t, "show", "42")
@@ -108,13 +103,10 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 func TestKataCreateAndIncompleteError(t *testing.T) {
 	var state, msg string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/kata/publish" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/kata/publish": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			var req daemon.KataPublishRequest
-			require.NoError(t, json.UnmarshalRead(r.Body, &req))
+			assert.NoError(t, json.UnmarshalRead(r.Body, &req))
 			assert.Equal(t, int64(42), req.JobID)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
@@ -125,8 +117,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 				Roots:        []kata.FindingRoot{},
 				Message:      msg,
 			})
-			return true
-		},
+		}},
 	})
 
 	state = "partial"
@@ -155,12 +146,9 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 	var got daemon.KataCommentRequest
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/kata/comment" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/kata/comment": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
-			require.NoError(t, json.UnmarshalRead(r.Body, &got))
+			assert.NoError(t, json.UnmarshalRead(r.Body, &got))
 			w.Header().Set("Content-Type", "application/json")
 			replyReason := ""
 			if got.Reason != nil {
@@ -181,8 +169,7 @@ func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 				ReplyToUID: "C0000000000000000000000001",
 				Changed:    true,
 			})
-			return true
-		},
+		}},
 	})
 
 	evidence := "Middleware checks nil session in middleware.go:24 before auth.go:42 runs."
@@ -262,34 +249,12 @@ func TestRenderKataDiscussionShowsRefuteReasons(t *testing.T) {
 	assert.Contains(t, text, "Raw body kept visible.")
 }
 
-func TestForegroundFixPromptsIncludeKataDiscussionSeparately(t *testing.T) {
-	discussion := "Kata finding discussions below come from Kata.\n- Finding 1:\n  - Kata refute by alice: \"Handled upstream.\""
-
-	single := buildGenericFixPromptWithMetadataForRef("Finding 1: bug", "", nil, discussion, config.FixCommitMetadata{}, "", "abc1234")
-	assert.Contains(t, single, "## Kata Finding Discussions")
-	assert.Contains(t, single, "Handled upstream.")
-	assert.NotContains(t, single, "## User Comments")
-
-	batch := buildBatchFixPromptWithMetadata([]batchEntry{{
-		jobID:          11,
-		job:            &storage.ReviewJob{ID: 11, GitRef: "abc1234"},
-		review:         &storage.Review{Output: "Finding 1: bug"},
-		kataDiscussion: discussion,
-	}}, "", config.FixCommitMetadata{}, "")
-	assert.Contains(t, batch, "## Kata Finding Discussions")
-	assert.Contains(t, batch, "Handled upstream.")
-	assert.NotContains(t, batch, "## User Comments")
-}
-
 func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T) {
 	wantUUID := uuid.New()
 	otherUUID := uuid.New()
 	var returnedUUID *uuid.UUID
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/kata/discussion" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
 				State:      "complete",
@@ -298,8 +263,7 @@ func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T
 				Roots:      []kata.FindingRoot{},
 				PromptText: "Kata finding discussions",
 			})
-			return true
-		},
+		}},
 	})
 
 	addr := getDaemonEndpoint().BaseURL()

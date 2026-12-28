@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 	"uuid"
@@ -13,9 +14,24 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+// panelRunOpts returns enqueue options for one panel run: memberCount members
+// named m0, m1, ... and a synthesis, each a copy of base stamped with a new run
+// UUID. EnqueuePanelRun assigns the panel roles and the synthesis job type.
+func panelRunOpts(base storage.EnqueueOpts, memberCount int) ([]storage.EnqueueOpts, storage.EnqueueOpts) {
+	runUUID := uuid.New()
+	base.PanelRunUUID = &runUUID
+	members := make([]storage.EnqueueOpts, memberCount)
+	for i := range members {
+		members[i] = base
+		members[i].PanelMemberName = fmt.Sprintf("m%d", i)
+		members[i].PanelMemberIndex = i
+	}
+	return members, base
+}
+
 // enqueueServerPanelRun builds a panel run (members queued, synthesis blocked)
 // directly against the server's DB and returns the run UUID, member jobs, and
-// the synthesis job. It mirrors db.EnqueuePanelRun's queued/blocked layout.
+// the synthesis job.
 func enqueueServerPanelRun(
 	t *testing.T, db *storage.DB, memberCount int,
 ) (uuid.UUID, []*storage.ReviewJob, *storage.ReviewJob) {
@@ -25,36 +41,15 @@ func enqueueServerPanelRun(
 	commit, err := db.GetOrCreateCommit(repo.ID, "deadbeef", "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
-	runUUID := uuid.New()
-	opts := make([]storage.EnqueueOpts, 0, memberCount)
-	for i := range memberCount {
-		opts = append(opts, storage.EnqueueOpts{
-			RepoID:           repo.ID,
-			CommitID:         commit.ID,
-			GitRef:           "deadbeef",
-			Agent:            "test",
-			JobType:          storage.JobTypeReview,
-			PanelRunUUID:     &runUUID,
-			PanelRole:        storage.PanelRoleMember,
-			PanelName:        "panel",
-			PanelMemberName:  "member",
-			PanelMemberIndex: i,
-		})
-	}
-	synthesis := storage.EnqueueOpts{
-		RepoID:       repo.ID,
-		CommitID:     commit.ID,
-		GitRef:       "deadbeef",
-		Agent:        "test",
-		PanelRunUUID: &runUUID,
-		PanelRole:    storage.PanelRoleSynthesis,
-		PanelName:    "panel",
-	}
+	opts, synthesis := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "deadbeef", Agent: "test",
+		JobType: storage.JobTypeReview, PanelName: "panel",
+	}, memberCount)
 	members, synth, err := db.EnqueuePanelRun(opts, synthesis)
 	require.NoError(t, err)
 	require.Len(t, members, memberCount)
 	require.NotNil(t, synth)
-	return runUUID, members, synth
+	return *synthesis.PanelRunUUID, members, synth
 }
 
 func enqueueServerCIPanelRun(

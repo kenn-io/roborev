@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,14 +26,14 @@ func managedNoRuntime(t *testing.T, label string) (starts *int, units *[]string)
 	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
 	if label != "" {
 		require.NoError(t, os.WriteFile(filepath.Join(config.DataDir(), "config.toml"),
-			[]byte("daemon_service_unit = \""+label+"\"\n"), 0o644))
+			[]byte("daemon_service_unit = '"+label+"'\n"), 0o644))
 	}
 	oldWait, oldService := managedDaemonWait, startDaemonService
 	t.Cleanup(func() { managedDaemonWait, startDaemonService = oldWait, oldService })
 	managedDaemonWait = 300 * time.Millisecond
 	starts, units = new(int), new([]string)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
-	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	cleanupZombieDaemons = func() int { return 0 }
 	startDaemonForEnsure = func() error { *starts++; return nil }
 	startDaemonService = func(_ context.Context, unit string) error { *units = append(*units, unit); return nil }
 	return starts, units
@@ -187,4 +188,52 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	})
 	assert.Equal(t, []int{1234}, drained, "the unowned daemon is still stopped")
 	assert.Zero(t, ensures, "no detached replacement in managed mode")
+}
+
+func TestDaemonStartAdvice(t *testing.T) {
+	const escaped = `roborev@my\x2dproject.service`
+	for _, tc := range []struct{ name, unit, command, advice string }{
+		{"unmanaged", "", "roborev daemon start", "run roborev daemon start"},
+		{"server", "", "", "--server"},
+		{"managed", "", "", "start the daemon through its service manager"},
+		{"plain unit", "example.service", serviceStartCommand + " " + serviceUnit("example.service"), ""},
+		{"escaped unit", escaped, serviceStartCommand + " '" + serviceUnit(escaped) + "'", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			managedNoRuntime(t, tc.unit)
+			if tc.name == "unmanaged" {
+				t.Setenv("ROBOREV_NO_AUTOSTART", "")
+			}
+			if tc.name == "server" {
+				serverAddr = "http://127.0.0.1:1"
+			}
+			command, advice := daemonStartAdvice()
+			assert.Equal(t, tc.command, command)
+			if tc.unit != "" {
+				assert.Equal(t, "run "+tc.command, advice)
+			} else {
+				assert.Contains(t, advice, tc.advice)
+			}
+			if tc.name == "unmanaged" || tc.name == "managed" {
+				q := checkDaemon(ErrDaemonNotRunning)
+				assert.Equal(t, tc.command, q.FixCommand)
+				fix := checkDoctorDaemon(&doctorEnv{pingErr: ErrDaemonNotRunning})[0].Fix
+				if command == "" {
+					assert.Contains(t, q.Details, advice)
+					assert.Equal(t, advice, fix)
+				} else {
+					assert.Equal(t, command, fix)
+				}
+			}
+		})
+	}
+	t.Run("refused key", func(t *testing.T) {
+		isolateDaemonSelection(t)
+		t.Setenv("ROBOREV_NO_AUTOSTART", "")
+		serverAddr = "http://127.0.0.1:7373"
+		q := checkDaemon(&url.Error{Op: "Get", URL: serverAddr + "/api/ping", Err: daemon.ErrDaemonAccessDenied})
+		assert.Contains(t, q.Details, "refused the key")
+		assert.NotContains(t, q.Details, "/api/ping")
+		assert.Equal(t, daemon.LocalAuthKeyHint, q.FixCommand)
+	})
 }

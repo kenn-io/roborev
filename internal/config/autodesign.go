@@ -15,15 +15,7 @@ type AutoDesignReviewConfig struct {
 	Enabled     bool `toml:"enabled" comment:"Enable the automatic design review decider. Off by default."`
 	HookEnabled bool `toml:"hook_enabled" comment:"Enable the automatic design review decider only for post-commit hook reviews. Off by default."`
 
-	MinDiffLines   int `toml:"min_diff_lines" comment:"Diffs below this line count skip design review automatically."`
-	LargeDiffLines int `toml:"large_diff_lines" comment:"Diffs at or above this line count trigger a design review automatically."`
-	LargeFileCount int `toml:"large_file_count" comment:"Commits touching at least this many files trigger a design review automatically."`
-
-	TriggerPaths []string `toml:"trigger_paths" comment:"Doublestar globs; any changed file matching triggers a design review."`
-	SkipPaths    []string `toml:"skip_paths" comment:"Doublestar globs; a commit whose changed files all match is skipped."`
-
-	TriggerMessagePatterns []string `toml:"trigger_message_patterns" comment:"Regexes over the commit subject; a match triggers a design review."`
-	SkipMessagePatterns    []string `toml:"skip_message_patterns" comment:"Regexes over the commit subject; a match skips the design review."`
+	AutoDesignHeuristics
 
 	ClassifierTimeoutSeconds int `toml:"classifier_timeout_seconds" comment:"Per-classify-job timeout."`
 	ClassifierMaxPromptSize  int `toml:"classifier_max_prompt_size" comment:"Cap on classifier prompt size in bytes."`
@@ -36,66 +28,19 @@ type AutoDesignReviewRepoConfig struct {
 	Enabled     *bool `toml:"enabled" comment:"Override the global auto design review setting for this repo. Omit to inherit."`
 	HookEnabled *bool `toml:"hook_enabled" comment:"Override post-commit-hook-only automatic design review for this repo. Omit to inherit."`
 
-	MinDiffLines   int `toml:"min_diff_lines"`
-	LargeDiffLines int `toml:"large_diff_lines"`
-	LargeFileCount int `toml:"large_file_count"`
-
-	TriggerPaths []string `toml:"trigger_paths"`
-	SkipPaths    []string `toml:"skip_paths"`
-
-	TriggerMessagePatterns []string `toml:"trigger_message_patterns"`
-	SkipMessagePatterns    []string `toml:"skip_message_patterns"`
+	AutoDesignHeuristics
 
 	ClassifierTimeoutSeconds int `toml:"classifier_timeout_seconds"`
 	ClassifierMaxPromptSize  int `toml:"classifier_max_prompt_size"`
 }
 
-// AutoDesignHeuristics is the resolved heuristic configuration returned by
-// ResolveAutoDesignHeuristics. Matches internal/review/autotype.Heuristics
-// field-for-field so callers can construct one from the other; keeping the
-// type here avoids a circular import.
-type AutoDesignHeuristics struct {
-	MinDiffLines   int
-	LargeDiffLines int
-	LargeFileCount int
+// AutoDesignHeuristics aliases autotype.Heuristics so config and autotype share
+// one definition, default table, and validator.
+type AutoDesignHeuristics = autotype.Heuristics
 
-	TriggerPaths []string
-	SkipPaths    []string
-
-	TriggerMessagePatterns []string
-	SkipMessagePatterns    []string
-}
-
-// DefaultAutoDesignHeuristics returns the embedded fallback values. Keep in
-// sync with autotype.DefaultHeuristics.
+// DefaultAutoDesignHeuristics returns the embedded fallback values.
 func DefaultAutoDesignHeuristics() AutoDesignHeuristics {
-	return AutoDesignHeuristics{
-		MinDiffLines:   10,
-		LargeDiffLines: 500,
-		LargeFileCount: 10,
-		TriggerPaths: []string{
-			"**/migrations/**",
-			"**/schema/**",
-			"**/*.sql",
-			"docs/superpowers/specs/**",
-			"docs/design/**",
-			"docs/plans/**",
-			"**/*-design.md",
-			"**/*-plan.md",
-		},
-		SkipPaths: []string{
-			"**/*.md",
-			"**/*_test.go",
-			"**/*.spec.*",
-			"**/testdata/**",
-		},
-		TriggerMessagePatterns: []string{
-			`\b(refactor|redesign|rewrite|architect|breaking)\b`,
-		},
-		SkipMessagePatterns: []string{
-			`^(docs|test|style|chore)(\(.+\))?:`,
-		},
-	}
+	return autotype.DefaultHeuristics()
 }
 
 // ResolveAutoDesignEnabled returns true if auto design review is enabled for
@@ -162,10 +107,10 @@ func ResolveAutoDesignHeuristics(repoPath string, globalCfg *Config) AutoDesignH
 func AutoDesignHeuristicsFromConfig(repoCfg *RepoConfig, globalCfg *Config) AutoDesignHeuristics {
 	h := DefaultAutoDesignHeuristics()
 	if globalCfg != nil {
-		h = overlayAutoDesignGlobal(h, globalCfg.AutoDesignReview)
+		h = overlayAutoDesign(h, globalCfg.AutoDesignReview.AutoDesignHeuristics)
 	}
 	if repoCfg != nil {
-		h = overlayAutoDesignRepo(h, repoCfg.AutoDesignReview)
+		h = overlayAutoDesign(h, repoCfg.AutoDesignReview.AutoDesignHeuristics)
 	}
 	return h
 }
@@ -215,52 +160,7 @@ func designAgentPinned(repoCfg *RepoConfig, globalCfg *Config) bool {
 	return false
 }
 
-// Validate compiles each regex and checks each glob, surfacing invalid
-// trigger/skip patterns so config typos fail loudly instead of silently
-// suppressing every auto-design dispatch at runtime. Delegates to
-// autotype.Heuristics.Validate so the pattern checks live in one place.
-func (h AutoDesignHeuristics) Validate() error {
-	return autotype.Heuristics{
-		MinDiffLines:           h.MinDiffLines,
-		LargeDiffLines:         h.LargeDiffLines,
-		LargeFileCount:         h.LargeFileCount,
-		TriggerPaths:           h.TriggerPaths,
-		SkipPaths:              h.SkipPaths,
-		TriggerMessagePatterns: h.TriggerMessagePatterns,
-		SkipMessagePatterns:    h.SkipMessagePatterns,
-	}.Validate()
-}
-
-func overlayAutoDesignGlobal(base AutoDesignHeuristics, over AutoDesignReviewConfig) AutoDesignHeuristics {
-	if over.MinDiffLines > 0 {
-		base.MinDiffLines = over.MinDiffLines
-	}
-	if over.LargeDiffLines > 0 {
-		base.LargeDiffLines = over.LargeDiffLines
-	}
-	if over.LargeFileCount > 0 {
-		base.LargeFileCount = over.LargeFileCount
-	}
-	// nil vs non-nil empty is distinguishable: unset keeps the base
-	// defaults; an explicit empty TOML list (e.g. trigger_paths = [])
-	// clears them. Using len(...) > 0 would silently conflate the two
-	// and prevent users from disabling a heuristic family.
-	if over.TriggerPaths != nil {
-		base.TriggerPaths = over.TriggerPaths
-	}
-	if over.SkipPaths != nil {
-		base.SkipPaths = over.SkipPaths
-	}
-	if over.TriggerMessagePatterns != nil {
-		base.TriggerMessagePatterns = over.TriggerMessagePatterns
-	}
-	if over.SkipMessagePatterns != nil {
-		base.SkipMessagePatterns = over.SkipMessagePatterns
-	}
-	return base
-}
-
-func overlayAutoDesignRepo(base AutoDesignHeuristics, over AutoDesignReviewRepoConfig) AutoDesignHeuristics {
+func overlayAutoDesign(base, over AutoDesignHeuristics) AutoDesignHeuristics {
 	if over.MinDiffLines > 0 {
 		base.MinDiffLines = over.MinDiffLines
 	}

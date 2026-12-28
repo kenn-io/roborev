@@ -34,7 +34,6 @@ type reviewSearcher interface {
 
 type searchReconciler interface {
 	Run(context.Context) error
-	Wake()
 	WakeChanges()
 	WakeJob(int64)
 	Health() searchindex.HealthSnapshot
@@ -79,7 +78,11 @@ func (s *Server) startSearch(ctx context.Context) {
 					if event.JobID > 0 {
 						s.searchReconciler.WakeJob(event.JobID)
 					} else {
-						s.searchReconciler.Wake()
+						// Remaps and commit-level comments span several jobs. The
+						// search_changes triggers already logged each row they
+						// wrote, so draining that log is enough; a full mirror
+						// rescan would re-render every review.
+						s.searchReconciler.WakeChanges()
 					}
 				}
 			}

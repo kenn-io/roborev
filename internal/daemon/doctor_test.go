@@ -36,9 +36,7 @@ func TestDoctorAgentsReportsDaemonView(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	get := func(repo string, agents ...string) (int, DoctorAgentsOutput) {
 		query := url.Values{"repo": {repo}, "agent": agents}
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil)
 		var out DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
 		return w.Code, out
@@ -116,11 +114,7 @@ workflows = [%q]
 		config string
 		want   []want
 	}{
-		{
-			name:   "default config only",
-			config: base,
-			want:   []want{{name: "guard", usedFor: both}},
-		},
+		{name: "default config only", config: base, want: []want{{name: "guard", usedFor: both}}},
 		{
 			name:   "experiment selecting a different panel is listed separately",
 			config: base + fmt.Sprintf(experiment, "review", ".review", `hook_review_panel = "alt"`),
@@ -344,9 +338,7 @@ func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"),
 		[]byte("[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\n"), 0o600))
 	get := func() DoctorAgentsOutput {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var out DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
@@ -367,9 +359,7 @@ func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {
 func TestDoctorAgentsReportsTheKataConnection(t *testing.T) {
 	get := func(t *testing.T, server *Server, repo string) (DoctorKataConnection, string) {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var out DoctorAgentsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))

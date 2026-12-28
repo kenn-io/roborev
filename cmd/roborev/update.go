@@ -36,180 +36,30 @@ var (
 	waitLegacyDaemonExitForCommand  = waitForLegacyDaemonExit
 )
 
-// waitForDaemonExit polls until the daemon with previousPID no longer
-// appears in runtime files and the process is gone, or the timeout expires.
-// Returns (exited, newPID) where
-// newPID > 0 means an external manager already restarted the daemon
-// with a different PID.
-func waitForDaemonExit(
-	previousPID int, timeout time.Duration,
-) (exited bool, newPID int) {
-	deadline := time.Now().Add(timeout)
-	for {
-		info, err := getAnyRunningDaemon()
-		if err != nil {
-			if previousPIDExited(previousPID) {
-				// A manager-restarted daemon may exist but not be
-				// health-responsive yet. Detect the replacement PID
-				// from runtime files to avoid duplicate manual starts.
-				if handoffPID := replacementRuntimePID(previousPID); handoffPID > 0 {
-					return true, handoffPID
-				}
-				return true, 0
-			}
-		} else if info.PID != previousPID {
-			// A new daemon PID can appear before the previous daemon has
-			// fully exited. Treat this as a successful handoff only after
-			// the previous PID disappears from runtime files.
-			if previousPIDExited(previousPID) {
-				return true, info.PID
-			}
-		}
-		if time.Now().After(deadline) {
-			return false, 0
-		}
-		time.Sleep(updateRestartPollInterval)
-	}
+// previousPIDExited reports whether the previous daemon's process is gone,
+// including when its PID now belongs to another process. The record in memory
+// still answers this after the daemon deletes its runtime file.
+func previousPIDExited(previous *daemon.RuntimeInfo) bool {
+	return previous.PID <= 0 || runtimeStale(previous)
 }
 
-// waitForNewDaemonReady polls until any daemon becomes responsive or the
-// timeout expires.
-func waitForNewDaemonReady(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if _, err := getAnyRunningDaemon(); err == nil {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(updateRestartPollInterval)
-	}
-}
-
-// runtimePID returns the PID from the first daemon runtime file on
-// disk, or 0 if none exist. Used as a fallback when the daemon is not
-// responding to health probes.
-func runtimePID() int {
-	runtimes, err := listAllRuntimes()
-	if err != nil || len(runtimes) == 0 {
-		return 0
-	}
-	for _, info := range runtimes {
-		if info != nil && info.PID > 0 {
-			return info.PID
-		}
-	}
-	return 0
-}
-
-// runtimeHasPID returns true when a runtime file for pid exists.
-// On read/list errors, it conservatively returns true so callers continue
-// waiting rather than treating the daemon as fully exited.
-//
-// Dead runtime entries are treated as stale and ignored (best-effort
-// cleanup) so they don't block shutdown/restart handoff.
-func runtimeHasPID(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	runtimes, err := listAllRuntimes()
-	if err != nil {
-		return true
-	}
-	for _, info := range runtimes {
-		if info == nil || info.PID != pid {
-			continue
-		}
-		if isPIDAliveForUpdate(pid) {
-			return true
-		}
-		// Best-effort stale runtime cleanup.
-		if info.SourcePath != "" {
-			_ = os.Remove(info.SourcePath)
-		}
-		return false
-	}
-	return false
-}
-
-// previousPIDExited returns true when previousPID no longer appears in
-// runtime files and the process no longer exists.
-func previousPIDExited(previousPID int) bool {
-	if previousPID <= 0 {
-		return true
-	}
-	if runtimeHasPID(previousPID) {
-		return false
-	}
-	return !isPIDAliveForUpdate(previousPID)
-}
-
-// replacementRuntimePID returns a live daemon PID from runtime files
-// that differs from previousPID, or 0 if none are found.
-func replacementRuntimePID(previousPID int) int {
-	pids, err := runtimePIDSet()
+// replacementRuntimePID returns a live daemon PID from runtime files, or 0 if
+// none are found. Call it after the previous daemon has exited.
+func replacementRuntimePID() int {
+	runtimes, err := liveDaemonRuntimes()
 	if err != nil {
 		return 0
 	}
 	best := 0
-	for pid := range pids {
-		if pid <= 0 || pid == previousPID {
+	for _, info := range runtimes {
+		if info.PID <= 0 {
 			continue
 		}
-		if !isPIDAliveForUpdate(pid) {
-			continue
-		}
-		if best == 0 || pid < best {
-			best = pid
+		if best == 0 || info.PID < best {
+			best = info.PID
 		}
 	}
 	return best
-}
-
-func pidInSet(pids map[int]struct{}, pid int) bool {
-	if len(pids) == 0 || pid <= 0 {
-		return false
-	}
-	_, ok := pids[pid]
-	return ok
-}
-
-// runtimePIDSet returns all runtime PIDs currently on disk.
-func runtimePIDSet() (map[int]struct{}, error) {
-	runtimes, err := listAllRuntimes()
-	if err != nil {
-		return nil, err
-	}
-	pids := make(map[int]struct{}, len(runtimes))
-	for _, info := range runtimes {
-		if info != nil && info.PID > 0 {
-			pids[info.PID] = struct{}{}
-		}
-	}
-	return pids, nil
-}
-
-// initialPIDsExited returns true when none of the initial runtime PIDs
-// are still represented by a runtime file or a live process, excluding
-// allowPID (typically the manager-restarted PID).
-func initialPIDsExited(initialPIDs map[int]struct{}, allowPID int) bool {
-	if len(initialPIDs) == 0 {
-		return true
-	}
-	currentPIDs, err := runtimePIDSet()
-	if err != nil {
-		return false
-	}
-	for pid := range initialPIDs {
-		if pid == allowPID {
-			continue
-		}
-		if _, exists := currentPIDs[pid]; exists || isPIDAliveForUpdate(pid) {
-			return false
-		}
-	}
-	return true
 }
 
 // managedUpdateNoRestart applies --no-restart when a service manager owns the
@@ -223,125 +73,6 @@ func managedUpdateNoRestart(out io.Writer, noRestart bool) bool {
 	return noRestart
 }
 
-func restartDaemonAfterUpdate(binDir string, noRestart bool) {
-	// Check for a responsive daemon first; fall back to runtime
-	// files so we don't silently skip when the daemon is running
-	// but temporarily unresponsive.
-	runningInfo, err := getAnyRunningDaemon()
-	if err != nil && runtimePID() == 0 {
-		return
-	}
-
-	if noRestart {
-		fmt.Println("Skipping daemon restart (--no-restart)")
-		return
-	}
-
-	fmt.Print("Restarting daemon... ")
-
-	previousPID := 0
-	if runningInfo != nil {
-		previousPID = runningInfo.PID
-	} else {
-		previousPID = runtimePID()
-	}
-
-	initialRuntimePIDs, initialPIDsErr := runtimePIDSet()
-	if initialPIDsErr != nil {
-		initialRuntimePIDs = make(map[int]struct{})
-	}
-	if previousPID > 0 {
-		initialRuntimePIDs[previousPID] = struct{}{}
-	}
-
-	stopErr := stopDaemonForUpdate()
-	stopFailed := stopErr != nil && !errors.Is(stopErr, ErrDaemonNotRunning)
-	if stopFailed {
-		fmt.Printf("warning: failed to stop daemon: %v\n", stopErr)
-	}
-
-	// Wait for the old daemon to exit. If an external service
-	// manager (launchd/systemd) restarts it, we detect the new
-	// PID and skip manual start.
-	exited, newPID := waitForDaemonExit(
-		previousPID, updateRestartWaitTimeout,
-	)
-	if newPID > 0 {
-		// If stop reported failure, require stronger evidence that
-		// all pre-update daemon PIDs are gone before accepting
-		// manager restart as success.
-		if !stopFailed || (initialPIDsErr == nil && !pidInSet(initialRuntimePIDs, newPID) && initialPIDsExited(initialRuntimePIDs, newPID)) {
-			// Runtime-file handoff can race before the replacement daemon
-			// is actually serving; only accept success once responsive.
-			if waitForNewDaemonReady(updateRestartWaitTimeout) {
-				fmt.Println("OK")
-				return
-			}
-			// A replacement PID already exists; avoid manually starting
-			// another daemon instance while handoff is still warming up.
-			fmt.Println(
-				"warning: daemon handoff detected but replacement is not ready;" +
-					" restart it manually",
-			)
-			return
-		}
-		// Treat the handoff as unresolved.
-		exited = false
-	}
-	if !exited {
-		fmt.Printf(
-			"warning: daemon pid %d is still running;"+
-				" restart it manually\n", previousPID,
-		)
-		return
-	}
-
-	// stopDaemonForUpdate reported failure; do not manually start a new daemon
-	// unless daemon runtime state is successfully verified first.
-	if stopFailed {
-		if initialPIDsErr != nil {
-			// Initial snapshot failed; require a successful resnapshot with
-			// no remaining daemon runtimes before we attempt manual start.
-			currentPIDs, err := runtimePIDSet()
-			if err != nil {
-				fmt.Println(
-					"warning: failed to verify daemon runtimes after stop;" +
-						" restart it manually",
-				)
-				return
-			}
-			if len(currentPIDs) > 0 {
-				fmt.Println(
-					"warning: older daemon runtimes still present after stop;" +
-						" restart it manually",
-				)
-				return
-			}
-		} else if !initialPIDsExited(initialRuntimePIDs, 0) {
-			fmt.Println(
-				"warning: older daemon runtimes still present after stop;" +
-					" restart it manually",
-			)
-			return
-		}
-	}
-
-	if err := startUpdatedDaemon(binDir); err != nil {
-		fmt.Printf("warning: failed to start daemon: %v\n", err)
-		return
-	}
-
-	if waitForNewDaemonReady(updateRestartWaitTimeout) {
-		fmt.Println("OK")
-		return
-	}
-
-	fmt.Println(
-		"warning: daemon did not become ready after restart;" +
-			" restart it manually",
-	)
-}
-
 func updatedRoborevBinary(binDir string) string {
 	newBinary := filepath.Join(binDir, "roborev")
 	if runtime.GOOS == "windows" {
@@ -351,19 +82,6 @@ func updatedRoborevBinary(binDir string) string {
 }
 
 type repairHookRunner func(opts repairHookOptions) error
-
-func repairHooksAfterUpdate(ctx context.Context, binDir string, noRestart bool, run repairHookRunner) {
-	if noRestart {
-		fmt.Println("Skipping git hook update (--no-restart)")
-		return
-	}
-
-	if err := repairHooksAfterUpdateResult(ctx, binDir, run); err != nil {
-		fmt.Printf("Updating git hooks... warning: %v\n", err)
-		return
-	}
-	fmt.Println("Updating git hooks... OK")
-}
 
 func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repairHookRunner) error {
 	newBinary := updatedRoborevBinary(binDir)
@@ -729,7 +447,7 @@ func runControlledUpdate(
 		session.ShutdownOwned = true
 		if session.Legacy {
 			if err := waitLegacyDaemonExitForCommand(
-				operationCtx, runningDaemon.PID,
+				operationCtx, runningDaemon,
 			); err != nil {
 				return installedUpdateInterruption(session, err)
 			}
@@ -740,9 +458,7 @@ func runControlledUpdate(
 			if errors.Is(err, context.Canceled) || operationCtx.Err() != nil {
 				return installedUpdateInterruption(session, err)
 			}
-			return fmt.Errorf(
-				"restart updated daemon: %w; run roborev daemon restart", err,
-			)
+			return withHint(fmt.Errorf("restart updated daemon: %w", err), "run 'roborev daemon restart'")
 		}
 		printUpdatePhase(out, "Daemon", "restarted ("+info.LatestVersion+")")
 	}
@@ -788,7 +504,7 @@ func discoverDaemonForUpdate() (*daemon.RuntimeInfo, error) {
 		if runtimeInfo == nil || runtimeInfo.PID <= 0 {
 			continue
 		}
-		if isPIDAliveForUpdate(runtimeInfo.PID) {
+		if !runtimeStale(runtimeInfo) {
 			return nil, fmt.Errorf("running daemon is not responsive: %w", probeErr)
 		}
 		if runtimeInfo.SourcePath != "" {

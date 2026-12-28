@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/skills"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestAgentHookInstallSupportsExplicitQwenProfile(t *testing.T) {
@@ -83,11 +84,25 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 	require.NoError(t, install())
 }
 
-func TestAgentHookInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
-	for _, profile := range []string{"", "all", "grok", "zcode"} {
-		err := agenthook.RunInstall(agenthook.InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
-		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
+func TestAgentHookInstallChangesBinary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	install := func(args ...string) string {
+		cmd := agentHookCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs(append([]string{"install", "--agent", "claude", "--config", path}, args...))
+		require.NoError(t, cmd.Execute())
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(body)
 	}
+	a := writeRoborev(t, t.TempDir(), "roborev-first", "")
+	b := writeRoborev(t, t.TempDir(), "roborev-second", "")
+	assert.Contains(t, install("--binary", a), "roborev-first")
+	second := install("--binary", b)
+	assert.Contains(t, second, "roborev-second")
+	assert.NotContains(t, second, "roborev-first")
+	assert.Equal(t, second, install("--binary", " "))
+	assert.Equal(t, second, install())
 }
 
 func TestAgentHookInstallBareBinary(t *testing.T) {
@@ -104,7 +119,7 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !tc.missing {
-				dir = writeFakeAgentBinary(t, tc.binary)
+				writeRoborev(t, dir, tc.binary, "")
 			}
 			t.Setenv("PATH", dir)
 			var binaryPath string
@@ -134,9 +149,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			body, err := os.ReadFile(path)
 			require.NoError(t, err)
 			if tc.binary != "roborev" {
-				expectedPath, err := json.Marshal(binaryPath)
-				require.NoError(t, err)
-				assert.Contains(t, string(body), string(expectedPath[1:len(expectedPath)-1]))
+				testutil.AssertQwenHookCommands(t, body, binaryPath,
+					"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook")
 				return
 			}
 			var config struct {
@@ -146,7 +160,8 @@ func TestAgentHookInstallBareBinary(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(body, &config))
 			assert := assert.New(t)
-			assert.Contains(string(body), `"roborev agent-hook run --agent qwen`)
+			testutil.AssertQwenHookCommands(t, body, "roborev",
+				"agent-hook", "run", "--agent", "qwen", "--source=roborev-agent-hook", "--mcp")
 			assert.Equal("roborev", config.MCPServers["roborev"].Command)
 			assert.NotContains(string(body), dir)
 		})
@@ -208,16 +223,12 @@ func TestRunAgentHookFixDoneRejectsMalformedUUIDBeforeDaemonStart(t *testing.T) 
 func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 	resetCLIUse(t)
 	fixSessionID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
-	md, rec := newCLIUseDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/agent-hook/event" {
-			return false
-		}
+	md, rec := newCLIUseDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(agenthook.Response{
 			SessionID: "session-1", Triggered: true, FixSessionID: new(fixSessionID),
 			Reason: "Resolve reviews.",
 		})
-		return true
-	}}, nil)
+	}}}, nil)
 	address := strings.TrimPrefix(md.Server.URL, "http://")
 	var stdout bytes.Buffer
 	root := newRootCmd()
@@ -486,86 +497,55 @@ func TestRunAgentHookEncodesKitStopResponse(t *testing.T) {
 	assert.Contains(t, output["reason"], "roborev-fix skill is missing")
 }
 
-func TestRunAgentHookReportsCodexFixSkillStateInTriggeredReminder(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		install     func(*testing.T, string)
-		wantWarning string
-	}{
-		{name: "missing", wantWarning: "roborev-fix skill is missing"},
-		{
-			name: "outdated",
-			install: func(t *testing.T, skillsDir string) {
-				skillDir := filepath.Join(skillsDir, "roborev-fix")
-				require.NoError(t, os.MkdirAll(skillDir, 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("stale skill"), 0o644))
-			},
-			wantWarning: "installed roborev-fix skill is outdated",
-		},
-		{
-			name: "current",
-			install: func(t *testing.T, skillsDir string) {
-				_, err := skills.InstallToPath(skills.AgentCodex, skillsDir, nil)
-				require.NoError(t, err)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			codexHome := t.TempDir()
-			t.Setenv("CODEX_HOME", codexHome)
-			skillsDir := filepath.Join(codexHome, "skills")
-			if tc.install != nil {
-				tc.install(t, skillsDir)
-			}
-
-			oldPost := postAgentHook
-			postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
-				return agenthook.Response{
-					Triggered: true,
-					Reason:    "Invoke $roborev-fix for review jobs 17 and 23.",
-				}, nil
-			}
-			t.Cleanup(func() { postAgentHook = oldPost })
-
-			var stdout bytes.Buffer
-			err := runAgentHook(
-				kitagenthook.AgentCodex,
-				agenthook.DefaultOptions(),
-				strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop"}`),
-				&stdout,
-				io.Discard,
-			)
-			require.NoError(t, err)
-
-			var output map[string]any
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
-			reason, ok := output["reason"].(string)
-			require.True(t, ok)
-			assert.Contains(t, reason, "Invoke $roborev-fix for review jobs 17 and 23.")
-			if tc.wantWarning == "" {
-				assert.NotContains(t, reason, agentHookSkillInstallCommand)
-				return
-			}
-			assert.Contains(t, reason, tc.wantWarning)
-			assert.Contains(t, reason, agentHookSkillInstallCommand)
-			if tc.name == "outdated" {
-				assert.NotContains(t, reason, "roborev skills install --replace")
-				assert.Contains(t, reason, "review the kept skills")
-			}
-		})
+// usePiAgentDir selects dir through PI_CODING_AGENT_DIR, which counts for an
+// agent only when its executable is on PATH.
+func usePiAgentDir(executable string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		t.Helper()
+		t.Setenv("PI_CODING_AGENT_DIR", dir)
+		stubBin := t.TempDir()
+		stubName := executable
+		if runtime.GOOS == "windows" {
+			stubName += ".bat"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
+		t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 }
 
-func TestRunAgentHookReportsOmpFixSkillStateInTriggeredReminder(t *testing.T) {
-	for _, tc := range []struct {
+func TestRunAgentHookReportsFixSkillStateInTriggeredReminder(t *testing.T) {
+	agents := []struct {
+		hookAgent  kitagenthook.Agent
+		skillAgent skills.Agent
+		reminder   string
+		// useHome points the agent at dir as its home directory.
+		useHome func(t *testing.T, dir string)
+	}{
+		{
+			hookAgent: kitagenthook.AgentCodex, skillAgent: skills.AgentCodex,
+			reminder: "Invoke $roborev-fix for review jobs 17 and 23.",
+			useHome:  func(t *testing.T, dir string) { t.Setenv("CODEX_HOME", dir) },
+		},
+		{
+			hookAgent: kitagenthook.AgentOmp, skillAgent: skills.AgentOmp,
+			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
+			useHome:  usePiAgentDir("omp"),
+		},
+		{
+			hookAgent: kitagenthook.AgentPi, skillAgent: skills.AgentPi,
+			reminder: "Invoke /skill:roborev-fix for review jobs 17 and 23.",
+			useHome:  usePiAgentDir("pi"),
+		},
+	}
+	states := []struct {
 		name        string
-		install     func(*testing.T, string)
+		install     func(t *testing.T, agent skills.Agent, skillsDir string)
 		wantWarning string
 	}{
 		{name: "missing", wantWarning: "roborev-fix skill is missing"},
 		{
 			name: "outdated",
-			install: func(t *testing.T, skillsDir string) {
+			install: func(t *testing.T, _ skills.Agent, skillsDir string) {
 				skillDir := filepath.Join(skillsDir, "roborev-fix")
 				require.NoError(t, os.MkdirAll(skillDir, 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("stale skill"), 0o644))
@@ -574,60 +554,54 @@ func TestRunAgentHookReportsOmpFixSkillStateInTriggeredReminder(t *testing.T) {
 		},
 		{
 			name: "current",
-			install: func(t *testing.T, skillsDir string) {
-				_, err := skills.InstallToPath(skills.AgentOmp, skillsDir, nil)
+			install: func(t *testing.T, agent skills.Agent, skillsDir string) {
+				_, err := skills.InstallToPath(agent, skillsDir, nil)
 				require.NoError(t, err)
 			},
 		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ompDir := t.TempDir()
-			t.Setenv("PI_CODING_AGENT_DIR", ompDir)
-			// A directory set only by PI_CODING_AGENT_DIR is detected only
-			// with omp on PATH.
-			stubBin := t.TempDir()
-			stubName := "omp"
-			if runtime.GOOS == "windows" {
-				stubName += ".bat"
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
-			t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			skillsDir := filepath.Join(ompDir, "skills")
-			if tc.install != nil {
-				tc.install(t, skillsDir)
-			}
+	}
+	for _, ag := range agents {
+		for _, tc := range states {
+			t.Run(string(ag.hookAgent)+"/"+tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				ag.useHome(t, home)
+				if tc.install != nil {
+					tc.install(t, ag.skillAgent, filepath.Join(home, "skills"))
+				}
 
-			oldPost := postAgentHook
-			postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
-				return agenthook.Response{
-					Triggered: true,
-					Reason:    "Invoke /skill:roborev-fix for review jobs 17 and 23.",
-				}, nil
-			}
-			t.Cleanup(func() { postAgentHook = oldPost })
+				oldPost := postAgentHook
+				postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
+					return agenthook.Response{Triggered: true, Reason: ag.reminder}, nil
+				}
+				t.Cleanup(func() { postAgentHook = oldPost })
 
-			var stdout bytes.Buffer
-			err := runAgentHook(
-				kitagenthook.AgentOmp,
-				agenthook.DefaultOptions(),
-				strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop"}`),
-				&stdout,
-				io.Discard,
-			)
-			require.NoError(t, err)
+				var stdout bytes.Buffer
+				err := runAgentHook(
+					ag.hookAgent,
+					agenthook.DefaultOptions(),
+					strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop"}`),
+					&stdout,
+					io.Discard,
+				)
+				require.NoError(t, err)
 
-			var output map[string]any
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
-			reason, ok := output["reason"].(string)
-			require.True(t, ok)
-			assert.Contains(t, reason, "Invoke /skill:roborev-fix for review jobs 17 and 23.")
-			if tc.wantWarning == "" {
-				assert.NotContains(t, reason, agentHookSkillInstallCommand)
-				return
-			}
-			assert.Contains(t, reason, tc.wantWarning)
-			assert.Contains(t, reason, agentHookSkillInstallCommand)
-		})
+				var output map[string]any
+				require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
+				reason, ok := output["reason"].(string)
+				require.True(t, ok)
+				assert.Contains(t, reason, ag.reminder)
+				if tc.wantWarning == "" {
+					assert.NotContains(t, reason, agentHookSkillInstallCommand)
+					return
+				}
+				assert.Contains(t, reason, tc.wantWarning)
+				assert.Contains(t, reason, agentHookSkillInstallCommand)
+				if tc.name == "outdated" {
+					assert.NotContains(t, reason, "roborev skills install --replace")
+					assert.Contains(t, reason, "review the kept skills")
+				}
+			})
+		}
 	}
 }
 

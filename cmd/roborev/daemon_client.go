@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,14 +13,19 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
-	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 // waitForJob polls until a job completes and displays the review
 // Uses the provided serverAddr to ensure we poll the same daemon that received the job.
 func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+	_, err := waitForJobResult(cmd, ep, jobID, quiet, all)
+	return err
+}
+
+func waitForJobResult(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) (*storage.ReviewJob, error) {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -34,80 +36,94 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		cmd.Printf("Waiting for review to complete...")
 	}
 
-	// Poll with exponential backoff
-	pollInterval := pollStartInterval
-	maxInterval := pollMaxInterval
-	unknownStatusCount := 0
-	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
-
-	for {
+	// Keep review waits responsive even after a long run.
+	job, err := pollJobStatus(ctx, cmd, ep, quiet, pollStartInterval, pollStartInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
-				return err
+				return nil, err
 			}
-			return fmt.Errorf("failed to check job status: %w", err)
+			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
+		return job, nil
+	})
+	if err != nil {
+		return nil, err
+	}
 
+	if job.HasViewableOutput() {
+		if !quiet {
+			cmd.Printf(" done!\n\n")
+		}
+		return job, showReview(cmd, ep, jobID, quiet, all)
+	}
+	switch job.Status {
+	case storage.JobStatusFailed:
+		if !quiet {
+			cmd.Printf(" failed!\n")
+		}
+		return job, fmt.Errorf("review failed: %s", job.Error)
+	case storage.JobStatusCanceled:
+		if !quiet {
+			cmd.Printf(" canceled!\n")
+		}
+		return job, fmt.Errorf("review was canceled")
+	default: // storage.JobStatusSkipped
+		// No agent ran, so there is no verdict to report or fail on.
+		if !quiet {
+			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+			if line := reviewedRangeLine(job); line != "" {
+				cmd.Println(line)
+			}
+		}
+		return job, nil
+	}
+}
+
+// pollJobStatus calls getJob until the job reaches a terminal state,
+// backing off 1.5x from interval up to maxInterval.
+// Unknown statuses are polled through for forward compatibility (the daemon
+// may be newer than the CLI), up to 10 in a row.
+func pollJobStatus(
+	ctx context.Context, cmd *cobra.Command, ep daemon.DaemonEndpoint, quiet bool,
+	interval, maxInterval time.Duration,
+	getJob func() (*storage.ReviewJob, error),
+) (*storage.ReviewJob, error) {
+	const maxUnknownRetries = 10
+	unknownStatusCount := 0
+	var pause queuePauseNotice
+	for {
+		job, err := getJob()
+		if err != nil {
+			return nil, err
+		}
+		if job.HasViewableOutput() {
+			return job, nil
+		}
 		switch job.Status {
-		case storage.JobStatusDone:
-			if !quiet {
-				cmd.Printf(" done!\n\n")
-			}
-			// Fetch and display the review
-			return showReview(cmd, ep, jobID, quiet, all)
-
-		case storage.JobStatusFailed:
-			if !quiet {
-				cmd.Printf(" failed!\n")
-			}
-			return fmt.Errorf("review failed: %s", job.Error)
-
-		case storage.JobStatusCanceled:
-			if !quiet {
-				cmd.Printf(" canceled!\n")
-			}
-			return fmt.Errorf("review was canceled")
-
-		case storage.JobStatusSkipped:
-			// No agent ran, so there is no verdict to report or fail on.
-			if !quiet {
-				cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
-			}
-			return nil
-
+		case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+			return job, nil
 		case storage.JobStatusQueued, storage.JobStatusRunning:
-			// Still in progress, continue polling
-			unknownStatusCount = 0 // Reset counter on known status
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pollInterval):
+			unknownStatusCount = 0
+			if job.Status == storage.JobStatusQueued && !quiet {
+				pause.check(ctx, ep, cmd.OutOrStderr())
 			}
-			if pollInterval < maxInterval {
-				pollInterval = min(
-					// 1.5x backoff
-					pollInterval*3/2, maxInterval)
-			}
-
 		default:
-			// Unknown status - treat as transient for forward-compatibility
-			// (daemon may add new statuses in the future)
 			unknownStatusCount++
 			if unknownStatusCount >= maxUnknownRetries {
-				return fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
+				return nil, fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
 			}
 			if !quiet {
 				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pollInterval):
-			}
-			if pollInterval < maxInterval {
-				pollInterval = min(pollInterval*3/2, maxInterval)
-			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+		if interval < maxInterval {
+			interval = min(interval*3/2, maxInterval)
 		}
 	}
 }
@@ -132,11 +148,14 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	}
 
 	if !quiet {
-		cmd.Printf("Review (by %s)\n", review.Agent)
-		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(reviewText(review, all, ep))
+		fmt.Fprintf(cmd.OutOrStdout(), "Review (by %s)\n", review.Agent)
+		if line := reviewedRangeLine(review.Job); line != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), line)
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), strings.Repeat("-", 60))
+		fmt.Fprintln(cmd.OutOrStdout(), streamfmt.SanitizeBlock(reviewText(review, all, ep)))
 		if review.Job != nil && review.Job.IsReadableReview() {
-			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
+			reportCLIActionOutput(cmd.OutOrStdout(), telemetry.EventReviewViewed)
 		}
 	}
 
@@ -178,22 +197,15 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 		GitRef:        &sha,
 		Repo:          []string{normalizedRepo},
 		SharedHistory: new(true),
+		RangeFallback: new(true),
 		Limit:         new(int64(0)),
 	}})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query for %s: server returned %s", sha, resp.Status)
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
+	result, err := decodeDaemonResponse[jobsResponse](resp, "query for "+sha)
+	if err != nil {
+		return nil, err
 	}
 
 	for i := range result.Jobs {
@@ -207,21 +219,13 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue), Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
-	defer fallbackResp.Body.Close()
-
-	if fallbackResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fallback query for %s: server returned %s", sha, fallbackResp.Status)
-	}
-
-	var fallbackResult struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(fallbackResp.Body, &fallbackResult); err != nil {
-		return nil, fmt.Errorf("fallback query for %s: decode error: %w", sha, err)
+	fallbackResult, err := decodeDaemonResponse[jobsResponse](fallbackResp, "fallback query for "+sha)
+	if err != nil {
+		return nil, err
 	}
 
 	// Filter client-side: find a job whose repo path matches when normalized
@@ -248,52 +252,9 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 // reviewsCommit reports whether a job reviews the commit named by its git_ref.
 // Fix and task jobs, including rebuttals, copy the reviewed commit's ref but
-// produce no review of that commit.
+// produce no review of that commit. Automatic design reviews don't count either.
 func reviewsCommit(job storage.ReviewJob) bool {
-	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
-}
-
-// waitForReview waits for a review to complete and returns it
-func waitForReview(ctx context.Context, jobID int64) (*storage.Review, error) {
-	return waitForReviewWithInterval(ctx, jobID, pollStartInterval)
-}
-
-func waitForReviewWithInterval(ctx context.Context, jobID int64, pollInterval time.Duration) (*storage.Review, error) {
-	client, err := daemon.NewHTTPClientFromRuntime(ctx)
-	if err != nil {
-		return nil, err
-	}
-	client.SetPollInterval(pollInterval)
-	return client.WaitForReview(ctx, jobID)
-}
-
-// enqueueReview enqueues a review job and returns the job ID
-func enqueueReview(ctx context.Context, repoPath, gitRef, agentName string) (int64, error) {
-	ep := getDaemonEndpoint()
-
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
-		RepoPath: repoPath,
-		GitRef:   gitRef,
-		Agent:    agentName,
-	})
-
-	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.UnmarshalRead(resp.Body, &job); err != nil {
-		return 0, err
-	}
-
-	return job.ID, nil
+	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask && job.Source != storage.JobSourceAutoDesign
 }
 
 // getCommentsForJob fetches comments for a job
@@ -306,20 +267,8 @@ func getCommentsForJob(jobID int64) ([]storage.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch comments: %s", resp.Status)
-	}
-
-	var result struct {
-		Responses []storage.Response `json:"responses"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, err
-	}
-
-	return result.Responses, nil
+	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments")
+	return result.Responses, err
 }
 
 func daemonRequestError(action string, err error) error {

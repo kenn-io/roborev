@@ -29,6 +29,8 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonlog"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -36,36 +38,10 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	if !isGoTestBinaryPath(exe) {
-		t.Skipf("expected go test binary path, got %q", exe)
-	}
-
-	origServerAddr := serverAddr
-	origParsed := parsedServerEndpoint
-	origGetAnyRunningDaemon := getAnyRunningDaemon
-	serverAddr = ""
-	parsedServerEndpoint = nil
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	t.Cleanup(func() {
-		serverAddr = origServerAddr
-		parsedServerEndpoint = origParsed
-		getAnyRunningDaemon = origGetAnyRunningDaemon
-	})
-
-	got := getDaemonEndpoint()
-	assert.Equal(t, "tcp", got.Network)
-	assert.Equal(t, "127.0.0.1:1", got.Address)
-}
-
 func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	if !isGoTestBinaryPath(exe) {
+	if !procutil.IsGoTestBinaryPath(exe) {
 		t.Skipf("expected go test binary path, got %q", exe)
 	}
 
@@ -88,6 +64,20 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 	got := getDaemonEndpoint()
 	assert.Equal(t, "tcp", got.Network)
 	assert.Equal(t, "127.0.0.1:1", got.Address)
+}
+
+func TestEnsureDaemonForHookLeavesSilentDaemon(t *testing.T) {
+	isolateDaemonSelection(t)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	cleanupZombieDaemons = func() int { return 0 }
+	require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
+	starts := 0
+	startDaemonForEnsure = func() error { starts++; return nil }
+
+	err := ensureDaemonForHook()
+
+	require.EqualError(t, err, fmt.Sprintf("daemon (pid %d) is running but not answering; stop that process", os.Getpid()))
+	assert.Zero(t, starts)
 }
 
 func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
@@ -288,6 +278,7 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 		startupLog  string
 		wantMessage string
 		wantTimeout bool
+		wantError   string
 	}{
 		{name: "fast startup", readyAfter: time.Second},
 		{
@@ -298,7 +289,14 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 		{
 			name: "startup failure", readyAfter: 3 * time.Minute,
 			startupLog:  "Opening database\nError: invalid daemon configuration\n",
-			wantMessage: "Error: invalid daemon configuration", wantTimeout: true,
+			wantMessage: "invalid daemon configuration", wantTimeout: true,
+			wantError: "context deadline exceeded: invalid daemon configuration\nDaemon did not become ready",
+		},
+		{
+			name: "timeout while initializing", readyAfter: 3 * time.Minute,
+			startupLog:  "Opening database\n",
+			wantMessage: "Opening database", wantTimeout: true,
+			wantError: "Latest startup message: Opening database",
 		},
 		{name: "timeout without new logs", readyAfter: 3 * time.Minute, wantTimeout: true},
 	} {
@@ -339,9 +337,8 @@ func TestStartDaemonReportsStartupProgress(t *testing.T) {
 					assert.Contains(err.Error(), "2m0s")
 					assert.Contains(err.Error(), logPath)
 					assert.NotContains(err.Error(), "previous startup failure")
-					if tc.wantMessage != "" {
-						assert.Contains(err.Error(), tc.wantMessage)
-					}
+					assert.Contains(err.Error(), "it may still be initializing.")
+					assert.Contains(err.Error(), tc.wantError)
 				} else {
 					require.NoError(t, err)
 				}
@@ -612,7 +609,8 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 				}
 				startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
 					require.NotNil(t, opts.Exited)
-					_, err := io.WriteString(opts.Stderr, "synthetic startup failure\n")
+					_, err := io.WriteString(opts.Stderr, "Error: synthetic startup failure\n"+
+						"hint: run 'roborev daemon run --help' for usage and examples\n")
 					require.NoError(t, err)
 					go func() {
 						time.Sleep(time.Second)
@@ -626,8 +624,8 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 					require.NoError(t, err)
 				} else {
 					require.ErrorIs(t, err, failure)
-					assert.Contains(t, err.Error(), "synthetic startup failure")
-					assert.Contains(t, err.Error(), "Startup log:")
+					assert.Contains(t, err.Error(), "synthetic child failure: synthetic startup failure\nStartup log:")
+					assert.NotContains(t, err.Error(), "daemon run --help")
 					var exit *exitError
 					require.ErrorAs(t, err, &exit)
 					assert.Contains(t, exit.hint, "roborev doctor")
@@ -636,6 +634,30 @@ func TestStartDaemonChildExitRecovery(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestStartDaemonChildExitWithoutLoggedError(t *testing.T) {
+	testenv.SetDataDir(t)
+	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
+	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("exit status 2")
+		getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+			return nil, os.ErrNotExist
+		}
+		startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+			_, err := io.WriteString(opts.Stderr, "Opening database\npanic: synthetic crash\n")
+			require.NoError(t, err)
+			go opts.Exited(failure)
+			return nil
+		}
+
+		err := startDaemon()
+
+		require.ErrorIs(t, err, failure)
+		assert.Contains(t, err.Error(), "exit status 2\nStartup log: "+daemonStderrLogPath()+
+			"\nLatest startup message: panic: synthetic crash")
+	})
 }
 
 func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
@@ -666,7 +688,7 @@ func TestStartDaemonWaitsForDatabaseOwnerAfterChildExit(t *testing.T) {
 
 func TestStartDaemonWaitsForLogOwnerAfterChildExit(t *testing.T) {
 	testenv.SetDataDir(t)
-	closeLogs, err := setupDaemonLogging(config.DataDir(), io.Discard, maxDaemonLogBytes)
+	closeLogs, err := daemonlog.Setup(config.DataDir(), io.Discard, daemonlog.MaxBytes)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, closeLogs()) })
 
@@ -782,75 +804,53 @@ func TestStartDaemonTakeoverAfterTransientReady(t *testing.T) {
 }
 
 func TestDaemonSearchLegacyAPIKeyEnvMissingCredentialStartsLexical(t *testing.T) {
-	var requests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(401)
-	}))
-	defer provider.Close()
-	t.Setenv("ROBOREV_TEST_LEGACY_EMBEDDING_KEY", "")
+	for _, tc := range []struct {
+		name, envName, wantSource, wantReason string
+	}{
+		{"unset variable", "ROBOREV_TEST_LEGACY_EMBEDDING_KEY", "env:ROBOREV_TEST_LEGACY_EMBEDDING_KEY", `api_key = { env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY" }`},
+		{"empty variable name", "", "", `api_key = { env = "NAME" }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(401)
+			}))
+			defer provider.Close()
+			if tc.envName != "" {
+				t.Setenv(tc.envName, "")
+			}
 
-	cfgPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
+			cfgPath := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
 base_url = %q
 model = "test"
 dims = 2
-api_key_env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY"
+api_key_env = %q
 trust_private_network = true
-`, provider.URL), 0o600))
+`, provider.URL, tc.envName), 0o600))
 
-	cfg, err := config.LoadGlobalFrom(cfgPath)
-	require.NoError(t, err)
+			cfg, err := config.LoadGlobalFrom(cfgPath)
+			require.NoError(t, err)
 
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+			dbPath := filepath.Join(t.TempDir(), "reviews.db")
+			db, err := storage.Open(dbPath)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, search.Close()) })
+			search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, search.Close()) })
 
-	health := search.reconciler.Health()
-	assert.Equal(t, "missing", health.Credential)
-	assert.Equal(t, "env:ROBOREV_TEST_LEGACY_EMBEDDING_KEY", health.CredentialSource)
-	assert.Contains(t, health.CredentialReason, `api_key = { env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY" }`)
-	assert.Zero(t, requests.Load())
-}
-
-func TestDaemonSearchEmptyLegacyAPIKeyEnvReportsMissing(t *testing.T) {
-	var requests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(401)
-	}))
-	defer provider.Close()
-
-	cfgPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
-base_url = %q
-model = "test"
-dims = 2
-api_key_env = ""
-trust_private_network = true
-`, provider.URL), 0o600))
-
-	cfg, err := config.LoadGlobalFrom(cfgPath)
-	require.NoError(t, err)
-
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, search.Close()) })
-
-	health := search.reconciler.Health()
-	assert.Equal(t, "missing", health.Credential)
-	assert.Contains(t, health.CredentialReason, `api_key = { env = "NAME" }`)
-	assert.Zero(t, requests.Load())
+			health := search.reconciler.Health()
+			assert.Equal(t, "missing", health.Credential)
+			if tc.wantSource != "" {
+				assert.Equal(t, tc.wantSource, health.CredentialSource)
+			}
+			assert.Contains(t, health.CredentialReason, tc.wantReason)
+			assert.Zero(t, requests.Load())
+		})
+	}
 }
 
 func TestLogGlobalConfigDiagnosticsLogsDeprecationsAndUnknownKeys(t *testing.T) {
@@ -960,7 +960,8 @@ func TestStartUpdatedDaemonSetsNeutralWorkingDirectory(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, startUpdatedDaemon(binDir))
+	_, err := startUpdatedDaemon(binDir)
+	require.NoError(t, err)
 	wantExe := filepath.Join(binDir, "roborev")
 	if runtime.GOOS == "windows" {
 		wantExe += ".exe"

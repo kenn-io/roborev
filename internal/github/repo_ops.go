@@ -18,6 +18,7 @@ type OpenPullRequest struct {
 	Number      int
 	HeadRefOID  string
 	HeadRefName string
+	BaseRefOID  string
 	BaseRefName string
 	Title       string
 	Body        string
@@ -32,8 +33,10 @@ type OpenPullRequest struct {
 type PullRequestInfo struct {
 	Number      int
 	State       string
+	Merged      bool
 	HeadRefOID  string
 	HeadRefName string
+	BaseRefOID  string
 	BaseRefName string
 	Title       string
 	Body        string
@@ -69,6 +72,7 @@ func (c *Client) ListOpenPullRequests(ctx context.Context, ghRepo string) ([]Ope
 				Number:            pr.GetNumber(),
 				HeadRefOID:        pr.GetHead().GetSHA(),
 				HeadRefName:       pr.GetHead().GetRef(),
+				BaseRefOID:        pr.GetBase().GetSHA(),
 				BaseRefName:       pr.GetBase().GetRef(),
 				Title:             pr.GetTitle(),
 				Body:              pr.GetBody(),
@@ -108,8 +112,10 @@ func (c *Client) GetPullRequest(ctx context.Context, ghRepo string, prNumber int
 	return PullRequestInfo{
 		Number:            pr.GetNumber(),
 		State:             pr.GetState(),
+		Merged:            pr.GetMerged(),
 		HeadRefOID:        pr.GetHead().GetSHA(),
 		HeadRefName:       pr.GetHead().GetRef(),
+		BaseRefOID:        pr.GetBase().GetSHA(),
 		BaseRefName:       pr.GetBase().GetRef(),
 		Title:             pr.GetTitle(),
 		Body:              pr.GetBody(),
@@ -291,10 +297,6 @@ func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary
 	return nil
 }
 
-func CloneURL(ghRepo string) (string, error) {
-	return CloneURLForBase(ghRepo, "")
-}
-
 func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 	if _, _, err := parseRepo(ghRepo); err != nil {
 		return "", err
@@ -304,10 +306,6 @@ func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%s%s.git", webBase, ghRepo), nil
-}
-
-func GitAuthEnv(baseEnv []string, token string) []string {
-	return GitAuthEnvForBase(baseEnv, token, "")
 }
 
 func GitAuthEnvForBase(baseEnv []string, token, rawBase string) []string {

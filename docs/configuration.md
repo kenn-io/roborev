@@ -60,15 +60,27 @@ config files.
 ### Get a value
 
 ```bash
-roborev config get default_agent              # merged: tries local, then global
+roborev config get default_agent              # merged value for this repo
 roborev config get default_agent --global     # global config only
 roborev config get review_agent --local       # repo config only
 roborev config get sync.enabled               # nested keys use dot notation
 ```
 
-Without `--global` or `--local`, `get` uses merged scope: it checks the repo
-config first, then falls back to global. The raw value is printed to stdout for
-easy piping, except `auth_key`, which is masked.
+Without `--global` or `--local`, `config get` and `config list` combine global,
+project, and repo settings for each key. They don't follow fallbacks to other
+keys. For example, if you set only `review_model`,
+`config get review_model_high` prints an empty line and `config list` omits
+`review_model_high`, even though a review may use `review_model`.
+
+`get acp` and `get budget.agent_costs` print the whole table; `list` shows
+individual entries.
+
+Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
+`review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
+and `review.panels` combine the repo and global values.
+
+The raw value is printed to stdout for easy piping, except `auth_key`, which is
+masked.
 
 ### Set a value
 
@@ -83,6 +95,9 @@ roborev config set ci.repos "org/repo1,org/repo2" --global
 Without `--global` or `--local`, `set` defaults to writing the repo config
 (`.roborev.toml`). You must be inside a git repository for local writes.
 
+Global writes preserve comments and unknown settings. If the value is invalid or
+the edit would overwrite another setting, the command leaves the file unchanged.
+
 Values are automatically coerced to the correct type:
 
 | Config type | Input format | Example |
@@ -91,6 +106,10 @@ Values are automatically coerced to the correct type:
 | integer | decimal number | `8` |
 | boolean | true/false, 1/0 | `true` |
 | string array | comma-separated | `"org/repo1,org/repo2"` |
+
+In `auto_design_review.trigger_paths`, `auto_design_review.skip_paths`, and
+`schedule.paths`, commas inside braces belong to the glob. For example,
+`**/*.{proto,thrift},docs/**` sets two patterns.
 
 Writes are atomic (temp file + rename) and preserve file permissions: `0600` for
 global config (which may contain secrets) and `0644` for repo config.
@@ -104,20 +123,33 @@ global config (which may contain secrets) and `0644` for repo config.
 ### List all values
 
 ```bash
-roborev config list                    # merged config (effective values)
+roborev config list                    # merged config
 roborev config list --global           # global config only
 roborev config list --local            # repo config only
 roborev config list --show-origin      # show where each value comes from
 ```
 
-The `--show-origin` flag adds a column showing whether each value comes from
-`global`, `local`, or `default`:
+The `--show-origin` flag adds a column showing where each value comes from:
+`local`, `project`, `global`, `default`, or `local+global` when both files
+contribute:
 
 ```
-global  default_agent   codex
-local   review_agent    claude-code
-default max_workers     4
+global        default_agent     codex
+local         review_agent      claude-code
+project       review_model      gpt-5.6-sol
+local+global  exclude_patterns  vendor/,dist/
+default       max_workers       4
 ```
+
+With `--global` or `--local`, every row shows `global` or `local`.
+
+!!! note
+
+    Merged `get` and `list` read the checked-out `.roborev.toml` and `REVIEW.md`.
+    Commit and range reviews can differ: they read `exclude_patterns` and
+    `review_guidelines` from the default branch's `.roborev.toml`, or the
+    checked-out one if that branch has none, and `REVIEW.md` from the default
+    branch.
 
 Sensitive values (API keys, database URLs) are automatically masked in list
 output, showing only the last 4 characters.
@@ -135,6 +167,13 @@ overlays before any review is queued. The merged command also checks repository
 enablement overrides against their global experiment definitions. All complete
 experiment definitions are checked, including disabled experiments, so a new
 definition can be validated before it is enabled.
+
+Validation also catches values that roborev would otherwise replace with a
+default, such as an `agent_quota_cooldown` of `"5 minutes"`. Unknown keys print
+a warning on stderr and don't fail validation.
+
+It loads the template and include files of custom review types and reports
+missing files and template errors. `--global` skips repository-relative files.
 
 ## Project Defaults by Git Remote
 
@@ -249,7 +288,7 @@ agent = "gemini"                  # AI agent to use
 model = "gemini-3-flash-preview"  # Model override for this repo
 review_context_count = 5   # Earlier reviews to include as context (0 disables)
 display_name = "backend"   # Custom name shown in TUI (optional)
-excluded_branches = ["wip", "scratch"]  # Branches to skip reviews on
+excluded_branches = ["wip", "scratch"]  # Branches to skip automatic reviews on
 excluded_branch_patterns = ["worktree-agent-*", "release/*"]  # Branch globs to skip for automatic post-commit reviews
 
 # Legacy levels: fast, standard, thorough, maximum
@@ -287,11 +326,11 @@ max_chars = 50000
 | `agent` | string | AI agent to use for this repo |
 | `model` | string | Model to use (overrides global `default_model`) |
 | `display_name` | string | Custom name shown in TUI |
-| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo |
+| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo, but a range review still includes reviews of the commits inside it |
 | `isolate_reviews` | bool | Run committed reviews in daemon-owned detached checkouts. Overrides the global setting; see [Isolated Review Checkouts](#isolated-review-checkouts) |
 | `excluded_branches` | array | Branches to skip automatic reviews on |
 | `excluded_branch_patterns` | array | Whole-name branch globs to skip automatic post-commit reviews on |
-| `excluded_commit_patterns` | array | Commit message substrings to skip reviews on (case-insensitive) |
+| `excluded_commit_patterns` | array | Commit message substrings to skip automatic reviews on (case-insensitive) |
 | `exclude_patterns` | array | Filenames or glob patterns to exclude from review diffs for this repo |
 | `post_commit_review` | string | Post-commit hook behavior: `"commit"` (default) or `"branch"` |
 | `post_commit_batch_size` | int | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. Repo value overrides the global value |
@@ -327,9 +366,9 @@ max_chars = 50000
 | `design_model` | string | Model for design reviews |
 | `design_model_<level>` | string | Model for design reviews at specific reasoning level |
 | `backup_agent` | string | Fallback agent if primary is unavailable or fails |
-| `review_backup_agent` | string | Fallback agent for reviews |
+| `review_backup_agent` | string | Fallback agent for reviews, including custom, lookahead, and test-value reviews |
 | `refine_backup_agent` | string | Fallback agent for refine |
-| `fix_backup_agent` | string | Fallback agent for fix |
+| `fix_backup_agent` | string | Fallback agent for fix and compact |
 | `security_backup_agent` | string | Fallback agent for security reviews |
 | `design_backup_agent` | string | Fallback agent for design reviews |
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
@@ -409,9 +448,11 @@ agents addressing findings. Fix and refine planning also receive it with
 `--plan` or `--plan-only`. It appears at the end of triggered reminders for
 every Agent Hook profile. Missing or empty guidance preserves the existing
 automatic behavior. With guidance configured, direct `roborev fix` runs record
-whether changes were applied and preserve the agent's final explanation before
-closing each review. Batch runs record a neutral batch outcome, while the agent
-report gives every job ID a fixed or skipped disposition.
+whether changes were applied and preserve the agent's final explanation. Batch
+runs that make changes record a neutral batch outcome, while the agent report
+gives every job ID a fixed or skipped disposition. Runs that change nothing
+record "No changes applied" and the agent's report with or without guidance. See
+[Fixing Reviews](/docs/commands/#fixing-reviews) for when a review stays open.
 
 This key is not accepted in `.roborev.toml` and has no CLI or environment
 override. Agent Hook's `--config` option still controls profile thresholds and
@@ -478,9 +519,11 @@ compatibility with config files generated by older roborev versions; set
 global guidelines exactly like repo guidelines do — including
 `review_guidelines_supersede_global`. Like `.roborev.toml`, `REVIEW.md` is read
 from the repo's default branch for commit and range reviews, so a pull request
-cannot change the instructions its own review runs under. Dirty (uncommitted)
-reviews, local `roborev run` prompts, and repos with no resolvable default
-branch read the working-tree copy instead.
+cannot change the instructions its own review runs under. If either file is a
+symlink, roborev reads the file it points to from that same commit, and logs an
+error if the link doesn't lead to a file there. Dirty (uncommitted) reviews,
+local `roborev run` prompts, and repos with no resolvable default branch read
+the working-tree copy instead.
 
 An unparseable `.roborev.toml` on the default branch suppresses `REVIEW.md` too
 — roborev cannot tell what the repo intended, so those reviews drop the repo
@@ -888,6 +931,12 @@ optional agent, model, and reasoning overrides. See
 [Custom Review Types](/docs/advanced/custom-review-types/) for path rules,
 template values, structured output, and examples.
 
+A review type in your global configuration can use a template or include that
+only some of your repositories have. It can't run in a repository without that
+file, so `roborev config validate` names the review type and the missing file in
+a warning there, but still succeeds. With `--global` or outside a repository, it
+doesn't look for repository-relative files.
+
 ### Strict Review Tool Policies
 
 A custom review type can ask for a strict tool policy. The agent then gets only
@@ -918,6 +967,8 @@ sources = ["read", "find"]
     fails before it starts. Strict policies cannot be combined with agentic
     mode. Only Claude Code supports strict policies; see
     [Strict Claude Code Reviews](/docs/agents/#strict-claude-code-reviews).
+- A rerun with another agent is refused, and the earlier review stays, if that
+    agent cannot enforce the policy.
 
 The operator sets up MCP access in `~/.roborev/config.toml`:
 
@@ -963,6 +1014,7 @@ hook_review_panel = "quick"
 agent = "codex"
 review_type = "default"
 instructions = "Focus on correctness, regressions, and missing tests."
+fallbacks = [{ agent = "codex", model = "gpt-5.4" }, { agent = "claude-code" }]
 
 [review.subagents.security]
 agent = "claude-code"
@@ -970,14 +1022,24 @@ review_type = "security"
 allow_failure = true
 timeout = "3m"
 
+[review.panels.quick]
+members = ["bug"]
+
 [review.panels.branch_final]
 members = ["bug", "security"]
 synthesis_agent = "codex"
+synthesis_fallbacks = [{ agent = "claude-code" }]
 ```
 
-`default_panel` applies to manual daemon reviews when `--panel` is not set.
-`hook_review_panel` applies to automatic post-commit reviews. CI reviews can
-select a named panel with `[ci] panel = "branch_final"`. Use
+If a member or synthesis fails, roborev tries its fallbacks in order before the
+configured backup. Each entry requires an `agent` and can set a `model` and
+`provider`. A quota error can switch to another model on the same agent. A
+successful attempt ends the list. Rerunning the panel starts with the original
+agent and the full list.
+
+`default_panel` applies to manual daemon reviews when neither `--panel` nor
+`--type` is set. `hook_review_panel` applies to automatic post-commit reviews.
+CI reviews can select a named panel with `[ci] panel = "branch_final"`. Use
 `allow_failure = true` for flaky or best-effort subagents whose failure should
 not fail an otherwise successful panel. Use `non_voting = true` to trial a new
 agent or model: the member runs and stores its review, but it is excluded from
@@ -1032,8 +1094,14 @@ Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
 An experiment ID is immutable. To change its ratio, workflows, overlay, or
-success bar, create a new versioned ID. A repository can enable or disable a
-definition from global config by overriding only `enabled`:
+success bar, create a new versioned ID. If you change an experiment after its
+first use and keep the ID, the daemon refuses every review it applies to. While
+the local daemon is running, `roborev doctor` and `roborev config validate`
+report the change as an error. With `--global` or `--local`, `config validate`
+checks only the config file.
+
+A repository can enable or disable a definition from global config by overriding
+only `enabled`:
 
 ```toml
 # .roborev.toml
@@ -1154,6 +1222,13 @@ roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
+If the primary agent fails while planning or making changes, `fix` and `refine`
+retry the step with the backup and use it for the rest of the run. With `fix`,
+the backup continues from any edits the primary left in your checkout. `refine`
+retries implementation in a clean worktree and repairs failed hooks in your
+checkout. `fix --resume-session` and `fix --goal` don't switch agents mid-run.
+After a switch, `--model` doesn't apply to the backup.
+
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
 
@@ -1179,7 +1254,7 @@ You can also set backup agents per workflow:
 # ~/.roborev/config.toml
 review_backup_agent = "claude-code"   # Fallback for reviews
 refine_backup_agent = "codex"         # Fallback for refine
-fix_backup_agent = "claude-code"      # Fallback for fix
+fix_backup_agent = "claude-code"      # Fallback for fix and compact
 ```
 
 Per-repo overrides work the same way in `.roborev.toml`:
@@ -1263,10 +1338,10 @@ Grok-only `agent` alias cannot be selected as Cursor.
 
 ### Agent Name Validation
 
-Unknown agent names in configuration files and CLI flags are now validated and
-rejected early. If you specify an agent name that roborev doesn't recognize,
-you'll get a clear error message at startup or command invocation instead of a
-confusing failure later.
+roborev rejects unknown agent names at startup or when you run a command. A typo
+in a reasoning override such as `fix_agent_fast` doesn't stop the daemon from
+starting, but any run that uses the override fails. Run `roborev doctor` or
+`roborev config validate` to find the setting, then correct it.
 
 ### Excluded Branches
 
@@ -1285,12 +1360,12 @@ Malformed patterns are treated as non-matches, and matching continues with the
 remaining patterns.
 
 Branch patterns apply only to automatic post-commit reviews. Reviews triggered
-manually with `roborev review` still work on matching branches. Exact exclusions
-keep their existing automatic review behavior.
+manually with `roborev review` still work on excluded branches. Exact exclusions
+apply to all automatic reviews.
 
 ### Excluded Commit Patterns
 
-Skip reviews for commits whose messages contain specific substrings
+Skip automatic reviews for commits whose messages contain specific substrings
 (case-insensitive matching):
 
 ```toml
@@ -1299,6 +1374,9 @@ excluded_commit_patterns = ["[skip review]", "wip:", "fixup!"]
 
 When reviewing a range, the range is skipped only if every commit in the range
 matches. Manually triggered reviews with `roborev review` are not affected.
+
+Like `roborev review`, `roborev refine` reviews excluded branches and commits
+because you asked for it.
 
 ### Exclude Patterns
 
@@ -1323,8 +1401,11 @@ exclude_patterns = ["*.min.js", "dist/"]
 ```
 
 Patterns can be filenames, directory names (with trailing `/`), or glob patterns
-(including `**`). Both global and repo-level patterns are merged. User patterns
-are appended to the built-in exclusion list.
+(including `**`). A pattern with a trailing `/` that matches a parent folder,
+such as `vendor/` or `v*/`, also excludes git submodules inside it. To exclude
+only the submodule, use its exact path from the repo root, such as
+`vendor/dep/`; `dep/` or `vendor/d*/` won't match it. Both global and repo-level
+patterns are merged. User patterns are appended to the built-in exclusion list.
 
 A commit or range review whose changed files are all excluded is skipped with a
 "nothing to review" reason, without a verdict, because no reviewer saw any code.
@@ -1429,7 +1510,8 @@ reached. A quiet period starts or contacts the daemon to register a timer.
 Timers are per repository and branch, shared across linked worktrees. If timer
 registration fails, the hook attempts to enqueue the accumulated range
 immediately. Timers are canceled when the daemon stops; pending checkpoints
-remain on disk and the next commit or push retries them.
+remain on disk and the next commit or push retries them. In a bare repository,
+keep the worktree you committed in until its quiet-period review has finished.
 
 Batch checkpoints are stored per branch in shared Git metadata, so linked
 worktrees use the same pending range. The pre-push hook attempts to queue a
@@ -1593,12 +1675,12 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `post_commit_quiet_period` | string | - | Time without a new commit before reviewing a pending batch, as a Go duration such as `5m`. Empty or `0` disables the timer. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
-| `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
+| `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish, except prompts supplied through the API. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
 | `job_log_retention_days` | int | `0` | Delete job log files older than this many days. Zero or negative keeps logs forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
-| `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h` | Yes |
+| `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h`. Panel reviews and synthesis steps with a fallback list ignore this cooldown, because a quota may cover only one model. Synthesis also ignores the cooldown without a list when it switches to a backup model on the same agent | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
 | `anthropic_api_key` | string | - | Anthropic API key for Claude Code | Yes |
-| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off. A repo `.roborev.toml` value overrides it | Yes |
+| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off, but a range review still includes reviews of the commits inside it. A repo `.roborev.toml` value overrides it | Yes |
 | `review_guidelines` | string | - | Global reviewer instructions included in review prompts for every repo | Yes |
 | `review_mcp_config` | string | - | Absolute path to a Claude Code MCP config file that defines the servers strict review types may be granted. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |
 | `review_mcp_allowed_tools` | array | `[]` | Exact `server/tool` pairs that strict review types may request. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |
@@ -1729,13 +1811,23 @@ behavior, health fields, and sidecar recovery.
 The daemon automatically watches `~/.roborev/config.toml` for changes. Most
 settings take effect immediately without restarting the daemon.
 
-**Settings that require daemon restart:** `server_addr`, the `[web]` section,
-the `[mcp]` section, the `[sync]` section, and the `[search]` section.
+**Settings that require daemon restart:** `server_addr`, `auth_key`,
+`auth_key_file`, the `[web]` section, the `[mcp]` section, the `[sync]` section,
+the `[search]` section, and `poll_interval` in the `[ci]` section.
+
+If you add, change or remove the auth key while the daemon runs, the daemon logs
+a warning and keeps the key it started with. A daemon that started without a key
+keeps accepting requests without one until you restart it.
 
 Changing `max_workers` resizes the worker pool without a restart. Lowering it
 never cancels a running job: each busy worker above the new limit finishes its
 job, then stops. If the daemon was started with `--workers`, that flag keeps the
 pool size fixed and the daemon logs that it ignored the new file value.
+
+Changing `[ci] enabled` starts or stops GitHub polling without a restart. After
+you turn it off, the daemon starts no more polls, and a review already running
+still posts when it finishes. Retries, cleanup of closed PRs, and the CI time
+limit (`batch_timeout`) wait until CI is on again.
 
 ### Browser Application
 
@@ -1948,9 +2040,13 @@ clients refuse this newer schema.
 - Closing a cached legacy review after a peer converts it keeps the converted
     content and syncs the closure. The closing machine receives the conversion
     on its next pull.
-- Reviews sync with their producing attempt. A failed or canceled rerun has no
-    current review, and an older attempt that finishes later cannot replace a
-    newer attempt's output. Reruns also update the agent and start time on other
+- Reviews sync with their producing attempt. A failed, canceled, or skipped
+    rerun on another machine leaves the completed review in the shared database
+    if that machine runs a version with this protection. That machine shows its
+    own failed attempt until a newer attempt replaces it. A failed rerun on the
+    machine that produced the review still clears it. An older attempt that
+    finishes later cannot replace a newer attempt's output. A rerun that
+    replaces the shared attempt also updates the agent and start time on other
     machines. A rerun sorts after its predecessor even when this machine's clock
     is behind. If two machines rerun the same job with identical enqueue times,
     the producing machine ID breaks the tie so both machines keep the same
@@ -1979,6 +2075,9 @@ job_log_retention_days = 30  # remove job log files older than 30 days
     compact, synthesis, insights, and goal-review jobs, are kept. A rerun
     rebuilds review and range prompts from git whether or not the old prompt was
     removed, so removal only empties the prompt view of old jobs.
+- Review prompts you supply through the API are also kept, because roborev
+    cannot rebuild them. See
+    [Supplying a review prompt](/docs/automation/supplied-review-prompts/).
 - Removed prompts free space inside `reviews.db` that new jobs reuse. The file
     itself does not shrink.
 - While PostgreSQL sync is enabled, or was enabled when the daemon started, a
@@ -2030,7 +2129,9 @@ roborev daemon run --addr "unix:///custom/path.sock"
 ```
 
 Stale socket files from previous daemon runs are cleaned up automatically on
-startup. The socket is removed on graceful shutdown.
+startup. The daemon does not start if another process answers on the socket or
+if the path holds any other kind of file. The socket is removed on graceful
+shutdown.
 
 !!! note
 
@@ -2043,6 +2144,18 @@ Set a shared key to require authentication for native daemon APIs, including
 reads, shutdown, streaming, profiling, MCP and the OpenAPI document. With no key
 source configured, authentication stays disabled. Repo config cannot override
 the key.
+
+Without a key, any program that can reach the daemon's TCP address can use the
+API, but web pages cannot. The daemon answers HTTP 403 when:
+
+- The `Host` header is not `localhost` or a loopback IP address. Any port is
+    accepted, so SSH port forwarding works.
+- A browser sends a write, such as a `POST`, for a page from another origin.
+
+A reverse proxy or container that reaches the daemon by another host name must
+send a loopback `Host` header, or you can set a key. Requests over a Unix socket
+skip these checks. So do `GET /api/ping` and `GET /api/health`, which then
+return only the fields that callers without a key get.
 
 To keep the key out of your global config, create a private file in your
 existing roborev directory. On Unix, generate 32 random bytes as 64 lowercase
@@ -2241,15 +2354,27 @@ managed alongside other system services, set up a system service.
 Daemon startup waits up to two minutes for database migrations and readiness.
 While waiting, the CLI reports elapsed time, the startup log path, and the
 latest log message from the current attempt every 15 seconds. These notices go
-to stderr. If startup times out, the error includes the log path and latest
-message; the child process may still be initializing. Check that log before
-retrying.
+to stderr. If startup times out, the error includes the log path and the error
+the daemon logged, or its latest message if it logged no error. The daemon may
+still be initializing, so check that log before retrying.
+
+If the daemon exits during startup, the command that started it shows the error
+the daemon logged, or its latest message if it logged no error, and the log
+path. `roborev daemon restart` and `roborev update` do the same when the new
+daemon fails to start. While the daemon is stopped, `roborev daemon status` and
+`roborev doctor` show the startup log path. If a service manager runs the
+daemon, they omit the path; check the service's own log.
 
 !!! warning "Use `--no-daemon` with system services"
 
     If you manage the daemon with systemd or launchd, use `roborev init --no-daemon`
     when registering repos. Otherwise, `roborev init` auto-starts a background
     daemon that the service must stop before it can start.
+
+Before you run a snippet below that writes a service file, check that
+`command -v roborev` prints an absolute path, one that starts with `/`. Spaces
+in the path are fine, but special characters such as `&`, `<`, `%`, `"`, `'`,
+and `\` can break the service file.
 
 **macOS (launchd):**
 
@@ -2258,7 +2383,7 @@ retrying.
 ROBOREV_BIN="$(command -v roborev)"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
 
-mkdir -p ~/Library/Logs/roborev
+mkdir -p ~/Library/Logs/roborev ~/Library/LaunchAgents
 cat > ~/Library/LaunchAgents/com.roborev.daemon.plist << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2419,7 +2544,7 @@ Description=roborev daemon
 After=network.target
 
 [Service]
-ExecStart=${ROBOREV_BIN} daemon run
+ExecStart="${ROBOREV_BIN}" daemon run
 Restart=on-failure
 
 [Install]
@@ -2445,10 +2570,12 @@ With managed mode enabled:
 
 - CLI commands never launch a detached daemon that inherits the caller's
     environment.
-- When no daemon is running, CLI commands start `daemon_service_unit` through
-    `launchctl kickstart` or `systemctl --user start`, wait up to 10 seconds for
-    a live runtime record, and fail with a service-start hint if it is still
-    unavailable.
+- `roborev daemon status` reports whether the daemon is running without starting
+    it.
+- When no daemon is running, commands that need it start `daemon_service_unit`
+    through `launchctl kickstart` or `systemctl --user start`, wait up to 10
+    seconds for a live runtime record, and fail with a service-start hint if it
+    is still unavailable.
 - Git post-commit hooks check once without starting the service or waiting, so
     commits go through unqueued while the service is down.
 - `roborev update` behaves as if `--no-restart` were given so the service
@@ -2543,6 +2670,9 @@ name files that hold secrets. A leading `~/` is your home directory. Each file:
 Daemon shared key files also require owner-only access when owned by root. If
 roborev refuses a file, the error names the setting without the path or the
 secret.
+
+`remote.cert_file` also accepts a leading `~/`, but a certificate is not a
+secret, so these ownership and permission rules do not apply to it.
 
 ### AgentsView
 
@@ -2998,6 +3128,11 @@ branches = ["main", "release/*"]
 type = "kata"    # Built-in: creates Kata issues for failures/findings
 ```
 
+The Beads and Kata hooks open an issue when a review fails to run or reports
+findings. When a panel of several reviewers runs, they open at most one issue,
+for the combined result, instead of one per reviewer. When you review a range of
+commits, the Beads issue title names the last commit in the range.
+
 ### Hook Options
 
 | Option | Type | Description |
@@ -3075,7 +3210,10 @@ hook_enabled = true  # still allow post-commit hook routing for this repo
 
 The router checks rules in fixed order: trigger paths, large diff, large file
 count, trigger message, then skip rules (trivial diff, all-files-skip, skip
-message). The first match wins; ambiguous commits go to the classifier.
+message). The first match wins; ambiguous changes go to the classifier.
+
+The message rules apply to a single commit or a range containing exactly one
+commit. They don't apply to longer ranges or uncommitted changes.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -3129,8 +3267,9 @@ List fields replace defaults wholesale. Setting an empty list (e.g.
 `trigger_paths = []`) disables that family of heuristics for the repo. Unset
 list fields inherit the next layer's value.
 
-Invalid globs and uncompilable regexes fail validation at startup so config
-typos surface loudly instead of silently suppressing every dispatch.
+If automatic design reviews are enabled in the global config, the daemon won't
+start while that file has an invalid glob or regex. To check a repository's
+patterns too, run `roborev config validate` inside it.
 
 ### Classifier
 

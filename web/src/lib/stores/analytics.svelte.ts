@@ -1,8 +1,9 @@
 import { appPath } from "../base-path";
-import { Effect } from "effect";
-import { executeRoborevRequest, RoborevHTTPError } from "../api/client";
-import { TransientTransportError } from "../api/effect-errors";
-import { retryIdempotentRead } from "../api/retry-policy";
+import {
+  executeRoborevRequest,
+  retryIdempotentRead,
+  RoborevHTTPError,
+} from "../api/client";
 import {
   GetWebAnalyticsSplit,
   type AnalyticsSnapshot,
@@ -98,11 +99,14 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions) {
     stale = false;
     error = null;
     try {
-      const result = await Effect.runPromise(
-        executeRoborevRequest("load Roborev analytics", (signal) =>
-          loader(query, signal),
-        ).pipe(retryIdempotentRead),
-        { signal: requestController.signal },
+      const result = await retryIdempotentRead(
+        (signal) =>
+          executeRoborevRequest(
+            "load Roborev analytics",
+            (requestSignal) => loader(query, requestSignal),
+            signal,
+          ),
+        requestController.signal,
       );
       if (
         generation !== requestGeneration ||
@@ -116,9 +120,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions) {
     } catch (cause) {
       if (generation !== requestGeneration || requestController.signal.aborted)
         return;
-      error = analyticsErrorMessage(
-        cause instanceof TransientTransportError ? cause.cause : cause,
-      );
+      error = analyticsErrorMessage(cause);
       if (snapshot !== null && snapshotKey === key) {
         stale = true;
       } else {

@@ -3,7 +3,9 @@ package storage
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -45,7 +47,6 @@ func seedExportCICostJob(t *testing.T, db *DB, repoID int64, seed ciCostJobSeed)
 func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	job := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "mapped-panel", status: JobStatusDone, role: PanelRoleMember,
@@ -86,10 +87,43 @@ func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 	assert.Equal(t, reviewJobUUIDs(job), costJobUUIDs(page.Jobs))
 }
 
+func TestExportCICostsMatchesExperimentsToEachJob(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	var jobs []*ReviewJob
+	for i, ref := range []string{"panel", "single", "unassigned"} {
+		jobs = append(jobs, seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
+			gitRef: ref, status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember,
+			agentInvoked: true, tokenUsage: `{}`, finishedAt: fmt.Sprintf("2026-08-01 0%d:00:00", i+1),
+		}))
+	}
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid = NULL WHERE id = ?`, jobs[1].ID)
+	require.NoError(t, err)
+	assignExperiment(t, db, ReviewUnitPanel, testUUID("run-panel"), "panel-exp")
+	assignExperiment(t, db, ReviewUnitJob, *jobs[1].UUID, "single-exp")
+
+	// Every page, truncated or not, must release its connection before it
+	// reads anything else.
+	db.SetMaxOpenConns(1)
+	first, err := db.ExportCICosts(ExportCICostOptions{Limit: 2})
+	require.NoError(t, err)
+	require.True(t, first.Truncated)
+	rest, err := db.ExportCICosts(ExportCICostOptions{Limit: 2, Cursor: *first.NextCursor})
+	require.NoError(t, err)
+	require.False(t, rest.Truncated)
+	exported := slices.Concat(first.Jobs, rest.Jobs)
+	assert.Equal(t, reviewJobUUIDs(jobs...), costJobUUIDs(exported))
+	experiments := [][]string{}
+	for _, job := range exported {
+		experiments = append(experiments, experimentIDs(job.Experiments))
+	}
+	assert.Equal(t, [][]string{{"panel-exp"}, {"single-exp"}, {}}, experiments)
+}
+
 func TestExportCICostsLatePricingAppearsOnFreshRescan(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	firstJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "first-unpriced", status: JobStatusDone, source: JobSourceCI,
@@ -127,7 +161,6 @@ func TestExportCICostsLatePricingAppearsOnFreshRescan(t *testing.T) {
 func TestExportCICostsCursorPreservesWindow(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	oldJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "old", status: JobStatusDone, source: JobSourceCI,
@@ -200,7 +233,6 @@ func reviewJobUUIDs(jobs ...*ReviewJob) []uuid.UUID {
 func TestExportCICostsRegularEligibilityAndPricing(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 
 	priced := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
@@ -282,7 +314,6 @@ func TestExportCICostsRegularEligibilityAndPricing(t *testing.T) {
 func TestExportCICostsOrderingAndBounds(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 
 	before := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "before", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-07-31 23:59:59"})
@@ -305,7 +336,6 @@ func TestExportCICostsOrderingAndBounds(t *testing.T) {
 func TestExportCICostsPaginationAndCursorSafety(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	firstJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "first", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-08-01 01:00:00"})
 	secondJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "second", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-08-01 02:00:00"})
@@ -346,7 +376,6 @@ func TestExportCICostsPaginationAndCursorSafety(t *testing.T) {
 func TestExportCICostsIncludesRetiredRetryJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "base..head", Agent: "agent-a"}}
 	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "base..head", Agent: "synthesis-agent"}
@@ -388,7 +417,6 @@ func seedLegacyCICostJob(t *testing.T, db *DB, repoID int64, gitRef, agent, enqu
 func TestExportCICostsLegacyInfersDoneJobInvocation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
 
@@ -412,7 +440,6 @@ func TestExportCICostsLegacyInfersDoneJobInvocation(t *testing.T) {
 func TestExportCICostsLegacyReconstructionAndPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
 

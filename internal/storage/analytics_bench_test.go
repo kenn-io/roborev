@@ -46,9 +46,11 @@ func BenchmarkAggregateAnalyticsTimeSeries(b *testing.B) {
 			b.ReportAllocs()
 			var result *AnalyticsSnapshot
 			for b.Loop() {
-				var err error
-				result, err = aggregateAnalytics(rows, opts)
-				require.NoError(b, err)
+				aggregator := newAnalyticsAggregator(opts)
+				for i := range rows {
+					aggregator.add(&rows[i])
+				}
+				result = aggregator.snapshot()
 			}
 			require.NotNil(b, result)
 		})

@@ -100,9 +100,7 @@ func TestKataIntegrationIsGlobalOnly(t *testing.T) {
 		assert.True(t, IsGlobalKey(key), key)
 		assert.True(t, IsValidKey(key), key)
 	}
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"),
-		[]byte("[integrations.kata]\nenabled = true\nendpoint = \"https://kata.example.com\"\n"), 0o600))
+	root := newTempRepo(t, "[integrations.kata]\nenabled = true\nendpoint = \"https://kata.example.com\"\n")
 	_, err := LoadRepoConfig(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "global-only")

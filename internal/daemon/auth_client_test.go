@@ -58,6 +58,7 @@ func TestAuthEndpointClientAndProbe(t *testing.T) {
 	_, err = ProbeDaemon(ep, time.Second)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrDaemonAccessDenied)
+	require.ErrorContains(t, err, "auth_key_file")
 	_, err = GetAnyRunningDaemonContext(t.Context())
 	assert.ErrorIs(t, err, ErrDaemonAccessDenied)
 }
@@ -215,7 +216,7 @@ func TestAuthDeniedRuntimeIsPreserved(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	CleanupZombieDaemons(ep)
+	CleanupZombieDaemons()
 	_, err = os.Stat(RuntimePathForPID(os.Getpid()))
 	assert.NoError(t, err)
 }
@@ -239,12 +240,7 @@ func TestAuthDiscoverySkipsStaleProcesses(t *testing.T) {
 				rec.PID = math.MaxInt32
 				require.False(t, kitdaemon.ProcessAlive(rec.PID))
 			case "reused":
-				identity, ok := kitdaemon.ReadProcessIdentity(os.Getppid())
-				if !ok {
-					t.Skip("parent process identity unavailable")
-				}
-				rec.ProcessIdentityV2 = identity
-				require.Equal(t, kitdaemon.ProcessIdentityMismatch, kitdaemon.CompareRuntimeProcessIdentity(rec))
+				rec.ProcessIdentityV2 = otherProcessIdentity(t)
 			case "unjudged":
 				rec = testutil.UnknownRuntimeRecord(ep.Network, ep.Address)
 			}
@@ -262,7 +258,7 @@ func TestAuthDiscoverySkipsStaleProcesses(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, os.ErrNotExist)
-			cleaned := CleanupZombieDaemons(ep)
+			cleaned := CleanupZombieDaemons()
 			assert.Zero(t, requests.Load(), "stale discovery and cleanup must not send credentials")
 			if state == "unjudged" {
 				assert.Zero(t, cleaned)

@@ -84,3 +84,83 @@ test("check mode detects drift without changing the output", async () => {
     generateAPI({ ...options, check: true }),
   ).resolves.toBeUndefined();
 });
+
+test("packageEntryModels copies only the transitive closure of entry models", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "roborev-api-closure-"));
+  temporaryDirectories.push(directory);
+  const spec = join(directory, "openapi.yaml");
+  const webOutput = join(directory, "api", "generated");
+  const packageOutput = join(directory, "package", "generated");
+  await mkdir(join(directory, "api"), { recursive: true });
+  await writeFile(
+    join(directory, "api", "generated-fetch.ts"),
+    'export async function roborevFetch<T>(): Promise<T> { throw new Error("unused"); }\n',
+  );
+  await writeFile(
+    spec,
+    [
+      "openapi: 3.1.0",
+      "info:",
+      "  title: fixture",
+      "  version: 1.0.0",
+      "paths:",
+      "  /items:",
+      "    get:",
+      "      operationId: get-items",
+      "      tags: [items]",
+      "      responses:",
+      '        "200":',
+      "          description: OK",
+      "          content:",
+      "            application/json:",
+      "              schema:",
+      '                $ref: "#/components/schemas/Root"',
+      "  /unused:",
+      "    get:",
+      "      operationId: get-unused",
+      "      tags: [unused]",
+      "      responses:",
+      '        "200":',
+      "          description: OK",
+      "          content:",
+      "            application/json:",
+      "              schema:",
+      '                $ref: "#/components/schemas/Unused"',
+      "components:",
+      "  schemas:",
+      "    Root:",
+      "      type: object",
+      "      properties:",
+      "        child:",
+      '          $ref: "#/components/schemas/Child"',
+      "    Child:",
+      "      type: object",
+      "      properties:",
+      "        id:",
+      "          type: string",
+      "    Unused:",
+      "      type: object",
+      "      properties:",
+      "        secret:",
+      "          type: string",
+      "",
+    ].join("\n"),
+  );
+
+  const options = {
+    spec,
+    webOutput,
+    packageOutput,
+    packageEntryModels: ["root.ts"],
+    check: false,
+  };
+  await generateAPI(options);
+
+  const index = await readFile(join(packageOutput, "index.ts"), "utf8");
+  expect(index).toContain('export * from "./child";');
+  expect(index).toContain('export * from "./root";');
+  expect(index).not.toContain("unused");
+  await expect(
+    generateAPI({ ...options, check: true }),
+  ).resolves.toBeUndefined();
+});

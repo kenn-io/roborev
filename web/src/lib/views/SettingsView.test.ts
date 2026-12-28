@@ -9,8 +9,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebRepository, WebSettings } from "../api/generated/models";
-import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
 import { createDaemonStore } from "../stores/roborev/daemon.svelte";
+import { makeSettings } from "../testing/fixtures";
 import SettingsView from "./SettingsView.svelte";
 
 const api = vi.hoisted(() => ({
@@ -22,7 +22,6 @@ const api = vi.hoisted(() => ({
   removeWebRepository: vi.fn(),
 }));
 const state = vi.hoisted(() => ({
-  runtime: null as OwnedAppRuntime | null,
   recheck: vi.fn(),
   daemon: null as ReturnType<typeof createDaemonStore> | null,
 }));
@@ -33,41 +32,6 @@ vi.mock("../stores/context", () => ({
     roborevDaemon: state.daemon ?? { recheckAgents: state.recheck },
   }),
 }));
-vi.mock("../runtime/context", () => ({
-  getAppRuntime: () => state.runtime,
-}));
-
-function makeSettings(): WebSettings {
-  return {
-    revision: "test-revision",
-    review: { agent: "codex", model: "", reasoning: "" },
-    fix: { agent: "", model: "", reasoning: "" },
-    analysis: { agent: "", model: "", reasoning: "" },
-    backup: { agent: "", model: "" },
-    review_guidelines: "Prefer small functions.",
-    exclude_patterns: ["*.lock"],
-    review_min_severity: "",
-    auto_close_passing_reviews: false,
-    overrides: [],
-    max_workers: 4,
-    job_timeout_minutes: 30,
-    prompt_retention_days: 0,
-    job_log_retention_days: 14,
-    budget: {
-      enabled: true,
-      daily_limit_cents: 500,
-      reserve_floor_cents: 100,
-      agent_costs: { codex: 12, "acp.reviewer": 5 },
-    },
-    default_agent: "codex",
-    pinned_max_workers: 0,
-    agents: [
-      { name: "codex", available: true },
-      { name: "claude-code", available: true },
-      { name: "gemini", available: false },
-    ],
-  };
-}
 
 async function renderLoaded(editable = true) {
   render(SettingsView, { props: { editable } });
@@ -82,7 +46,6 @@ function saveButton() {
 
 describe("SettingsView", () => {
   beforeEach(() => {
-    state.runtime = makeAppRuntime();
     api.getWebSettings.mockResolvedValue(makeSettings());
     api.putWebSettings.mockReset();
     state.recheck.mockReset().mockResolvedValue(true);
@@ -90,7 +53,7 @@ describe("SettingsView", () => {
   });
 
   afterEach(() => {
-    cleanup();
+    state.daemon = null;
   });
 
   it("marks a signed-out agent in the default agent list", async () => {
@@ -123,7 +86,6 @@ describe("SettingsView", () => {
       .mockResolvedValue({ review_agents_checking: true });
     state.daemon = createDaemonStore({
       getStatus,
-      runtime: state.runtime!,
       recheckAgents: state.recheck,
     });
     state.daemon.checkHealth();
@@ -589,7 +551,9 @@ describe("SettingsView", () => {
   it("disables every control for a remote session", async () => {
     await renderLoaded(false);
     expect(
-      screen.getByText("Settings can only be changed from this computer."),
+      screen.getByText(
+        "Settings can be changed only on the daemon's computer, without a web token or proxy.",
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
@@ -842,16 +806,11 @@ describe("SettingsView repositories", () => {
   };
 
   beforeEach(() => {
-    state.runtime = makeAppRuntime();
     api.getWebSettings.mockResolvedValue(makeSettings());
     api.getWebRepositories.mockResolvedValue({ repositories: [app] });
     api.addWebRepository.mockReset();
     api.setWebRepositoryPaused.mockReset();
     api.removeWebRepository.mockReset();
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   async function openRepositories(editable = true) {
@@ -902,7 +861,7 @@ describe("SettingsView repositories", () => {
         },
         {
           ...lib,
-          name: "Library",
+          name: "Müller",
           root_path: "/src/module",
           review_origin: "/src/module",
         },
@@ -916,8 +875,8 @@ describe("SettingsView repositories", () => {
     });
     await fireEvent.input(search, { target: { value: " TEAM/ " } });
     expect(screen.getByText("example.com/team/app")).toBeInTheDocument();
-    expect(screen.queryByText("Library")).toBeNull();
-    await fireEvent.input(search, { target: { value: "library" } });
+    expect(screen.queryByText("Müller")).toBeNull();
+    await fireEvent.input(search, { target: { value: "muller" } });
     expect(screen.getByText("/src/module")).toBeInTheDocument();
     expect(screen.queryByText("example.com/team/app")).toBeNull();
     await fireEvent.input(search, { target: { value: "/work/" } });
@@ -1240,14 +1199,9 @@ describe("SettingsView repositories", () => {
 
 describe("SettingsView Check again", () => {
   beforeEach(() => {
-    state.runtime = makeAppRuntime();
     api.getWebSettings.mockReset().mockResolvedValue(makeSettings());
     api.putWebSettings.mockReset();
     state.recheck.mockReset().mockResolvedValue(true);
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   const checkButton = () => screen.queryByRole("button", { name: /^Check/ });

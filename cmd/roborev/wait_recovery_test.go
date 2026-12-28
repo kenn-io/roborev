@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,6 +19,72 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestWaitForJobNoticesLongReviewWithinOneSecond(t *testing.T) {
+	cases := []struct {
+		name string
+		wait func(ctx context.Context, ep daemon.DaemonEndpoint) error
+	}{
+		{
+			name: "waitForJob",
+			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+				return waitForJob(&cobra.Command{}, ep, 7, true, false)
+			},
+		},
+		{
+			name: "waitForPromptJob",
+			wait: func(_ context.Context, ep daemon.DaemonEndpoint) error {
+				return waitForPromptJob(&cobra.Command{}, ep, 7, true, promptPollInterval)
+			},
+		},
+		{
+			name: "waitForJobCompletion",
+			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+				_, err := waitForJobCompletion(ctx, ep.BaseURL(), 7, nil)
+				return err
+			},
+		},
+		{
+			name: "waitForAnalysisJob",
+			wait: func(ctx context.Context, ep daemon.DaemonEndpoint) error {
+				_, err := waitForAnalysisJob(ctx, ep, 7, nil)
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var finished atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Close idle connections so the fake clock can advance between polls.
+				w.Header().Set("Connection", "close")
+				switch r.URL.Path {
+				case "/api/jobs":
+					status := storage.JobStatusRunning
+					if finished.Load() {
+						status = storage.JobStatusDone
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+				case "/api/review":
+					writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			patchServerAddr(t, server.URL)
+			ep := mustParseEndpoint(t, server.URL)
+			synctest.Test(t, func(t *testing.T) {
+				const duration = 10500 * time.Millisecond
+				finish := time.Now().Add(duration)
+				time.AfterFunc(duration, func() { finished.Store(true) })
+				require.NoError(t, tc.wait(t.Context(), ep))
+				assert.LessOrEqual(t, time.Since(finish), time.Second)
+			})
+		})
+	}
+}
+
 // The daemon restarts mid-wait (an update, a crash, a service restart). Its
 // startup requeues the running job, so the review still finishes.
 func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
@@ -27,11 +95,11 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 		case "/api/jobs":
 			switch polls.Add(1) {
 			case 1:
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 			case 2:
 				w.WriteHeader(http.StatusServiceUnavailable) // daemon restarting
 			default:
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			}
 		case "/api/review":
 			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
@@ -54,7 +122,7 @@ func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
 	defer cancel()
 	served := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 		close(served)
 	}))
 	defer server.Close()
@@ -75,7 +143,7 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		case "/api/review":
 			if reviews.Add(1) == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -96,7 +164,7 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -145,7 +213,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/jobs" {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 				} else {
 					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
 				}
@@ -168,7 +236,7 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 		}
 		if r.URL.Path == "/api/jobs" {
 			calls.Add(1)
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		} else {
 			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
 		}
@@ -196,4 +264,89 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 	require.ErrorContains(t, run.err, "job 7 may still be running")
 	require.ErrorContains(t, run.err, "503")
 	assert.NotContains(t, run.err.Error(), "roborev job wait")
+}
+
+func TestWaitPausedQueue(t *testing.T) {
+	for _, mode := range []string{"review", "compact", "analysis", "unpaused", "slow status"} {
+		t.Run(mode, func(t *testing.T) {
+			var checks atomic.Int32
+			setupFastPolling(t)
+			var polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/jobs":
+					status := storage.JobStatusQueued
+					if polls.Add(1) > 2 {
+						status = storage.JobStatusDone
+						if mode == "analysis" {
+							status = storage.JobStatusFailed
+						}
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+				case "/api/status":
+					checks.Add(1)
+					if mode == "slow status" {
+						<-r.Context().Done()
+						return
+					}
+					writeJSON(w, storage.DaemonStatus{QueuePaused: mode != "unpaused"})
+				case "/api/review":
+					writeJSON(w, storage.Review{JobID: 7, Agent: "test", Output: "No issues found."})
+				}
+			}))
+			defer server.Close()
+			cmd, out := newTestCmd(t)
+			patchServerAddr(t, server.URL)
+			ep := mustParseEndpoint(t, server.URL)
+			switch mode {
+			case "slow status":
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				_, err := waitForJobCompletion(ctx, server.URL, 7, out)
+				require.NoError(t, err)
+			case "compact":
+				_, err := waitForJobCompletion(t.Context(), server.URL, 7, out)
+				require.NoError(t, err)
+			case "analysis":
+				require.ErrorContains(t, runAnalyzeAndFix(cmd, ep, t.TempDir(), 7, nil, analyzeOptions{}), "job failed")
+			default:
+				require.NoError(t, waitForJob(cmd, ep, 7, false, false))
+			}
+			assert.Equal(t, int32(1), checks.Load())
+			if mode != "unpaused" && mode != "slow status" {
+				assert.Equal(t, 1, strings.Count(out.String(), "daemon resume"))
+				assert.Contains(t, out.String(), "roborev --server '"+ep.ConfigAddr()+"'")
+			}
+		})
+	}
+}
+
+func TestCompactPauseAfterQueueing(t *testing.T) {
+	var checks, polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		switch r.URL.Path {
+		case "/api/jobs":
+			status := storage.JobStatusQueued
+			if polls.Add(1) > 2 {
+				status = storage.JobStatusDone
+			}
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+		case "/api/status":
+			writeJSON(w, storage.DaemonStatus{QueuePaused: checks.Add(1) > 1})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+		}
+	}))
+	defer server.Close()
+	patchServerAddr(t, server.URL)
+	synctest.Test(t, func(t *testing.T) {
+		old := pollStartInterval
+		pollStartInterval = 6 * time.Second
+		defer func() { pollStartInterval = old }()
+		var out strings.Builder
+		_, err := waitForJobCompletion(t.Context(), server.URL, 7, &out)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "daemon resume")
+	})
 }

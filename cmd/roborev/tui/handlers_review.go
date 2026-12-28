@@ -1,17 +1,18 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	internalgit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -105,25 +106,9 @@ func (m model) handleCloseKey() (tea.Model, tea.Cmd) {
 				m.currentReview.Closed = newState
 			}
 			if m.hideClosed && newState {
-				idx := m.findPrevVisibleJob(m.selectedIdx)
-				if idx < 0 {
-					idx = m.findNextVisibleJob(m.selectedIdx)
-				}
-				if idx < 0 {
-					idx = m.findFirstVisibleJob()
-				}
-				if idx >= 0 {
-					m.selectedIdx = idx
-					m.updateSelectedJobID()
-				} else {
-					// Closing the LAST visible job: clear the selection like
-					// the cancel twin below, or the list shows "No jobs"
-					// while the detail pane stays actionable for the hidden
-					// review. The rollback restores by msg.jobID
-					// (selectJobByID), so it works from a cleared selection.
-					m.selectedIdx = -1
-					m.selectedJobID = 0
-				}
+				// The rollback restores by msg.jobID (selectJobByID), so it
+				// works even when no visible job is left to select.
+				m.selectNearestVisibleOrClear(m.selectedIdx)
 				restoreSelection = true
 			}
 			return m, m.closeReviewInBackground(closedResultMsg{jobID: job.ID, newState: newState, oldState: oldState, seq: seq, restoreSelection: restoreSelection, fromKey: true})
@@ -150,20 +135,7 @@ func (m model) handleCancelKey() (tea.Model, tea.Cmd) {
 		// Canceled jobs are hidden when hideClosed is active
 		restoreSelection := false
 		if m.hideClosed {
-			idx := m.findPrevVisibleJob(m.selectedIdx)
-			if idx < 0 {
-				idx = m.findNextVisibleJob(m.selectedIdx)
-			}
-			if idx < 0 {
-				idx = m.findFirstVisibleJob()
-			}
-			if idx >= 0 {
-				m.selectedIdx = idx
-				m.updateSelectedJobID()
-			} else {
-				m.selectedIdx = -1
-				m.selectedJobID = 0
-			}
+			m.selectNearestVisibleOrClear(m.selectedIdx)
 			restoreSelection = true
 		}
 		return m, m.cancelJob(
@@ -231,6 +203,13 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
+	// Bubble Tea updates carry no context, and a CI job's policy needs Git.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// The daemon checks the policy again with current settings. If it can't be
+	// read here, or the TUI's settings predate the review type, offer every
+	// agent and let the daemon refuse.
+	tools, _ := daemon.ReviewJobTools(ctx, job, repoPath, cfg)
 	current := agent.StorageNameFromConfig(agent.CanonicalName(job.Agent), repoCfg, cfg)
 	var available []string
 	for _, name := range agent.AvailableNamesFromConfig(repoCfg, cfg) {
@@ -244,7 +223,8 @@ func (m model) availableRerunAgents(job *storage.ReviewJob) ([]string, error) {
 		if job.IsGoalReviewJob() && goalreview.ValidateAgent(selected) != nil {
 			continue
 		}
-		if agent.ValidateStructuredReviewSelection(job.ReviewType, selected) == nil {
+		if agent.ValidateStructuredReviewSelection(job.ReviewType, selected) == nil &&
+			agent.ValidateReviewToolSelection(tools, selected, job.Agentic) == nil {
 			available = append(available, name)
 		}
 	}
@@ -356,7 +336,7 @@ func (m model) handleCommentOpenKey() (tea.Model, tea.Cmd) {
 				m.commentText = ""
 			}
 			m.commentJobID = job.ID
-			m.commentCommit = gitrepo.ShortSHA(job.GitRef)
+			m.commentCommit = internalgit.ShortSHA(job.GitRef)
 			m.commentFromView = viewQueue
 			m.currentView = viewKindComment
 		}
@@ -368,7 +348,7 @@ func (m model) handleCommentOpenKey() (tea.Model, tea.Cmd) {
 		m.commentJobID = m.currentReview.JobID
 		m.commentCommit = ""
 		if m.currentReview.Job != nil {
-			m.commentCommit = gitrepo.ShortSHA(
+			m.commentCommit = internalgit.ShortSHA(
 				m.currentReview.Job.GitRef)
 		}
 		m.commentFromView = viewReview
@@ -453,6 +433,15 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 	}
 	if job.Status != storage.JobStatusDone {
 		m.setFlash("Can only fix completed reviews", 2*time.Second, m.currentView)
+		return m, nil
+	}
+	if job.IncompletePanel() || (m.currentView == viewReview && m.currentReview.IncompletePanel()) {
+		m.setFlash("No findings to fix. Rerun this panel with r in the queue", 2*time.Second, m.currentView)
+		return m, nil
+	}
+
+	if job.GitRef == "dirty" {
+		m.setFlash(daemon.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
 		return m, nil
 	}
 

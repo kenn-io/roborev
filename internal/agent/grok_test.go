@@ -161,157 +161,161 @@ func TestGrokAllowUnsafeAgentsEnablesAgenticArgs(t *testing.T) {
 func TestParseGrokStreamingJSON(t *testing.T) {
 	t.Parallel()
 
-	t.Run("keeps final text after tool call", func(t *testing.T) {
-		input := strings.Join([]string{
-			`{"type":"thought","data":"thinking..."}`,
-			`{"type":"text","data":"Hello "}`,
-			`{"type":"tool_call","toolCallId":"1","toolName":"read_file"}`,
-			`{"type":"text","data":"world"}`,
-			`{"type":"end","stopReason":"end_turn","sessionId":"abc"}`,
-		}, "\n") + "\n"
+	tests := []struct {
+		name        string
+		input       string
+		want        string
+		wantErrIs   error
+		wantErrText string
+	}{
+		{
+			name: "keeps final text after tool call",
+			input: strings.Join([]string{
+				`{"type":"thought","data":"thinking..."}`,
+				`{"type":"text","data":"Hello "}`,
+				`{"type":"tool_call","toolCallId":"1","toolName":"read_file"}`,
+				`{"type":"text","data":"world"}`,
+				`{"type":"end","stopReason":"end_turn","sessionId":"abc"}`,
+			}, "\n") + "\n",
+			want: "world",
+		},
+		{
+			name: "keeps final text after tool call update",
+			input: strings.Join([]string{
+				`{"type":"text","data":"provisional"}`,
+				`{"type":"tool_call_update","toolCallId":"1","status":"completed"}`,
+				`{"type":"text","data":"final review"}`,
+			}, "\n") + "\n",
+			want: "final review",
+		},
+		{
+			name:        "error without text fails",
+			input:       `{"type":"error","message":"auth failed"}` + "\n",
+			wantErrText: "auth failed",
+		},
+		{
+			name: "error after text returns partial text and failure",
+			input: strings.Join([]string{
+				`{"type":"text","data":"partial"}`,
+				`{"type":"error","message":"later fail"}`,
+			}, "\n") + "\n",
+			want:        "partial",
+			wantErrText: "later fail",
+		},
+		{
+			name:      "no events",
+			input:     "not json\n",
+			wantErrIs: errNoGrokJSON,
+		},
+	}
 
-		got, err := parseGrokStreamingJSON(strings.NewReader(input), nil)
-		require.NoError(t, err)
-		assert.Equal(t, "world", got)
-	})
-
-	t.Run("keeps final text after tool call update", func(t *testing.T) {
-		input := strings.Join([]string{
-			`{"type":"text","data":"provisional"}`,
-			`{"type":"tool_call_update","toolCallId":"1","status":"completed"}`,
-			`{"type":"text","data":"final review"}`,
-		}, "\n") + "\n"
-
-		got, err := parseGrokStreamingJSON(strings.NewReader(input), nil)
-		require.NoError(t, err)
-		assert.Equal(t, "final review", got)
-	})
-
-	t.Run("error without text fails", func(t *testing.T) {
-		input := `{"type":"error","message":"auth failed"}` + "\n"
-		_, err := parseGrokStreamingJSON(strings.NewReader(input), nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "auth failed")
-	})
-
-	t.Run("error after text returns partial text and failure", func(t *testing.T) {
-		input := strings.Join([]string{
-			`{"type":"text","data":"partial"}`,
-			`{"type":"error","message":"later fail"}`,
-		}, "\n") + "\n"
-		got, err := parseGrokStreamingJSON(strings.NewReader(input), nil)
-		assert.Equal(t, "partial", got)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "later fail")
-	})
-
-	t.Run("no events", func(t *testing.T) {
-		_, err := parseGrokStreamingJSON(strings.NewReader("not json\n"), nil)
-		require.ErrorIs(t, err, errNoGrokJSON)
-	})
-}
-
-func TestGrokReviewReturnsPartialTextWithStreamError(t *testing.T) {
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-printf '%s\n' '{"type":"text","data":"partial review"}'
-printf '%s\n' '{"type":"error","message":"turn failed"}'
-exit 0
-`
-	cmdPath := writeTempCommand(t, script)
-	a := NewGrokAgent(cmdPath)
-
-	result, err := a.Review(t.Context(), t.TempDir(), "abc", "review", nil)
-	assert.Equal(t, "partial review", result)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "turn failed")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseGrokStreamingJSON(strings.NewReader(tt.input), nil)
+			if tt.wantErrIs != nil {
+				require.ErrorIs(t, err, tt.wantErrIs)
+				return
+			}
+			if tt.wantErrText != "" {
+				require.ErrorContains(t, err, tt.wantErrText)
+				assert.Equal(t, tt.want, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestGrokReviewWithMockCLI(t *testing.T) {
-	// Mock grok: ignore flags, emit streaming-json for the prompt file content.
-	script := `#!/bin/sh
+	tests := []struct {
+		name        string
+		agentic     bool
+		stdout      []string
+		want        string
+		wantErr     string
+		checkArgs   func(t *testing.T, args []string)
+		checkPrompt bool
+	}{
+		{
+			name: "partial text with stream error",
+			stdout: []string{
+				`{"type":"text","data":"partial review"}`,
+				`{"type":"error","message":"turn failed"}`,
+			},
+			want:    "partial review",
+			wantErr: "turn failed",
+		},
+		{
+			name: "non-agentic passes prompt file and safety layers",
+			stdout: []string{
+				`{"type":"text","data":"REVIEW_OK"}`,
+				`{"type":"end","stopReason":"end_turn"}`,
+			},
+			want:        "REVIEW_OK",
+			checkPrompt: true,
+			checkArgs: func(t *testing.T, args []string) {
+				assert.Contains(t, args, "--sandbox")
+				assert.NotEmpty(t, argAfter(args, "--tools"))
+				assert.NotEmpty(t, argAfter(args, "--disallowed-tools"))
+				assert.Contains(t, args, "--no-subagents")
+				assert.Contains(t, args, "--disable-web-search")
+				assert.NotContains(t, args, "--always-approve")
+			},
+		},
+		{
+			name:    "agentic passes always-approve",
+			agentic: true,
+			stdout: []string{
+				`{"type":"text","data":"agentic"}`,
+				`{"type":"end","stopReason":"end_turn"}`,
+			},
+			want: "agentic",
+			checkArgs: func(t *testing.T, args []string) {
+				assert.Contains(t, args, "--always-approve")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cmdPath, argsFile string
+			if tt.checkPrompt {
+				argsFile = filepath.Join(t.TempDir(), "args")
+				script := `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
-# Find --prompt-file value
+printf '%s\0' "$@" > '` + argsFile + `'
 prompt=""
 prev=""
 for arg in "$@"; do
-  if [ "$prev" = "--prompt-file" ]; then
-    prompt="$arg"
-  fi
+  [ "$prev" = "--prompt-file" ] && prompt="$arg"
   prev="$arg"
 done
 if [ -z "$prompt" ] || [ ! -f "$prompt" ]; then
   echo '{"type":"error","message":"missing prompt file"}'
   exit 1
 fi
-# Echo a fixed review so we know parse works
-printf '%s\n' '{"type":"text","data":"REVIEW_OK"}'
-printf '%s\n' '{"type":"end","stopReason":"end_turn"}'
-exit 0
+printf '%s\n' '` + strings.Join(tt.stdout, "' '") + `'
 `
-	cmdPath := writeTempCommand(t, script)
-	a := NewGrokAgent(cmdPath)
+				cmdPath = writeTempCommand(t, script)
+			} else {
+				mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, StdoutLines: tt.stdout})
+				cmdPath, argsFile = mock.CmdPath, mock.ArgsFile
+			}
 
-	result, err := a.Review(t.Context(), t.TempDir(), "abc123", "review this", nil)
-	require.NoError(t, err)
-	assert.Equal(t, "REVIEW_OK", result)
-}
-
-func TestGrokReviewAgenticPassesAlwaysApprove(t *testing.T) {
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-for arg in "$@"; do
-  if [ "$arg" = "--always-approve" ]; then
-    printf '%s\n' '{"type":"text","data":"agentic"}'
-    printf '%s\n' '{"type":"end","stopReason":"end_turn"}'
-    exit 0
-  fi
-done
-echo '{"type":"error","message":"missing always-approve"}'
-exit 1
-`
-	cmdPath := writeTempCommand(t, script)
-	a := NewGrokAgent(cmdPath).WithAgentic(true).(*GrokAgent)
-
-	result, err := a.Review(t.Context(), t.TempDir(), "abc", "fix it", nil)
-	require.NoError(t, err)
-	assert.Equal(t, "agentic", result)
-}
-
-func TestGrokReviewNonAgenticPassesSafetyLayers(t *testing.T) {
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-has_sandbox=0
-has_tools=0
-has_deny=0
-has_nosub=0
-has_noweb=0
-has_approve=0
-prev=""
-for arg in "$@"; do
-  [ "$arg" = "--sandbox" ] && has_sandbox=1
-  [ "$prev" = "--tools" ] && has_tools=1
-  [ "$prev" = "--disallowed-tools" ] && has_deny=1
-  [ "$arg" = "--no-subagents" ] && has_nosub=1
-  [ "$arg" = "--disable-web-search" ] && has_noweb=1
-  [ "$arg" = "--always-approve" ] && has_approve=1
-  prev="$arg"
-done
-if [ "$has_sandbox" = 1 ] && [ "$has_tools" = 1 ] && [ "$has_deny" = 1 ] \
-   && [ "$has_nosub" = 1 ] && [ "$has_noweb" = 1 ] && [ "$has_approve" = 0 ]; then
-  printf '%s\n' '{"type":"text","data":"readonly"}'
-  printf '%s\n' '{"type":"end","stopReason":"end_turn"}'
-  exit 0
-fi
-echo '{"type":"error","message":"bad flags"}'
-exit 1
-`
-	cmdPath := writeTempCommand(t, script)
-	a := NewGrokAgent(cmdPath)
-
-	result, err := a.Review(t.Context(), t.TempDir(), "abc", "review", nil)
-	require.NoError(t, err)
-	assert.Equal(t, "readonly", result)
+			a := NewGrokAgent(cmdPath).WithAgentic(tt.agentic).(*GrokAgent)
+			result, err := a.Review(t.Context(), t.TempDir(), "abc123", "review this", nil)
+			assert.Equal(t, tt.want, result)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if tt.checkArgs != nil {
+				tt.checkArgs(t, readMockArgs(t, argsFile))
+			}
+		})
+	}
 }
 
 func TestGrokClassifyArgs(t *testing.T) {
@@ -367,112 +371,97 @@ func nextArg(args []string, i int) string {
 func TestParseGrokClassifyJSON(t *testing.T) {
 	t.Parallel()
 
-	t.Run("structuredOutput object", func(t *testing.T) {
-		raw := []byte(`{"text":"ignored","structuredOutput":{"design_review":true,"reason":"x"}}`)
-		got, err := parseGrokClassifyJSON(raw)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"design_review":true,"reason":"x"}`, string(got))
-	})
+	tests := []struct {
+		name        string
+		raw         string
+		wantJSON    string
+		wantErrSubs []string
+	}{
+		{
+			name:     "structuredOutput object",
+			raw:      `{"text":"ignored","structuredOutput":{"design_review":true,"reason":"x"}}`,
+			wantJSON: `{"design_review":true,"reason":"x"}`,
+		},
+		{
+			name:        "structuredOutputError fails even with valid-looking text",
+			raw:         `{"text":"{\"design_review\":false,\"reason\":\"ok\"}","structuredOutput":null,"structuredOutputError":"output does not match schema"}`,
+			wantErrSubs: []string{"structured output validation failed", "does not match schema"},
+		},
+		{
+			name:        "text-only JSON fails",
+			raw:         `{"text":"{\"design_review\":false,\"reason\":\"ok\"}"}`,
+			wantErrSubs: []string{"missing structuredOutput"},
+		},
+		{
+			name:        "null structuredOutput fails",
+			raw:         `{"structuredOutput":null}`,
+			wantErrSubs: []string{"null"},
+		},
+		{
+			name:        "missing structuredOutput fails",
+			raw:         `{"type":"end","text":"hello"}`,
+			wantErrSubs: []string{"missing structuredOutput"},
+		},
+		{
+			name:        "non-object structuredOutput fails",
+			raw:         `{"structuredOutput":["not","object"]}`,
+			wantErrSubs: []string{"not a JSON object"},
+		},
+		{
+			name:        "malformed structuredOutput fails",
+			raw:         `{"structuredOutput":{broken}`,
+			wantErrSubs: []string{""},
+		},
+		{
+			name:        "trailing JSON fails",
+			raw:         `{"structuredOutput":{"design_review":true,"reason":"x"}}{"extra":true}`,
+			wantErrSubs: []string{"trailing"},
+		},
+		{
+			name:        "error type",
+			raw:         `{"type":"error","message":"boom"}`,
+			wantErrSubs: []string{"boom"},
+		},
+	}
 
-	t.Run("structuredOutputError fails even with valid-looking text", func(t *testing.T) {
-		raw := []byte(`{
-			"text":"{\"design_review\":false,\"reason\":\"ok\"}",
-			"structuredOutput":null,
-			"structuredOutputError":"output does not match schema"
-		}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "structured output validation failed")
-		assert.Contains(t, err.Error(), "does not match schema")
-	})
-
-	t.Run("text-only JSON fails", func(t *testing.T) {
-		raw := []byte(`{"text":"{\"design_review\":false,\"reason\":\"ok\"}"}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "missing structuredOutput")
-	})
-
-	t.Run("null structuredOutput fails", func(t *testing.T) {
-		raw := []byte(`{"structuredOutput":null}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "null")
-	})
-
-	t.Run("missing structuredOutput fails", func(t *testing.T) {
-		raw := []byte(`{"type":"end","text":"hello"}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "missing structuredOutput")
-	})
-
-	t.Run("non-object structuredOutput fails", func(t *testing.T) {
-		raw := []byte(`{"structuredOutput":["not","object"]}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not a JSON object")
-	})
-
-	t.Run("malformed structuredOutput fails", func(t *testing.T) {
-		raw := []byte(`{"structuredOutput":{broken}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-	})
-
-	t.Run("trailing JSON fails", func(t *testing.T) {
-		raw := []byte(`{"structuredOutput":{"design_review":true,"reason":"x"}}{"extra":true}`)
-		_, err := parseGrokClassifyJSON(raw)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "trailing")
-	})
-
-	t.Run("error type", func(t *testing.T) {
-		_, err := parseGrokClassifyJSON([]byte(`{"type":"error","message":"boom"}`))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "boom")
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseGrokClassifyJSON([]byte(tt.raw))
+			if len(tt.wantErrSubs) > 0 {
+				require.Error(t, err)
+				for _, sub := range tt.wantErrSubs {
+					if sub != "" {
+						assert.Contains(t, err.Error(), sub)
+					}
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.wantJSON, string(got))
+		})
+	}
 }
 
 func TestGrokClassifyWithSchema(t *testing.T) {
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-# Require classify structural isolation flags
-has_schema=0
-has_json=0
-has_approve=0
-has_deny=0
-has_tools_seed=0
-has_max=0
-has_nosub=0
-has_empty_tools=0
-prev=""
-for arg in "$@"; do
-  [ "$arg" = "--json-schema" ] && has_schema=1
-  [ "$arg" = "json" ] && [ "$prev" = "--output-format" ] && has_json=1
-  [ "$arg" = "--always-approve" ] && has_approve=1
-  [ "$prev" = "--disallowed-tools" ] && [ -n "$arg" ] && has_deny=1
-  [ "$prev" = "--tools" ] && [ -n "$arg" ] && has_tools_seed=1
-  [ "$prev" = "--tools" ] && [ -z "$arg" ] && has_empty_tools=1
-  [ "$prev" = "--max-turns" ] && [ "$arg" = "1" ] && has_max=1
-  [ "$arg" = "--no-subagents" ] && has_nosub=1
-  prev="$arg"
-done
-if [ "$has_schema" != 1 ] || [ "$has_json" != 1 ] || [ "$has_approve" = 1 ] \
-   || [ "$has_deny" != 1 ] || [ "$has_tools_seed" != 1 ] || [ "$has_max" != 1 ] \
-   || [ "$has_nosub" != 1 ] || [ "$has_empty_tools" = 1 ]; then
-  echo '{"type":"error","message":"bad classify flags"}'
-  exit 1
-fi
-printf '%s\n' '{"structuredOutput":{"design_review":true,"reason":"needs design"}}'
-exit 0
-`
-	cmdPath := writeTempCommand(t, script)
-	a := NewGrokAgent(cmdPath)
+	mock := mockAgentCLI(t, MockCLIOpts{
+		CaptureArgs: true,
+		StdoutLines: []string{`{"structuredOutput":{"design_review":true,"reason":"needs design"}}`},
+	})
+	a := NewGrokAgent(mock.CmdPath)
 	schema := jsontext.Value(`{"type":"object","properties":{"design_review":{"type":"boolean"},"reason":{"type":"string"}}}`)
 	got, err := a.ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify me", schema, nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"design_review":true,"reason":"needs design"}`, string(got))
+
+	args := readMockArgs(t, mock.ArgsFile)
+	assert := assert.New(t)
+	assert.Contains(args, "--json-schema")
+	assert.Equal("json", argAfter(args, "--output-format"))
+	assert.NotContains(args, "--always-approve")
+	assert.NotEmpty(argAfter(args, "--disallowed-tools"))
+	assert.NotEmpty(argAfter(args, "--tools"))
+	assert.Equal("1", argAfter(args, "--max-turns"))
+	assert.Contains(args, "--no-subagents")
 }
 
 // TestGrokClassifyCLISmoke_SchemaAndSideEffect is an opt-in live smoke of

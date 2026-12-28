@@ -24,6 +24,8 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
@@ -38,8 +40,9 @@ type branchStatus struct {
 	SHA, State, Description string
 }
 
-// branchReviewHarness polls a real clone of a local origin repository. Only
-// GitHub writes, PR listing, and the review agent are fakes.
+// branchReviewHarness polls a checkout of a local origin repository. GitHub
+// writes, PR listing, and the review agent are fakes. Fetching is a fake too,
+// unless the test uses newFetchingBranchReviewHarness.
 type branchReviewHarness struct {
 	origin *testutil.TestRepo
 	clone  string
@@ -56,19 +59,61 @@ type branchReviewHarness struct {
 	reviewed    []string
 }
 
+// newFetchingBranchReviewHarness polls a real clone and asks its origin for the
+// default branch with Git, for tests about what a fetch brings in.
+func newFetchingBranchReviewHarness(t *testing.T) *branchReviewHarness {
+	t.Helper()
+	origin := newBranchReviewOrigin(t)
+	clone := filepath.Join(t.TempDir(), "clone")
+	out, err := exec.CommandContext(t.Context(), "git", "clone", "--quiet", origin.Path(), clone).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return startBranchReviewHarness(t, origin, clone)
+}
+
+// newBranchReviewHarness polls a checkout that shares the origin's objects, so
+// a fetch only has to move origin's branch and needs no Git process.
 func newBranchReviewHarness(t *testing.T) *branchReviewHarness {
 	t.Helper()
-	testenv.SetDataDir(t)
-	h := &branchReviewHarness{origin: testutil.NewGitRepo(t)}
-	h.origin.CommitFile("app.txt", "start\n", "initial")
+	origin := newBranchReviewOrigin(t)
+	clone := testutil.NewGitRepo(t)
+	objects := filepath.ToSlash(filepath.Join(origin.GitDir, "objects")) + "\n"
+	clone.WriteFile(".git/objects/info/alternates", objects)
+	clone.WriteFile(".git/refs/heads/main", origin.HeadSHA()+"\n")
+	for _, name := range []string{"app.txt", ".git/index"} {
+		data, err := os.ReadFile(filepath.Join(origin.Root, name))
+		require.NoError(t, err)
+		clone.WriteFile(name, string(data))
+	}
 
-	clone := filepath.Join(t.TempDir(), "clone")
-	h.clone = clone
-	out, err := exec.CommandContext(t.Context(), "git", "clone", "--quiet", h.origin.Path(), clone).CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	h := startBranchReviewHarness(t, origin, clone.Path())
+	h.poller.gitFetchFn = func(context.Context, string, []string) error { return nil }
+	h.poller.defaultBranchFn = func(context.Context, string, string) (string, error) {
+		head, err := os.ReadFile(filepath.Join(origin.GitDir, "HEAD"))
+		if err != nil {
+			return "", err
+		}
+		branch := strings.TrimPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+		clone.WriteFile(".git/refs/remotes/origin/"+branch, origin.HeadSHA()+"\n")
+		clone.WriteFile(".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/"+branch+"\n")
+		return branch, nil
+	}
+	return h
+}
+
+func newBranchReviewOrigin(t *testing.T) *testutil.TestRepo {
+	t.Helper()
+	origin := testutil.NewGitRepo(t)
+	origin.CommitFile("app.txt", "start\n", "initial")
+	return origin
+}
+
+func startBranchReviewHarness(t *testing.T, origin *testutil.TestRepo, clone string) *branchReviewHarness {
+	t.Helper()
+	testenv.SetDataDir(t)
+	h := &branchReviewHarness{origin: origin, clone: clone}
 
 	h.db = testutil.OpenTestDB(t)
-	_, err = h.db.GetOrCreateRepo(clone, "git@github.com:"+branchReviewRepo+".git")
+	_, err := h.db.GetOrCreateRepo(clone, "git@github.com:"+branchReviewRepo+".git")
 	require.NoError(t, err)
 
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "branch-reviewer", ReviewFn: func(_ context.Context, _, gitRef, _ string, _ io.Writer) (string, error) {
@@ -149,9 +194,21 @@ func (h *branchReviewHarness) takeStatuses() []branchStatus {
 	return statuses
 }
 
+func TestLandedCommitsWithShowSignature(t *testing.T) {
+	repo := testutil.NewRepoWithShowSignature(t)
+	cursor := repo.HeadSHA()
+	repo.Run("commit", "--allow-empty", "-S", "-m", "signed")
+	head := repo.HeadSHA()
+
+	commits, onBranch, err := landedCommits(t.Context(), repo.Root, cursor, head)
+	require.NoError(t, err)
+	require.True(t, onBranch)
+	assert.Equal(t, []landedCommit{{sha: head, parent: cursor}}, commits)
+}
+
 func TestCIDefaultBranchReviewsEachLandedCommitOnce(t *testing.T) {
 	assert := assert.New(t)
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	start := h.origin.HeadSHA()
 
 	h.poll(t)
@@ -219,7 +276,7 @@ func TestCIDefaultBranchReviewStatusReportsFindings(t *testing.T) {
 }
 
 func TestCIDefaultBranchReviewsSkipRewrittenHistory(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.origin.CommitFile("app.txt", "reviewed\n", "reviewed")
 	h.poll(t)
 	h.origin.Run("reset", "--hard", "HEAD~1")
@@ -588,7 +645,7 @@ func TestCIDefaultBranchReviewsRestartWhenLastReviewedCommitIsMissing(t *testing
 }
 
 func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	h.origin.Run("branch", "-m", "main", "trunk")
 	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
@@ -609,7 +666,7 @@ func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
 
 func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testing.T) {
 	assert := assert.New(t)
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	// The origin's checked-out branch is its default. main stays in place.
 	h.origin.CheckoutNewBranch("develop")
@@ -633,54 +690,42 @@ func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testin
 	assert.Equal("develop", runs[0].HookBranch())
 }
 
-func TestCIDefaultBranchReviewsFollowNewDefaultBranchInSingleBranchCheckout(t *testing.T) {
-	h := newBranchReviewHarness(t)
-	// A registered checkout can fetch only the branch it was cloned from.
-	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
-		"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	h.poll(t)
-	h.origin.CheckoutNewBranch("develop")
-	switched := h.origin.CommitFile("app.txt", "develop\n", "first commit on the new default")
+func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, branch string
+		move         func(origin *testutil.TestRepo)
+	}{
+		{"new default branch", "develop", func(origin *testutil.TestRepo) { origin.CheckoutNewBranch("develop") }},
+		// Renaming deletes main, the only branch the checkout fetches.
+		{"renamed default branch", "trunk", func(origin *testutil.TestRepo) { origin.Run("branch", "-m", "main", "trunk") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFetchingBranchReviewHarness(t)
+			// A registered checkout can fetch only the branch it was cloned from.
+			out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
+				"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			h.poll(t)
+			tc.move(h.origin)
+			moved := h.origin.CommitFile("app.txt", "moved\n", "first commit on the new default")
 
-	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
-	require.NoError(t, err)
-	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
+			h.poll(t)
+			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			require.NoError(t, err)
+			require.NotNil(t, cursor)
+			assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
 
-	landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
-	h.poll(t)
-	runs := h.synthesisJobs(t)
-	require.Len(t, runs, 1, "commits on the new default branch are fetched and reviewed")
-	assert.Equal(t, switched+".."+landed, runs[0].GitRef)
-}
-
-func TestCIDefaultBranchReviewsFollowRenamedDefaultBranchInSingleBranchCheckout(t *testing.T) {
-	h := newBranchReviewHarness(t)
-	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
-		"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	h.poll(t)
-	// Renaming deletes main, the only branch the checkout fetches.
-	h.origin.Run("branch", "-m", "main", "trunk")
-	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
-
-	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
-	require.NoError(t, err)
-	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
-
-	landed := h.origin.CommitFile("app.txt", "next\n", "next")
-	h.poll(t)
-	runs := h.synthesisJobs(t)
-	require.Len(t, runs, 1)
-	assert.Equal(t, renamed+".."+landed, runs[0].GitRef)
+			landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
+			h.poll(t)
+			runs := h.synthesisJobs(t)
+			require.Len(t, runs, 1, "commits on the new default branch are fetched and reviewed")
+			assert.Equal(t, moved+".."+landed, runs[0].GitRef)
+		})
+	}
 }
 
 func TestCIDefaultBranchReviewsReportFetchFailures(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	h.poller.gitFetchFn = func(context.Context, string, []string) error {
 		return errors.New("connection refused")
@@ -734,17 +779,22 @@ func TestCIDefaultBranchReviewsAssignExperimentsPerCommit(t *testing.T) {
 		"landed commits share a branch name, so each commit is assigned on its own")
 }
 
+func githubError(status int, message string) error {
+	return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: status}, Message: message}
+}
+
+func githubIntegrationDenied() error {
+	return githubError(http.StatusForbidden, "Resource not accessible by integration")
+}
+
 func TestCIDefaultBranchStatusDelivery(t *testing.T) {
-	githubError := func(status int, message string) error {
-		return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: status}, Message: message}
-	}
 	tests := []struct {
 		name    string
 		err     error
 		retried bool
 	}{
 		{name: "a failed request is retried", err: errors.New("connection reset"), retried: true},
-		{name: "a token that cannot write statuses", err: githubError(http.StatusForbidden, "Resource not accessible by integration"), retried: true},
+		{name: "a token that cannot write statuses", err: githubIntegrationDenied(), retried: true},
 		{name: "a commit GitHub no longer has", err: githubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
 		{name: "no GitHub credentials", err: errBranchStatusNoToken, retried: true},
 	}
@@ -875,13 +925,13 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 				}
 			}))
 			t.Cleanup(api.Close)
-			_, pemData := testKey(t)
-			provider, err := NewGitHubAppTokenProvider(testAppID, pemData)
+			_, pemData := daemontest.RSAKey(t)
+			provider, err := cicheck.NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 			require.NoError(t, err)
-			provider.baseURL = api.URL
+			provider.BaseURL = api.URL
 			h.poller.tokenProvider = provider
 			h.poller.githubAPIURL = api.URL
-			h.cfg.CI.GitHubAppInstallationID = testInstallationID
+			h.cfg.CI.GitHubAppInstallationID = daemontest.InstallationID
 			h.poller.setBranchStatusFn = nil
 
 			h.origin.CommitFile("app.txt", "changed\n", "change")
@@ -925,7 +975,7 @@ func TestCIDefaultBranchStatusFailureIsTriedOncePerResultEachPoll(t *testing.T) 
 }
 
 func TestCIDefaultBranchReviewsIgnoreLocalBranchNamedLikeOrigin(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "branch", "origin/main", "main").CombinedOutput()
 	require.NoError(t, err, "%s", out)

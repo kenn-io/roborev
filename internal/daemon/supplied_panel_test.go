@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/client/generated"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
@@ -202,6 +203,112 @@ func TestSuppliedPanelPreparesSynthesisTools(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestSuppliedPanelChecksFindingsAtThreshold(t *testing.T) {
+	testenv.SetDataDir(t)
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	head := repo.CommitFile("file.txt", "target", "target")
+	// Checking is disabled here; the request alone decides.
+	repo.CommitFile(".roborev.toml", "[ci]\ncheck = false\n", "policy")
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "checked-panel-member", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"Two problems","verdict":"fail","findings":[` +
+			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Build breaks.","fix":"Fix it.","file":null,"start_line":null,"end_line":null},` +
+			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Data loss.","fix":"Keep it.","file":null,"start_line":null,"end_line":null}]}`, nil
+	}})
+	var checks []ciCheckConfig
+	server.workerPool.ciCheck = func(_ context.Context, _ *storage.ReviewJob, cfg ciCheckConfig, doc structuredreview.Document, _ []string, _ io.Writer) (structuredreview.Document, error) {
+		checks = append(checks, cfg)
+		doc.Findings = doc.Findings[1:]
+		return doc, nil
+	}
+	for _, tc := range []struct {
+		minSeverity string
+		checks      int
+		findings    int
+	}{
+		{minSeverity: "medium", checks: 1, findings: 1},
+		{minSeverity: "high", checks: 0, findings: 2},
+	} {
+		checks = nil
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", map[string]any{
+			"repo_path": repo.Path(), "git_ref": head,
+			"members": []any{map[string]any{"name": "reviewer", "agent": "checked-panel-member", "review_prompt": "Review.", "review_settings": map[string]any{}}},
+			"synthesis": map[string]any{"agent": "test", "min_severity": tc.minSeverity, "check": map[string]any{
+				"model": "check-model", "reasoning": "high", "rewrite": true,
+				"pull_request": map[string]any{"title": "Export <files>", "description": "Saves every file."},
+			}},
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		var synthesisID int64
+		for range 2 {
+			job, err := db.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, job)
+			server.workerPool.processJob(testWorkerID, job)
+			synthesisID = job.ID
+		}
+		require.Len(t, checks, tc.checks, tc.minSeverity)
+		for _, check := range checks {
+			assert.Equal(t, "check-model", check.Model)
+			assert.True(t, check.Rewrite)
+			assert.Contains(t, check.PullRequest, "Export &lt;files&gt;")
+			assert.Contains(t, check.PullRequest, "Saves every file.")
+		}
+		review, err := db.GetReviewByJobID(synthesisID)
+		require.NoError(t, err)
+		structured, err := json.Marshal(review.StructuredOutput)
+		require.NoError(t, err)
+		var stored structuredreview.Document
+		require.NoError(t, json.Unmarshal(structured, &stored))
+		assert.Len(t, stored.Findings, tc.findings, tc.minSeverity)
+	}
+}
+
+func TestSuppliedPanelNamesFailedReviewerAfterCheckDropsFindings(t *testing.T) {
+	testenv.SetDataDir(t)
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	head := repo.CommitFile("file.txt", "target", "target")
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "refuted-panel-member", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"One problem","verdict":"fail","findings":[` +
+			`{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Build breaks.","fix":"Fix it.","file":null,"start_line":null,"end_line":null}]}`, nil
+	}})
+	server.workerPool.ciCheck = func(_ context.Context, _ *storage.ReviewJob, _ ciCheckConfig, doc structuredreview.Document, _ []string, out io.Writer) (structuredreview.Document, error) {
+		return applyCICheck(doc, jsontext.Value(`{"verdicts":[{"finding":1,"keep":false,"evidence":"go build succeeded","reason":"It builds."}]}`), out)
+	}
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/panel/enqueue", map[string]any{
+		"repo_path": repo.Path(), "git_ref": head,
+		"members": []any{
+			map[string]any{"name": "reviewer", "agent": "refuted-panel-member", "review_prompt": "Review.", "review_settings": map[string]any{}},
+			map[string]any{"name": "security", "agent": "refuted-panel-member", "review_prompt": "Review.", "review_settings": map[string]any{}},
+		},
+		"synthesis": map[string]any{"agent": "test", "min_severity": "medium", "check": map[string]any{"model": "check-model"}},
+	}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var synthesisID int64
+	for range 3 {
+		job, err := db.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		if job.PanelMemberName == "security" {
+			failed, err := db.FailJob(job.ID, testWorkerID, "boom")
+			require.NoError(t, err)
+			require.True(t, failed)
+			require.NoError(t, db.MaybeReleasePanelSynthesis(*job.PanelRunUUID))
+			continue
+		}
+		server.workerPool.processJob(testWorkerID, job)
+		synthesisID = job.ID
+	}
+	review, err := db.GetReviewByJobID(synthesisID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.VerdictFail, review.Verdict())
+	assert.NotContains(t, review.Output, "No issues found.")
+	assert.Contains(t, review.Output, "**Reviewers:** reviewer completed; security failed. A required reviewer failed, so this review does not pass.")
+}
+
 func TestSuppliedPanelRestoresPrimaryAgentsAfterFailover(t *testing.T) {
 	testenv.SetDataDir(t)
 	server, db, _ := newTestServer(t)
@@ -346,6 +453,10 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 			in.Body.Members[1].ReviewPrompt = prompt.PriorRangeReviewsFilePathPlaceholder
 		}},
 		{"synthesis agent", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Agent = "no-such-agent" }},
+		{"synthesis severity", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.MinSeverity = "urgent" }},
+		{"check reasoning", func(in *EnqueueSuppliedPanelInput) {
+			in.Body.Synthesis.Check = &SuppliedPanelCheck{Reasoning: "deepest"}
+		}},
 		{"synthesis unsupported tools", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Synthesis.Tools = &config.ReviewToolPolicy{Mode: "read-only"}
 		}},

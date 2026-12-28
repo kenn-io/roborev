@@ -36,7 +36,6 @@ func TestJobIDsSurviveRepositoryDeletion(t *testing.T) {
 func TestMigrateJobIDsPreservesHistory(t *testing.T) {
 	t.Parallel()
 	// Build the schema before the forward ID migration, as a shipped database.
-	require.NoError(t, registerContentFunctions())
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	conn, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)")
 	require.NoError(t, err)

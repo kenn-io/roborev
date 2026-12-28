@@ -12,6 +12,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  pollDaemonRuntime,
+  signalProcessTree,
+  stopChildHandle,
+} from "./process-utils";
+
 export interface ChildProcessHandle {
   exited: Promise<number | null>;
   kill(signal: NodeJS.Signals): void;
@@ -126,7 +132,7 @@ export async function runWebDev(
   } finally {
     unregisterSignals();
     await Promise.all(
-      children.map((child) => stopChild(child, terminatingSignal)),
+      children.map((child) => stopChildHandle(child, terminatingSignal)),
     );
     if (root !== "") {
       await dependencies.removeTempRoot(root);
@@ -168,17 +174,7 @@ function spawnChild(request: SpawnRequest): ChildProcessHandle {
       child.once("exit", (code) => resolveExit(code));
     }),
     kill(signal) {
-      if (child.exitCode === null && child.signalCode === null) {
-        if (process.platform !== "win32" && child.pid !== undefined) {
-          try {
-            process.kill(-child.pid, signal);
-          } catch {
-            // The process group may have exited between the state check and kill.
-          }
-        } else {
-          child.kill(signal);
-        }
-      }
+      signalProcessTree(child, signal);
     },
   };
 }
@@ -210,42 +206,36 @@ async function waitForRuntime(
   expectedOrigin: string,
 ): Promise<BrowserRuntime> {
   const runtimeDir = join(dataDir, "runtime");
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    let names: string[] = [];
-    try {
-      names = await readdir(runtimeDir);
-    } catch {
-      await delay(25);
-      continue;
-    }
-    for (const name of names) {
-      if (!/^daemon\.\d+\.json$/.test(name)) {
-        continue;
-      }
-      try {
-        const raw = JSON.parse(
-          await readFile(join(runtimeDir, name), "utf8"),
-        ) as Record<string, unknown>;
-        const metadata = raw.metadata as Record<string, unknown> | undefined;
-        if (
-          typeof raw.address === "string" &&
-          typeof metadata?.web_address === "string" &&
-          metadata.web_origin === expectedOrigin
-        ) {
-          return {
-            address: raw.address,
-            webAddress: metadata.web_address,
-            webOrigin: expectedOrigin,
-          };
+  return pollDaemonRuntime({
+    timeoutMs: 15_000,
+    timeoutMessage: "timed out waiting for the development daemon runtime",
+    async read() {
+      const names = await readdir(runtimeDir);
+      for (const name of names) {
+        if (!/^daemon\.\d+\.json$/.test(name)) continue;
+        try {
+          const raw = JSON.parse(
+            await readFile(join(runtimeDir, name), "utf8"),
+          ) as Record<string, unknown>;
+          const metadata = raw.metadata as Record<string, unknown> | undefined;
+          if (
+            typeof raw.address === "string" &&
+            typeof metadata?.web_address === "string" &&
+            metadata.web_origin === expectedOrigin
+          ) {
+            return {
+              address: raw.address,
+              webAddress: metadata.web_address,
+              webOrigin: expectedOrigin,
+            };
+          }
+        } catch {
+          // Atomic runtime publication can still race directory enumeration.
         }
-      } catch {
-        // Atomic runtime publication can still race directory enumeration.
       }
-    }
-    await delay(25);
-  }
-  throw new Error("timed out waiting for the development daemon runtime");
+      return undefined;
+    },
+  });
 }
 
 function registerSignals(
@@ -263,32 +253,6 @@ function registerSignals(
       process.off(signal, listener);
     }
   };
-}
-
-async function stopChild(
-  child: ChildProcessHandle,
-  signal: NodeJS.Signals,
-): Promise<void> {
-  child.kill(signal);
-  if (await exitsWithin(child, 2_000)) {
-    return;
-  }
-  child.kill("SIGKILL");
-  await exitsWithin(child, 1_000);
-}
-
-async function exitsWithin(
-  child: ChildProcessHandle,
-  timeout: number,
-): Promise<boolean> {
-  return Promise.race([
-    child.exited.then(() => true),
-    delay(timeout).then(() => false),
-  ]);
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 }
 
 const entrypoint = process.argv[1];

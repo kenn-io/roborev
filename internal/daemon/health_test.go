@@ -106,9 +106,7 @@ func setupTestServer(t *testing.T) *Server {
 // runs in the background. The helper waits for that refresh, so no goroutine
 // reads the config after the request returns while a test changes it.
 func executeHealthCheck(ctx context.Context, server *Server, method string) *httptest.ResponseRecorder {
-	req := httptest.NewRequestWithContext(ctx, method, "/api/health", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, httptest.NewRequestWithContext(ctx, method, "/api/health", nil))
 	server.agentHealth.wait()
 	return w
 }
@@ -150,12 +148,6 @@ func TestHealth(t *testing.T) {
 
 		assert.Positive(t, health.ErrorCount, "Expected error count > 0")
 		assert.True(t, hasError(health.RecentErrors, "worker", 456), "Expected error for component 'worker' with JobID 456")
-	})
-
-	t.Run("Method Not Allowed", func(t *testing.T) {
-		server := setupTestServer(t)
-		w := executeHealthCheck(t.Context(), server, http.MethodPost)
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 

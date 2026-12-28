@@ -59,10 +59,7 @@ func (b *MockDaemonBuilder) WithReview(jobID int64, output string) *MockDaemonBu
 
 func (b *MockDaemonBuilder) WithJobs(jobs []storage.ReviewJob) *MockDaemonBuilder {
 	return b.WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     jobs,
-			"has_more": false,
-		})
+		writeJobs(w, jobs)
 	})
 }
 

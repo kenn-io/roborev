@@ -25,7 +25,7 @@ func newTestHeuristics() Heuristics { return DefaultHeuristics() }
 func TestClassify_TriggerPath(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"db/migrations/001.sql"},
-		Diff:         "+CREATE TABLE foo (\n",
+		Diff:         "@@ -0,0 +1,1 @@\n+CREATE TABLE foo (\n",
 		Message:      "feat: add foo table",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -37,7 +37,7 @@ func TestClassify_TriggerPath(t *testing.T) {
 func TestClassify_TriggerLargeDiff(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+newline\n", 600),
+		Diff:         "@@ -0,0 +1,600 @@\n" + strings.Repeat("+newline\n", 600),
 		Message:      "feat: expand",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestClassify_TriggerFileCount(t *testing.T) {
 	}
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: files,
-		Diff:         "+x\n+y\n",
+		Diff:         "@@ -0,0 +1,2 @@\n+x\n+y\n",
 		Message:      "feat: spread",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestClassify_TriggerFileCount(t *testing.T) {
 func TestClassify_TriggerMessage(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         "+x\n+y\n+z\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n+m\n",
+		Diff:         "@@ -0,0 +1,16 @@\n+x\n+y\n+z\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n+m\n",
 		Message:      "refactor: split auth module",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestClassify_TriggerMessage(t *testing.T) {
 func TestClassify_SkipTrivialDiff(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         "+x\n",
+		Diff:         "@@ -0,0 +1,1 @@\n+x\n",
 		Message:      "fix: oneliner",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestClassify_SkipTrivialDiff(t *testing.T) {
 func TestClassify_SkipAllMatchPaths(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"README.md", "CHANGELOG.md"},
-		Diff:         strings.Repeat("+line\n", 30),
+		Diff:         "@@ -0,0 +1,30 @@\n" + strings.Repeat("+line\n", 30),
 		Message:      "feat: new section",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -98,7 +98,7 @@ func TestClassify_SkipAllMatchPaths(t *testing.T) {
 func TestClassify_SkipMessage(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+line\n", 30),
+		Diff:         "@@ -0,0 +1,30 @@\n" + strings.Repeat("+line\n", 30),
 		Message:      "chore: bump go.mod",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -109,7 +109,7 @@ func TestClassify_SkipMessage(t *testing.T) {
 func TestClassify_TriggerPathBeatsSkipMessage(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"docs/superpowers/specs/new-spec.md"},
-		Diff:         "+# Spec\n+body\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n",
+		Diff:         "@@ -0,0 +1,11 @@\n+# Spec\n+body\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n+more\n",
 		Message:      "docs: add spec",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestClassify_TriggerPathBeatsSkipMessage(t *testing.T) {
 func TestClassify_ClassifierYes(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+line\n", 50),
+		Diff:         "@@ -0,0 +1,50 @@\n" + strings.Repeat("+line\n", 50),
 		Message:      "feat: revise API",
 	}, newTestHeuristics(), stubClassifier{yes: true, reason: "public API change"})
 	require.NoError(t, err)
@@ -132,7 +132,7 @@ func TestClassify_ClassifierYes(t *testing.T) {
 func TestClassify_ClassifierNo(t *testing.T) {
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+line\n", 50),
+		Diff:         "@@ -0,0 +1,50 @@\n" + strings.Repeat("+line\n", 50),
 		Message:      "feat: rename var",
 	}, newTestHeuristics(), stubClassifier{yes: false, reason: "local rename"})
 	require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestClassify_ClassifierNo(t *testing.T) {
 func TestClassify_ClassifierNilWhenAmbiguous(t *testing.T) {
 	_, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+line\n", 50),
+		Diff:         "@@ -0,0 +1,50 @@\n" + strings.Repeat("+line\n", 50),
 		Message:      "feat: rename var",
 	}, newTestHeuristics(), nil)
 	assert.ErrorContains(t, err, "classifier required")
@@ -154,7 +154,7 @@ func TestClassify_HeuristicReasonSanitized(t *testing.T) {
 	// File path with control chars + newline — must not survive into Reason.
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"db/migrations/001\x07evil\nfoo.sql"},
-		Diff:         "+x\n",
+		Diff:         "@@ -0,0 +1,1 @@\n+x\n",
 		Message:      "feat: x",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -167,7 +167,7 @@ func TestClassify_HeuristicReasonCappedLength(t *testing.T) {
 	huge := "db/migrations/" + strings.Repeat("a", 1000) + ".sql"
 	d, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{huge},
-		Diff:         "+x\n",
+		Diff:         "@@ -0,0 +1,1 @@\n+x\n",
 		Message:      "feat: x",
 	}, newTestHeuristics(), nil)
 	require.NoError(t, err)
@@ -178,7 +178,7 @@ func TestClassify_HeuristicReasonCappedLength(t *testing.T) {
 func TestClassify_ClassifierError(t *testing.T) {
 	_, err := Classify(t.Context(), Input{
 		ChangedFiles: []string{"src/foo.go"},
-		Diff:         strings.Repeat("+line\n", 50),
+		Diff:         "@@ -0,0 +1,50 @@\n" + strings.Repeat("+line\n", 50),
 		Message:      "feat: rename var",
 	}, newTestHeuristics(), stubClassifier{err: errors.New("boom")})
 	assert.ErrorContains(t, err, "boom")

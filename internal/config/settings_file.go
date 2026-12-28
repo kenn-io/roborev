@@ -3,9 +3,11 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -319,4 +321,216 @@ func settingsKeyEnd(expr *unstable.Node) int {
 		end = int(node.Raw.Offset + node.Raw.Length)
 	}
 	return end
+}
+
+// UpdateGlobalField validates the edited file before replacing the original.
+func UpdateGlobalField(path string, cfg *Config, key string) error {
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
+	if err != nil {
+		return err
+	}
+	value := field.Interface()
+	if name, ok := strings.CutPrefix(key, "budget.agent_costs."); ok {
+		if _, exists := cfg.Budget.AgentCosts[name]; !exists {
+			value = nil
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := editField[Config](data, key, value)
+	if err != nil {
+		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
+	}
+	if err := writeGlobalFile(path, edited, true); err != nil {
+		return fmt.Errorf("cannot set %s: %w", key, err)
+	}
+	return nil
+}
+
+// UpdateRepoField writes only the requested field and validates the resulting file.
+func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(RepoConfigPath(filepath.Dir(path)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := editField[RepoConfig](data, key, field.Interface())
+	if err != nil {
+		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
+	}
+	if _, _, err := parseRepoConfig(edited); err != nil {
+		return fmt.Errorf("cannot set %s: %w", key, err)
+	}
+	return writeRepoFile(path, edited)
+}
+
+// Leave comments attached to the setting or table immediately below them.
+func headerEnd(data []byte) int {
+	end := 0
+	for line := range bytes.Lines(data) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 && end > 0 {
+			return end
+		}
+		if len(trimmed) > 0 && trimmed[0] != '#' {
+			return 0
+		}
+		end += len(line)
+	}
+	return end
+}
+
+func editField[T any](data []byte, key string, value any) ([]byte, error) {
+	parts := settingsKeyParts(key)
+	leaf := parts[len(parts)-1]
+	var encoded []byte
+	if value != nil {
+		var buf bytes.Buffer
+		if err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value}); err != nil {
+			return nil, err
+		}
+		encoded = buf.Bytes()
+	}
+	var parser unstable.Parser
+	parser.KeepComments = true
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	parser.Reset(data)
+	var table []string
+	var match fieldMatch
+	anchor, depth := headerEnd(data), 0
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		switch expr.Kind {
+		case unstable.Table, unstable.ArrayTable:
+			table = nodeKeys(expr)
+			matches, err := fieldPrefix(table, parts)
+			if err != nil {
+				return nil, err
+			}
+			if matches && len(table) > depth && len(table) < len(parts) {
+				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
+				depth = len(table)
+			}
+		case unstable.KeyValue:
+			if err := match.find(&parser, expr, table, parts, data, encoded); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return nil, err
+	}
+	if match.name != "" {
+		return match.edited, nil
+	}
+	if value == nil {
+		return data, nil
+	}
+	encoded = append([]byte(tomlOverrideKeySegment(leaf)), encoded[len("value"):]...)
+	if depth < len(parts)-1 {
+		for i := depth; i < len(parts)-1; i++ {
+			parts[i] = tomlOverrideKeySegment(parts[i])
+		}
+		encoded = append([]byte(strings.Join(parts[depth:len(parts)-1], ".")+"."), encoded...)
+	}
+	if len(data) == 0 {
+		for f := range reflect.TypeFor[T]().Fields() {
+			if getTOMLKey(f) == key && f.Tag.Get("comment") != "" {
+				encoded = append([]byte("# "+f.Tag.Get("comment")+"\n"), encoded...)
+				break
+			}
+		}
+	}
+	if anchor > 0 && data[anchor-1] != '\n' {
+		encoded = append([]byte("\n"), encoded...)
+	}
+	if bytes.Contains(data, []byte("\r\n")) {
+		encoded = bytes.ReplaceAll(encoded, []byte("\n"), []byte("\r\n"))
+	}
+	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
+}
+
+func fieldPrefix(path, parts []string) (bool, error) {
+	for i, name := range path[:min(len(path), len(parts))] {
+		if name == parts[i] {
+			continue
+		}
+		agent := i == 1 && parts[0] == "acp" || i == 2 && parts[0] == "budget" && parts[1] == "agent_costs"
+		if !agent && strings.EqualFold(name, parts[i]) {
+			return false, fmt.Errorf("%s conflicts with %s in capitalization", strings.Join(path[:i+1], "."), strings.Join(parts[:i+1], "."))
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+type fieldMatch struct {
+	name   string
+	edited []byte
+}
+
+func (m *fieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
+	path := append(slices.Clone(table), nodeKeys(expr)...)
+	prefix := path[:min(len(path), len(parts))]
+	if matches, err := fieldPrefix(prefix, parts); err != nil || !matches {
+		return err
+	}
+	if len(path) == len(parts) {
+		return m.replace(parser, expr, strings.Join(path, "."), data, encoded)
+	}
+	if len(path) < len(parts) && expr.Value().Kind == unstable.InlineTable {
+		if err := m.scanInline(parser, expr, path, parts, data, encoded); err != nil || m.edited != nil || encoded == nil {
+			return err
+		}
+	}
+	return fmt.Errorf("would overwrite %s", strings.Join(prefix, "."))
+}
+
+func (m *fieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node, path, parts []string, data, encoded []byte) error {
+	children := expr.Value().Children()
+	for children.Next() {
+		if child := children.Node(); child.Kind == unstable.KeyValue {
+			if err := m.find(parser, child, path, parts, data, encoded); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (m *fieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name string, data, encoded []byte) error {
+	if m.edited != nil {
+		return fmt.Errorf("ambiguous assignments %s and %s", m.name, name)
+	}
+	m.name = name
+	end := int(expr.Raw.Offset + expr.Raw.Length)
+	if encoded == nil {
+		m.edited = removeAssignment(data, int(expr.Raw.Offset), end)
+		return nil
+	}
+	start := settingsKeyEnd(expr)
+	start += bytes.IndexByte(data[start:end], '=') + 1
+	for start < end && (data[start] == ' ' || data[start] == '\t') {
+		start++
+	}
+	replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
+	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), replacement), data[end:])
+	return nil
+}
+
+func removeAssignment(data []byte, start, end int) []byte {
+	before := bytes.TrimRight(data[:start], " \t")
+	after := bytes.TrimLeft(data[end:], " \t")
+	if rest, ok := bytes.CutPrefix(after, []byte(",")); ok {
+		return slices.Concat(data[:start], bytes.TrimLeft(rest, " \t"))
+	}
+	if rest, ok := bytes.CutSuffix(before, []byte(",")); ok {
+		return slices.Concat(rest, data[end:])
+	}
+	return slices.Concat(data[:start], data[end:])
 }

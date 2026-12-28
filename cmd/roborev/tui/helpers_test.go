@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,12 +20,60 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
+	t.Parallel()
+	const input = `Expected <input value="**literal**">`
+	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\nvector<std::string>\n\n" +
+		input + "\n\n<file::memory:?cache=shared> <example::path/to/resource>\n\n" +
+		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
+	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	for _, want := range []string{"Array<User>", "Promise<User>", "vector<std::string>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
+		assert.Contains(t, got, want)
+	}
+	assert.Contains(t, got, input)
+	assert.NotContains(t, got, "<https://")
+	assert.Contains(t, got, "file::memory:?cache=shared")
+	assert.NotContains(t, got, "<file::")
+	assert.NotContains(t, got, "<example::")
+}
+
+func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"<pre>\n# build step\n</pre>",
+		`Expected <input value="&lt;admin&gt;">`,
+		`Expected <input value="a\*b">`,
+	} {
+		lines := renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		assert.Contains(t, strings.Join(lines, "\n"), input)
+	}
+}
+
+func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
+	t.Parallel()
+	const input = "- <p> is **never** closed; call `Close`\n\n<User>\nis **required**\n\n<div> is **open**"
+	got := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii), "\n")
+	for _, want := range []string{"• <p> is ", "<User>", "<div> is "} {
+		assert.Contains(t, got, want)
+	}
+	for _, raw := range []string{"`Close`", "- <p>"} {
+		assert.NotContains(t, got, raw)
+	}
+	colored := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.TrueColor), "\n")
+	assert.NotContains(t, colored, "**")
+}
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)
-	lines := renderMarkdownLines("Line 1\nLine 2\nLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
+	lines := renderMarkdownLines("Line 1\r\nLine 2\rLine 3", 80, 80, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	found := 0
 	for _, line := range lines {
@@ -219,96 +268,6 @@ func TestScrollPageUpAfterPageDown(t *testing.T) {
 	}
 }
 
-func TestTruncateLongLinesOnlyTruncatesCodeBlocks(t *testing.T) {
-	t.Parallel()
-	longLine := "a very long line that exceeds the width by a lot and should be truncated down to size"
-	input := "short\n```\n" + longLine + "\n```\n" + longLine
-	out := truncateLongLines(input, 20, 2)
-	lines := strings.Split(out, "\n")
-
-	assert.Len(t, lines, 5)
-	assert.Equal(t, "short", lines[0])
-	assert.LessOrEqual(t, len(lines[2]), 20)
-	// Prose line outside code block should be preserved intact
-	assert.Equal(t, lines[4], longLine)
-}
-
-func TestTruncateLongLinesFenceEdgeCases(t *testing.T) {
-	t.Parallel()
-	longLine := strings.Repeat("x", 50)
-	tests := []struct {
-		name      string
-		input     string
-		wantTrunc bool // whether longLine inside the fence should be truncated
-	}{
-		{
-			name:      "tilde fence",
-			input:     "~~~\n" + longLine + "\n~~~",
-			wantTrunc: true,
-		},
-		{
-			name:      "indented fence (2 spaces)",
-			input:     "  ```\n" + longLine + "\n  ```",
-			wantTrunc: true,
-		},
-		{
-			name:      "4-backtick fence",
-			input:     "````\n" + longLine + "\n````",
-			wantTrunc: true,
-		},
-		{
-			name:      "4-backtick fence not closed by 3",
-			input:     "````\n" + longLine + "\n```",
-			wantTrunc: true, // still inside — 3 backticks can't close a 4-backtick fence
-		},
-		{
-			name:      "backtick fence with info string",
-			input:     "```diff\n" + longLine + "\n```",
-			wantTrunc: true,
-		},
-		{
-			name:      "prose with triple backtick in text not a fence",
-			input:     longLine, // no fence at all
-			wantTrunc: false,
-		},
-		{
-			name:      "closing backtick fence with info string does not close",
-			input:     "```\n```lang\n" + longLine,
-			wantTrunc: true, // long line after invalid closer is still inside fence
-		},
-		{
-			name:      "closing tilde fence with text does not close",
-			input:     "~~~\n~~~text\n" + longLine,
-			wantTrunc: true, // long line after invalid closer is still inside fence
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := truncateLongLines(tt.input, 20, 2)
-			lines := strings.SplitSeq(out, "\n")
-			// Find the longLine (or its truncation) in the output
-			found := false
-			for line := range lines {
-				if strings.Contains(line, "xxxxxxxxxx") { // 10 x's is enough to identify the line
-					truncated := len(line) <= 20
-					require.Equal(t, tt.wantTrunc, truncated)
-					found = true
-					break
-				}
-			}
-			require.True(t, found, "Could not find long line in output")
-		})
-	}
-}
-
-func TestTruncateLongLinesPreservesNewlines(t *testing.T) {
-	t.Parallel()
-	// Ensure blank lines and structure are preserved
-	input := "line1\n\n\nline4"
-	out := truncateLongLines(input, 80, 2)
-	assert.Equal(t, out, input)
-}
-
 func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
 	t.Parallel()
 	// Long prose lines should be word-wrapped by glamour, not truncated.
@@ -335,8 +294,8 @@ func TestSanitizeEscapes(t *testing.T) {
 	}{
 		{
 			name:  "SGR preserved",
-			input: "\x1b[31mred\x1b[0m",
-			want:  "\x1b[31mred\x1b[0m",
+			input: "\x1b[31mr\u009b31me\u202ed\x1b[0m",
+			want:  "\x1b[31mr31med\x1b[0m",
 		},
 		{
 			name:  "OSC stripped",
@@ -379,12 +338,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "helloworld",
 		},
 		{
-			// Incomplete CSI without a final byte is preserved: each line
-			// is sanitized independently so there is no cross-line completion,
-			// and stripping partial CSI would also catch legitimate trailing SGR.
-			name:  "unterminated CSI at end of string preserved",
+			name:  "unterminated CSI at end of string stripped",
 			input: "hello\x1b[31",
-			want:  "hello\x1b[31",
+			want:  "hello",
 		},
 		{
 			name:  "unterminated OSC stripped (no terminator)",
@@ -392,9 +348,9 @@ func TestSanitizeEscapes(t *testing.T) {
 			want:  "hello",
 		},
 		{
-			name:  "bare CSI introducer at end of string preserved",
+			name:  "bare CSI introducer at end of string stripped",
 			input: "hello\x1b[",
-			want:  "hello\x1b[",
+			want:  "hello",
 		},
 		{
 			name:  "carriage return stripped (prevents line overwrite)",
@@ -578,11 +534,9 @@ func TestReflowHelpRows(t *testing.T) {
 	t.Parallel()
 	a := helplayout.HelpItem{Key: "a", Description: "one"}
 	b := helplayout.HelpItem{Key: "b", Description: "two"}
-	c := helplayout.HelpItem{Key: "c", Description: "three"}
-	d := helplayout.HelpItem{Key: "d", Description: "four"}
-	wide := helplayout.HelpItem{Key: "界", Description: "字"}
-	overwide := helplayout.HelpItem{Key: "very-long-item-label", Description: "description"}
-	keyOnly := helplayout.HelpItem{Key: "q"}
+	// helplayout.ReflowRows has its own tests; these pin what the wrapper
+	// adds: passthrough at nonpositive widths, dropping empty source rows,
+	// the column gap, and leaving the caller's rows alone.
 	tests := []struct {
 		name   string
 		rows   [][]helplayout.HelpItem
@@ -602,39 +556,6 @@ func TestReflowHelpRows(t *testing.T) {
 			want:   [][]helplayout.HelpItem{{a}, {b}},
 		},
 		{
-			name:   "split into two rows",
-			rows:   [][]helplayout.HelpItem{{a, b, c, d}},
-			widths: []int{28},
-			want:   [][]helplayout.HelpItem{{a, b, c}, {d}},
-		},
-		{
-			name:   "wide Unicode exact fit",
-			rows:   [][]helplayout.HelpItem{{wide, keyOnly}},
-			widths: []int{8},
-			want:   [][]helplayout.HelpItem{{wide, keyOnly}},
-		},
-		{
-			name:   "wide Unicode below fit",
-			rows:   [][]helplayout.HelpItem{{wide, keyOnly}},
-			widths: []int{7},
-			want:   [][]helplayout.HelpItem{{wide}, {keyOnly}},
-		},
-		{
-			name:   "overwide item forces single column",
-			rows:   [][]helplayout.HelpItem{{overwide, b}, {c, d}},
-			widths: []int{-1, 0, 1, 20},
-			want:   [][]helplayout.HelpItem{{overwide}, {b}, {c}, {d}},
-		},
-		{
-			name:   "nil rows",
-			widths: []int{-1, 0, 1, 80},
-		},
-		{
-			name:   "empty rows",
-			rows:   [][]helplayout.HelpItem{},
-			widths: []int{-1, 0, 1, 80},
-		},
-		{
 			name:   "all empty source rows",
 			rows:   [][]helplayout.HelpItem{nil, {}, nil},
 			widths: []int{-1, 0, 1, 80},
@@ -644,12 +565,6 @@ func TestReflowHelpRows(t *testing.T) {
 			rows:   [][]helplayout.HelpItem{nil, {a}, {}, {{Key: "", Description: ""}}, {b}, nil},
 			widths: []int{-1, 0, 1, 80},
 			want:   [][]helplayout.HelpItem{{a}, {{Key: "", Description: ""}}, {b}},
-		},
-		{
-			name:   "present empty item alone",
-			rows:   [][]helplayout.HelpItem{{{Key: "", Description: ""}}},
-			widths: []int{-1, 0, 1, 80},
-			want:   [][]helplayout.HelpItem{{{Key: "", Description: ""}}},
 		},
 	}
 	for _, tc := range tests {
@@ -673,21 +588,20 @@ func TestReflowHelpRows(t *testing.T) {
 
 func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 	t.Parallel()
-	// Real help row sets used by the TUI views.
+	queue := newModel(testEndpoint, withExternalIODisabled())
+	queue.tasksEnabled = true
+	// Queue, tasks and release-notes rows come from the views; review and
+	// filter rows are built inline in their renderers, so they are copied.
 	helpSets := map[string][][]helplayout.HelpItem{
-		"queue": {
-			{{Key: "x", Description: "cancel"}, {Key: "r", Description: "rerun"}, {Key: "l", Description: "log"}, {Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "y", Description: "copy"}, {Key: "m", Description: "commit"}, {Key: "F", Description: "fix"}},
-			{{Key: "↑/↓", Description: "nav"}, {Key: "enter", Description: "review"}, {Key: "a", Description: "closed"}, {Key: "f", Description: "filter"}, {Key: "h", Description: "hide"}, {Key: "s", Description: "show classify"}, {Key: "T", Description: "tasks"}, {Key: "?", Description: "help"}, {Key: "q", Description: "quit"}},
-		},
+		"queue":         queue.queueHelpRows(),
+		"tasks":         taskHelpRows(),
+		"release-notes": releaseNotesHelpRows(),
 		"review": {
 			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "closed"}, {Key: "y", Description: "copy"}, {Key: "F", Description: "fix"}},
 			{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
 		},
 		"filter": {
 			{{Key: "↑/↓", Description: "nav"}, {Key: "→/←", Description: "expand/collapse"}, {Key: "↵", Description: "select"}, {Key: "esc", Description: "cancel"}, {Key: "type to search", Description: ""}},
-		},
-		"tasks": {
-			{{Key: "enter", Description: "view"}, {Key: "P", Description: "parent"}, {Key: "p", Description: "patch"}, {Key: "A", Description: "apply"}, {Key: "l", Description: "log"}, {Key: "x", Description: "cancel"}, {Key: "?", Description: "help"}, {Key: "T/esc", Description: "back"}},
 		},
 	}
 
@@ -1040,15 +954,45 @@ func TestShortJobRef(t *testing.T) {
 	}
 }
 
+func TestApplyPatchDirtyNonASCII(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.Config("core.quotePath", "true")
+	const name = "café.go"
+	const base = "package cafe\n\n// one\n// two\n// three\n// four\n"
+	head := repo.CommitFile(name, base, "add café")
+	repo.WriteFile(name, strings.Replace(base, "cafe", "fixed", 1))
+	patch := repo.Run("diff") + "\n"
+	repo.WriteFile(name, base+"// local edit\n")
+	before := repo.Run("diff")
+
+	_, m := mockServerModel(t, http.NotFound)
+	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
+	require.ErrorContains(t, result.err, "local changes in patch files: "+name)
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, before, repo.Run("diff"))
+}
+
+func TestDirtyPatchFilesLocalAdditions(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.WriteFile(".gitignore", "ignored/\n")
+	repo.WriteFile("ignored/new.go", "local")
+	repo.WriteFile("new file.go", "local")
+	repo.WriteFile("other.go", "unrelated")
+
+	dirty, err := dirtyPatchFiles(t.Context(), repo.Root, []string{"ignored/new.go", "new file.go", "main.go", "o*.go"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ignored/new.go", "new file.go"}, dirty)
+}
+
 func TestDirtyPatchFilesError(t *testing.T) {
 	t.Parallel()
-	// dirtyPatchFiles should return an error when git diff fails
-	// (e.g., invalid repo path), not silently return nil.
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
 	require.Error(t, err)
 
-	assert.Contains(t, err.Error(), "git diff")
+	assert.Contains(t, err.Error(), "git status")
 }
 
 func TestWrapLine(t *testing.T) {
@@ -1141,70 +1085,6 @@ func TestWrapLine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := wrapLine(tt.line, tt.width)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestStripTrailingPadding(t *testing.T) {
-	t.Parallel()
-	bold := "\x1b[1m"
-	underline := "\x1b[4m"
-	reset := "\x1b[0m"
-	red := "\x1b[31m"
-
-	tests := []struct {
-		name    string
-		line    string
-		noColor bool
-		want    string
-	}{
-		{
-			name:    "color mode appends reset",
-			line:    red + "hello" + reset,
-			noColor: false,
-			want:    red + "hello" + reset,
-		},
-		{
-			name:    "color mode strips trailing padding",
-			line:    red + "hello" + reset + "   " + reset,
-			noColor: false,
-			want:    red + "hello" + reset,
-		},
-		{
-			name:    "noColor strips mid-line bold",
-			line:    bold + "hello" + reset,
-			noColor: true,
-			want:    "hello",
-		},
-		{
-			name:    "noColor strips mid-line underline",
-			line:    underline + "text" + reset,
-			noColor: true,
-			want:    "text",
-		},
-		{
-			name:    "noColor strips mixed SGR sequences",
-			line:    bold + underline + "mixed" + reset + " plain",
-			noColor: true,
-			want:    "mixed plain",
-		},
-		{
-			name:    "noColor preserves plain text",
-			line:    "no formatting here",
-			noColor: true,
-			want:    "no formatting here",
-		},
-		{
-			name:    "noColor strips trailing padding and all SGR",
-			line:    bold + "word" + reset + "   ",
-			noColor: true,
-			want:    "word",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := stripTrailingPadding(tt.line, tt.noColor)
 			assert.Equal(t, tt.want, got)
 		})
 	}

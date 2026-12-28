@@ -1,4 +1,10 @@
 import { appPath } from "../base-path";
+import type { WebSessionCredentials } from "./generated/models";
+import {
+  getBootstrapWebSessionUrl,
+  getLoginWebSessionUrl,
+  getLogoutWebSessionUrl,
+} from "./generated/web-session/web-session";
 
 const sessionKey = "roborev.web.session";
 const csrfKey = "roborev.web.csrf";
@@ -27,18 +33,6 @@ export interface SessionCapabilities {
   cancelReviewJob: boolean;
   rerunJob: boolean;
   editSettings: boolean;
-}
-
-interface CredentialBody {
-  session: string;
-  csrf: string;
-  expires_at: string;
-  capabilities: {
-    cancel_any_job: boolean;
-    cancel_review_job: boolean;
-    rerun_job: boolean;
-    edit_settings: boolean;
-  };
 }
 
 export function clearTabSession(): void {
@@ -109,7 +103,7 @@ export function authenticatedFetch(
 export async function bootstrapSession(
   fetchImpl: Fetch = fetch,
 ): Promise<SessionResult> {
-  return exchangeCredentials(fetchImpl, "/api/ui/session/bootstrap", "{}");
+  return exchangeCredentials(fetchImpl, getBootstrapWebSessionUrl(), "{}");
 }
 
 export async function login(
@@ -118,14 +112,14 @@ export async function login(
 ): Promise<SessionResult> {
   return exchangeCredentials(
     fetchImpl,
-    "/api/ui/session/login",
+    getLoginWebSessionUrl(),
     JSON.stringify({ token }),
   );
 }
 
 export async function logout(fetchImpl: Fetch = fetch): Promise<void> {
   try {
-    const response = await fetchImpl(appPath("/api/ui/session"), {
+    const response = await fetchImpl(appPath(getLogoutWebSessionUrl()), {
       method: "DELETE",
       credentials: "same-origin",
       redirect: "error",
@@ -211,7 +205,7 @@ async function exchangeCredentials(
   };
 }
 
-function isCredentialBody(value: unknown): value is CredentialBody {
+function isCredentialBody(value: unknown): value is WebSessionCredentials {
   if (typeof value !== "object" || value === null) {
     return false;
   }

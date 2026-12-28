@@ -36,7 +36,7 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	diffContentExpr := findingCountsDiffContentExpr(includeFindingCounts)
 	err := db.QueryRow(`
 		SELECT `+reviewSelectColumns+`,
-		       `+jobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
+		       `+resultJobSelectColumns(jobTextColumns{Prompt: "NULL", Diff: diffContentExpr, Patch: "NULL"})+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		JOIN repos r ON r.id = j.repo_id
@@ -72,8 +72,38 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	return &r, nil
 }
 
+// Resolve exact jobs through the git_ref index first. The single-row guard
+// drives the CROSS JOIN so SQLite skips the range scan on an exact hit.
+func reviewTargetSQL(ref string, ids []int64, rangeFallback bool) (string, []any) {
+	filter, args := "1=1", []any(nil)
+	if ids != nil {
+		filter, args = repoIDFilter(ids)
+	}
+	args = append(args, ref)
+	if !rangeFallback {
+		return filter + " AND j.git_ref = ? AND " + latestRefReviewSQL, args
+	}
+	return `j.id IN (
+		WITH exact AS (
+			SELECT j.id FROM review_jobs j INDEXED BY idx_review_jobs_git_ref
+			WHERE ` + filter + ` AND j.git_ref = ? AND ` + latestRefReviewSQL + `
+		)
+		SELECT id FROM exact
+		UNION ALL
+		SELECT j.id FROM (SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM exact))
+		CROSS JOIN review_jobs j
+		WHERE ` + filter + ` AND j.job_type IN ('range','synthesis')
+		  AND COALESCE(j.panel_role, '') != 'member'
+		  AND substr(j.git_ref, instr(j.git_ref, '..')) = '..' || ?` + notAutoDesignSQL + `
+	)`, append(args, args...)
+}
+
 const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
 		  AND COALESCE(j.panel_role, '') != 'member'`
+
+const notAutoDesignSQL = ` AND COALESCE(j.source, '') != 'auto_design'`
+
+const latestRefReviewSQL = refReviewSQL + notAutoDesignSQL
 
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest
@@ -94,18 +124,20 @@ func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
 // ReviewByRef selects the latest canonical job within the requested history.
 // A nil scope preserves global lookup for callers without a checkout.
 func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review, error) {
-	filter, args := "1=1", []any(nil)
-	if ids != nil {
-		filter, args = repoIDFilter(ids)
-	}
+	return db.LookupReviewByRef(ctx, sha, ids, false)
+}
+
+// LookupReviewByRef optionally falls back to a range ending at sha.
+func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, rangeFallback bool) (*Review, error) {
+	target, args := reviewTargetSQL(sha, ids, rangeFallback)
 	var jobID int64
 	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE `+filter+` AND j.git_ref = ? AND `+refReviewSQL+`
+		WHERE `+target+`
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
-	`, append(args, sha)...).Scan(&jobID)
+	`, args...).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +152,8 @@ func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []i
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
-		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY rv.created_at ASC
+		  AND `+refReviewSQL+`
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err
@@ -183,98 +215,6 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 		candidates = append(candidates, candidate)
 	}
 	return candidates, rows.Err()
-}
-
-// GetRecentReviewsForRepo returns the N most recent reviews for a repo
-func (db *DB) GetRecentReviewsForRepo(repoID int64, limit int) ([]Review, error) {
-	rows, err := db.Query(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv
-		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.repo_id = ?
-		ORDER BY rv.created_at DESC
-		LIMIT ?
-	`, repoID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var reviews []Review
-	for rows.Next() {
-		r, err := scanReview(rows)
-		if err != nil {
-			return nil, err
-		}
-		reviews = append(reviews, r)
-	}
-
-	return reviews, rows.Err()
-}
-
-// FindReusableSessionCandidates returns recent completed jobs with reusable
-// sessions for the same repo, branch, agent, and review type, newest first.
-func (db *DB) FindReusableSessionCandidates(
-	repoID int64, branch, agent, reviewType, worktreePath string, limit int,
-) ([]ReviewJob, error) {
-	if repoID == 0 || branch == "" || agent == "" {
-		return nil, nil
-	}
-	if reviewType == "" {
-		reviewType = "default"
-	}
-	query := `
-		SELECT j.id, j.git_ref, j.session_id, COALESCE(c.sha, '')
-		FROM review_jobs j
-		LEFT JOIN commits c ON c.id = j.commit_id
-		WHERE j.repo_id = ?
-		  AND j.branch = ?
-		  AND j.agent = ?
-		  AND j.status = 'done'
-		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty')
-		  AND COALESCE(j.panel_role, '') = ''
-		  AND j.session_id IS NOT NULL
-		  AND j.session_id <> ''
-		  AND j.session_isolated = 0
-		  AND COALESCE(NULLIF(j.review_type, ''), 'default') = ?
-		  AND COALESCE(j.worktree_path, '') = ?
-		ORDER BY ` + sqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
-	baseArgs := []any{repoID, branch, agent, reviewType, worktreePath}
-	if limit <= 0 {
-		jobs, _, err := db.scanReusableSessionCandidates(query, baseArgs, 0)
-		return jobs, err
-	}
-
-	batchSize := max(limit*2, 20)
-
-	var jobs []ReviewJob
-	for offset := 0; len(jobs) < limit; offset += batchSize {
-		batchQuery := query + "\n\t\tLIMIT ? OFFSET ?"
-		batchArgs := append(append([]any{}, baseArgs...), batchSize, offset)
-		batch, scanned, err := db.scanReusableSessionCandidates(batchQuery, batchArgs, limit-len(jobs))
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, batch...)
-		if scanned < batchSize {
-			break
-		}
-	}
-	return jobs, nil
-}
-
-// FindReusableSessionCandidate returns the newest reusable session candidate.
-func (db *DB) FindReusableSessionCandidate(
-	repoID int64, branch, agent, reviewType, worktreePath string,
-) (*ReviewJob, error) {
-	jobs, err := db.FindReusableSessionCandidates(repoID, branch, agent, reviewType, worktreePath, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(jobs) == 0 {
-		return nil, nil
-	}
-	return &jobs[0], nil
 }
 
 // ReusableSessionQuery is the fully resolved compatibility key for a new
@@ -399,40 +339,6 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		jobs = append(jobs, job)
 	}
 	return jobs, rows.Err()
-}
-
-func (db *DB) scanReusableSessionCandidates(query string, args []any, remaining int) ([]ReviewJob, int, error) {
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	var jobs []ReviewJob
-	scanned := 0
-	for rows.Next() {
-		scanned++
-		var job ReviewJob
-		var sessionID string
-		var commitSHA string
-		if err := rows.Scan(&job.ID, &job.GitRef, &sessionID, &commitSHA); err != nil {
-			return nil, 0, err
-		}
-		target := reusableSessionCandidateTarget(job.GitRef, commitSHA)
-		if target == "" {
-			continue
-		}
-		job.SessionID = sessionID
-		job.ReusableSessionTarget = target
-		jobs = append(jobs, job)
-		if remaining > 0 && len(jobs) >= remaining {
-			break
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	return jobs, scanned, nil
 }
 
 func reusableSessionCandidateTarget(gitRef, commitSHA string) string {
@@ -624,18 +530,6 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	}
 
 	return result, nil
-}
-
-// GetReviewByID finds a review by its ID
-func (db *DB) GetReviewByID(reviewID int64) (*Review, error) {
-	r, err := scanReview(db.QueryRow(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv WHERE rv.id = ?
-	`, reviewID))
-	if err != nil {
-		return nil, err
-	}
-	return &r, nil
 }
 
 const (

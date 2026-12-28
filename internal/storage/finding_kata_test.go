@@ -14,7 +14,6 @@ import (
 func kataOutcomeFixture(t *testing.T) (*DB, *FindingStats, FindingKataReview) {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
 	findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "optional operation can fail", Fix: "retry"}})
 	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{}, "severity")

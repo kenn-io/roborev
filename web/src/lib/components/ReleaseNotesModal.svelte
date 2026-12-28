@@ -1,16 +1,11 @@
 <script lang="ts">
   import { Button, Modal, overlayScrollbars } from "@kenn-io/kit-ui";
-  import type { Component } from "svelte";
 
   import type { ReleaseNote } from "../api/generated/models";
-  import { pushModalFrame } from "../keyboard/modal-stack.svelte";
-  import { untrack } from "svelte";
-
-  type ReleaseContentComponent = Component<{
-    output: string;
-    emptyMessage?: string;
-    copyLabel?: string;
-  }>;
+  import {
+    loadReviewContentComponent,
+    type RichReviewContentComponent,
+  } from "../utils/review-content";
 
   interface Props {
     open: boolean;
@@ -27,17 +22,11 @@
   let selectedTag = $state("");
   let listFrame = $state<HTMLDivElement>();
   let copyFrame = $state<HTMLDivElement>();
-  let ReleaseContent = $state<ReleaseContentComponent>();
+  let ReleaseContent = $state<RichReviewContentComponent>();
   let rendererError = $state(false);
-  let rendererPromise: Promise<void> | undefined;
   const selectedRelease = $derived(
     releases.find((release) => release.tag_name === selectedTag) ?? releases[0],
   );
-
-  $effect(() => {
-    if (!open) return;
-    return untrack(() => pushModalFrame("roborev-release-notes", []));
-  });
 
   $effect(() => {
     if (open && !ReleaseContent) void loadRenderer();
@@ -63,19 +52,12 @@
 
   async function loadRenderer(): Promise<void> {
     if (ReleaseContent) return;
-    if (rendererPromise) return rendererPromise;
     rendererError = false;
-    rendererPromise = import("@kenn-io/roborev-ui/review-content")
-      .then((module) => {
-        ReleaseContent = module.default;
-      })
-      .catch(() => {
-        rendererError = true;
-      })
-      .finally(() => {
-        rendererPromise = undefined;
-      });
-    return rendererPromise;
+    try {
+      ReleaseContent = await loadReviewContentComponent();
+    } catch {
+      rendererError = true;
+    }
   }
 </script>
 

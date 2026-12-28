@@ -135,8 +135,10 @@ Press `L` to lock the stacked or split preference for the TUI session. To start
 every session with one, set `[tui] layout` to `stacked` or `split` in
 `~/.roborev/config.toml`. A split preference falls back to stacked when the
 terminal is too small and returns when it grows again. Prompt, comment, help,
-log, and task screens remain full-screen. The queue also drops lower-priority
-columns as needed to preserve the most useful fields in its narrower pane.
+log, and task screens remain full-screen. When the side-by-side queue is too
+narrow for every column, it drops the rightmost ones first but keeps Status and
+P/F, so you can still see which reviews failed. If you change the column order,
+Status and P/F can drop too.
 
 ## Queue Pause
 
@@ -319,7 +321,7 @@ Until every member reports cost, the value is a lower-bound estimate.
 The queue status line also shows approximate aggregate cost for the active
 filter scope when the scope contains jobs where an agent ran. This is the same
 lower-bound coverage model as `roborev report cost`: if only some eligible jobs
-reported cost, the status line includes the priced-job coverage.
+are fully priced, the status line includes the priced-job coverage.
 
 ## Mouse Interactions
 
@@ -561,7 +563,7 @@ identity. External tools can read this file to discover running TUI instances.
 | Command | Description |
 |---------|-------------|
 | `set-filter` | Set repo and/or branch filter (resolves display names to paths) |
-| `clear-filter` | Clear active filters |
+| `clear-filter` | Set `repo` or `branch` to `true` in `params` to clear that filter. Omit `params` or send `{}` to clear both. If a filter it would clear was set with `--repo` or `--branch` at startup, the command returns an error and clears neither. |
 | `set-hide-closed` | Toggle hide-closed state |
 | `select-job` | Select a job by ID (rejects jobs hidden by filters) |
 | `set-view` | Switch between `queue` and `tasks` views |

@@ -177,82 +177,37 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 	}
 }
 
-func TestDaemonStartShowsWebUIURL(t *testing.T) {
-	withDaemonCommandDependencies(t,
-		func() error { return nil },
-		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return &daemon.RuntimeInfo{WebOrigin: "http://127.0.0.1:7374"}, nil
-		},
-	)
+func TestDaemonStartAndRestartShowWebUIURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		info          *daemon.RuntimeInfo
+		err           error
+		want          string
+	}{
+		{"start", "start", &daemon.RuntimeInfo{WebOrigin: "http://127.0.0.1:7374"}, nil, "Daemon started\nWeb UI: http://127.0.0.1:7374\n"},
+		{"restart public", "restart", &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil, "Daemon restarted\nWeb UI: https://reviews.example.com\n"},
+		{"restart prefixed", "restart", &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com", WebBasePath: "/roborev-ci"}, nil, "Daemon restarted\nWeb UI: https://reviews.example.com/roborev-ci/\n"},
+		{"restart browser disabled", "restart", nil, errors.New("browser metadata unavailable"), "Daemon restarted\nWeb UI: unavailable\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.command == "restart" {
+				stubDaemonRestartOutput(t)
+			}
+			withDaemonCommandDependencies(t,
+				func() error { return nil },
+				func() error { return nil },
+				func() (*daemon.RuntimeInfo, error) { return tc.info, tc.err },
+			)
 
-	output := captureStdout(t, func() {
-		cmd := daemonCmd()
-		cmd.SetArgs([]string{"start"})
-		require.NoError(t, cmd.Execute())
-	})
+			output := captureStdout(t, func() {
+				cmd := daemonCmd()
+				cmd.SetArgs([]string{tc.command})
+				require.NoError(t, cmd.Execute())
+			})
 
-	assert.Equal(t, "Daemon started\nWeb UI: http://127.0.0.1:7374\n", output)
-}
-
-func TestDaemonRestartShowsPublicWebUIURL(t *testing.T) {
-	stubDaemonRestartOutput(t)
-	withDaemonCommandDependencies(t,
-		func() error { return nil },
-		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
-		},
-	)
-
-	output := captureStdout(t, func() {
-		cmd := daemonCmd()
-		cmd.SetArgs([]string{"restart"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	assert.Equal(t, "Daemon restarted\nWeb UI: https://reviews.example.com\n", output)
-}
-
-func TestDaemonRestartShowsPrefixedWebUIURL(t *testing.T) {
-	stubDaemonRestartOutput(t)
-	withDaemonCommandDependencies(t,
-		func() error { return nil },
-		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return &daemon.RuntimeInfo{
-				WebOrigin:   "https://reviews.example.com",
-				WebBasePath: "/roborev-ci",
-			}, nil
-		},
-	)
-
-	output := captureStdout(t, func() {
-		cmd := daemonCmd()
-		cmd.SetArgs([]string{"restart"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	assert.Equal(t, "Daemon restarted\nWeb UI: https://reviews.example.com/roborev-ci/\n", output)
-}
-
-func TestDaemonRestartShowsUnavailableWhenBrowserIsDisabled(t *testing.T) {
-	stubDaemonRestartOutput(t)
-	withDaemonCommandDependencies(t,
-		func() error { return nil },
-		func() error { return nil },
-		func() (*daemon.RuntimeInfo, error) {
-			return nil, errors.New("browser metadata unavailable")
-		},
-	)
-
-	output := captureStdout(t, func() {
-		cmd := daemonCmd()
-		cmd.SetArgs([]string{"restart"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	assert.Equal(t, "Daemon restarted\nWeb UI: unavailable\n", output)
+			assert.Equal(t, tc.want, output)
+		})
+	}
 }
 
 func TestDaemonRestartExplainsWebDisabledReason(t *testing.T) {

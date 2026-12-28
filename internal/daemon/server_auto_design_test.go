@@ -19,17 +19,32 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// resetAutoDesignMetrics zeroes the package-global counters.
+func resetAutoDesignMetrics() {
+	autoDesignMetrics.triggeredHeuristic.Store(0)
+	autoDesignMetrics.skippedHeuristic.Store(0)
+	autoDesignMetrics.triggeredClassifier.Store(0)
+	autoDesignMetrics.skippedClassifier.Store(0)
+	autoDesignMetrics.classifierFailed.Store(0)
+}
+
 func newAutoDesignTestServer(t *testing.T) (*Server, *storage.Repo) {
 	t.Helper()
+	srv, repo, _ := newAutoDesignGitServer(t)
+	return srv, repo
+}
+
+func newAutoDesignGitServer(t *testing.T) (*Server, *storage.Repo, *testutil.TestRepo) {
+	t.Helper()
 	db, repoPath := testutil.OpenTestDBWithDir(t)
-	testutil.InitTestGitRepo(t, repoPath)
+	checkout := testutil.InitTestGitRepo(t, repoPath)
 
 	cfg := config.DefaultConfig()
 	srv := NewServer(db, cfg, "")
 
 	repo, err := db.GetOrCreateRepo(repoPath)
 	require.NoError(t, err)
-	return srv, repo
+	return srv, repo, checkout
 }
 
 func enableAutoDesignReviewForRepo(t *testing.T, repoPath string) {
@@ -71,81 +86,33 @@ func TestResolveDesignAgentUnavailableNamedACPStoresNamespacedIdentity(t *testin
 	assert.Equal(t, "acp.goose", designAgent)
 }
 
-func TestMaybeDispatchAutoDesign_HeuristicTrigger(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "feedcafe", "Author", "refactor: rework auth", time.Now())
-	require.NoError(t, err)
-
-	// Use a message-pattern trigger so we don't depend on git ChangedFiles
-	// (which requires a real SHA in the test repo).
-	diff := "+x\n+y\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n"
-	parent := &storage.ReviewJob{
-		ID:            999,
-		RepoID:        repo.ID,
-		CommitID:      &commit.ID,
-		GitRef:        "feedcafe",
-		Agent:         "test",
-		JobType:       storage.JobTypeReview,
-		ReviewType:    "",
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "refactor: rework auth",
-		DiffContent:   &diff,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
-	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range queued {
-		j := queued[i]
-		if j.GitRef == "feedcafe" && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected an auto_design design row")
-	assert.Equal(t, "review", found.JobType, "direct heuristic trigger enqueues a design review, not a classify")
-}
-
 func TestMaybeDispatchAutoDesign_HeuristicUsesThoroughDesignAgentConfig(t *testing.T) {
 	srv, repo := newAutoDesignTestServer(t)
 
-	const primaryAgent = "local-design-thorough-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-local-design-thorough-primary",
-	})
+	const primaryAgent = "codex"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "local-design-auto-detect"})
 	t.Setenv("PATH", "")
 
 	require.NoError(t, os.WriteFile(filepath.Join(repo.RootPath, ".roborev.toml"), []byte(`
-design_agent_thorough = "local-design-thorough-primary"
+design_agent_thorough = "`+primaryAgent+`"
 design_model_thorough = "local-thorough-model"
 
 [auto_design_review]
 enabled = true
+trigger_paths = ["migrations/001.sql"]
 `), 0o644))
 
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "decafbad", "Author", "refactor: rework api", time.Now())
-	require.NoError(t, err)
-	diff := "+x\n+y\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n"
+	diff := "+x\n"
 	parent := &storage.ReviewJob{
-		ID:            1000,
-		RepoID:        repo.ID,
-		CommitID:      &commit.ID,
-		GitRef:        "decafbad",
-		Agent:         "test",
-		JobType:       storage.JobTypeReview,
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "refactor: rework api",
-		DiffContent:   &diff,
+		ID:     1000,
+		RepoID: repo.ID,
+		GitRef: "dirty", DirtyFiles: []string{"migrations/001.sql"},
+		Agent:       "test",
+		JobType:     storage.JobTypeDirty,
+		Status:      storage.JobStatusQueued,
+		EnqueuedAt:  time.Now(),
+		RepoPath:    repo.RootPath,
+		DiffContent: &diff,
 	}
 
 	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
@@ -155,7 +122,7 @@ enabled = true
 	var found *storage.ReviewJob
 	for i := range queued {
 		j := queued[i]
-		if j.GitRef == "decafbad" && j.ReviewType == "design" && j.Source == "auto_design" {
+		if j.GitRef == "dirty" && j.ReviewType == "design" && j.Source == "auto_design" {
 			found = &j
 			break
 		}
@@ -167,43 +134,6 @@ enabled = true
 	assert.Equal(primaryAgent, full.Agent)
 	assert.Equal("local-thorough-model", full.Model)
 	assert.Equal("thorough", full.Reasoning)
-}
-
-func TestMaybeDispatchAutoDesign_HeuristicSkip_TrivialDiff(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "beefc0de", "Author", "fix: tiny", time.Now())
-	require.NoError(t, err)
-	tiny := "+x\n"
-	parent := &storage.ReviewJob{
-		ID:            999,
-		RepoID:        repo.ID,
-		CommitID:      &commit.ID,
-		GitRef:        "beefc0de",
-		Agent:         "test",
-		JobType:       storage.JobTypeReview,
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "fix: tiny",
-		DiffContent:   &tiny,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	skipped, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusSkipped)
-	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range skipped {
-		j := skipped[i]
-		if j.GitRef == "beefc0de" && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected a skipped auto_design design row")
-	assert.Contains(t, found.SkipReason, "trivial")
 }
 
 func TestMaybeDispatchAutoDesign_HookEnabledRequiresPostCommitSource(t *testing.T) {
@@ -240,24 +170,23 @@ func TestMaybeDispatchAutoDesign_HookEnabledRequiresPostCommitSource(t *testing.
 }
 
 func TestMaybeDispatchAutoDesign_HookEnabledRunsForPostCommitSource(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
+	srv, repo, checkout := newAutoDesignGitServer(t)
 	enableHookAutoDesignReviewForRepo(t, repo.RootPath)
 
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "feedbabe", "Author", "refactor: hook", time.Now())
+	sha := checkout.CommitFile("api.go", "package api\n", "refactor: hook")
+	commit, err := srv.db.GetOrCreateCommit(repo.ID, sha, "Author", "refactor: hook", time.Now())
 	require.NoError(t, err)
-	diff := "+x\n+y\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n"
 	parent := &storage.ReviewJob{
 		ID:            999,
 		RepoID:        repo.ID,
 		CommitID:      &commit.ID,
-		GitRef:        "feedbabe",
+		GitRef:        sha,
 		Agent:         "test",
 		JobType:       storage.JobTypeReview,
 		Status:        storage.JobStatusQueued,
 		EnqueuedAt:    time.Now(),
 		RepoPath:      repo.RootPath,
 		CommitSubject: "refactor: hook",
-		DiffContent:   &diff,
 		Source:        "post_commit",
 	}
 
@@ -265,22 +194,17 @@ func TestMaybeDispatchAutoDesign_HookEnabledRunsForPostCommitSource(t *testing.T
 
 	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
 	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range queued {
-		j := queued[i]
-		if j.GitRef == "feedbabe" && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected hook-enabled auto-design row for post_commit source")
-	assert.Equal(t, storage.JobTypeReview, found.JobType)
+	require.Len(t, queued, 1)
+	assert.Equal(t, sha, queued[0].GitRef)
+	assert.Equal(t, "design", queued[0].ReviewType)
+	assert.Equal(t, "auto_design", queued[0].Source)
+	assert.Equal(t, storage.JobTypeReview, queued[0].JobType)
 }
 
 func TestPostCommitHookAutoDesignUsesActiveConfig(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	db, tmpDir := testutil.OpenTestDBWithDir(t)
 	configPath := filepath.Join(tmpDir, "custom-config.toml")
@@ -312,34 +236,11 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should use the daemon's active config, not the default global path")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
-}
-
-func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
-
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "feedcafe", "Author", "refactor: rework", time.Now())
-	require.NoError(t, err)
-	bigDiff := "+x\n+y\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n"
-	parent := &storage.ReviewJob{
-		RepoID: repo.ID, CommitID: &commit.ID, GitRef: "feedcafe",
-		JobType: storage.JobTypeReview, Status: storage.JobStatusQueued,
-		EnqueuedAt: time.Now(), RepoPath: repo.RootPath,
-		CommitSubject: "refactor: rework", DiffContent: &bigDiff,
-	}
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	snap := AutoDesignMetricsSnapshot()
-	assert.EqualValues(t, 1, snap.TriggeredHeuristic)
-	assert.EqualValues(t, 0, snap.SkippedHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	srv, _ := newAutoDesignTestServer(t)
 	// No repo enables auto_design_review.
 	srv.autoDesignStatusForResponse()
@@ -349,7 +250,7 @@ func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_DisabledRegularRepoDoesNotSpawnGit(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	db := testutil.OpenTestDB(t)
 	repo := testutil.NewGitRepo(t)
 	_, err := db.GetOrCreateRepo(repo.Path())
@@ -552,27 +453,22 @@ func TestAutoDesignStatusForResponse_GlobalEnableBypassesCache(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_EnabledRepoSurfaces(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
+	for name, enable := range map[string]func(*testing.T, string){
+		"review":      enableAutoDesignReviewForRepo,
+		"post-commit": enableHookAutoDesignReviewForRepo,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetAutoDesignMetrics()
+			srv, repo := newAutoDesignTestServer(t)
+			enable(t, repo.RootPath)
 
-	srv.autoDesignStatusForResponse()
-	waitForAutoDesignRepoScan(t, srv)
-	got := srv.autoDesignStatusForResponse()
-	require.NotNil(t, got)
-	assert.True(t, got.Enabled)
-}
-
-func TestAutoDesignStatusForResponse_HookEnabledRepoSurfaces(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
-	srv, repo := newAutoDesignTestServer(t)
-	enableHookAutoDesignReviewForRepo(t, repo.RootPath)
-
-	srv.autoDesignStatusForResponse()
-	waitForAutoDesignRepoScan(t, srv)
-	got := srv.autoDesignStatusForResponse()
-	require.NotNil(t, got)
-	assert.True(t, got.Enabled)
+			srv.autoDesignStatusForResponse()
+			waitForAutoDesignRepoScan(t, srv)
+			got := srv.autoDesignStatusForResponse()
+			require.NotNil(t, got)
+			assert.True(t, got.Enabled)
+		})
+	}
 }
 
 func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
@@ -607,27 +503,68 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 	}
 }
 
-func TestMaybeDispatchAutoDesign_Disabled_NoOp(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	// Don't enable.
+func TestAutoDesignLinkedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		wantStatus storage.JobStatus
+	}{
+		{"migration", "migrations/001.sql", storage.JobStatusQueued},
+		{"skip docs", "README.md", storage.JobStatusSkipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.InitTestRepo(t)
+			sha := repo.CommitFile(tc.path, "change", "update file")
+			linked := filepath.Join(t.TempDir(), "linked")
+			repo.RunGit("worktree", "add", "-b", "feature", linked)
+			repo.WriteFile(".roborev.toml", "[auto_design_review]\nenabled = false")
+			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_agent = "test"
+design_model = "linked-model"
+[auto_design_review]
+enabled = true
+trigger_paths = ["migrations/**"]
+skip_paths = ["README.md"]
+`), 0o644))
 
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "abc", "Author", "feat: x", time.Now())
+			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+			require.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
+			var id int64
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
+			design, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, design.Status)
+			assert.DirExists(t, job.WorktreePath)
+			assert.Equal(t, job.WorktreePath, design.WorktreePath)
+			if tc.wantStatus == storage.JobStatusQueued {
+				assert.Equal(t, "test", design.Agent)
+				assert.Equal(t, "linked-model", design.Model)
+			}
+		})
+	}
+}
+
+func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
+design_backup_model = "linked-backup"
+`), 0o644))
+	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
+	assert.Equal(t, "test", pool.resolveBackupAgent(job))
+	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
+}
+
+func TestAutoDesignLinkedWorktreeACPAgent(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[acp.reviewer]
+command = "git"
+`), 0o644))
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "acp.reviewer"}
+	configured, err := resolveReviewJobAgent(job, config.DefaultConfig())
 	require.NoError(t, err)
-	d := "+x\n"
-	parent := &storage.ReviewJob{
-		RepoID: repo.ID, CommitID: &commit.ID, GitRef: "abc",
-		JobType: storage.JobTypeReview, Status: storage.JobStatusQueued,
-		EnqueuedAt: time.Now(), RepoPath: repo.RootPath,
-		CommitSubject: "feat: x", DiffContent: &d,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	for _, s := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusSkipped} {
-		jobs, err := srv.db.ListJobsByStatus(repo.ID, s)
-		require.NoError(t, err)
-		for _, j := range jobs {
-			assert.NotEqual(t, "auto_design", j.Source, "no auto-design rows should exist when disabled")
-		}
-	}
+	assert.Equal(t, "acp.reviewer", configured.Name())
 }

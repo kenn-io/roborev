@@ -211,6 +211,7 @@ type StateStore struct {
 	fixSessions map[string]FixSession
 	reviews     ReviewSource
 	now         func() time.Time
+	persisted   bool
 }
 
 type ResetOptions struct {

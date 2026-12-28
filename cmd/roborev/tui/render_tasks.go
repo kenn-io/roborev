@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
@@ -145,7 +144,7 @@ func (m model) taskCells(job storage.ReviewJob) []string {
 		refSubject += job.CommitSubject
 	}
 
-	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, refSubject}
+	return []string{statusLabel, jobID, parentRef, queued, elapsed, branch, repo, stripControlChars(refSubject)}
 }
 
 func taskHelpRows() [][]helplayout.HelpItem {
@@ -218,18 +217,7 @@ func (m model) renderTasksView() string {
 
 	// Column widths: fixed columns get their natural size,
 	// flexible columns (Branch, Repo, Ref/Subject) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == tcolSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: tcolSel, elapsedCol: tcolElapsed, bordersOn: m.colBordersOn}
 
 	fixedWidth := map[int]int{
 		tcolSel:     2,
@@ -247,7 +235,7 @@ func (m model) renderTasksView() string {
 	totalFlex := 0
 	flexContentTotal := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -303,65 +291,13 @@ func (m model) renderTasksView() string {
 		rows = append(rows, row)
 	}
 
-	selectedWindowIdx := m.fixSelectedIdx - startIdx
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = m.fixSelectedIdx - startIdx
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(true).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(m.width).
-		Wrap(false).
+	t := newColumnTable(m.width, true).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			logicalCol := tcolSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing
-			if logicalCol != tcolSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == tcolElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 
@@ -475,6 +411,7 @@ func (m model) renderPatchView() string {
 		metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245")) // gray
 
 		for _, line := range lines[start:end] {
+			line = sanitizeForDisplay(line)
 			display := line
 			switch {
 			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
@@ -533,15 +470,29 @@ func (m model) renderPatchView() string {
 func (m model) renderWorktreeConfirmView() string {
 	var b strings.Builder
 
-	b.WriteString(titleStyle.Render("Create Worktree"))
+	title, help := "Apply in Another Folder", "y/enter: apply there | esc/n: cancel"
+	if m.worktreeConfirmTemp {
+		title, help = "Create Worktree", "y/enter: create worktree and apply | esc/n: cancel"
+	}
+	b.WriteString(titleStyle.Render(title))
 	b.WriteString("\x1b[K\n\n")
 
-	fmt.Fprintf(&b, "  Branch %q is not checked out anywhere.\n", m.worktreeConfirmBranch)
-	b.WriteString("  Create a temporary worktree to apply and commit the patch?\n\n")
-	b.WriteString("  The worktree will be removed after the commit.\n")
-	b.WriteString("  The commit will persist on the branch.\n\n")
+	dir := stripControlChars(m.worktreeConfirmDir)
+	switch {
+	case m.worktreeConfirmTemp:
+		fmt.Fprintf(&b, "  Branch %q is not checked out in any worktree of:\n  %s\n", m.worktreeConfirmBranch, dir)
+		b.WriteString("  Create a temporary worktree to apply and commit the patch?\n\n")
+		b.WriteString("  The worktree will be removed after the commit.\n")
+		b.WriteString("  The commit will persist on the branch.\n\n")
+	case m.worktreeConfirmBranch == "":
+		fmt.Fprintf(&b, "  This fix applies to:\n  %s\n", dir)
+		b.WriteString("  Apply and commit the patch there?\n\n")
+	default:
+		fmt.Fprintf(&b, "  Branch %q is checked out in:\n  %s\n", m.worktreeConfirmBranch, dir)
+		b.WriteString("  Apply and commit the patch there?\n\n")
+	}
 
-	b.WriteString(helpStyle.Render("y/enter: create worktree and apply | esc/n: cancel"))
+	b.WriteString(helpStyle.Render(help))
 	b.WriteString("\x1b[K\x1b[J")
 
 	return b.String()

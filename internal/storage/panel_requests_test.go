@@ -11,7 +11,6 @@ import (
 func TestEnqueueJobReceiptQueuesOnce(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, t.TempDir())
 	receipt := PanelEnqueueRequest{ID: uuid.New(), Hash: "review"}
 	opts := EnqueueOpts{RepoID: repo.ID, Agent: "test", JobType: JobTypeTask, Prompt: "task", Receipt: &receipt}

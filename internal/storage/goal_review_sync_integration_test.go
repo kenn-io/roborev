@@ -67,7 +67,7 @@ func TestIntegrationGoalReviewSyncRequiresDocument(t *testing.T) { //nolint:para
 	createTestJob(t, pool.Pool(), TestJobOpts{UUID: jobID, RepoID: repoID, CommitID: commitID})
 	_, err := pool.Pool().Exec(ctx, `UPDATE review_jobs SET job_type = 'goal_review' WHERE uuid = $1`, jobID)
 	require.NoError(t, err)
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID), Agent: "test", Output: "No issues found.",
 		UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(),
 	}))

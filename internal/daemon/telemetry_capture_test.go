@@ -194,12 +194,7 @@ func TestBrowserHandlerTelemetryCaptureRoute(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 			wantBody:   "csrf_invalid",
 		},
-		{
-			name:       "foreign origin",
-			request:    foreignOrigin,
-			wantStatus: http.StatusForbidden,
-			wantBody:   "invalid_origin",
-		},
+		{name: "foreign origin", request: foreignOrigin, wantStatus: http.StatusForbidden, wantBody: "invalid_origin"},
 		{
 			name:       "full credentials",
 			request:    withCredentials(browserRequest(t.Context(), http.MethodPost, TelemetryEventsPath, appOpened)),

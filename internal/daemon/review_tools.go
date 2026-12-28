@@ -28,7 +28,7 @@ func currentReviewTools(job storage.ReviewJob, repoCfg *config.RepoConfig, cfg *
 // reviewJobSettings uses frozen settings for panel members, experiment arms,
 // and supplied settings, including on reruns. Other reviews load current type
 // settings, except goal, rebuttal, dirty built-in, and legacy prebuilt CI jobs.
-func reviewJobSettings(job *storage.ReviewJob, configRepoPath string, cfg *config.Config) (config.ReviewSettings, error) {
+func reviewJobSettings(ctx context.Context, job *storage.ReviewJob, configRepoPath string, cfg *config.Config) (config.ReviewSettings, error) {
 	var settings config.ReviewSettings
 	if !job.IsReviewJob() {
 		return settings, nil
@@ -63,7 +63,7 @@ func reviewJobSettings(job *storage.ReviewJob, configRepoPath string, cfg *confi
 	var err error
 	if job.IsCIReview() {
 		var source ciRepoConfigSource
-		source, err = loadCIRepoConfig(configRepoPath)
+		source, err = loadCIRepoConfigContext(ctx, configRepoPath)
 		repoCfg = source.Config
 		if config.IsConfigParseError(err) {
 			// Match CI prompt building, which reviews with global config.
@@ -78,11 +78,19 @@ func reviewJobSettings(job *storage.ReviewJob, configRepoPath string, cfg *confi
 	return currentReviewSettings(*job, repoCfg, cfg)
 }
 
+// ReviewJobTools returns the tool policy a review job runs under, or nil when
+// it has none.
+func ReviewJobTools(ctx context.Context, job *storage.ReviewJob, configRepoPath string, cfg *config.Config) (*config.ReviewToolPolicy, error) {
+	settings, err := reviewJobSettings(ctx, job, configRepoPath, cfg)
+	return settings.Tools, err
+}
+
 // validateMemberTools checks that each strict member's agent and backup can
 // enforce its policy before any member job is enqueued.
 func validateMemberTools(members []config.ResolvedMember, repoCfg *config.RepoConfig, cfg *config.Config) error {
 	for _, m := range members {
-		if m.Tools == nil {
+		// Members with fallbacks already had all targets checked by resolvePanelMemberExecution.
+		if m.Tools == nil || len(m.Fallbacks) > 0 {
 			continue
 		}
 		selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(repoCfg, m.Agent, cfg)

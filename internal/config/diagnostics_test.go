@@ -46,11 +46,10 @@ func TestUnknownGlobalKeysMissingFile(t *testing.T) {
 }
 
 func TestUnknownRepoKeys(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
+	dir := newTempRepo(t, `
 agent = "claude"
 review_guidlines = "typo"
-`), 0o600))
+`)
 
 	keys, err := UnknownRepoKeys(dir)
 	require.NoError(t, err)
@@ -61,6 +60,7 @@ func TestAgentReferences(t *testing.T) {
 	cfg := &Config{
 		DefaultAgent:      "codex",
 		ReviewBackupAgent: "gemini",
+		ReviewAgentFast:   "codex",
 		CI: CIConfig{
 			Agents:  []string{"claude"},
 			Reviews: map[string][]string{"acp.goose": {"security"}},
@@ -74,8 +74,14 @@ func TestAgentReferences(t *testing.T) {
 	assert.ElementsMatch(t, []AgentReference{
 		{Key: "default_agent", Name: "codex"},
 		{Key: "review_backup_agent", Name: "gemini"},
+		{Key: "review_agent_fast", Name: "codex"},
 		{Key: "ci.agents[0]", Name: "claude"},
 		{Key: "ci.reviews.acp.goose", Name: "acp.goose"},
 		{Key: "review.subagents.sec.agent", Name: "pi"},
 	}, refs)
+}
+
+func TestValidateReasoningAgentReferences(t *testing.T) {
+	require.ErrorContains(t, CheckRepoSettings(&RepoConfig{FixAgentFast: "codx"}), "fix_agent_fast")
+	require.ErrorContains(t, CheckGlobalSettings(&Config{ReviewAgentXHigh: "codx"}), "review_agent_xhigh")
 }

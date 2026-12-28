@@ -10,7 +10,6 @@ import (
 func TestClaimJobSerializesSharedSession(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, t.TempDir())
 	enqueue := func(session string) *ReviewJob {
 		j, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, Agent: "test", SessionID: session, Source: JobSourceRebuttal, JobType: JobTypeTask, Prompt: "task"})
@@ -44,7 +43,6 @@ func TestClaimJobWaitsForCanceledSessionWriter(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			repo := createRepo(t, db, t.TempDir())
 			enqueue := func(session, source string) *ReviewJob {
 				job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, Agent: "test", SessionID: session, Source: source, JobType: JobTypeTask, Prompt: "task"})

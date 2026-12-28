@@ -1,9 +1,7 @@
 <script lang="ts">
-  import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { getAppRuntime } from "../../runtime/context";
-  import type { AppExecution } from "../../runtime/runtime";
   import { getReviewStores } from "../../stores/context";
+  import type { CancelableSearch } from "../../stores/roborev/jobs.svelte";
   import { Checkbox, FilterDropdown, SearchInput } from "@kenn-io/kit-ui";
   import RepoTreePicker from "./RepoTreePicker.svelte";
   import { inHostTab } from "../../utils/hosted";
@@ -15,7 +13,6 @@
 
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
-  const runtime = getAppRuntime();
   // A host tab shows the picker in the top bar.
   const hosted = inHostTab();
 
@@ -30,7 +27,15 @@
 
   // Follows the store, so a cleared search also empties the box.
   let searchValue = $derived(jobsStore?.getFilterSearch() ?? "");
-  let searchExecution: AppExecution<void, never> | undefined;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let submittedSearch: CancelableSearch | undefined;
+
+  function cancelPendingSearch(): void {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+    submittedSearch?.abort();
+    submittedSearch = undefined;
+  }
 
   function setStatusFilter(value: string): void {
     jobsStore?.setFilter("status", value || undefined);
@@ -68,25 +73,15 @@
 
   function onSearchInput(value: string): void {
     searchValue = value;
-    searchExecution?.interrupt();
-    searchExecution = runtime.runCommand(
-      Effect.sleep("300 millis").pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            // Read the box again: Clear filters may have emptied it meanwhile.
-            jobsStore?.setFilter("search", searchValue || undefined);
-          }),
-        ),
-      ),
-      {
-        operation: "apply Roborev search filter",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
+    cancelPendingSearch();
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined;
+      // Read the box again: Clear filters may have emptied it meanwhile.
+      jobsStore?.setFilter("search", searchValue || undefined);
+    }, 300);
   }
 
-  onDestroy(() => searchExecution?.interrupt());
+  onDestroy(cancelPendingSearch);
 
   function onHideClosedChange(checked: boolean): void {
     jobsStore?.setFilter("hideClosed", checked);
@@ -125,8 +120,8 @@
       oninput={onSearchInput}
       onkeydown={(event) => {
         if (event.key !== "Enter" || event.isComposing || event.repeat) return;
-        searchExecution?.interrupt();
-        searchExecution = jobsStore?.submitSearch(searchValue);
+        cancelPendingSearch();
+        submittedSearch = jobsStore?.submitSearch(searchValue);
       }}
       {disabled}
     />

@@ -29,11 +29,7 @@ func setupRepoAndJob(t *testing.T, db *storage.DB, tmpDir string) *storage.Revie
 	sha := testutil.GetHeadSHA(t, repoDir)
 
 	repo, err := db.GetOrCreateRepo(repoDir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit, err := db.GetOrCreateCommit(repo.ID, sha, testutil.GitUserName, "test commit", time.Now())
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{

@@ -223,23 +223,23 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 	if err != nil {
 		return nil, err
 	}
+	states, err := s.db.RepoReviewStates(ctx)
+	if err != nil {
+		return nil, err
+	}
 	checkouts := []goalCheckout{}
 	seen := map[string]bool{}
 	for _, repo := range repos {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		state, err := s.db.RepoReviewState(ctx, repo.RootPath)
-		if err != nil {
-			return nil, err
-		}
-		if state == storage.RepoReviewsRemoved {
+		if repoReviewState(states, repo) == storage.RepoReviewsRemoved {
 			continue
 		}
 		if _, err := os.Stat(repo.RootPath); os.IsNotExist(err) {
 			continue
 		}
-		repoConfig, err := config.LoadRepoConfig(repo.RootPath)
+		repoConfig, err := s.repoConfigs.Load(ctx, repo.RootPath)
 		if err != nil {
 			checkouts = append(checkouts, goalCheckout{root: repo.RootPath, err: err})
 			continue
@@ -360,7 +360,7 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 	return newGoalWatcher(goalWatchDeps{
 		checkouts: s.goalCheckouts,
 		inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
-			repo, err := config.LoadRepoConfig(checkout.configRoot)
+			repo, err := s.repoConfigs.Load(ctx, checkout.configRoot)
 			if err != nil {
 				return goalWatchInput{}, err
 			}

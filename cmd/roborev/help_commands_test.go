@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/cmd/roborev/internal/clihelp"
 )
 
 func walkVisibleHelp(cmd *cobra.Command, visit func(*cobra.Command)) {
@@ -69,7 +71,7 @@ func TestHelpCompactInheritedFlags(t *testing.T) {
 
 // advertisedCommands tokenizes documented shell snippets without starting a
 // shell. Quoted words, placeholders, comments, pipelines, and continuations are
-// preserved; only roborev invocations are returned. No expansion is performed.
+// preserved; </dev/null is dropped and other input redirections are errors. Only roborev invocations are returned. No expansion is performed.
 func advertisedCommands(source string) ([][]string, error) {
 	var commands [][]string
 	var words []string
@@ -134,6 +136,10 @@ func advertisedCommands(source string) ([][]string, error) {
 			end := i + 1
 			for end < len(runes) && runes[end] != '>' && !unicode.IsSpace(runes[end]) {
 				end++
+			}
+			if string(runes[i:end]) == "</dev/null" { // The shell consumes this; it is not an argument.
+				i = end - 1
+				continue
 			}
 			if end >= len(runes) || runes[end] != '>' {
 				return nil, fmt.Errorf("unsupported shell redirection")
@@ -258,19 +264,21 @@ func TestHelpShellParsing(t *testing.T) {
 		"roborev list --json | jq '.jobs'; roborev show \\\n --job 42",
 		"cat checklist.txt | roborev run --wait; roborev show <job_id>",
 		"roborev show <job_id|sha>",
+		"roborev run 'explain' </dev/null\nroborev show 42",
 	}
 	expected := [][][]string{
 		{{"comment", "42", "fixed the race"}, {"show", "--job", "42"}},
 		{{"list", "--json"}, {"show", "--job", "42"}},
 		{{"run", "--wait"}, {"show", "<job_id>"}},
 		{{"show", "<job_id|sha>"}},
+		{{"run", "explain"}, {"show", "42"}},
 	}
 	for i, source := range snippets {
 		got, err := advertisedCommands(source)
 		require.NoError(t, err)
 		assert.Equal(expected[i], got)
 	}
-	for _, source := range []string{"roborev search 'broken", "roborev show \\"} {
+	for _, source := range []string{"roborev search 'broken", "roborev show \\", "roborev run <task.txt"} {
 		_, err := advertisedCommands(source)
 		require.Error(t, err)
 	}
@@ -287,7 +295,7 @@ func TestHelpPreservesConceptsAroundExamples(t *testing.T) {
 		Long: "Explain the existing panel policy.\nExamples:\n  # A specific revision\n  roborev review HEAD\n\nPanel selection remains configured per repository.\n\n  roborev review --branch",
 	}
 	root.AddCommand(review)
-	applyRootHelp(root)
+	clihelp.Apply(root, stableCommandPath, canonicalCommandText)
 	assert.Contains(review.Long, "Explain the existing panel policy.")
 	assert.Contains(review.Long, "Panel selection remains configured per repository.")
 	assert.Contains(review.Long, "The daemon records a job ID")

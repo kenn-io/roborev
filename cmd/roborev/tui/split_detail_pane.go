@@ -303,14 +303,14 @@ func (m model) appendPaneLogTail(lines []string, innerW, innerH int) []string {
 	if avail <= 0 {
 		return lines
 	}
-	if len(m.paneLogLines) == 0 {
+	if len(m.paneLog.lines) == 0 {
 		lines = append(lines, xansi.Truncate(statusStyle.Render("Waiting for output..."), innerW, ""))
 		return lines
 	}
-	total := len(m.paneLogLines)
+	total := len(m.paneLog.lines)
 	start := max(total-avail, 0)
 	for i := start; i < total; i++ {
-		lines = append(lines, xansi.Truncate(m.paneLogLines[i].text, innerW, ""))
+		lines = append(lines, xansi.Truncate(m.paneLog.lines[i].text, innerW, ""))
 	}
 	return lines
 }

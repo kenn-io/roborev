@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -39,12 +41,12 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 			name = "panel"
 		}
 		return fmt.Sprintf("Enqueued job %d (panel: %s, %d reviewers) for %s",
-			job.ID, name, memberCount, shortRef(job.GitRef))
+			job.ID, name, memberCount, git.ShortRef(job.GitRef))
 	}
 	if dirty {
 		return fmt.Sprintf("Enqueued dirty review job %d (agent: %s)", job.ID, job.Agent)
 	}
-	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, shortRef(job.GitRef), job.Agent)
+	return fmt.Sprintf("Enqueued job %d for %s (agent: %s)", job.ID, git.ShortRef(job.GitRef), job.Agent)
 }
 
 func reviewCmd() *cobra.Command {
@@ -94,6 +96,7 @@ Examples:
   roborev review --type test-value # Find worthless tests in HEAD
   roborev review --type exhaustive  # Default review that reports every supportable finding
 `,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			ctx := cmd.Context()
 			// In quiet mode, any error becomes a silent non-zero exit
@@ -101,9 +104,6 @@ Examples:
 			if quiet {
 				defer func() { err = quietExit(cmd, err) }()
 			}
-
-			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
-			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
 
 			// Default to current directory
 			if repoPath == "" {
@@ -130,6 +130,12 @@ Examples:
 				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
+			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
+			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
+			if _, err := config.NormalizeReasoning(reasoning); err != nil {
+				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
+			}
+
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
 					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
@@ -152,29 +158,69 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
 			}
 
+			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
+				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
+			}
+			hasCommit := len(args) > 0 || cmd.Flags().Changed("sha")
+			switch {
+			case cmd.Flags().Changed("base") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			case cmd.Flags().Changed("base") && baseBranch == "":
+				return usageErr(cmd, fmt.Errorf("--base requires a branch name"))
+			case len(args) > 2:
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
+			case dirty && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
+			case cmd.Flags().Changed("since") && since == "":
+				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
+			case cmd.Flags().Changed("branch") && branch == "":
+				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
+			case branch != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
+			case branch != "" && since != "":
+				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
+			case since != "" && dirty:
+				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
+			case branch != "" && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
+			case since != "" && hasCommit:
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
+			case len(args) > 0 && cmd.Flags().Changed("sha"):
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --sha"))
+			case slices.Contains(args, "") || (cmd.Flags().Changed("sha") && sha == ""):
+				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+			}
+
+			gitRef := sha
+			switch len(args) {
+			case 1:
+				gitRef = args[0]
+			case 2:
+				start, err := git.ResolveCommitCtx(ctx, root, args[0])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[0], err))
+				}
+				end, err := git.ResolveCommitCtx(ctx, root, args[1])
+				if err != nil {
+					return usageErr(cmd, fmt.Errorf("cannot resolve commit %q: %w", args[1], err))
+				}
+				ancestor, err := git.IsAncestor(root, start, end)
+				if err != nil {
+					return err
+				}
+				if !ancestor {
+					return usageErr(cmd, fmt.Errorf("%s is not an ancestor of %s (pass the older commit first; both must be on the same line of history)", args[0], args[1]))
+				}
+				// Include the first commit by starting at its parent.
+				gitRef = start + "^.." + end
+			}
+
 			// Skip during rebase to avoid reviewing every replayed commit
 			if git.IsRebaseInProgress(root) {
 				if !quiet {
 					cmd.Println("Skipping: rebase in progress")
 				}
 				return nil // Intentional skip, exit 0
-			}
-
-			// Validate mutually exclusive options
-			if branch != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
-			}
-			if branch != "" && since != "" {
-				return usageErr(cmd, fmt.Errorf("cannot use --branch with --since"))
-			}
-			if since != "" && dirty {
-				return usageErr(cmd, fmt.Errorf("cannot use --since with --dirty"))
-			}
-			if branch != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --branch (to review a specific branch, use --branch=<name>)"))
-			}
-			if since != "" && len(args) > 0 {
-				return usageErr(cmd, fmt.Errorf("cannot specify commits with --since"))
 			}
 
 			// Validate --type against the effective global and repository config.
@@ -213,20 +259,20 @@ Examples:
 				}
 			}
 
-			var gitRef string
 			var diffContent string
 			var dirtyFiles []string
+			branchName := gitrepo.CurrentBranch(ctx, root)
 
 			if branch != "" {
 				// Branch review - review all commits since diverging from base
 				targetRef := "HEAD"
-				targetLabel := gitrepo.CurrentBranch(ctx, root)
+				targetTip := targetRef
 				if branch != "HEAD" {
-					targetRef = branch
-					targetLabel = branch
-					if _, err := gitrepo.Resolve(ctx, root, targetRef); err != nil {
+					targetRef, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
+					if err != nil {
 						return fmt.Errorf("cannot resolve branch %q: %w", branch, err)
 					}
+					branchName = strings.TrimPrefix(targetRef, "refs/heads/")
 				}
 
 				base := baseBranch
@@ -268,21 +314,18 @@ Examples:
 				// With UpstreamIsTrunk gating, `base` is either the user's --base
 				// override, a trunk-shaped upstream, or GetDefaultBranch — never a
 				// self-counterpart, so this check fires only for true trunk cases.
-				if targetRef == "HEAD" {
-					currentBranch := gitrepo.CurrentBranch(ctx, root)
-					if git.IsOnBaseBranch(root, currentBranch, base) {
-						return fmt.Errorf("already on %s - create a feature branch first", currentBranch)
-					}
+				if targetRef == "HEAD" && git.IsOnBaseBranch(root, branchName, base) {
+					return fmt.Errorf("already on %s - create a feature branch first", branchName)
 				}
 
 				// Get merge-base
-				mergeBase, err := git.GetMergeBase(root, base, targetRef)
+				mergeBase, err := branchMergeBase(ctx, root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
 
 				// Validate has commits
-				rangeRef := mergeBase + ".." + targetRef
+				rangeRef := mergeBase + ".." + targetTip
 				commits, err := git.GetRangeCommitsCtx(ctx, root, rangeRef)
 				if err != nil {
 					return fmt.Errorf("cannot get commits: %w", err)
@@ -295,7 +338,7 @@ Examples:
 
 				if !quiet {
 					cmd.Printf("Reviewing branch %q: %d commits since %s\n",
-						targetLabel, len(commits), base)
+						branchName, len(commits), base)
 				}
 			} else if since != "" {
 				// Review commits since a specific commit (exclusive)
@@ -320,16 +363,12 @@ Examples:
 				}
 			} else if dirty {
 				// Dirty review - capture uncommitted changes
-				hasChanges, err := gitrepo.HasUncommittedChanges(ctx, root)
-				if err != nil {
-					return fmt.Errorf("check uncommitted changes: %w", err)
-				}
-				if !hasChanges {
-					return fmt.Errorf("no uncommitted changes to review")
-				}
 				dirtyFiles, err = git.GetDirtyFilesChanged(root)
 				if err != nil {
 					return fmt.Errorf("get dirty files: %w", err)
+				}
+				if len(dirtyFiles) == 0 {
+					return fmt.Errorf("no uncommitted changes to review")
 				}
 
 				// Generate dirty diff (includes untracked files).
@@ -345,25 +384,25 @@ Examples:
 				}
 
 				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
+					included, err := git.HasReviewableDirtyChanges(root, excludes...)
+					if err != nil {
+						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
+					}
+					if !included {
+						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
+					}
 					return fmt.Errorf("no changes to review (diff is empty)")
 				}
 
 				gitRef = "dirty"
-			} else if len(args) >= 2 {
-				// Range: START END -> START^..END (inclusive)
-				gitRef = args[0] + "^.." + args[1]
-			} else if len(args) == 1 {
-				// Single commit
-				gitRef = args[0]
-			} else {
-				gitRef = sha
 			}
 
-			// Get branch name for tracking. When --branch=<name> targets
-			// a different branch, use that name instead of the checked-out branch.
-			branchName := gitrepo.CurrentBranch(ctx, root)
-			if branch != "" && branch != "HEAD" {
-				branchName = branch
+			// Only --dirty may send the daemon's working-tree sentinel.
+			if !dirty && gitRef == "dirty" {
+				gitRef, err = git.ResolveCommitCtx(ctx, root, gitRef)
+				if err != nil {
+					return fmt.Errorf("no such ref dirty: %w", err)
+				}
 			}
 
 			// Handle --local mode: run agent directly without daemon
@@ -376,7 +415,12 @@ Examples:
 				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
-			// Build request body
+			// Dirty content and filenames can contain arbitrary bytes.
+			diffContent = strings.ToValidUTF8(diffContent, "\uFFFD")
+			for i, name := range dirtyFiles {
+				dirtyFiles[i] = strings.ToValidUTF8(name, "\uFFFD")
+			}
+
 			reqFields := daemon.EnqueueRequest{
 				RepoPath:    root,
 				GitRef:      gitRef,
@@ -392,7 +436,10 @@ Examples:
 				Panel:       panel,
 			}
 
-			reqBody, _ := json.Marshal(reqFields)
+			reqBody, err := json.Marshal(reqFields)
+			if err != nil {
+				return fmt.Errorf("encode review request: %w", err)
+			}
 
 			ep := getDaemonEndpoint()
 			resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
@@ -486,13 +533,20 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	}
 	start, end, isRange := strings.Cut(gitRef, "..")
 	if !isRange {
-		return resolve(gitRef)
+		sha, err := resolve(gitRef)
+		if err != nil {
+			return "", err
+		}
+		if err := git.CheckSingleCommitReview(ctx, repoPath, sha); err != nil {
+			return "", err
+		}
+		return sha, nil
 	}
 	separator := ".."
 	if rest, ok := strings.CutPrefix(end, "."); ok {
 		separator, end = "...", rest
 	}
-	start, err := resolve(start)
+	start, err := git.ResolveRangeStart(ctx, repoPath, start, resolve)
 	if err != nil {
 		return "", err
 	}
@@ -503,8 +557,13 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	return start + separator + end, nil
 }
 
+func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
+	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
+}
+
 // runLocalReview runs a review directly without the daemon
-func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
+func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent string, dirtyFiles []string, agentName, model, provider, reasoning, reviewType string, quiet bool, minSeverity string) error {
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
 	if !dirty {
@@ -522,6 +581,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	cfg = cfg.ForRepo(repoPath)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return fmt.Errorf("load repository config: %w", err)
@@ -569,20 +629,12 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 
 	// Configure agent with model and reasoning. applyModelForAgent
 	// handles backup-vs-primary model resolution.
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithReasoning(reasoningLevel)
+	a = a.WithReasoning(agent.ParseReasoningLevel(reasoning))
 	a, model = applyModelForAgent(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		model, repoPath, cfg, workflow, reasoning,
 	)
-	a = agent.WithCodexSkillsDisabled(
-		a,
-		config.ResolveDisableCodexReviewSkills(repoPath, cfg),
-	)
-	a = agent.WithCodexUserConfigIgnored(
-		a,
-		config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg),
-	)
+	a = applyCodexReviewSettings(a, repoPath, cfg)
 
 	// Configure provider for pi agent
 	if provider != "" {
@@ -601,7 +653,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	}
 
 	if !quiet {
-		fmt.Fprintf(out, "Running %s review (model: %s, reasoning: %s)...\n\n", a.Name(), model, reasoning)
+		fmt.Fprintf(out, "Running %s review (model: %s, reasoning: %s)...\n\n", a.Name(), cmp.Or(model, "agent default"), reasoning)
 	}
 
 	// Build prompt
@@ -658,10 +710,13 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if err != nil {
 		return fmt.Errorf("review failed: %w", err)
 	}
-	fmt.Fprintln(out, result.Output)
+	fmt.Fprintln(out, streamfmt.SanitizeBlock(result.Output))
 
 	if !quiet {
 		fmt.Fprintln(out) // Final newline
+	}
+	if !result.Passed() {
+		return silentExit(cmd, 1)
 	}
 	return nil
 }
@@ -683,6 +738,14 @@ func findChildGitRepos(dir string) []string {
 		}
 	}
 	return repos
+}
+
+func branchMergeBase(ctx context.Context, root, base, tip string) (string, error) {
+	_, sha, err := git.ResolveBranchTarget(ctx, root, base)
+	if err != nil {
+		return "", err
+	}
+	return git.GetMergeBase(root, sha, tip)
 }
 
 // tryBranchReviewForRef checks the repo config for
@@ -729,7 +792,7 @@ func tryBranchReviewForRef(
 		return "", false
 	}
 
-	mergeBase, err := git.GetMergeBase(root, base, headRef)
+	mergeBase, err := branchMergeBase(ctx, root, base, headRef)
 	if err != nil {
 		return "", false
 	}

@@ -10,7 +10,6 @@ import (
 func TestListJobsOpenFailedReviews(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	var openFailedID int64
@@ -47,7 +46,6 @@ func TestListJobsOpenFailedReviews(t *testing.T) {
 func TestListJobsOpenFailedReviewsQueryPlan(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	query, args, _, err := listJobsQuery("done", t.TempDir(), 0, 0, collectListJobsOptions(
 		WithoutPrompt(), WithOpenFailedReviews(),
 		WithBranchOrEmpty("main"), WithExcludePanelRole(PanelRoleMember),

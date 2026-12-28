@@ -1,5 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { Effect } from "effect";
+import { fireEvent, render, screen } from "@testing-library/svelte";
 import {
   afterEach,
   beforeEach,
@@ -9,14 +8,9 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import {
-  makeAppRuntime,
-  type AppExecution,
-  type OwnedAppRuntime,
-} from "../../runtime/runtime";
 
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
-import FilterBarTestHarness from "./FilterBarTestHarness.svelte";
+import FilterBar from "./FilterBar.svelte";
 
 type JobsStoreStub = {
   getFilterSearch: () => string | undefined;
@@ -26,7 +20,9 @@ type JobsStoreStub = {
   getFilterRepo: () => string | undefined;
   getFilterBranch: () => string | undefined;
   setFilter: Mock<(key: string, value: string | boolean | undefined) => void>;
-  submitSearch: Mock<(value: string) => AppExecution<void, never> | undefined>;
+  submitSearch: Mock<
+    (value: string) => { abort: () => void; promise: Promise<void> } | undefined
+  >;
 };
 
 const state = {
@@ -38,7 +34,6 @@ const repoApi = vi.hoisted(() => ({
   listBranches: vi.fn(),
   listRepos: vi.fn(),
 }));
-let runtime: OwnedAppRuntime;
 
 vi.mock("../../api/generated/repos/repos", () => repoApi);
 
@@ -50,7 +45,6 @@ vi.mock("../../stores/context", () => ({
 
 describe("FilterBar", () => {
   beforeEach(() => {
-    runtime = makeAppRuntime();
     state.showAutoDesign = false;
     state.jobs = {
       getFilterSearch: () => undefined,
@@ -67,17 +61,15 @@ describe("FilterBar", () => {
     repoApi.listRepos.mockResolvedValue({ repos: [] });
   });
 
-  afterEach(async () => {
-    cleanup();
+  afterEach(() => {
     state.jobs = null;
     repoApi.listBranches.mockReset();
     repoApi.listRepos.mockReset();
     vi.useRealTimers();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   it("shows an unchecked auto-design toggle that enables the filter", async () => {
-    render(FilterBarTestHarness, { props: { runtime } });
+    render(FilterBar);
 
     const checkbox = screen.getByLabelText(
       "Show auto-design",
@@ -91,7 +83,7 @@ describe("FilterBar", () => {
 
   it("does not apply a pending search after the filter bar unmounts", async () => {
     vi.useFakeTimers();
-    const rendered = render(FilterBarTestHarness, { props: { runtime } });
+    const rendered = render(FilterBar);
 
     await fireEvent.input(
       screen.getByRole("searchbox", {
@@ -112,7 +104,7 @@ describe("FilterBar", () => {
 
   it("submits Enter with the current value and cancels the preview", async () => {
     vi.useFakeTimers();
-    render(FilterBarTestHarness, { props: { runtime } });
+    render(FilterBar);
     const input = screen.getByRole("searchbox", {
       name: "Search by ref, branch, or pull request",
     });
@@ -132,19 +124,25 @@ describe("FilterBar", () => {
   it("interrupts a submitted search as soon as typing resumes", async () => {
     vi.useFakeTimers();
     const reportEmpty = vi.fn();
-    state.jobs!.submitSearch.mockImplementation(() =>
-      runtime.runCommand(
-        Effect.sleep("100 millis").pipe(
-          Effect.andThen(Effect.sync(reportEmpty)),
-        ),
-        {
-          operation: "test submitted search",
-          safeContext: {},
-          onFailure: () => {},
+    state.jobs!.submitSearch.mockImplementation(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let finish!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        finish = resolve;
+        timer = setTimeout(() => {
+          reportEmpty();
+          resolve();
+        }, 100);
+      });
+      return {
+        abort: () => {
+          if (timer !== undefined) clearTimeout(timer);
+          finish();
         },
-      ),
-    );
-    render(FilterBarTestHarness, { props: { runtime } });
+        promise,
+      };
+    });
+    render(FilterBar);
     const input = screen.getByRole("searchbox", {
       name: "Search by ref, branch, or pull request",
     });
@@ -175,13 +173,12 @@ describe("FilterBar", () => {
           cancelJob: vi.fn(),
           rerunJob: vi.fn(),
         } as never,
-        runtime,
         owner: "filter-bar-test",
         navigate: vi.fn(),
       });
       jobs.setFilter(key, value);
       state.jobs = jobs as unknown as JobsStoreStub;
-      render(FilterBarTestHarness, { props: { runtime } });
+      render(FilterBar);
       const input = screen.getByRole("searchbox", {
         name: "Search by ref, branch, or pull request",
       });

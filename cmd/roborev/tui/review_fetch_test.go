@@ -13,43 +13,38 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestTUIFetchReviewNotFound(t *testing.T) {
+// These are the only tests that exercise fetchReview's real failure path
+// (a server response, not a hand-built message). If fetchReview stamped
+// fetchSeq 0 instead of the seq it was called with, every handler gated on
+// msg.fetchSeq == m.reviewFetchSeq would treat ordinary failures as stale
+// and swallow them.
+func TestTUIFetchReviewFailure(t *testing.T) {
 	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	cmd := m.fetchReview(999, 1)
-	msg := cmd()
+	tests := []struct {
+		name    string
+		status  int
+		jobID   int64
+		wantErr string
+	}{
+		{"not found", http.StatusNotFound, 999, "no review found"},
+		{"server error", http.StatusInternalServerError, 1, "fetch review: 500 Internal Server Error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+			})
 
-	// fetchReview's failure is the typed reviewErrMsg, not the generic
-	// errMsg -- see reviewErrMsg's doc comment (types.go).
-	rem, ok := msg.(reviewErrMsg)
-	require.True(t, ok)
-	assert.Equal(t, int64(999), rem.jobID)
-	assert.Equal(t, "no review found", rem.err.Error())
-	// This and TestTUIFetchReviewServerError are the ONLY tests exercising
-	// fetchReview's REAL failure path (mockServerModel, not a hand-built
-	// message) -- if fetchReview ever stamped fetchSeq: 0 instead of the
-	// fetchSeq it was called with, every handler gated on
-	// msg.fetchSeq == m.reviewFetchSeq would silently treat every ordinary
-	// failure as stale/superseded and swallow it, with no other test
-	// catching the regression.
-	assert.Equal(t, uint64(1), rem.fetchSeq)
-}
-
-func TestTUIFetchReviewServerError(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	cmd := m.fetchReview(1, 1)
-	msg := cmd()
-
-	rem, ok := msg.(reviewErrMsg)
-	require.True(t, ok)
-	assert.Equal(t, int64(1), rem.jobID)
-	assert.Equal(t, "fetch review: 500 Internal Server Error", rem.err.Error())
-	assert.Equal(t, uint64(1), rem.fetchSeq)
+			// fetchReview's failure is the typed reviewErrMsg, not the
+			// generic errMsg -- see reviewErrMsg's doc comment (types.go).
+			rem, ok := m.fetchReview(tt.jobID, 1)().(reviewErrMsg)
+			require.True(t, ok)
+			assert.Equal(t, tt.jobID, rem.jobID)
+			assert.Equal(t, tt.wantErr, rem.err.Error())
+			assert.Equal(t, uint64(1), rem.fetchSeq)
+		})
+	}
 }
 
 func TestTUIFetchReviewFallbackSHAResponses(t *testing.T) {

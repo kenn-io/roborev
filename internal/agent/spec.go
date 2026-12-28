@@ -7,6 +7,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 type agentSpec struct {
@@ -189,7 +190,12 @@ func commandOverrideForAgent(name string, cfg *config.Config) string {
 	if !ok || spec.CommandOverride == nil {
 		return ""
 	}
-	return strings.TrimSpace(spec.CommandOverride(cfg))
+	cmd := strings.TrimSpace(spec.CommandOverride(cfg))
+	expanded, err := secretfile.ExpandHome(cmd)
+	if err != nil {
+		return cmd
+	}
+	return expanded
 }
 
 func applyCommandOverrides(a Agent, cfg *config.Config) Agent {

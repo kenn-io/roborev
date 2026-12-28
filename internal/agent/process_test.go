@@ -125,56 +125,34 @@ func TestContextProcessErrorDoesNotMaskSignalExitAfterContextDone(t *testing.T) 
 	}
 }
 
-func TestConfigureSubprocessSetsOptionalLocks(t *testing.T) {
-	skipIfWindows(t)
-
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo $GIT_OPTIONAL_LOCKS")
-	configureSubprocess(t.Context(), cmd)
-
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	require.Equal(t, "0\n", string(out),
-		"configureSubprocess should set GIT_OPTIONAL_LOCKS=0")
-}
-
-func TestConfigureSubprocessSuppressesAgentHook(t *testing.T) {
-	skipIfWindows(t)
-
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo $"+HookSuppressEnv)
-	configureSubprocess(t.Context(), cmd)
-
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	require.Equal(t, "1\n", string(out),
-		"agents roborev launches must tell the user's Agent Hook to stay quiet")
-}
-
-func TestConfigureSubprocessPreservesExistingEnv(t *testing.T) {
-	skipIfWindows(t)
-
-	cmd := exec.CommandContext(t.Context(),
-		"sh", "-c", "echo $MY_TEST_VAR:$GIT_OPTIONAL_LOCKS")
-	cmd.Env = append(os.Environ(), "MY_TEST_VAR=hello")
-	configureSubprocess(t.Context(), cmd)
-
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	require.Equal(t, "hello:0\n", string(out),
-		"configureSubprocess should preserve existing env and add GIT_OPTIONAL_LOCKS=0")
-}
-
-func TestConfigureSubprocessPreservesPWD(t *testing.T) {
+func TestConfigureSubprocessEnvironment(t *testing.T) {
 	skipIfWindows(t)
 
 	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo $PWD")
-	cmd.Dir = dir
-	configureSubprocess(t.Context(), cmd)
+	for _, tt := range []struct {
+		name, script, want string
+		env                []string
+		dir                string
+	}{
+		{name: "sets GIT_OPTIONAL_LOCKS=0", script: "echo $GIT_OPTIONAL_LOCKS", want: "0\n"},
+		{name: "tells the user's Agent Hook to stay quiet", script: "echo $" + HookSuppressEnv, want: "1\n"},
+		{
+			name: "preserves existing env", script: "echo $MY_TEST_VAR:$GIT_OPTIONAL_LOCKS", want: "hello:0\n",
+			env: append(os.Environ(), "MY_TEST_VAR=hello"),
+		},
+		{name: "preserves PWD matching cmd.Dir", script: "echo $PWD", want: dir + "\n", dir: dir},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", tt.script)
+			cmd.Env = tt.env
+			cmd.Dir = tt.dir
+			configureSubprocess(t.Context(), cmd)
 
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	require.Equal(t, dir+"\n", string(out),
-		"configureSubprocess should preserve PWD matching cmd.Dir")
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(out))
+		})
+	}
 }
 
 func TestConfigureCapabilityProbePreservesRelativeCommandPath(t *testing.T) {

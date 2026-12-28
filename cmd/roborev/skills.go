@@ -24,7 +24,7 @@ func skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skills",
 		Short: "Manage AI agent skills",
-		Long:  "Install and manage roborev skills for AI agents (Claude Code, Codex, Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Qwen, ZCode)",
+		Long:  "Install and manage roborev skills for AI agents (Claude Code, Codex, Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Pi, Qwen, ZCode)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			available, err := skills.ListSkills()
 			if err != nil {
@@ -53,6 +53,7 @@ func skillsCmd() *cobra.Command {
 				{skills.AgentGemini, "Gemini", "/"},
 				{skills.AgentHermes, "Hermes", "/"},
 				{skills.AgentOmp, "omp", "/skill:"},
+				{skills.AgentPi, "Pi", "/skill:"},
 				{skills.AgentQwen, "Qwen", "/"},
 				{skills.AgentZcode, "ZCode", "/"},
 			}
@@ -151,6 +152,7 @@ Skills are installed for agents whose config directories exist:
   - Hermes: ~/.hermes/skills/ (or $HERMES_HOME/skills/ if set)
   - omp: ~/.omp/agent/skills/ (follows PI_CONFIG_DIR, OMP_PROFILE, PI_PROFILE
     and PI_CODING_AGENT_DIR)
+  - Pi: ~/.pi/agent/skills/ (follows PI_CODING_AGENT_DIR)
   - ZCode: ~/.zcode/skills/
 
 Use --path to install directly into a custom final skills directory. Custom
@@ -192,7 +194,7 @@ This command is idempotent - running it multiple times is safe.`,
 				switch agent {
 				case skills.AgentCodex:
 					prefix = "$"
-				case skills.AgentOmp:
+				case skills.AgentOmp, skills.AgentPi:
 					prefix = "/skill:"
 				}
 				formatted := make([]string, len(skillNames))
@@ -245,6 +247,8 @@ This command is idempotent - running it multiple times is safe.`,
 						fmt.Println("  Grok Build: /roborev-review, /roborev-review-branch, /roborev-design-review, /roborev-design-review-branch, /roborev-lookahead-review, /roborev-lookahead-review-branch, /roborev-fix, /roborev-refine, /roborev-respond")
 					case skills.AgentOmp:
 						fmt.Println("  omp: /skill:roborev-review, /skill:roborev-fix, /skill:roborev-respond, /skill:roborev-snooze")
+					case skills.AgentPi:
+						fmt.Println("  Pi: /skill:roborev-review, /skill:roborev-fix, /skill:roborev-respond, /skill:roborev-snooze")
 					default:
 						fmt.Printf("  %s: /roborev-review, /roborev-fix, /roborev-respond, /roborev-snooze\n", agent)
 					}
@@ -262,7 +266,7 @@ This command is idempotent - running it multiple times is safe.`,
 	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace skills that differ from this release")
 	installCmd.Flags().BoolVar(&installMCP, "mcp", false, "use MCP tools in skills; --mcp=false selects CLI mode")
 	installCmd.Flags().StringVar(&installPath, "path", "", "install directly into this final skills directory")
-	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, qwen, or zcode)")
+	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, pi, qwen, or zcode)")
 
 	updateCmd := &cobra.Command{
 		Use:   "update",

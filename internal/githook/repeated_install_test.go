@@ -31,7 +31,7 @@ func TestRepeatedPrePushInstallPreservesShell(t *testing.T) {
 			custom := "printf '%s\\n' \"custom hook\"\nif [ -n \"$1\" ]; then\n    printf '%s\\n' \"$1\"\nfi\n"
 			initial := shebang + custom
 			if legacy {
-				snippet := strings.ReplaceAll(generateEmbeddablePrePushWithBinary(binary), roborevHookEndMarker+"\n", "")
+				snippet := strings.ReplaceAll(generateEmbeddableWithBinary(hookPrePush, binary), roborevHookEndMarker+"\n", "")
 				snippet = strings.ReplaceAll(snippet, PrePushVersionMarker, "pre-push hook v1")
 				initial = shebang + snippet + custom
 			}

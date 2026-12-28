@@ -37,9 +37,7 @@ func TestGoalGateModes(t *testing.T) {
 			server.workerPool.Start()
 			// A mechanical finding survives the injected semantic result.
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "docs/superpowers/plans/feature.md"), []byte("**Spec:** docs/superpowers/specs/feature-design.md\n### Task 1: Change\n"), 0o600))
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()})
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
 			require.Equal(t, 200, w.Code, w.Body.String())
 			var response GoalGateResponse
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))

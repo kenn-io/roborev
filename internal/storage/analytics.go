@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"maps"
@@ -183,22 +182,10 @@ func (db *DB) GetAnalytics(opts AnalyticsOptions) (*AnalyticsSnapshot, error) {
 		return nil, fmt.Errorf("invalid analytics split %q", opts.Split)
 	}
 	aggregator := newAnalyticsAggregator(opts)
-	if err := queryAnalyticsRows(analyticsQuerier{db}, opts, &aggregator); err != nil {
+	if err := queryAnalyticsRows(db, opts, &aggregator); err != nil {
 		return nil, err
 	}
 	return aggregator.snapshot(), nil
-}
-
-// analyticsQuerier runs analytics queries through db's prepared statements.
-type analyticsQuerier struct{ db *DB }
-
-func (q analyticsQuerier) Query(query string, args ...any) (*sql.Rows, error) {
-	// Analytics queries predate caller contexts.
-	stmt, err := q.db.analytics.stmt(context.Background(), q.db.PrepareContext, query)
-	if err != nil {
-		return nil, err
-	}
-	return stmt.Query(args...)
 }
 
 // analyticsJobExprs are the values Analytics derives from each review_jobs
@@ -282,9 +269,9 @@ var analyticsRowsSelect = `
 		WHERE `
 
 // queryAnalyticsRows adds each row in the window to aggregator.
-func queryAnalyticsRows(q analyticsQuerier, opts AnalyticsOptions, aggregator *analyticsAggregator) error {
+func queryAnalyticsRows(db *DB, opts AnalyticsOptions, aggregator *analyticsAggregator) error {
 	query, args := analyticsRowsQuery(opts)
-	sqlRows, err := q.Query(query, args...)
+	sqlRows, err := db.Query(query, args...)
 	if err != nil {
 		return err
 	}
@@ -315,14 +302,6 @@ func queryAnalyticsRows(q analyticsQuerier, opts AnalyticsOptions, aggregator *a
 		aggregator.add(row)
 	}
 	return sqlRows.Err()
-}
-
-func aggregateAnalytics(rows []analyticsRow, opts AnalyticsOptions) (*AnalyticsSnapshot, error) {
-	aggregator := newAnalyticsAggregator(opts)
-	for i := range rows {
-		aggregator.add(&rows[i])
-	}
-	return aggregator.snapshot(), nil
 }
 
 // analyticsAggregator folds rows into a snapshot one at a time, so a request

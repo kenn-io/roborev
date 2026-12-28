@@ -17,7 +17,10 @@ roborev job close 42
 `doctor` may start the MCP server and daemon it checks. `init` configures the
 repository and git hooks. Reviews run in the background; `wait` follows an
 existing job. `fix` runs an agent in the foreground, edits and commits code,
-and closes completed jobs. Re-review the resulting commit for fresh verification.
+and closes the job, unless a review of the fix commit can't be queued. If the
+agent changes nothing, the job stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. Re-review the resulting commit for fresh verification.
 Use `fix --list` to preview work, or `refine` for repeated review and fix cycles.
 
 Job IDs are positive integers scoped to the selected daemon. `show`, `wait`,
@@ -57,7 +60,7 @@ before the session goes cold. The write -> review -> fix loop closes without you
 asking. `roborev agent setup [--mcp]` connects Claude Code and Codex; if Codex
 asks for review, run `/hooks` in Codex, then `roborev agent setup --check`.
 For other profiles, `roborev agent hook install` auto-detects Claude Code, Codex,
-Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Qwen, and Grok Build.
+Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Pi, Qwen, and Grok Build.
 Hook installation updates bundled skills for every supported profile.
 The hook never fires in a repo without its own review guidance
 (`review_guidelines` in `.roborev.toml`, or `REVIEW.md`). Without guidance,

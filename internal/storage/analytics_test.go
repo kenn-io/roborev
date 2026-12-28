@@ -14,7 +14,6 @@ func TestGetAnalyticsClassifiesReviewsAttemptsAndProjects(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
 	repoA := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
@@ -123,7 +122,6 @@ func TestGetAnalyticsUsesVerdictsForFailureRateAcrossSuccessfulTerminalStates(t 
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
@@ -162,7 +160,6 @@ func TestGetAnalyticsUsesVerdictsForFailureRateAcrossSuccessfulTerminalStates(t 
 func TestGetAnalyticsIncludesInvokedSkippedAttempts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project-a"))
 
@@ -191,7 +188,6 @@ func TestGetAnalyticsIncludesInvokedSkippedAttempts(t *testing.T) {
 func TestGetAnalyticsAttributesInvokedClassifierSkip(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	jobID := seedRunningClassify(
 		t, db, filepath.Join(t.TempDir(), "classifier-project"), "classifier-sha", "worker-1",
@@ -222,7 +218,6 @@ func TestGetAnalyticsAttributesInvokedClassifierSkip(t *testing.T) {
 func TestGetAnalyticsPreservesFractionalSecondBounds(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	job := seedAnalyticsJob(t, db, repo, analyticsJobSeed{
@@ -255,7 +250,6 @@ func TestGetAnalyticsPreservesFractionalSecondBounds(t *testing.T) {
 func TestGetAnalyticsEmitsContinuousTimeBuckets(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	for day, name := range map[int]string{0: "first", 2: "third"} {
@@ -376,7 +370,6 @@ func TestGetAnalyticsAlignsBucketBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			if tc.seed != nil {
 				tc.seed(t, db)
 			}
@@ -405,7 +398,6 @@ func analyticsTestTimeSeriesEndpoints(series []AnalyticsTimeBucket) (time.Time, 
 func TestGetAnalyticsIgnoresIneligibleJobsWhenBuildingDimensions(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
 	oldRepo := createRepo(t, db, filepath.Join(t.TempDir(), "old-project"))
 	recentRepo := createRepo(t, db, filepath.Join(t.TempDir(), "recent-project"))
@@ -437,7 +429,6 @@ func TestGetAnalyticsFiltersPopulationsIndependently(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 2, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	_, err := db.ExecContext(t.Context(), `UPDATE repos SET name = 'project' WHERE id = ?`, repo.ID)
@@ -482,7 +473,6 @@ func TestGetAnalyticsSplitsTimeSeriesByModel(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 
@@ -602,7 +592,6 @@ func TestGetAnalyticsFilterOptionsIgnoreActiveFilters(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 4, 0, 0, 0, 0, time.UTC)
 	alpha := createRepo(t, db, filepath.Join(t.TempDir(), "alpha"))
 	beta := createRepo(t, db, filepath.Join(t.TempDir(), "beta"))
@@ -651,7 +640,6 @@ func TestGetAnalyticsFilterOptionsIgnoreActiveFilters(t *testing.T) {
 func TestGetAnalyticsWindowsOffsetTimestampsByInstant(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	job := seedAnalyticsJob(t, db, repo, analyticsJobSeed{
 		name: "offset", jobType: JobTypeReview, status: JobStatusDone,
@@ -685,7 +673,6 @@ func TestGetAnalyticsWindowsOffsetTimestampsByInstant(t *testing.T) {
 func TestAnalyticsRowsQueryReadsOnlyAnalyticsIndexes(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	until := time.Date(2026, time.August, 5, 0, 0, 0, 0, time.UTC)
 
 	// Analytics columns are stored after the large prompt columns of
@@ -706,7 +693,6 @@ func TestAnalyticsRowsQueryReadsOnlyAnalyticsIndexes(t *testing.T) {
 func TestGetAnalyticsEncodesEmptyFilterOptionsAsArrays(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	until := time.Date(2026, time.August, 5, 0, 0, 0, 0, time.UTC)
 
 	got, err := db.GetAnalytics(AnalyticsOptions{
@@ -721,7 +707,6 @@ func TestGetAnalyticsEncodesEmptyFilterOptionsAsArrays(t *testing.T) {
 func TestGetAnalyticsAppliesEachOpenEndedBound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	base := time.Date(2026, time.August, 6, 0, 0, 0, 0, time.UTC)
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "project"))
 	for i, name := range []string{"first", "second", "third"} {

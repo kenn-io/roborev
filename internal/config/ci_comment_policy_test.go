@@ -168,3 +168,32 @@ func TestCICommentShowAll(t *testing.T) {
 		assert.Equal(t, tc.want, ResolveCICommentShowAll(&repo, &global))
 	}
 }
+
+func TestResolveCIRewriteAndLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		global   bool
+		hasRepo  bool
+		override *bool
+		want     bool
+	}{
+		{name: "default"},
+		{name: "global on", global: true, want: true},
+		{name: "repo inherits", global: true, hasRepo: true, want: true},
+		{name: "repo off", global: true, hasRepo: true, override: new(false)},
+		{name: "repo on", hasRepo: true, override: new(true), want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rewrite, label := DefaultConfig(), DefaultConfig()
+			rewrite.CI.Rewrite = tc.global
+			label.CI.Label = tc.global
+			var rewriteRepo, labelRepo *RepoConfig
+			if tc.hasRepo {
+				rewriteRepo = &RepoConfig{CI: RepoCIConfig{Rewrite: tc.override}}
+				labelRepo = &RepoConfig{CI: RepoCIConfig{Label: tc.override}}
+			}
+			assert.Equal(t, tc.want, ResolveCIRewrite(rewriteRepo, rewrite), "rewrite")
+			assert.Equal(t, tc.want, ResolveCILabel(labelRepo, label), "label")
+		})
+	}
+}

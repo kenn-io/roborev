@@ -8,8 +8,8 @@
   import { reportCoreAction } from "../../utils/app-opened";
   import { getSelectedJob } from "../../stores/composition.svelte";
   import { getReviewStores } from "../../stores/context";
-  import StatusBadge from "./StatusBadge.svelte";
-  import VerdictBadge from "./VerdictBadge.svelte";
+  import StatusBadge from "@kenn-io/roborev-ui/status-badge";
+  import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
   import ReviewContent from "./ReviewContent.svelte";
   import ResponseList from "./ResponseList.svelte";
   import LogViewer from "./LogViewer.svelte";
@@ -20,6 +20,7 @@
     isPanelParent,
     isTerminalStatus,
     panelReviewHeader,
+    shortRef,
   } from "../../utils/roborev-panel";
   import {
     parseTokenUsage,
@@ -77,11 +78,6 @@
     stores.roborevJobs?.deselectJob();
   }
 
-  function shortRef(ref: string): string {
-    if (ref.length > 10) return ref.slice(0, 8);
-    return ref;
-  }
-
   function handleCloseReview(): void {
     const jobId = stores.roborevJobs?.getSelectedJobId();
     if (jobId !== undefined) {
@@ -112,6 +108,13 @@
   const hasReview = $derived(stores.roborevReview?.getReview() != null);
 
   const loadFailure = $derived(stores.roborevReview?.getError());
+
+  // The daemon has neither a review nor a job under this ID.
+  const jobMissing = $derived(
+    (stores.roborevReview?.isReviewNotFound() ?? false) &&
+      stores.roborevReview?.getSelectedJob() == null &&
+      !loadFailure,
+  );
 
   function retryReview(): void {
     const jobId = stores.roborevReview?.getSelectedJobId();
@@ -289,14 +292,20 @@
     </div>
   {/snippet}
 
-  {#if activeTab === "review"}
+  {#if jobMissing}
+    <div class="load-retry" role="alert">
+      <p>Job {selectedId} was not found on this daemon.</p>
+    </div>
+  {:else if activeTab === "review"}
     {#if selectedJob?.status === "skipped" && selectedJob.skip_reason}
       <div class="skip-reason">Skipped: {selectedJob.skip_reason}</div>
     {/if}
     <ReviewContent bind:visibleJobId />
-    <div class="responses-section">
-      <ResponseList />
-    </div>
+    {#if selectedJob}
+      <div class="responses-section">
+        <ResponseList />
+      </div>
+    {/if}
   {:else if activeTab === "log"}
     {#if selectedJob}
       <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />

@@ -5,6 +5,10 @@ import type { GetCostBranchEmpty } from "./getCostBranchEmpty";
 
 export type GetCostParams = {
   /**
+   * Include committed reviews from checkouts sharing the given local repository’s identity
+   */
+  shared_history?: boolean;
+  /**
    * Repo root paths (repeatable)
    */
   repo?: string[];

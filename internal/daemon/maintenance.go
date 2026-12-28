@@ -19,37 +19,15 @@ import (
 )
 
 func (s *Server) registerMaintenanceAPI(api huma.API) {
-	huma.Post(api, "/api/maintenance/verdicts/backfill", s.humaBackfillVerdicts, func(o *huma.Operation) {
-		o.OperationID = "backfill-verdicts"
-		o.Summary = "Backfill legacy review verdicts"
-		o.Tags = []string{"maintenance"}
-	})
-	huma.Post(api, "/api/maintenance/tokens/backfill", s.humaScanTokenUsage, func(o *huma.Operation) {
-		o.OperationID = "scan-token-usage"
-		o.Summary = "Recover token usage from daemon job logs and AgentsView"
-		o.Tags = []string{"maintenance"}
-	})
-	huma.Post(api, "/api/maintenance/legacy/convert", s.humaConvertLegacyReviews, func(o *huma.Operation) {
-		o.OperationID = "convert-legacy-reviews"
-		o.Summary = "Convert recognized archived review formats"
-		o.Tags = []string{"maintenance"}
-	})
-	huma.Post(api, "/api/maintenance/legacy/export", s.humaExportLegacyReviews, func(o *huma.Operation) {
-		o.OperationID = "export-legacy-reviews"
-		o.Summary = "Export unresolved archived reviews"
-		o.Tags = []string{"maintenance"}
-	})
-	huma.Post(api, "/api/maintenance/legacy/import", s.humaImportLegacyReview, func(o *huma.Operation) {
-		o.OperationID = "import-legacy-review"
-		o.Summary = "Restore an archived review from a structured document"
-		o.Tags = []string{"maintenance"}
-		o.MaxBodyBytes = -1
-	})
-	huma.Post(api, "/api/logs/clean", s.humaCleanJobLogs, func(o *huma.Operation) {
-		o.OperationID = "clean-job-logs"
-		o.Summary = "Remove old daemon job logs"
-		o.Tags = []string{"maintenance"}
-	})
+	huma.Post(api, "/api/maintenance/verdicts/backfill", s.humaBackfillVerdicts, op("backfill-verdicts", "Backfill legacy review verdicts", "maintenance"))
+	huma.Post(api, "/api/maintenance/tokens/backfill", s.humaScanTokenUsage, op("scan-token-usage", "Recover token usage from daemon job logs and AgentsView", "maintenance"))
+	huma.Post(api, "/api/maintenance/legacy/convert", s.humaConvertLegacyReviews, op("convert-legacy-reviews", "Convert recognized archived review formats", "maintenance"))
+	huma.Post(api, "/api/maintenance/legacy/export", s.humaExportLegacyReviews, op("export-legacy-reviews", "Export unresolved archived reviews", "maintenance"))
+	huma.Post(api, "/api/maintenance/legacy/import", s.humaImportLegacyReview, op("import-legacy-review", "Restore an archived review from a structured document", "maintenance"),
+		func(o *huma.Operation) {
+			o.MaxBodyBytes = -1
+		})
+	huma.Post(api, "/api/logs/clean", s.humaCleanJobLogs, op("clean-job-logs", "Remove old daemon job logs", "maintenance"))
 }
 
 type BackfillVerdictsOutput struct {

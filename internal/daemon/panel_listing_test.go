@@ -18,9 +18,7 @@ import (
 // query must start with "?" or be empty.
 func listJobsViaHTTP(t *testing.T, server *Server, query string) []storage.ReviewJob {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs"+query, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs"+query, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var body struct {
@@ -240,9 +238,7 @@ func TestListJobsStatsExcludeMembers(t *testing.T) {
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE panel_run_uuid = ?`, runUUID)
 	require.NoError(t, err)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var body struct {

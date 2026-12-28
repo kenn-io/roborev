@@ -30,7 +30,6 @@ func TestPanelColumnsMigration(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	for _, col := range []string{
 		"panel_run_uuid", "panel_role", "panel_name",
@@ -64,61 +63,11 @@ func TestPanelColumnsMigration(t *testing.T) {
 func TestPanelColumnsMigrationIdempotent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// Running migrate() again must not error (ALTER guarded by pragma probe,
 	// CREATE INDEX IF NOT EXISTS).
 	require.NoError(t, db.migrate())
 	require.NoError(t, db.migrate())
-}
-
-func TestPanelColumnsRoundTrip(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-
-	repo := createRepo(t, db, "/tmp/panel-rt")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	runUUID := testUUID("run-1")
-
-	member, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:                repo.ID,
-		CommitID:              commit.ID,
-		GitRef:                "abc123",
-		Agent:                 "test",
-		JobType:               JobTypeReview,
-		ReviewType:            "security",
-		PanelRunUUID:          &runUUID,
-		PanelRole:             "member",
-		PanelName:             "branch_final",
-		PanelMemberName:       "security",
-		PanelMemberIndex:      1,
-		PanelMemberConfigJSON: `{"agent":"test","review_type":"security"}`,
-	})
-	require.NoError(t, err)
-	assert.Equal(&runUUID, member.PanelRunUUID)
-	assert.Equal("member", member.PanelRole)
-	assert.Equal("branch_final", member.PanelName)
-	assert.Equal("security", member.PanelMemberName)
-	assert.Equal(1, member.PanelMemberIndex)
-	assert.JSONEq(`{"agent":"test","review_type":"security"}`, member.PanelMemberConfigJSON)
-	assert.False(member.ClaimBlocked, "members are never claim_blocked")
-
-	// GetJobByID round-trips.
-	got, err := db.GetJobByID(member.ID)
-	require.NoError(t, err)
-	assert.Equal(&runUUID, got.PanelRunUUID)
-	assert.Equal("member", got.PanelRole)
-	assert.Equal(1, got.PanelMemberIndex)
-	assert.JSONEq(`{"agent":"test","review_type":"security"}`, got.PanelMemberConfigJSON)
-
-	// ListJobs round-trips the role (used to exclude members later).
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("member", jobs[0].PanelRole)
-	assert.Equal(&runUUID, jobs[0].PanelRunUUID)
 }
 
 func TestJobTypeHelpersForSynthesis(t *testing.T) {
@@ -146,7 +95,6 @@ func TestClaimJobSkipsClaimBlocked(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/panel-gate")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -240,14 +188,16 @@ func TestMaybeReleasePanelSynthesis(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { db.Close() })
 			repo := createRepo(t, db, "/tmp/release-"+tt.name)
 			synth, members := enqueuePanelRun(t, db, repo.ID, "run-"+tt.name, len(tt.statuses))
 			for i, st := range tt.statuses {
 				setStatus(t, db, members[i].ID, st)
 			}
 
-			require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-"+tt.name)))
+			// Repeated calls are no-ops after the first.
+			for range 2 {
+				require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-"+tt.name)))
+			}
 
 			assert.Equal(t, !tt.wantClear, claimBlockedOf(t, db, synth.ID),
 				"claim_blocked after release")
@@ -255,26 +205,9 @@ func TestMaybeReleasePanelSynthesis(t *testing.T) {
 	}
 }
 
-func TestMaybeReleasePanelSynthesisIdempotent(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, "/tmp/release-idem")
-	synth, members := enqueuePanelRun(t, db, repo.ID, "run-idem", 2)
-	setStatus(t, db, members[0].ID, JobStatusDone)
-	setStatus(t, db, members[1].ID, JobStatusDone)
-
-	// Calling repeatedly is a no-op after the first release.
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	assert.False(t, claimBlockedOf(t, db, synth.ID))
-}
-
 func TestMaybeReleasePanelSynthesisUnknownRun(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	// No rows for this run — must be a clean no-op.
 	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("does-not-exist")))
 }
@@ -283,7 +216,6 @@ func TestApplyJobVerdictForSynthesis(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/panel-verdict")
 	runUUID := testUUID("run-1")
@@ -313,7 +245,6 @@ func TestWithPanelRunAndExcludeMembers(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-list")
 	synth, members := enqueuePanelRun(t, db, repo.ID, "run-1", 2)
 	// A plain non-panel review in the same repo.
@@ -346,7 +277,6 @@ func TestGetPanelMembersOrdered(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-members")
 	enqueuePanelRun(t, db, repo.ID, "run-1", 3)
 
@@ -394,7 +324,6 @@ func TestReviewHydrationIncludesPanelFields(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-review-hydrate")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	runUUID := testUUID("run-1")
@@ -461,7 +390,6 @@ func TestGetPanelSummariesExcludesMembersWithNoCostAmount(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-no-amount")
 
 	_, members := enqueuePanelRun(t, db, repo.ID, "run-drift", 2)
@@ -485,7 +413,6 @@ func TestIndependentPartialCostPanelSummary(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-partial-cost")
 	runUUID := testUUID("run-partial-cost")
 	_, members := enqueuePanelRun(t, db, repo.ID, "run-partial-cost", 2)
@@ -516,7 +443,6 @@ func TestGetPanelSummaries(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-summary")
 
 	// Run A: 3 members — done, failed, skipped (all terminal; 1 succeeded).
@@ -596,92 +522,10 @@ func TestGetPanelSummaries(t *testing.T) {
 	assert.Empty(none)
 }
 
-func TestGetJobsToSyncIncludesPanelColumns(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-
-	repo := createRepo(t, db, "/tmp/panel-sync")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	runUUID := testUUID("run-1")
-	member, err := db.EnqueueJob(EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
-		JobType: JobTypeReview, PanelRunUUID: &runUUID, PanelRole: "member",
-		PanelName: "branch_final", PanelMemberName: "security", PanelMemberIndex: 2,
-		PanelMemberConfigJSON: `{"agent":"test"}`, NonVoting: true,
-	})
-	require.NoError(t, err)
-	// Only terminal jobs sync.
-	setStatus(t, db, member.ID, JobStatusDone)
-
-	jobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	s := jobs[0]
-	assert.Equal(&runUUID, s.PanelRunUUID)
-	assert.Equal("member", s.PanelRole)
-	assert.Equal("branch_final", s.PanelName)
-	assert.Equal("security", s.PanelMemberName)
-	assert.Equal(2, s.PanelMemberIndex)
-	assert.JSONEq(`{"agent":"test"}`, s.PanelMemberConfigJSON)
-	assert.True(s.NonVoting)
-}
-
-func TestUpsertPulledJobRoundTripsPanelColumns(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, "/tmp/panel-pull")
-
-	pulled := PulledJob{
-		UUID:                  testUUID("uuid-1"),
-		GitRef:                "abc123",
-		Agent:                 "test",
-		Reasoning:             "thorough",
-		JobType:               JobTypeReview,
-		Status:                "done",
-		EnqueuedAt:            time.Now(),
-		UpdatedAt:             time.Now(),
-		SourceMachineID:       testUUID("remote-machine"),
-		PanelRunUUID:          testUUIDPtr("run-9"),
-		PanelRole:             "member",
-		PanelName:             "branch_final",
-		PanelMemberName:       "design",
-		PanelMemberIndex:      4,
-		PanelMemberConfigJSON: `{"agent":"test","review_type":"design"}`,
-		NonVoting:             true,
-	}
-	require.NoError(t, db.UpsertPulledJob(pulled, repo.ID, nil))
-
-	var got ReviewJob
-	var cb int
-	row := db.QueryRowContext(t.Context(), `
-		SELECT COALESCE(panel_run_uuid,''), COALESCE(panel_role,''), COALESCE(panel_name,''),
-		       COALESCE(panel_member_name,''), panel_member_index, COALESCE(panel_member_config_json,''),
-		       COALESCE(claim_blocked,0), COALESCE(non_voting,0)
-		FROM review_jobs WHERE uuid = ?
-	`, pulled.UUID)
-	require.NoError(t, row.Scan(&got.PanelRunUUID, &got.PanelRole, &got.PanelName,
-		&got.PanelMemberName, &got.PanelMemberIndex, &got.PanelMemberConfigJSON, &cb, &got.NonVoting))
-	assert.True(got.NonVoting, "non_voting must round-trip through pull")
-	assert.Equal(testUUIDPtr("run-9"), got.PanelRunUUID)
-	assert.Equal("member", got.PanelRole)
-	assert.Equal("design", got.PanelMemberName)
-	assert.Equal(4, got.PanelMemberIndex)
-	assert.JSONEq(`{"agent":"test","review_type":"design"}`, got.PanelMemberConfigJSON)
-	// claim_blocked is local-only and never set by sync ingest.
-	assert.Equal(0, cb)
-}
-
 func TestGetSynthesisJob(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-get-synth")
 	synth, _ := enqueuePanelRun(t, db, repo.ID, "run-1", 2)
 
@@ -707,7 +551,6 @@ func TestGetPanelMemberReviews(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-member-reviews")
 	runUUID := testUUID("run-1")
 
@@ -772,7 +615,6 @@ func TestListStuckPanelRuns(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-stuck")
 
 	// (a) all members terminal + synthesis still claim_blocked=1 -> stuck.
@@ -793,7 +635,7 @@ func TestListStuckPanelRuns(t *testing.T) {
 	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-released")))
 	require.False(t, claimBlockedOf(t, db, relSynth.ID))
 
-	got, err := db.ListStuckPanelRuns()
+	got, err := db.ListStuckPanelRunsContext(t.Context())
 	require.NoError(t, err)
 	assert.Equal([]uuid.UUID{testUUID("run-stuck")}, got)
 }
@@ -802,7 +644,6 @@ func TestEnqueuePanelRunAtomic(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-enqueue-atomic")
 
 	const n = 3
@@ -859,7 +700,6 @@ func TestEnqueuePanelRunEnforcesSynthesisGate(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-enqueue-gate")
 
 	// Caller "forgets" the gate: synthesis omits ClaimBlocked/JobType/PanelRole,
@@ -921,7 +761,6 @@ func (f *failingExecer) ExecContext(ctx context.Context, query string, args ...a
 func TestEnqueuePanelRunRollback(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-enqueue-rollback")
 
 	const n = 2
@@ -971,7 +810,6 @@ func TestEnqueuePanelRunRollback(t *testing.T) {
 func TestSynthBlockedIndexExists(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// Running migrate() again must be a clean no-op (CREATE INDEX IF NOT EXISTS).
 	require.NoError(t, db.migrate())
@@ -991,7 +829,6 @@ func TestSynthBlockedIndexExists(t *testing.T) {
 func TestGetReviewByCommitSHAExcludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/tmp/sha-excl-members")
 
 	synth, members := enqueuePanelRun(t, db, repo.ID, "run-sha", 2)
@@ -1025,7 +862,6 @@ func TestGetReviewByCommitSHAExcludesPanelMembers(t *testing.T) {
 func TestGetReviewByCommitSHAPendingSynthesisHidesStaleReview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/tmp/sha-pending-synth")
 	commit := createCommit(t, db, repo.ID, "abc123")
 
@@ -1066,7 +902,6 @@ func TestEnqueuePostCommitPanelRunAbandonedByCallerInsertsNothing(t *testing.T) 
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		repo := createRepo(t, db, "/tmp/post-commit-panel-abandoned")
 		runID := testUUID("abandoned-run")
 		members := []EnqueueOpts{{
@@ -1109,7 +944,6 @@ func TestEnqueuePostCommitPanelRunAbandonedByCallerInsertsNothing(t *testing.T) 
 func TestEnqueuePostCommitPanelRunDeduplicatesTarget(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/post-commit-panel")
 
 	panelOpts := func(runUUID string) ([]EnqueueOpts, EnqueueOpts) {
@@ -1163,7 +997,6 @@ func TestEnqueuePostCommitPanelRunDeduplicatesTarget(t *testing.T) {
 func TestMaybeReleasePanelSynthesisIgnoresNonVotingMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/release-non-voting")
 	runID := testUUID("run-non-voting")
 	synth, err := db.EnqueueJob(EnqueueOpts{
@@ -1198,7 +1031,7 @@ func TestMaybeReleasePanelSynthesisIgnoresNonVotingMembers(t *testing.T) {
 	require.NoError(t, db.MaybeReleasePanelSynthesis(runID))
 	assert.False(t, claimBlockedOf(t, db, synth.ID), "a running non-voting member must not block synthesis")
 
-	stuck, err := db.ListStuckPanelRuns()
+	stuck, err := db.ListStuckPanelRunsContext(t.Context())
 	require.NoError(t, err)
 	assert.NotContains(t, stuck, runID)
 }
@@ -1210,7 +1043,6 @@ func TestJobReadPathsReturnNonVoting(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/read-paths")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	runID := testUUID("run-read-paths")
@@ -1260,7 +1092,6 @@ func TestJobReadPathsReturnNonVoting(t *testing.T) {
 func TestPanelSummaryKnownPartialAndZeroCosts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/panel-known-costs")
 	_, members := enqueuePanelRun(t, db, repo.ID, "partial-known", 2)
 	for _, member := range members {

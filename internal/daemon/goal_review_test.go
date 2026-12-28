@@ -301,6 +301,7 @@ func TestGoalEnqueueRejectsUnsafeInputs(t *testing.T) {
 
 func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	c := newWorkerTestContext(t, 1)
+	c.Pool.cfgGetter.Config().AutoClosePassingReviews = true
 	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
 	goalArtifacts(t, c.TmpDir)
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen design\n"}}}
@@ -325,14 +326,9 @@ func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	assert.Equal(t, storage.VerdictPass, review.Verdict())
 	assert.NotEmpty(t, review.StructuredOutput, "goal findings must retain their structured representation")
 	assert.Equal(t, job.Prompt, review.Prompt)
-	for range 2 {
-		var event Event
-		select {
-		case event = <-events:
-		case <-time.After(time.Second):
-		}
-		require.Contains(t, event.Type, "goal_review.", "missing goal lifecycle event")
-	}
+	require.NotEmpty(t, events)
+	require.Equal(t, "goal_review.started", (<-events).Type)
+	assertCompletionEvents(t, events, job.ID, "goal_review", true)
 }
 
 func TestGoalWorkerRecordsUsageAndFindings(t *testing.T) {

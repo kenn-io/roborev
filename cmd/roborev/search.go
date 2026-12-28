@@ -4,16 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -134,6 +138,17 @@ func boolCount(values ...bool) int {
 	return count
 }
 
+func searchRepo(cmd *cobra.Command, endpoint daemon.DaemonEndpoint, value string) (string, error) {
+	if !repopath.IsExplicit(value) {
+		return value, nil
+	}
+	root, err := resolveKnownRepo(cmd, endpoint, value)
+	if filepath.IsAbs(value) && errors.Is(err, errRepoNotFound) {
+		return value, nil
+	}
+	return root, err
+}
+
 func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err := ensureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
@@ -145,6 +160,10 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	)
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
+	}
+	opts.repo, err = searchRepo(cmd, endpoint, opts.repo)
+	if err != nil {
+		return err
 	}
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{
@@ -165,9 +184,9 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 		return err
 	}
 	if opts.agentOutput {
-		printSearchAgentResults(cmd, *response.JSON200)
+		printSearchAgentResults(cmd.OutOrStdout(), *response.JSON200)
 	} else {
-		printSearchResults(cmd, *response.JSON200)
+		printSearchResults(cmd.OutOrStdout(), *response.JSON200)
 	}
 	for _, hint := range response.JSON200.Hints {
 		cmd.PrintErrln("Hint: " + sanitizeSearchSingleLine(hint.Message))
@@ -243,22 +262,22 @@ func searchRequestQuery(query string, opts searchOpts) generated.SearchReviewsQu
 	return params
 }
 
-func printSearchAgentResults(cmd *cobra.Command, response generated.SearchResponse) {
-	cmd.Printf("OK search count=%d query=%s mode=%s partial=%t bounded=%t",
+func printSearchAgentResults(out io.Writer, response generated.SearchResponse) {
+	fmt.Fprintf(out, "OK search count=%d query=%s mode=%s partial=%t bounded=%t",
 		len(response.Hits), searchAgentValue(response.Query), searchAgentValue(response.Mode), response.Partial, response.Bounded)
 	if response.Degraded {
-		cmd.Printf(" degraded=%s", searchAgentValue(pointerText(response.DegradedReason, "reason unavailable")))
+		fmt.Fprintf(out, " degraded=%s", searchAgentValue(pointerText(response.DegradedReason, "reason unavailable")))
 	}
 	if response.Bounded {
-		cmd.Printf(" bounded_reason=%s", searchAgentValue(pointerText(response.BoundedReason, "candidate limit reached")))
+		fmt.Fprintf(out, " bounded_reason=%s", searchAgentValue(pointerText(response.BoundedReason, "candidate limit reached")))
 	}
-	cmd.Println()
+	fmt.Fprintln(out)
 	for _, hit := range response.Hits {
 		state := "open"
 		if hit.Closed {
 			state = "closed"
 		}
-		cmd.Printf("- job=%d review=%d score=%g state=%s matched=%s repo=%s ref=%s verdict=%s excerpt=%s\n",
+		fmt.Fprintf(out, "- job=%d review=%d score=%g state=%s matched=%s repo=%s ref=%s verdict=%s excerpt=%s\n",
 			hit.JobID, hit.ReviewID, hit.Score, state, searchAgentValue(strings.Join(hit.MatchedIn, ",")),
 			searchAgentValue(hit.RepoName), searchAgentValue(hit.GitRef),
 			searchAgentValue(pointerText(hit.Verdict, "unknown")), searchAgentValue(hit.Excerpt))
@@ -275,28 +294,28 @@ func searchAgentValue(value string) string {
 	return value
 }
 
-func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
-	cmd.Printf("Mode: %s\n", sanitizeSearchSingleLine(response.Mode))
+func printSearchResults(out io.Writer, response generated.SearchResponse) {
+	fmt.Fprintf(out, "Mode: %s\n", sanitizeSearchSingleLine(response.Mode))
 	if response.Degraded {
-		cmd.Printf("Degraded: %s\n", sanitizeSearchSingleLine(pointerText(response.DegradedReason, "reason unavailable")))
+		fmt.Fprintf(out, "Degraded: %s\n", sanitizeSearchSingleLine(pointerText(response.DegradedReason, "reason unavailable")))
 	}
 	if response.Bounded {
-		cmd.Printf("Bounded: %s\n", sanitizeSearchSingleLine(pointerText(response.BoundedReason, "candidate limit reached")))
+		fmt.Fprintf(out, "Bounded: %s\n", sanitizeSearchSingleLine(pointerText(response.BoundedReason, "candidate limit reached")))
 	}
 	if response.Partial {
-		cmd.Println("Search may not include every review.")
+		fmt.Fprintln(out, "Search may not include every review.")
 	}
-	cmd.Printf("Coverage: %s\n", formatSearchCoverage(response.Coverage))
+	fmt.Fprintf(out, "Coverage: %s\n", formatSearchCoverage(response.Coverage))
 
 	if len(response.Hits) == 0 {
-		cmd.Println("No matching reviews.")
-		reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventSearchEmpty)
+		fmt.Fprintln(out, "No matching reviews.")
+		reportCLIActionOutput(out, telemetry.EventSearchEmpty)
 		return
 	}
-	cmd.Println()
+	fmt.Fprintln(out)
 	for index, hit := range response.Hits {
 		if index > 0 {
-			cmd.Println()
+			fmt.Fprintln(out)
 		}
 		state := "open"
 		if hit.Closed {
@@ -311,11 +330,11 @@ func printSearchResults(cmd *cobra.Command, response generated.SearchResponse) {
 		if matched == "" {
 			matched = "none"
 		}
-		cmd.Printf("Job %d / Review %d | %s | %s | %s/%s\n",
+		fmt.Fprintf(out, "Job %d / Review %d | %s | %s | %s/%s\n",
 			hit.JobID, hit.ReviewID, sanitizeSearchSingleLine(hit.RepoName),
 			sanitizeSearchSingleLine(hit.GitRef), verdict, state)
-		cmd.Printf("Score: %g | Matched: %s\n", hit.Score, matched)
-		cmd.Println(sanitizeSearchExcerpt(hit.Excerpt))
+		fmt.Fprintf(out, "Score: %g | Matched: %s\n", hit.Score, matched)
+		fmt.Fprintln(out, sanitizeSearchExcerpt(hit.Excerpt))
 	}
 }
 
@@ -347,24 +366,11 @@ func formatSearchCoverage(coverage generated.SearchCoverage) string {
 }
 
 func sanitizeSearchSingleLine(value string) string {
-	return sanitizeSearchText(value, false)
+	return streamfmt.SanitizeCell(value)
 }
 
 func sanitizeSearchExcerpt(value string) string {
-	return sanitizeSearchText(value, true)
-}
-
-func sanitizeSearchText(value string, preserveLayout bool) string {
-	value = xansi.Strip(value)
-	return strings.Map(func(r rune) rune {
-		if !unicode.IsControl(r) {
-			return r
-		}
-		if preserveLayout && (r == '\n' || r == '\t') {
-			return r
-		}
-		return -1
-	}, value)
+	return streamfmt.SanitizeBlock(value)
 }
 
 func pointerText(value *string, fallback string) string {

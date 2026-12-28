@@ -1,23 +1,10 @@
-import { Effect } from "effect";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
-import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
 import { createReviewStores } from "./composition.svelte";
-
-let runtime: OwnedAppRuntime | undefined;
-
-afterEach(async () => {
-  if (runtime !== undefined) {
-    await Effect.runPromise(runtime.disposeEffect);
-  }
-  runtime = undefined;
-});
 
 describe("review store composition", () => {
   test("passes provisional daemon availability through composition", () => {
-    runtime = makeAppRuntime();
     const stores = createReviewStores({
-      runtime,
       navigate: vi.fn(),
       getCapabilities: () => ({
         cancelAnyJob: true,
@@ -30,14 +17,12 @@ describe("review store composition", () => {
 
     expect(stores.roborevDaemon.isAvailable()).toBe(true);
     expect(stores.roborevDaemon.getWasEverAvailable()).toBe(false);
-    stores.roborevJobs.dispose();
+    stores.dispose();
   });
 
   test("routes job selection through the native navigation adapter", () => {
-    runtime = makeAppRuntime();
     const navigate = vi.fn();
     const stores = createReviewStores({
-      runtime,
       navigate,
       getCapabilities: () => ({
         cancelAnyJob: true,
@@ -51,11 +36,10 @@ describe("review store composition", () => {
     stores.roborevJobs.deselectJob();
 
     expect(navigate.mock.calls).toEqual([[42], []]);
-    stores.roborevJobs.dispose();
+    stores.dispose();
   });
 
   test("refreshes jobs after closing a review without an event stream", async () => {
-    runtime = makeAppRuntime();
     let closed = false;
     let listRequests = 0;
     const getReview = vi.fn(() =>
@@ -108,7 +92,6 @@ describe("review store composition", () => {
       return Promise.resolve({ success: true });
     });
     const stores = createReviewStores({
-      runtime,
       jobsApi: { listJobs } as never,
       reviewApi: {
         closeReview,
@@ -137,6 +120,6 @@ describe("review store composition", () => {
     await vi.waitFor(() => expect(listRequests).toBe(1));
     expect(stores.roborevJobs.getJobs()[0]?.closed).toBe(true);
     expect(stores.roborevJobs.getStats().closed).toBe(1);
-    stores.roborevJobs.dispose();
+    stores.dispose();
   });
 });

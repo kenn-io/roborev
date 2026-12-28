@@ -1,27 +1,27 @@
 <script lang="ts">
-  import { Button, SearchInput, overlayScrollbars } from "@kenn-io/kit-ui";
-  import { Effect } from "effect";
+  import {
+    Button,
+    SearchInput,
+    foldText,
+    overlayScrollbars,
+  } from "@kenn-io/kit-ui";
   import { onDestroy, onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { getAppRuntime } from "../../runtime/context";
-  import { executeRoborevRequest } from "../../api/client";
-  import { retryIdempotentRead } from "../../api/retry-policy";
+  import {
+    executeRoborevRequest,
+    isAbortError,
+    retryIdempotentRead,
+  } from "../../api/client";
   import { listBranches, listRepos } from "../../api/generated/repos/repos";
   import { getReviewStores } from "../../stores/context";
   import type {
     BranchWithCount,
     RepoWithCount,
   } from "../../api/generated/models";
-  import {
-    makeRoborevOwner,
-    RoborevResponseError,
-    RoborevWorkflow,
-  } from "../../stores/roborev/workflow";
 
   const stores = getReviewStores();
-  const runtime = getAppRuntime();
-  const reposOwner = makeRoborevOwner("repository-picker-repos");
-  const branchesOwner = makeRoborevOwner("repository-picker-branches");
+  let reposController: AbortController | undefined;
+  let branchesController: AbortController | undefined;
 
   let open = $state(false);
   let search = $state("");
@@ -68,8 +68,8 @@
     search
       ? repos.filter(
           (r) =>
-            r.name.toLowerCase().includes(search.toLowerCase()) ||
-            r.root_path.toLowerCase().includes(search.toLowerCase()),
+            foldText(r.name).includes(foldText(search)) ||
+            foldText(r.root_path).includes(foldText(search)),
         )
       : repos,
   );
@@ -82,38 +82,20 @@
       : repo.name;
   }
 
-  const loadReposEffect = Effect.gen(function* () {
-    const workflow = yield* RoborevWorkflow;
-    yield* workflow.catalog(
-      reposOwner,
-      executeRoborevRequest("list Roborev repositories", (signal) =>
-        listRepos(undefined, { signal }),
-      ).pipe(
-        Effect.catchTag("RoborevHTTPError", (cause) =>
-          Effect.fail(
-            RoborevResponseError.make({
-              operation: "list Roborev repositories",
-              message: "Failed to load repositories",
-              cause,
-            }),
-          ),
-        ),
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            repos = result.repos ?? [];
-          }),
-        ),
-        Effect.catch(() => Effect.void),
-      ),
-    );
-  });
-
   function loadRepos(): void {
-    runtime.runCommand(loadReposEffect, {
-      operation: "list Roborev repositories",
-      safeContext: { owner: reposOwner },
-      onFailure: () => {},
-    });
+    reposController?.abort();
+    const controller = new AbortController();
+    reposController = controller;
+    void executeRoborevRequest(
+      "list Roborev repositories",
+      (signal) => listRepos(undefined, { signal }),
+      controller.signal,
+    ).then(
+      (result) => {
+        if (!controller.signal.aborted) repos = result.repos ?? [];
+      },
+      () => {},
+    );
   }
 
   function toggleRepo(rootPath: string): void {
@@ -123,17 +105,7 @@
       expandedRepo = undefined;
       loadingBranches = false;
       branchError = false;
-      runtime.runCommand(
-        Effect.gen(function* () {
-          const workflow = yield* RoborevWorkflow;
-          yield* workflow.stopCatalog(branchesOwner);
-        }),
-        {
-          operation: "stop Roborev branch list",
-          safeContext: { owner: branchesOwner },
-          onFailure: () => {},
-        },
-      );
+      branchesController?.abort();
       return;
     }
     loadBranches(rootPath);
@@ -146,64 +118,45 @@
     expandedRepo = rootPath;
     loadingBranches = true;
     branchError = false;
-    runtime.runCommand(
-      Effect.gen(function* () {
-        const workflow = yield* RoborevWorkflow;
-        yield* workflow.catalog(
-          branchesOwner,
-          retryIdempotentRead(
-            executeRoborevRequest("list Roborev branches", (signal) =>
-              listBranches({ repo: [rootPath] }, { signal }),
-            ),
-          ).pipe(
-            Effect.catchTag("RoborevHTTPError", (cause) =>
-              Effect.fail(
-                RoborevResponseError.make({
-                  operation: "list Roborev branches",
-                  message: "Failed to load branches",
-                  cause,
-                }),
-              ),
-            ),
-            Effect.tap((result) =>
-              Effect.sync(() => {
-                if (
-                  branchGeneration === generation &&
-                  expandedRepo === rootPath
-                ) {
-                  branches = result.branches ?? [];
-                }
-              }),
-            ),
-            Effect.catch(() =>
-              Effect.sync(() => {
-                if (
-                  branchGeneration === generation &&
-                  expandedRepo === rootPath
-                ) {
-                  branchError = true;
-                }
-              }),
-            ),
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (
-                  branchGeneration === generation &&
-                  expandedRepo === rootPath
-                ) {
-                  loadingBranches = false;
-                }
-              }),
-            ),
-          ),
-        );
-      }),
-      {
-        operation: "list Roborev branches",
-        safeContext: { owner: branchesOwner },
-        onFailure: () => {},
-      },
-    );
+    branchesController?.abort();
+    const controller = new AbortController();
+    branchesController = controller;
+    void retryIdempotentRead(
+      (signal) =>
+        executeRoborevRequest(
+          "list Roborev branches",
+          (requestSignal) =>
+            listBranches({ repo: [rootPath] }, { signal: requestSignal }),
+          signal,
+        ),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (
+            !controller.signal.aborted &&
+            branchGeneration === generation &&
+            expandedRepo === rootPath
+          ) {
+            branches = result.branches ?? [];
+          }
+        },
+        (error: unknown) => {
+          if (
+            !controller.signal.aborted &&
+            !isAbortError(error) &&
+            branchGeneration === generation &&
+            expandedRepo === rootPath
+          ) {
+            branchError = true;
+          }
+        },
+      )
+      .finally(() => {
+        if (branchGeneration === generation && expandedRepo === rootPath) {
+          loadingBranches = false;
+        }
+      });
   }
 
   function selectRepo(rootPath: string): void {
@@ -244,23 +197,8 @@
   onMount(loadRepos);
 
   onDestroy(() => {
-    runtime.runCommand(
-      Effect.gen(function* () {
-        const workflow = yield* RoborevWorkflow;
-        yield* Effect.all(
-          [
-            workflow.stopCatalog(reposOwner),
-            workflow.stopCatalog(branchesOwner),
-          ],
-          { concurrency: "unbounded" },
-        );
-      }),
-      {
-        operation: "stop Roborev repository picker",
-        safeContext: { repos_owner: reposOwner, branches_owner: branchesOwner },
-        onFailure: () => {},
-      },
-    );
+    reposController?.abort();
+    branchesController?.abort();
   });
 </script>
 

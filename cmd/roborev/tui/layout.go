@@ -1,14 +1,12 @@
 package tui
 
 import (
-	"io"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 type focusPane int
@@ -137,7 +135,7 @@ func (m *model) applyLayout(target splitlayout.Mode) {
 		return
 	}
 	m.layout = target
-	if target != splitlayout.Split && m.paneLogStreaming {
+	if target != splitlayout.Split && m.paneLog.streaming {
 		// Leaving split kills the pane log's poll chain: the pending
 		// paneLogTickMsg is dropped by handlePaneLogTickMsg's layout gate
 		// and nothing re-arms it. Invalidate the tail explicitly (the same
@@ -145,14 +143,14 @@ func (m *model) applyLayout(target splitlayout.Mode) {
 		// visible thing) so the model stops claiming an active tail --
 		// otherwise toggling back to split with the same running job still
 		// selected finds startPaneLog's "already tailing this job" early
-		// return and splitReconcileDetail's `!paneLogStreaming` guard both
+		// return and splitReconcileDetail's `!paneLog.streaming` guard both
 		// satisfied, and the pane sits on frozen stale lines until the job
 		// completes. Bumping the seq also rejects any response still in
 		// flight from the tail we just abandoned. Done before the
 		// transient-view early return below: the poll chain dies whether
 		// or not a transient view happens to be open over the split.
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 	}
 	if m.currentView != viewQueue && m.currentView != viewReview {
 		return
@@ -343,15 +341,15 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 	m.reviewErrReportedJobID = 0
 	// The selection moved to a different job -- invalidate any in-flight
 	// pane log fetch/poll for the job we just navigated away from by
-	// bumping paneLogSeq, so a response for it (including a late-arriving
+	// bumping paneLog.seq, so a response for it (including a late-arriving
 	// error) fails handlePaneLogOutputMsg/handlePaneLogTickMsg's seq gate
 	// instead of landing after the fact and getting misattributed (via
-	// splitDetailErr) to the newly selected job. paneLogSeq alone gates
+	// splitDetailErr) to the newly selected job. paneLog.seq alone gates
 	// those handlers, not jobID, so this is the one place that must catch
 	// every selection change.
-	if m.paneLogStreaming && m.paneLogJobID != m.selectedJobID {
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+	if m.paneLog.streaming && m.paneLog.jobID != m.selectedJobID {
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 	}
 	// NEITHER pending intent (pendingReviewOpen*, the fix panel) is
 	// touched here. Both disarms live in followSelectionChange, behind
@@ -375,7 +373,7 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 	// -- narrowing the window where a genuine need to re-dispatch for that
 	// same job, were the user to return to it before the stale response
 	// lands, would otherwise still be (correctly, if unnecessarily)
-	// suppressed. Same idiom as paneLogStreaming above.
+	// suppressed. Same idiom as paneLog.streaming above.
 	m.reconcileFetchJobID = 0
 	m.reconcileFetchSeq = 0
 	return m, tea.Tick(detailFollowDebounce, func(time.Time) tea.Msg {
@@ -637,18 +635,14 @@ func (m model) paneLogWidth() int {
 // Resets the pane's log state and kicks off the first fetch;
 // a no-op if the pane is already tailing this same job.
 func (m model) startPaneLog(job storage.ReviewJob) (tea.Model, tea.Cmd) {
-	if m.paneLogJobID == job.ID && m.paneLogStreaming {
+	if m.paneLog.jobID == job.ID && m.paneLog.streaming {
 		return m, nil // already tailing this job
 	}
-	m.paneLogJobID = job.ID
-	m.paneLogAgent = job.Agent
-	m.paneLogSource = job.Source
-	m.paneLogLines = nil
-	m.paneLogOffset = 0
-	m.paneLogPending = ""
-	m.paneLogPendingRows = 0
-	m.paneLogSeq++
-	m.paneLogStreaming = true
+	m.paneLog.jobID = job.ID
+	m.paneLog.agent = job.Agent
+	m.paneLog.source = job.Source
+	m.paneLog.restart(m.paneLogWidth(), m.glamourStyle)
+	m.paneLog.streaming = true
 	m.paneLogPaused = false
 	// A fresh tail makes any prior detail-pane error stale by definition:
 	// whatever failed belonged to the previous tail (or to a previous job
@@ -659,10 +653,6 @@ func (m model) startPaneLog(job storage.ReviewJob) (tea.Model, tea.Cmd) {
 	// job's live tail indefinitely. This is the single chokepoint: every
 	// new tail starts here.
 	m.splitDetailErr = nil
-	m.paneLogFmtr = streamfmt.NewWithWidth(
-		io.Discard, m.paneLogWidth(), m.glamourStyle,
-		decoderForJobLog(m.paneLogAgent, m.paneLogSource),
-	)
 	return m, m.fetchPaneLog(job.ID)
 }
 
@@ -749,9 +739,9 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 	}
 	switch job.Status {
 	case storage.JobStatusDone:
-		if m.paneLogJobID == job.ID && m.paneLogStreaming {
-			m.paneLogSeq++
-			m.paneLogStreaming = false
+		if m.paneLog.jobID == job.ID && m.paneLog.streaming {
+			m.paneLog.seq++
+			m.paneLog.streaming = false
 		}
 		// job.FinishedAt is stamped fresh by the daemon on every completion
 		// (including a rerun's); reviewJobCompletionChanged compares it
@@ -825,9 +815,9 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 	case storage.JobStatusFailed:
 		// Stop any live or stale tail before applying the failed-review
 		// idempotency checks below.
-		if m.paneLogJobID == job.ID && m.paneLogStreaming {
-			m.paneLogSeq++
-			m.paneLogStreaming = false
+		if m.paneLog.jobID == job.ID && m.paneLog.streaming {
+			m.paneLog.seq++
+			m.paneLog.streaming = false
 		}
 		// The idempotency check composes THREE signals: same job ID with no
 		// observed queued/running window since load
@@ -859,7 +849,7 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 		cmd := m.acceptSynthesizedFailure(job.ID, fresh)
 		return m, cmd
 	case storage.JobStatusRunning:
-		if m.paneLogJobID != job.ID || !m.paneLogStreaming {
+		if m.paneLog.jobID != job.ID || !m.paneLog.streaming {
 			// Restarting the tail invalidates any earlier error; clear it
 			// here as well as in startPaneLog so this reconcile pass is
 			// self-contained (startPaneLog can no-op if it is already

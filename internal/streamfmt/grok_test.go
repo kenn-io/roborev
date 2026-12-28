@@ -11,133 +11,95 @@ import (
 
 func TestFormatter_GrokRendering(t *testing.T) {
 	// Not parallel: New() → GlamourStyle() mutates package-level termstyle state.
-
-	t.Run("text data", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"text","data":"Hello review"}`)
-		fix.writeLine(`{"type":"end","stopReason":"EndTurn"}`)
-		fix.assertContains(t, "Hello review")
-	})
-
-	t.Run("thought as reasoning", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"thought","data":"considering the diff"}`)
-		fix.writeLine(`{"type":"end"}`)
-		fix.assertContains(t, "considering the diff")
-	})
-
-	// Official streaming-json fixtures (rawInput / title / kind), not the
-	// invented "args" shape used by earlier tests.
-	t.Run("read_file tool_call rawInput path", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"call_1","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"internal/foo.go"},"content":[],"locations":[]}`)
-		out := fix.output()
-		assert.Contains(t, out, "Read")
-		assert.Contains(t, out, "internal/foo.go")
-		assert.NotContains(t, out, `"type":"tool_call"`)
-		assert.NotContains(t, out, "rawInput")
-	})
-
-	t.Run("grep tool_call rawInput", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"2","title":"Grep","kind":"search","toolName":"grep","rawInput":{"pattern":"TODO","path":"."}}`)
-		out := fix.output()
-		assert.Contains(t, out, "Grep")
-		assert.Contains(t, out, "TODO")
-	})
-
-	t.Run("list_dir tool_call rawInput", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"3","title":"List","kind":"search","toolName":"list_dir","rawInput":{"path":"cmd"}}`)
-		out := fix.output()
-		assert.Contains(t, out, "List")
-		assert.Contains(t, out, "cmd")
-	})
-
-	t.Run("shell agentic tool_call rawInput", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"4","title":"Bash","kind":"execute","toolName":"run_terminal_cmd","rawInput":{"command":"go test ./..."}}`)
-		out := fix.output()
-		assert.Contains(t, out, "Bash")
-		assert.Contains(t, out, "go test")
-	})
-
-	t.Run("edit agentic tool_call rawInput", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"5","title":"Edit","kind":"edit","toolName":"search_replace","rawInput":{"file_path":"a.go","old_string":"x","new_string":"y"}}`)
-		out := fix.output()
-		assert.Contains(t, out, "Edit")
-		assert.Contains(t, out, "a.go")
-	})
-
-	t.Run("tool_call once; update without toolName does not duplicate", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		// Official update omits toolName and carries rawOutput.
-		fix.writeLine(`{"type":"tool_call","toolCallId":"dup","title":"Read","kind":"read","toolName":"read_file","rawInput":{"path":"once.go"},"content":[],"locations":[]}`)
-		fix.writeLine(`{"type":"tool_call_update","toolCallId":"dup","status":"completed","content":[],"rawOutput":{"lines":42},"locations":[]}`)
-		fix.assertCount(t, "once.go", 1)
-		out := fix.output()
-		assert.NotContains(t, out, "rawOutput")
-		assert.NotContains(t, out, `"type":"tool_call_update"`)
-	})
-
-	t.Run("failed tool update from rawOutput without toolName", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"f1","title":"Grep","kind":"search","toolName":"grep","rawInput":{"pattern":"x"}}`)
-		// Update has no toolName; failure detail lives in rawOutput.
-		fix.writeLine(`{"type":"tool_call_update","toolCallId":"f1","status":"failed","content":[],"rawOutput":{"error":"permission denied"}}`)
-		out := fix.output()
-		assert.Contains(t, out, "Grep")
-		assert.Contains(t, out, "failed")
-		assert.Contains(t, out, "permission denied")
-		assert.NotContains(t, out, `"type":"tool_call_update"`)
-		assert.NotContains(t, out, "rawOutput")
-	})
-
-	t.Run("failed update content array detail", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"tool_call","toolCallId":"f2","toolName":"read_file","rawInput":{"path":"secret.go"}}`)
-		fix.writeLine(`{"type":"tool_call_update","toolCallId":"f2","status":"failed","content":[{"type":"text","text":"access denied"}]}`)
-		out := fix.output()
-		assert.Contains(t, out, "failed")
-		assert.Contains(t, out, "access denied")
-	})
-
-	t.Run("title used when toolName absent", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		// Some ACP-shaped frames may only carry title/kind + rawInput.
-		fix.writeLine(`{"type":"tool_call","toolCallId":"t1","title":"Read","kind":"read","rawInput":{"path":"only-title.go"}}`)
-		out := fix.output()
-		assert.Contains(t, out, "Read")
-		assert.Contains(t, out, "only-title.go")
-	})
-
-	t.Run("plan suppressed", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"plan","data":"1. read files 2. summarize"}`)
-		fix.assertEmpty(t)
-	})
-
-	t.Run("error event formats string message", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		// Official Grok shape: message is a JSON string, not a Claude object.
-		line := `{"type":"error","message":"auth failed"}`
-		fix.writeLine(line)
-		out := fix.output()
-		// Exactly the formatted form — not the raw NDJSON line.
-		assert.Contains(t, out, "error: auth failed")
-		assert.NotContains(t, out, `"type":"error"`)
-		assert.NotContains(t, out, line)
-		// Ensure we did not dump the whole JSON object as text.
-		assert.NotContains(t, out, `{"type"`, "output leaked raw JSON: %q", out)
-	})
-
-	t.Run("end and session suppressed", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"end","stopReason":"end_turn","sessionId":"abc"}`)
-		fix.writeLine(`{"type":"session","sessionId":"abc"}`)
-		fix.assertEmpty(t)
-	})
+	tests := []streamTestCase{
+		{
+			name:     "text data",
+			events:   []string{`{"type":"text","data":"Hello review"}`, `{"type":"end","stopReason":"EndTurn"}`},
+			contains: []string{"Hello review"},
+		},
+		{
+			name:     "thought as reasoning",
+			events:   []string{`{"type":"thought","data":"considering the diff"}`, `{"type":"end"}`},
+			contains: []string{"considering the diff"},
+		},
+		// Official streaming-json fixtures (rawInput / title / kind).
+		{
+			name:        "read_file tool_call rawInput path",
+			events:      []string{`{"type":"tool_call","toolCallId":"call_1","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"internal/foo.go"},"content":[],"locations":[]}`},
+			contains:    []string{"Read", "internal/foo.go"},
+			notContains: []string{`"type":"tool_call"`, "rawInput"},
+		},
+		{
+			name:     "grep tool_call rawInput",
+			events:   []string{`{"type":"tool_call","toolCallId":"2","title":"Grep","kind":"search","toolName":"grep","rawInput":{"pattern":"TODO","path":"."}}`},
+			contains: []string{"Grep", "TODO"},
+		},
+		{
+			name:     "list_dir tool_call rawInput",
+			events:   []string{`{"type":"tool_call","toolCallId":"3","title":"List","kind":"search","toolName":"list_dir","rawInput":{"path":"cmd"}}`},
+			contains: []string{"List", "cmd"},
+		},
+		{
+			name:     "shell agentic tool_call rawInput",
+			events:   []string{`{"type":"tool_call","toolCallId":"4","title":"Bash","kind":"execute","toolName":"run_terminal_cmd","rawInput":{"command":"go test ./..."}}`},
+			contains: []string{"Bash", "go test"},
+		},
+		{
+			name:     "edit agentic tool_call rawInput",
+			events:   []string{`{"type":"tool_call","toolCallId":"5","title":"Edit","kind":"edit","toolName":"search_replace","rawInput":{"file_path":"a.go","old_string":"x","new_string":"y"}}`},
+			contains: []string{"Edit", "a.go"},
+		},
+		{
+			name: "tool_call once; update without toolName does not duplicate",
+			events: []string{
+				`{"type":"tool_call","toolCallId":"dup","title":"Read","kind":"read","toolName":"read_file","rawInput":{"path":"once.go"},"content":[],"locations":[]}`,
+				`{"type":"tool_call_update","toolCallId":"dup","status":"completed","content":[],"rawOutput":{"lines":42},"locations":[]}`,
+			},
+			counts:      map[string]int{"once.go": 1},
+			notContains: []string{"rawOutput", `"type":"tool_call_update"`},
+		},
+		{
+			name: "failed tool update from rawOutput without toolName",
+			events: []string{
+				`{"type":"tool_call","toolCallId":"f1","title":"Grep","kind":"search","toolName":"grep","rawInput":{"pattern":"x"}}`,
+				`{"type":"tool_call_update","toolCallId":"f1","status":"failed","content":[],"rawOutput":{"error":"permission denied"}}`,
+			},
+			contains:    []string{"Grep", "failed", "permission denied"},
+			notContains: []string{`"type":"tool_call_update"`, "rawOutput"},
+		},
+		{
+			name: "failed update content array detail",
+			events: []string{
+				`{"type":"tool_call","toolCallId":"f2","toolName":"read_file","rawInput":{"path":"secret.go"}}`,
+				`{"type":"tool_call_update","toolCallId":"f2","status":"failed","content":[{"type":"text","text":"access denied"}]}`,
+			},
+			contains: []string{"failed", "access denied"},
+		},
+		{
+			name:     "title used when toolName absent",
+			events:   []string{`{"type":"tool_call","toolCallId":"t1","title":"Read","kind":"read","rawInput":{"path":"only-title.go"}}`},
+			contains: []string{"Read", "only-title.go"},
+		},
+		{
+			name:   "plan suppressed",
+			events: []string{`{"type":"plan","data":"1. read files 2. summarize"}`},
+			empty:  true,
+		},
+		{
+			name:        "error event formats string message",
+			events:      []string{`{"type":"error","message":"auth failed"}`},
+			contains:    []string{"error: auth failed"},
+			notContains: []string{`"type":"error"`, `{"type"`},
+		},
+		{
+			name:   "end and session suppressed",
+			events: []string{`{"type":"end","stopReason":"end_turn","sessionId":"abc"}`, `{"type":"session","sessionId":"abc"}`},
+			empty:  true,
+		},
+	}
+	for _, tc := range tests {
+		runStreamTestCase(t, "grok", tc)
+	}
 }
 
 // If incremental rendering finalizes Grok state between polls, adjacent text

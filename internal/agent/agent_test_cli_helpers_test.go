@@ -10,29 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestMockAgentCLIArgvBoundaries(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		args []string
-	}{
-		{name: "joined", args: []string{"--tools Read"}},
-		{name: "split", args: []string{"--tools", "Read"}},
-		{name: "whitespace and empty", args: []string{"", " path with spaces ", "\t", "line one\nline two\n", ""}},
-		{name: "empty argument", args: []string{""}},
-		{name: "no arguments", args: []string{}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true})
-			out, err := exec.CommandContext(t.Context(), mock.CmdPath, tt.args...).CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			assert.Equal(t, tt.args, readMockArgs(t, mock.ArgsFile))
-		})
-	}
-}
 
 // writeTempCommand writes script to a temporary executable file and returns
 // its path. The file is cleaned up when the test finishes.

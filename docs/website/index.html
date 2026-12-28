@@ -109,7 +109,7 @@
         <figure class="term">
           <figcaption class="term-title"><span>the review loop</span><span>local daemon · your agents</span></figcaption>
           <pre><code><span class="ps1">$</span> <span class="cmd">roborev init</span>
-<span class="out">Ready! Every commit will now be automatically reviewed.</span>
+<span class="out">Ready! Automatic review is enabled for git commit.</span>
 <span class="ps1">$</span> <span class="cmd">git commit -m "Add retry to payment webhook"</span>
 <span class="ps1">$</span> <span class="cmd">roborev job show HEAD</span>                   <span class="out"># later, whenever you want it</span>
 <span class="out">Review for 8f2c1a0 (job 214, by codex)</span>
@@ -160,7 +160,7 @@
           <article class="proof">
             <p class="proof-tag">Step 2 · agent hook</p>
             <h3>Send findings back to the active session.</h3>
-            <p><code>roborev agent setup</code> wires Claude Code and Codex in one command, and <code>roborev agent hook install</code> adds Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Qwen, and ZCode. Once turns, commits, or failed reviews hit your threshold, the daemon hands open review IDs back to the session to fix and close.</p>
+            <p><code>roborev agent setup</code> wires Claude Code and Codex in one command, and <code>roborev agent hook install</code> adds Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Pi, Qwen, and ZCode. Once turns, commits, or failed reviews hit your threshold, the daemon hands open review IDs back to the session to fix and close.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Skills</p>

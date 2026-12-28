@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -136,6 +137,10 @@ func (db *DB) exportCIMetricsPanels(opts ExportCIMetricsOptions, cursor *ciMetri
 		args = append(args, opts.Until.UTC().Format(time.RFC3339))
 	}
 	if cursor != nil {
+		// This superset bound lets SQLite seek idx_ci_panels_posted; the OR
+		// tie-break alone cannot seek the expression index.
+		conditions = append(conditions, postedExpr+" >= datetime(?)")
+		args = append(args, cursor.PostedAt)
 		conditions = append(conditions,
 			"("+postedExpr+" > datetime(?) OR ("+postedExpr+" = datetime(?) AND cp.id > ?))")
 		args = append(args, cursor.PostedAt, cursor.PostedAt, cursor.PanelID)
@@ -163,21 +168,18 @@ func (db *DB) exportCIMetricsPanels(opts ExportCIMetricsOptions, cursor *ciMetri
 	page := ExportCIMetricsPage{Panels: []ExportCIPanel{}}
 	var lastID int64
 	var lastPosted string
-	type pendingPanel struct {
-		panel   ExportCIPanel
-		runUUID uuid.UUID
-	}
-	var pending []pendingPanel
+	var runs []uuid.UUID
 	for rows.Next() {
 		id, panel, runUUID, err := scanCIMetricsRow(rows)
 		if err != nil {
 			return ExportCIMetricsPage{}, err
 		}
-		if len(pending) == opts.Limit {
+		if len(page.Panels) == opts.Limit {
 			page.Truncated = true
 			break
 		}
-		pending = append(pending, pendingPanel{panel: panel, runUUID: runUUID})
+		page.Panels = append(page.Panels, panel)
+		runs = append(runs, runUUID)
 		lastID = id
 		lastPosted = panel.PostedAt
 	}
@@ -185,17 +187,31 @@ func (db *DB) exportCIMetricsPanels(opts ExportCIMetricsOptions, cursor *ciMetri
 		return ExportCIMetricsPage{}, err
 	}
 
-	for _, item := range pending {
-		jobs, err := db.exportCIPanelJobs(item.runUUID)
-		if err != nil {
-			return ExportCIMetricsPage{}, err
+	// Release the page's connection and WAL snapshot before the next queries.
+	if err := rows.Close(); err != nil {
+		return ExportCIMetricsPage{}, err
+	}
+
+	// ExportCIMetrics takes no caller context yet.
+	ctx := context.Background()
+	jobs, err := db.exportCIPanelJobs(ctx, runs)
+	if err != nil {
+		return ExportCIMetricsPage{}, err
+	}
+	units := make([]experimentUnit, len(runs))
+	for i, run := range runs {
+		units[i] = experimentUnit{ReviewUnitPanel, run.String()}
+	}
+	assignments, err := experimentAssignmentsByUnit(ctx, db, units)
+	if err != nil {
+		return ExportCIMetricsPage{}, err
+	}
+	for i, run := range runs {
+		page.Panels[i].Jobs = jobs[run]
+		if page.Panels[i].Jobs == nil {
+			page.Panels[i].Jobs = []ExportCIPanelJob{}
 		}
-		item.panel.Jobs = jobs
-		item.panel.Experiments, err = db.GetExperimentAssignments(ReviewUnitPanel, item.runUUID)
-		if err != nil {
-			return ExportCIMetricsPage{}, err
-		}
-		page.Panels = append(page.Panels, item.panel)
+		page.Panels[i].Experiments = assignments[units[i]]
 	}
 
 	if len(page.Panels) > 0 {
@@ -543,22 +559,32 @@ func scanCIMetricsRow(rows *sql.Rows) (int64, ExportCIPanel, uuid.UUID, error) {
 	return id, panel, runUUID, nil
 }
 
-func (db *DB) exportCIPanelJobs(panelRunUUID uuid.UUID) ([]ExportCIPanelJob, error) {
-	rows, err := db.Query(`
-		SELECT j.uuid, COALESCE(j.panel_role, ''), j.agent, j.model,
+// exportCIPanelJobs returns the member and synthesis jobs of each panel run in
+// job order. Runs without jobs have no entry.
+func (db *DB) exportCIPanelJobs(ctx context.Context, panelRuns []uuid.UUID) (map[uuid.UUID][]ExportCIPanelJob, error) {
+	if len(panelRuns) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(panelRuns)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.panel_run_uuid, j.uuid, COALESCE(j.panel_role, ''), j.agent, j.model,
 		       j.provider, j.status, j.started_at, j.finished_at, j.resume_source_job_uuid
 		FROM review_jobs j
-		WHERE j.panel_run_uuid = ?
+		WHERE j.panel_run_uuid IN (SELECT value FROM json_each(?))
 		  AND COALESCE(j.panel_role, '') IN ('member','synthesis')
-		ORDER BY j.id ASC`, panelRunUUID)
+		ORDER BY j.panel_run_uuid ASC, j.id ASC`, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("query ci panel jobs: %w", err)
 	}
 	defer rows.Close()
 
-	jobs := []ExportCIPanelJob{}
+	jobs := make(map[uuid.UUID][]ExportCIPanelJob)
 	for rows.Next() {
 		var (
+			panelRun     uuid.UUID
 			job          ExportCIPanelJob
 			model        sql.NullString
 			provider     sql.NullString
@@ -566,7 +592,7 @@ func (db *DB) exportCIPanelJobs(panelRunUUID uuid.UUID) ([]ExportCIPanelJob, err
 			finishedAt   sql.NullString
 			resumeSource sql.Null[uuid.UUID]
 		)
-		if err := rows.Scan(&job.JobUUID, &job.Role, &job.Agent, &model,
+		if err := rows.Scan(&panelRun, &job.JobUUID, &job.Role, &job.Agent, &model,
 			&provider, &job.Status, &startedAt, &finishedAt, &resumeSource); err != nil {
 			return nil, fmt.Errorf("scan ci panel job: %w", err)
 		}
@@ -587,7 +613,7 @@ func (db *DB) exportCIPanelJobs(panelRunUUID uuid.UUID) ([]ExportCIPanelJob, err
 		if resumeSource.Valid {
 			job.ResumeSourceJobUUID = &resumeSource.V
 		}
-		jobs = append(jobs, job)
+		jobs[panelRun] = append(jobs[panelRun], job)
 	}
 	return jobs, rows.Err()
 }

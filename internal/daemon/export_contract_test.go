@@ -351,11 +351,7 @@ func TestHumaExportReviewsV2SchemaContract(t *testing.T) {
 				EndLine:    12,
 				Location:   "auth/login.go:10-12",
 			},
-			{
-				Severity: "low",
-				Problem:  "Clarify comment.",
-				Fix:      "Update comment wording.",
-			},
+			{Severity: "low", Problem: "Clarify comment.", Fix: "Update comment wording."},
 		},
 	}
 	synthDoc := structuredreview.Document{

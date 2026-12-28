@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,9 +68,28 @@ func TestBudgetValidation(t *testing.T) {
 func TestBudgetPriceListingAndRemoval(t *testing.T) {
 	cfg := DefaultConfig()
 	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.acp.reviewer", "6"))
-	assert.Contains(t, ListConfigKeys(cfg), KeyValue{Key: "budget.agent_costs.acp.reviewer", Value: "6"})
-	raw := map[string]any{"budget": map[string]any{"agent_costs": map[string]any{"acp.reviewer": int64(6)}}}
+	got, err := GetConfigValue(cfg, "budget.agent_costs.acp.reviewer")
+	require.NoError(t, err)
+	assert.Equal(t, "6", got)
+	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.codex", "15"))
+	raw := map[string]any{"budget": map[string]any{"agent_costs": map[string]any{
+		"acp.reviewer": int64(6),
+		"codex":        int64(15),
+	}}}
 	assert.True(t, IsKeyInTOMLFile(raw, "budget.agent_costs.acp.reviewer"))
+
+	var listed []KeyValue
+	for _, kv := range ListExplicitKeys(cfg, raw) {
+		if strings.HasPrefix(kv.Key, "budget.agent_costs.") {
+			listed = append(listed, kv)
+		}
+	}
+	assert.Equal(t, []KeyValue{
+		{Key: "budget.agent_costs.acp.reviewer", Value: "6"},
+		{Key: "budget.agent_costs.codex", Value: "15"},
+	}, listed)
+
 	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.acp.reviewer", ""))
+	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.codex", ""))
 	assert.Empty(t, cfg.Budget.AgentCosts)
 }

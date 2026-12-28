@@ -58,6 +58,10 @@ func clientTLSConfig(c config.DaemonTLSConfig) (*tls.Config, error) {
 // loadKeyPair loads a certificate and its private key, which must be a private
 // secret file. Errors name the setting and never the path or contents.
 func loadKeyPair(certSetting, certFile, keySetting, keyFile string) (tls.Certificate, error) {
+	certFile, err := secretfile.ExpandHome(certFile)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("%s: home directory is unavailable", certSetting)
+	}
 	certPEM, err := os.ReadFile(certFile)
 	if err != nil {
 		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {

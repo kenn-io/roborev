@@ -33,7 +33,7 @@ type Event struct {
 	StreamOnly        bool       `json:"-"`
 	RepoID            int64      `json:"-"`
 	// PanelFailureSummary marks a panel failure that no synthesis agent caused.
-	// It lets Kata hooks receive the event despite SuppressHooks: they skip
+	// It lets Kata and Beads hooks receive the event despite SuppressHooks: they skip
 	// reviewer events, so it is their one issue for the panel, while other
 	// hooks and alerts already saw the reviewers' own failures.
 	PanelFailureSummary bool `json:"-"`

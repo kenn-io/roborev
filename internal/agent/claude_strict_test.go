@@ -34,6 +34,7 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 	mock := mockAgentCLI(t, MockCLIOpts{
 		HelpOutput:  claudeStrictHelp,
 		CaptureArgs: true,
+		CaptureEnv:  true,
 		StdoutLines: []string{initLine, `{"type":"result","result":"{\"findings\":[]}"}`},
 	})
 	userDir := t.TempDir()
@@ -70,9 +71,14 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 
 	// A session set after preparation must not resume either.
 	strict := prepared.(*ClaudeAgent).WithSessionID("later-session").(*ClaudeAgent)
-	out, err := strict.ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "prompt", jsontext.Value(`{"type":"object"}`), nil)
+	// A shell keeps an inherited PWD only when it names its cwd, so reaching
+	// the repo through a symlink shows whether PWD was set to the repo.
+	repo := filepath.Join(t.TempDir(), "repo-link")
+	require.NoError(t, os.Symlink(t.TempDir(), repo))
+	out, err := strict.ReviewWithSchema(t.Context(), repo, "HEAD", "prompt", jsontext.Value(`{"type":"object"}`), nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"findings":[]}`, string(out))
+	assert.Contains(t, readMockEnv(t, mock.EnvFile), "PWD="+repo)
 	assert.Equal(t, []string{
 		"-p", "--verbose", "--output-format", "stream-json",
 		"--restricted", "--tools", "Glob,Grep,Read", "--allowedTools", "Glob,Grep,Read,mcp__sources__read",

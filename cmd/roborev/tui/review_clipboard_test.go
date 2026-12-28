@@ -34,12 +34,10 @@ func TestTUIYankCopyFromReviewView(t *testing.T) {
 	t.Parallel()
 	mock := &mockClipboard{}
 
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = mock
-	m.currentView = viewReview
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))
+	m := initTestModel(withClipboard(mock), withCurrentView(viewReview),
+		withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))))
 
-	m, cmd := pressKey(m, 'y')
+	_, cmd := pressKey(m, 'y')
 
 	assert.NotNil(t, cmd, "Expected a command to be returned")
 
@@ -77,12 +75,7 @@ func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			var buf bytes.Buffer
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.clipboard = tc.clipboard(&buf)
-			m.currentView = viewReview
-			m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
-			m.width = 80
-			m.height = 24
+			m := initTestModel(withClipboard(tc.clipboard(&buf)), withCurrentView(viewReview), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))), withDimensions(80, 24))
 
 			m, cmd := pressKey(m, 'y')
 			require.NotNil(t, cmd)
@@ -100,10 +93,7 @@ func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 24))
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRef("abc123"), withAgent("test"), withStatus(storage.JobStatusDone)),
 	}
@@ -149,12 +139,7 @@ func TestTUIYankFromQueueSendsReviewToTerminalClipboard(t *testing.T) {
 
 func TestTUIYankFlashViewNotAffectedByViewChange(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = &mockClipboard{}
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
+	m := initTestModel(withClipboard(&mockClipboard{}), withCurrentView(viewQueue), withDimensions(80, 24), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))))
 
 	m.currentView = viewReview
 
@@ -184,98 +169,82 @@ func TestTUIYankFromQueueRequiresCompletedJob(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestTUIFetchReviewAndCopySuccess(t *testing.T) {
+func TestTUIFetchReviewAndCopy(t *testing.T) {
 	t.Parallel()
-	mock := &mockClipboard{}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Review content for clipboard"), ID: 1, JobID: 123, Agent: "test", Output: "Review content for clipboard",
-		},
-		nil,
-	))
-	m.clipboard = mock
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.NoError(t, result.err)
-
-	expectedContent := "Review #123\n\nReview content for clipboard"
-	assert.Equal(t, expectedContent, mock.lastText)
-}
-
-func TestTUIFetchReviewAndCopyIncludesComments(t *testing.T) {
-	t.Parallel()
-	mock := &mockClipboard{}
-
-	responses := []storage.Response{
+	review := func(output string) storage.Review {
+		return storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict(output), ID: 1, JobID: 123, Agent: "test", Output: output,
+		}
+	}
+	injected := makeJob(123, withRepoPath("/path/to/repo"), withRef("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"))
+	tests := []struct {
+		name         string
+		handler      http.HandlerFunc
+		clipboardErr error
+		job          *storage.ReviewJob
+		wantText     string
+		wantContains []string
+		wantErr      string
+	}{
 		{
-			ID:        1,
-			Responder: "dev",
-			Response:  "This is expected behavior",
-			CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
+			name:     "success",
+			handler:  mockReviewHandler(review("Review content for clipboard"), nil),
+			wantText: "Review #123\n\nReview content for clipboard",
+		},
+		{
+			name: "includes comments",
+			handler: mockReviewHandler(review("Found an issue"), []storage.Response{{
+				ID: 1, Responder: "dev", Response: "This is expected behavior",
+				CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
+			}}),
+			wantContains: []string{"Found an issue", "--- Comments ---", "[Mar 10 09:00] dev:", "This is expected behavior"},
+		},
+		{
+			name:     "job header injected",
+			handler:  mockReviewHandler(review("Review content"), nil),
+			job:      &injected,
+			wantText: "Review #123 /path/to/repo a1b2c3d\n\nReview content",
+		},
+		{
+			name:    "not found",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			wantErr: "no review found",
+		},
+		{
+			name:    "empty output",
+			handler: mockReviewHandler(review(""), nil),
+			wantErr: "review has no content",
+		},
+		{
+			name:         "clipboard failure",
+			handler:      mockReviewHandler(review("Review content"), nil),
+			clipboardErr: fmt.Errorf("clipboard unavailable: pbcopy not found"),
+			wantErr:      "clipboard unavailable",
 		},
 	}
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Found an issue"), ID: 1, JobID: 123, Agent: "test", Output: "Found an issue",
-		},
-		responses,
-	))
-	m.clipboard = mock
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mock := &mockClipboard{err: tt.clipboardErr}
+			_, m := mockServerModel(t, tt.handler)
+			m.clipboard = mock
 
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-	require.NoError(t, result.err)
-
-	assert.Contains(t, mock.lastText, "Found an issue")
-	assert.Contains(t, mock.lastText, "--- Comments ---")
-	assert.Contains(t, mock.lastText, "[Mar 10 09:00] dev:")
-	assert.Contains(t, mock.lastText, "This is expected behavior")
-}
-
-func TestTUIFetchReviewAndCopy404(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "no review found")
-}
-
-func TestTUIFetchReviewAndCopyEmptyOutput(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict(""), ID: 1, JobID: 123, Agent: "test", Output: "",
-		},
-		nil,
-	))
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "review has no content")
+			result, ok := m.fetchReviewAndCopy(123, tt.job)().(clipboardResultMsg)
+			require.True(t, ok)
+			if tt.wantErr != "" {
+				require.Error(t, result.err)
+				assert.Contains(t, result.err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, result.err)
+			if tt.wantText != "" {
+				assert.Equal(t, tt.wantText, mock.lastText)
+			}
+			for _, want := range tt.wantContains {
+				assert.Contains(t, mock.lastText, want)
+			}
+		})
+	}
 }
 
 func TestTUIClipboardWriteFailurePropagates(t *testing.T) {
@@ -298,55 +267,6 @@ func TestTUIClipboardWriteFailurePropagates(t *testing.T) {
 	require.Error(t, result.err)
 
 	assert.Contains(t, result.err.Error(), "clipboard unavailable")
-}
-
-func TestTUIFetchReviewAndCopyClipboardFailure(t *testing.T) {
-	t.Parallel()
-	mock := &mockClipboard{err: fmt.Errorf("clipboard unavailable: pbcopy not found")}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Review content"), ID: 1, JobID: 123, Agent: "test", Output: "Review content",
-		},
-		nil,
-	))
-	m.clipboard = mock
-
-	cmd := m.fetchReviewAndCopy(123, nil)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.Error(t, result.err)
-
-	assert.Contains(t, result.err.Error(), "clipboard unavailable")
-}
-
-func TestTUIFetchReviewAndCopyJobInjection(t *testing.T) {
-	t.Parallel()
-	mock := &mockClipboard{}
-
-	_, m := mockServerModel(t, mockReviewHandler(
-		storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Review content"), ID: 42, JobID: 123, Agent: "test", Output: "Review content",
-		},
-		nil,
-	))
-	m.clipboard = mock
-
-	j := makeJob(123, withRepoPath("/path/to/repo"), withRef("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"))
-
-	cmd := m.fetchReviewAndCopy(123, &j)
-	msg := cmd()
-
-	result, ok := msg.(clipboardResultMsg)
-	assert.True(t, ok)
-
-	require.NoError(t, result.err)
-
-	expectedContent := "Review #123 /path/to/repo a1b2c3d\n\nReview content"
-	assert.Equal(t, expectedContent, mock.lastText)
 }
 
 func TestFormatClipboardContent(t *testing.T) {
@@ -588,16 +508,10 @@ func TestOSC52ClipboardWritesEscapeSequence(t *testing.T) {
 	assert.Contains(t, output, "\x1b]52;")
 	// The base64-encoded content of "hello clipboard" is aGVsbG8gY2xpcGJvYXJk
 	assert.Contains(t, output, "aGVsbG8gY2xpcGJvYXJk")
-}
 
-func TestOSC52ClipboardEmptyText(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	cb := &osc52Clipboard{output: &buf}
-
-	err := cb.WriteText("")
-	require.NoError(t, err)
-	// An empty string still produces a valid OSC52 sequence (clears clipboard)
+	// An empty string still produces a valid OSC52 sequence (clears clipboard).
+	buf.Reset()
+	require.NoError(t, cb.WriteText(""))
 	assert.Contains(t, buf.String(), "\x1b]52;")
 }
 

@@ -83,7 +83,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".roborev.toml")
 	globalPath := filepath.Join(dir, "config.toml")
-	require.NoError(t, SaveRepoConfigToWithExplicitKeys(path, &RepoConfig{Agent: "test"}, "agent"))
+	require.NoError(t, UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent"))
 	cfg, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Empty(t, cfg.KataRubrics.Mode)
@@ -95,7 +95,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 	assert.Equal(t, "current", reloadedGlobal.KataRubrics.Mode)
 
 	repoCfg := &RepoConfig{KataRubrics: KataRubricsConfig{Mode: "off"}}
-	require.NoError(t, SaveRepoConfigToWithExplicitKeys(path, repoCfg, "kata_rubrics.mode"))
+	require.NoError(t, UpdateRepoField(path, repoCfg, "kata_rubrics.mode"))
 	reloadedRepo, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Equal(t, "off", reloadedRepo.KataRubrics.Mode)
@@ -103,13 +103,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 }
 
 func TestLoadRepoKataRubricsFromRef(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, ".roborev.toml", "[kata_rubrics]\nmode = ''\n")
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@example.com")
-	execGit(t, dir, "config", "user.name", "Test")
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "config")
+	dir := newCommittedRepo(t, ".roborev.toml", "[kata_rubrics]\nmode = ''\n")
 	_, err := LoadRepoConfigFromRef(dir, "HEAD")
 	require.ErrorContains(t, err, "kata_rubrics.mode")
 }

@@ -187,21 +187,9 @@ func evalExistingParentPath(path string) (string, bool) {
 		return "", false
 	}
 	clean := filepath.Clean(path)
-	existing := clean
-	remaining := ""
-	for existing != "." && existing != string(filepath.Separator) {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		remaining = filepath.Join(filepath.Base(existing), remaining)
-		existing = filepath.Dir(existing)
-	}
-	if existing == "." || existing == string(filepath.Separator) {
-		return cleanAbsPath(clean)
-	}
-	resolved, err := pathresolve.EvalSymlinks(existing)
+	resolved, err := pathresolve.EvalSymlinksAllowMissing(clean)
 	if err != nil {
 		return cleanAbsPath(clean)
 	}
-	return cleanAbsPath(filepath.Join(resolved, remaining))
+	return cleanAbsPath(resolved)
 }

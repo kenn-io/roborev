@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/rrf"
 	"go.kenn.io/kit/search/sqlquery"
+	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 )
@@ -83,15 +85,59 @@ func literalFTSQuery(query string) string {
 	return prepared.Match
 }
 
-// LiteralWordCount counts whitespace fields that contribute lexical tokens.
-func LiteralWordCount(query string) int {
-	count := 0
-	for word := range strings.FieldsSeq(query) {
+func queryWords(query string) (ordinary, unspaced []string) {
+	for field := range strings.FieldsSeq(query) {
+		words, parts := lexical.SplitUnspaced(field)
+		ordinary = append(ordinary, words...)
+		unspaced = append(unspaced, parts...)
+	}
+	return ordinary, unspaced
+}
+
+// unicode61 can index adjoining Latin and Han text as one token.
+func splitQuery(query string) (string, []string) {
+	ordinary, unspaced := queryWords(query)
+	if len(unspaced) == 0 {
+		return literalFTSQuery(strings.Join(ordinary, " ")), nil
+	}
+	return "", appendSearchable(unspaced, ordinary)
+}
+
+func appendSearchable(dst, words []string) []string {
+	for _, word := range words {
 		if containsSearchToken(word) {
-			count++
+			dst = append(dst, word)
 		}
 	}
-	return count
+	return dst
+}
+
+// Bind long queries once.
+func lexicalTerms(words []string) (string, []any) {
+	if len(words) == 0 {
+		return "", nil
+	}
+	data, _ := json.Marshal(words)
+	return `terms AS MATERIALIZED (SELECT value AS word FROM json_each(?)), `, []any{string(data)}
+}
+
+// lexicalPredicate matches review_fts rows, which hold folded text, against
+// folded words.
+func lexicalPredicate(match string) sqlquery.Predicate {
+	if match != "" {
+		return sqlquery.Predicate{SQL: "review_fts MATCH ?", Args: []any{match}}
+	}
+	return sqlquery.Predicate{SQL: `NOT EXISTS (
+		SELECT 1 FROM terms AS w
+		 WHERE instr(review_fts.content, w.word) = 0
+		   AND instr(review_fts.identifiers, w.word) = 0
+	)`}
+}
+
+// LiteralWordCount counts the searchable words required for a lexical match.
+func LiteralWordCount(query string) int {
+	ordinary, unspaced := queryWords(query)
+	return len(unspaced) + len(appendSearchable(ordinary[:0], ordinary))
 }
 
 func containsSearchToken(value string) bool {
@@ -154,31 +200,56 @@ func identifierFTSQuery(query string) string {
 	return "{identifiers} : " + prepared.Match
 }
 
+// unspacedExcerpt keeps 80 characters before word, or starts at the top for
+// identifier-only hits. It returns one code point past the limit so the caller
+// can tell whether the last character is whole.
+func unspacedExcerpt(word string) sqlquery.Predicate {
+	around := fmt.Sprintf(`CASE WHEN instr(review_fts.content, ?) > 81 THEN '… ' ELSE '' END ||
+    substr(review_fts.content, max(1, instr(review_fts.content, ?) - 80), %d)`, excerptRuneLimit+1)
+	return sqlquery.Predicate{SQL: around, Args: []any{word, word}}
+}
+
 // lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
 // groups. It then loads every matching member of the selected groups.
 func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, window int) sqlquery.Query {
-	match := literalFTSQuery(query)
-	if match == "" {
+	match, words := splitQuery(query)
+	if match == "" && len(words) == 0 {
 		return sqlquery.Query{SQL: `SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0`}
 	}
 	predicate := filterPredicate(filters)
-	exact := `instr(char(10) || lower(d.identifiers) || char(10), char(10) || lower(?) || char(10)) > 0`
+	// Folding ASCII only lowercases it, and lower is much faster.
+	exact := `instr(char(10) || CASE WHEN octet_length(d.identifiers) = length(d.identifiers)
+		THEN lower(d.identifiers) ELSE roborev_fold(d.identifiers) END || char(10), char(10) || ? || char(10)) > 0`
 	exactArgs := []any{query}
 	if isSHAPrefix(query) {
-		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'`
-		exactArgs = append(exactArgs, query)
+		exact += ` OR lower(COALESCE(d.commit_sha, '')) LIKE lower(?) || '%'
+			OR (instr(d.git_ref, '..') > 0 AND
+				(d.git_ref LIKE ? || '%' OR d.git_ref LIKE '%..' || ? || '%'))`
+		exactArgs = append(exactArgs, query, query, query)
 	}
 	finished := finishedTime("d.finished_at")
 	lexOrder := `score DESC, finished_key DESC, job_id DESC, doc_key ASC`
 	order := `identifier DESC, ` + lexOrder
+	win := lexicalPredicate(match)
+	hits := lexicalPredicate(match)
+	source := "review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid"
+	members := "review_fts JOIN mates ON mates.rid = review_fts.rowid"
+	score := "-bm25(review_fts)"
+	excerpt := "snippet(review_fts, 1, '', '', ' … ', 32)"
+	if match == "" {
+		// CROSS JOIN looks up each mate by rowid instead of scanning review_fts.
+		members, score = "mates CROSS JOIN review_fts ON review_fts.rowid = mates.rid", "0"
+		around := unspacedExcerpt(words[0])
+		excerpt, hits.Args = around.SQL, append(around.Args, hits.Args...)
+	}
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
-	               -bm25(review_fts) AS score
-	          FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
-	         WHERE (SELECT n FROM idg) < ? AND review_fts MATCH ? AND (` + predicate.SQL + `)
+	               ` + score + ` AS score
+	          FROM ` + source + `
+	         WHERE (SELECT n FROM idg) < ? AND ` + win.SQL + ` AND (` + predicate.SQL + `)
 	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
-	var args []any
+	terms, args := lexicalTerms(words)
 	statement := `
-	WITH ident AS MATERIALIZED (
+	WITH ` + terms + `ident AS MATERIALIZED (
 		SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key
 		  FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
 		 WHERE review_fts MATCH ? AND (` + exact + `) AND (` + predicate.SQL + `)
@@ -208,11 +279,11 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		 WHERE (` + predicate.SQL + `)
 	),
 	hits AS MATERIALIZED (
-		SELECT review_fts.rowid AS rid,
-		       CASE WHEN NOT mates.identifier THEN -bm25(review_fts) END AS score,
-		       CASE WHEN NOT mates.identifier THEN snippet(review_fts, 1, char(57344), char(57345), ' … ', 32) END AS excerpt
-		  FROM review_fts JOIN mates ON mates.rid = review_fts.rowid
-		 WHERE review_fts MATCH ?
+		SELECT mates.rid,
+		       CASE WHEN NOT mates.identifier THEN ` + score + ` END AS score,
+		       CASE WHEN NOT mates.identifier THEN ` + excerpt + ` END AS excerpt
+		  FROM ` + members + `
+		 WHERE ` + hits.SQL + `
 	),
 	members AS MATERIALIZED (
 		SELECT mates.group_key, mates.doc_key, mates.job_id, mates.finished_key, mates.group_rank,
@@ -229,12 +300,13 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
 	args = append(args, window)
-	args = append(args, groupLimit, match)
+	args = append(args, groupLimit)
+	args = append(args, win.Args...)
 	args = append(args, predicate.Args...)
 	args = append(args, window, window, groupLimit, window, groupLimit, groupLimit)
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
-	args = append(args, match)
+	args = append(args, hits.Args...)
 	return sqlquery.Query{SQL: statement, Args: args}
 }
 
@@ -242,7 +314,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 func (index *Index) SearchLexical(
 	ctx context.Context, query string, filters SearchFilters, groupLimit int,
 ) ([]legGroup, error) {
-	query = strings.TrimSpace(query)
+	query = strings.TrimSpace(textmatch.Fold(query))
 	if query == "" || groupLimit <= 0 {
 		return nil, nil
 	}
@@ -388,7 +460,7 @@ func (index *Index) SemanticProbe(
 	return window.ProbeScore, window.HasProbe, nil
 }
 
-// mirrorContents returns the mirrored text of docKeys, for semantic excerpts.
+// mirrorContents returns the mirrored text of docKeys, for excerpts.
 func (index *Index) mirrorContents(ctx context.Context, docKeys []string) (map[string]string, error) {
 	contents := make(map[string]string, len(docKeys))
 	if len(docKeys) == 0 {

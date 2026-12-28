@@ -270,6 +270,9 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 			return fmt.Errorf("review requires JSON migration: %w", err)
 		}
 		review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
+		if fields.JobType == JobTypeSynthesis && fields.VerdictBool.Valid && fields.VerdictBool.Int64 == 0 && len(doc.Findings) == 0 && doc.Legacy == nil {
+			review.Output = IncompletePanelOutput(review.Output)
+		}
 	}
 	if fields.NonVoting != 0 {
 		review.Output = NonVotingBanner + review.Output
