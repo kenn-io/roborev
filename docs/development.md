@@ -61,8 +61,11 @@ release contract; roborev does not stamp it.
 
 `docker/release/Dockerfile` builds the web bundle and a `CGO_ENABLED=0` binary
 with `Distribution` set to `docker` and no telemetry key. The runtime stage is
-Debian rather than Alpine: `internal/proctrack` uses purego, which links the
-binary against the glibc loader even without cgo.
+distroless Debian 13 with glibc: `internal/proctrack` uses purego, which links
+the binary against the glibc loader even without cgo.
+`docker/release/unpack-packages.sh` adds Git, tini, and the shell and tools that
+hooks and agents use. It takes them from the same Debian release and needs no
+emulation for a foreign architecture.
 
 ```bash
 docker buildx bake image --load --set image.tags=roborev:local
