@@ -12,7 +12,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
         - 'jdx/mise-action@v5.2.5'
-        - 'kenn-io/kit@v0.74.0'
+        - 'kenn-io/kit@v0.74.1'
         - 'step-security/codecov-action@v7.1.1'
         - 'step-security/paths-filter@v4.0.3'
         - 'step-security/setup-buildx-action@v4.4.1'
@@ -32,12 +32,12 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'kenn-io/kit@v0.74.0'
+        - 'kenn-io/kit@v0.74.1'
         - 'step-security/paths-filter@v4.0.3'
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'kenn-io/kit@v0.74.0'
+        - 'kenn-io/kit@v0.74.1'
         - 'step-security/jactionlint@v2.2.0'
 dependencies:
     'actions/cache@v6.1.0':
@@ -98,9 +98,9 @@ dependencies:
         uses:
             - 'actions/checkout@v7.0.1'
             - 'actions/setup-go@v7.0.0'
-    'kenn-io/kit@v0.74.0':
-        ref: 'v0.74.0'
-        commit: 'sha1-481672562c1ab586cf7ba8dd3abb888780402bbe'
+    'kenn-io/kit@v0.74.1':
+        ref: 'v0.74.1'
+        commit: 'sha1-849dfc9e7e0dcb694b41083aa546b12721e52010'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/codecov-action@v7.1.1':
