@@ -687,7 +687,7 @@ func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
 	decodeText(t, result, &out)
 	require.NotNil(t, out.Job)
 	assert.Nil(t, out.SynthesisJobID, "a synthesis parent does not point elsewhere")
-	assert.Len(t, queries, 1, "only member detail looks up its run")
+	assert.Equal(t, []JobsQuery{{PanelRun: run}, {PanelRun: run}}, queries)
 }
 
 func TestBackendErrorsCarryStableCodes(t *testing.T) {

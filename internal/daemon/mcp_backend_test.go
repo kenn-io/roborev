@@ -243,6 +243,30 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
 		return out.Jobs
 	}
+	type reviewer struct {
+		JobID     int64  `json:"job_id"`
+		Name      string `json:"name"`
+		Status    string `json:"status"`
+		Verdict   string `json:"verdict"`
+		NonVoting *bool  `json:"non_voting"`
+	}
+	type review struct {
+		State          string     `json:"review_state"`
+		Job            job        `json:"job"`
+		SynthesisJobID int64      `json:"synthesis_job_id"`
+		Members        []reviewer `json:"panel_members"`
+	}
+	get := func(id int64) review {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "roborev_get_review", Arguments: map[string]any{"job_id": id},
+		})
+		require.NoError(t, err)
+		require.False(t, result.IsError, "%v", result.Content)
+		var out review
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+		return out
+	}
 	parents := list(map[string]any{})
 	require.Len(t, parents, 2)
 	assert.Len(t, list(map[string]any{"include_panel_members": true}), 6)
@@ -250,6 +274,18 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 		require.Equal(t, storage.PanelRoleSynthesis, parent.Role)
 		jobs := list(map[string]any{"panel_run": parent.Run})
 		require.Len(t, jobs, 3)
+		ids := map[string]int64{}
+		for _, member := range jobs {
+			ids[member.Name] = member.ID
+		}
+		reviewers := []reviewer{
+			{JobID: ids["alpha"], Name: "alpha", Status: "done", Verdict: "fail", NonVoting: new(false)},
+			{JobID: ids["trial"], Name: "trial", Status: "done", Verdict: "fail", NonVoting: new(true)},
+		}
+		synthesis := get(parent.ID)
+		assert.Equal(t, "pending", synthesis.State, "members are readable before synthesis finishes")
+		assert.Equal(t, reviewers, synthesis.Members)
+		assert.Zero(t, synthesis.SynthesisJobID)
 		var names []string
 		for _, member := range jobs {
 			require.Equal(t, parent.Run, member.Run)
@@ -258,16 +294,8 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 			}
 			names = append(names, member.Name)
 			assert.Equal(t, new(member.Name == "trial"), member.NonVoting)
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
-				Name: "roborev_get_review", Arguments: map[string]any{"job_id": member.ID},
-			})
-			require.NoError(t, err)
-			require.False(t, result.IsError, "%v", result.Content)
-			var out struct {
-				Job            job   `json:"job"`
-				SynthesisJobID int64 `json:"synthesis_job_id"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+			out := get(member.ID)
+			assert.Equal(t, reviewers, out.Members)
 			assert.Equal(t, storage.PanelRoleMember, member.Role)
 			assert.Equal(t, member, out.Job)
 			assert.Equal(t, parent.ID, out.SynthesisJobID)
