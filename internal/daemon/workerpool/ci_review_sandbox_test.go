@@ -28,7 +28,8 @@ func claimCIJob(t *testing.T, tc *workerTestContext, jobID int64, agentName stri
 	return job
 }
 
-// A CI review that cannot be sandboxed must fail without starting its agent.
+// A CI review that cannot be sandboxed must fail without starting its agent,
+// and moving to a backup agent must not take it out of the sandbox.
 func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires shell fixture")
@@ -37,6 +38,7 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 		for _, tt := range []struct{ name, wantErr string }{
 			{"unsupported agent", "ci.sandbox_reviews runs only Codex"},
 			{"unusable sandbox", "sandbox nono checksum mismatch"},
+			{"unsupported agent with Codex backup", "sandbox nono checksum mismatch"},
 		} {
 			t.Run(role+"/"+tt.name, func(t *testing.T) {
 				tc := newWorkerTestContext(t, 1)
@@ -54,8 +56,8 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 
 				agentName := "codex"
 				called := false
-				if tt.name == "unsupported agent" {
-					agentName = "sandbox-" + role
+				if tt.name != "unusable sandbox" {
+					agentName = strings.ReplaceAll("sandbox "+role+" "+tt.name, " ", "-")
 					jobtest.RegisterNeverCalledAgent(t, agentName, &called)
 				}
 				run, members, synth := enqueuePanelRun(t, tc, "sandbox", []jobtest.MemberSpec{{Name: "a", Agent: "test"}, {Name: "b", Agent: "test"}})
@@ -67,7 +69,17 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 					require.NoError(t, tc.DB.MaybeReleasePanelSynthesis(run))
 					jobID = synth.ID
 				}
-				tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, jobID, agentName))
+				job := claimCIJob(t, tc, jobID, agentName)
+				if tt.name == "unsupported agent with Codex backup" {
+					job.BackupAgent = "codex"
+					tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
+					requeued, err := tc.DB.GetJobByID(jobID)
+					require.NoError(t, err)
+					require.Equal(t, storage.JobStatusQueued, requeued.Status, requeued.Error)
+					require.Equal(t, "codex", requeued.Agent)
+					job = claimCIJob(t, tc, jobID, "codex")
+				}
+				tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
 
 				failed, err := tc.DB.GetJobByID(jobID)
 				require.NoError(t, err)

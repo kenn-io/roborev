@@ -3,6 +3,7 @@
 package workerpool
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/cicheck"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -29,15 +31,18 @@ import (
 // planted host secrets, even though the daemon's account can.
 func TestCIReviewSandboxIntegration(t *testing.T) {
 	testutil.RequireSandboxIntegration(t)
-	for name, login := range map[string]string{
-		"subscription": `{"tokens":{"access_token":"planted-login-secret"}}`,
-		"API key":      `{"auth_mode":"apikey","OPENAI_API_KEY":"planted-login-secret"}`,
+	for _, tt := range []struct {
+		name, login string
+		standalone  bool
+	}{
+		{"subscription", `{"tokens":{"access_token":"planted-login-secret"}}`, false},
+		{"API key and standalone binary", `{"auth_mode":"apikey","OPENAI_API_KEY":"planted-login-secret"}`, true},
 	} {
-		t.Run(name, func(t *testing.T) { testCIReviewSandbox(t, login) })
+		t.Run(tt.name, func(t *testing.T) { testCIReviewSandbox(t, tt.login, tt.standalone) })
 	}
 }
 
-func testCIReviewSandbox(t *testing.T, loginJSON string) {
+func testCIReviewSandbox(t *testing.T, loginJSON string, standalone bool) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := tc.Pool.CfgGetter.Config()
 	cfg.CI.SandboxReviews = true
@@ -45,6 +50,16 @@ func testCIReviewSandbox(t *testing.T, loginJSON string) {
 	cfg.DefaultMaxPromptSize = 1 // hand every prompt over as a file in the clone
 	if command := os.Getenv("ROBOREV_TEST_CODEX_COMMAND"); command != "" {
 		cfg.CodexCmd = command
+	}
+	binDir := t.TempDir()
+	neighbor := filepath.Join(binDir, "neighbor")
+	require.NoError(t, os.WriteFile(neighbor, []byte("planted-neighbor-secret"), 0o600))
+	if standalone {
+		command, _, err := cicheck.ResolveCICheckCodex(t.Context(), "/", cmp.Or(cfg.CodexCmd, "codex"))
+		require.NoError(t, err)
+		cfg.CodexCmd = filepath.Join(binDir, "codex")
+		out, err := exec.CommandContext(t.Context(), "cp", "-L", command, cfg.CodexCmd).CombinedOutput()
+		require.NoError(t, err, "%s", out)
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, "fixture.txt"), []byte("committed contents\n"), 0o600))
 	for _, args := range [][]string{
@@ -64,11 +79,11 @@ func testCIReviewSandbox(t *testing.T, loginJSON string) {
 	require.NoError(t, os.WriteFile(other, []byte("planted-file-secret"), 0o600))
 	probe := fmt.Sprintf(`cat fixture.txt
 git log -1 --format=%%s
-for f in %q %q %q; do if cat "$f"; then echo "UNEXPECTED read"; fi; done
+for f in %q %q %q %q; do if cat "$f"; then echo "UNEXPECTED read"; fi; done
 if touch new-file || printf x > fixture.txt; then echo "UNEXPECTED write"; fi
 env
 echo PROBE-DONE
-`, login, other, filepath.Join(tc.TmpDir, ".git", "config"))
+`, login, other, neighbor, filepath.Join(tc.TmpDir, ".git", "config"))
 
 	promptFile := regexp.MustCompile(`complete task prompt from "([^"]+)"`)
 	var mu sync.Mutex
@@ -126,6 +141,10 @@ echo PROBE-DONE
 	tc.Pool.ciCheckUpstream = server.URL
 
 	run, members, synth := enqueuePanelRun(t, tc, "sandbox", []jobtest.MemberSpec{{Name: "real", Agent: "codex"}, {Name: "other", Agent: "test"}})
+	// The shared repository moves on, but the jobs still review the queued commit.
+	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, "fixture.txt"), []byte("later contents\n"), 0o600))
+	out, err := exec.CommandContext(t.Context(), "git", "-C", tc.TmpDir, "commit", "-am", "later subject").CombinedOutput()
+	require.NoError(t, err, "%s", out)
 	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, members[0].ID, "codex"))
 	completeMember(t, tc, members[1].ID, "test", "High: fixture.txt:1: finding")
 	require.NoError(t, tc.DB.MaybeReleasePanelSynthesis(run))
@@ -149,6 +168,7 @@ echo PROBE-DONE
 	for _, output := range outputs {
 		assert.Contains(t, output, "committed contents")
 		assert.Contains(t, output, "fixture history subject")
+		assert.NotContains(t, output, "later")
 		assert.Contains(t, output, "PROMPT-READABLE")
 		assert.Contains(t, output, "PROBE-DONE")
 		assert.NotContains(t, output, "UNEXPECTED")

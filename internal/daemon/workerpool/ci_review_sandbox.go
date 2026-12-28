@@ -55,12 +55,12 @@ func (wp *WorkerPool) sandboxCIReviewAgent(ctx context.Context, job *storage.Rev
 	if !ok {
 		return nil, fmt.Errorf("%w, not %s", errCIReviewSandboxAgent, a.Name())
 	}
-	command, codexDir, err := cicheck.ResolveCICheckCodex(ctx, "/", codex.Command)
+	command, codexPath, err := cicheck.ResolveCICheckCodex(ctx, "/", codex.Command)
 	if err != nil {
 		return nil, err
 	}
 	miseRoots, miseBins, miseData := ciCheckMisePaths(ctx, log.Writer())
-	readPaths := append([]string{codexDir, s.objects, s.repo}, miseRoots...)
+	readPaths := append([]string{codexPath, s.objects, s.repo}, miseRoots...)
 	if err := validateCICheckReadPaths(readPaths); err != nil {
 		return nil, err
 	}

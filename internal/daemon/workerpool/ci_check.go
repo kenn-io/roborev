@@ -288,7 +288,7 @@ type ciCheckRun struct {
 // prepareCICheck checks out the committed input before warming can update metadata.
 // Its caller owns both checkouts until cleanup returns.
 func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob, command string, gitEnv []string, out io.Writer) (run ciCheckRun, err error) {
-	command, codexDir, err := cicheck.ResolveCICheckCodex(ctx, "/", command)
+	command, codexPath, err := cicheck.ResolveCICheckCodex(ctx, "/", command)
 	if err != nil {
 		return
 	}
@@ -310,7 +310,7 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 		return
 	}
 	run.Command = command
-	readPaths := []string{codexDir}
+	readPaths := []string{codexPath}
 	miseRoots, miseBins, miseData := ciCheckMisePaths(ctx, out)
 	readPaths = append(readPaths, miseRoots...)
 	toolPath := ciSandboxToolPath(miseBins)

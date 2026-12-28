@@ -13,7 +13,9 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-// ResolveCICheckCodex returns the Codex command and the directory the sandbox must read to run it.
+// ResolveCICheckCodex returns the Codex command and the path the sandbox must read to run it.
+// A standalone binary is granted alone, because its directory, such as ~/.local/bin, can hold
+// other files. The npm package's directory holds only Codex and its helper programs.
 func ResolveCICheckCodex(ctx context.Context, dir, command string) (string, string, error) {
 	codex, err := ResolveCICheckCommand(ctx, dir, command)
 	if err != nil {
@@ -37,9 +39,9 @@ func ResolveCICheckCodex(ctx context.Context, dir, command string) (string, stri
 		if err != nil {
 			return "", "", fmt.Errorf("find checker Codex native package: %w", err)
 		}
-		codex = real
+		return real, filepath.Dir(real), nil
 	}
-	return codex, filepath.Dir(real), nil
+	return codex, real, nil
 }
 
 func ResolveCICheckCommand(ctx context.Context, dir, name string) (string, error) {

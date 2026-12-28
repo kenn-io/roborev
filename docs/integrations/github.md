@@ -1036,7 +1036,8 @@ Before you turn the setting on:
     [sandboxed Codex runs](/docs/agents/#sandboxed-codex-runs). Codex must be a
     native binary or the npm package installed by mise, as for the checker.
 - Use Codex for every CI reviewer, for synthesis, and for their backups. A job
-    on another agent fails.
+    on another agent does not start it: the job moves to its Codex backup, still
+    in the sandbox, or fails without one.
 - Set `check_log_dir` to an absolute directory that AgentsView reads if you want
     session logs and costs. Without it, each session is deleted with its job and
     roborev records tokens but no cost.
