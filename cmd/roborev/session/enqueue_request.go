@@ -1,4 +1,4 @@
-package main
+package session
 
 import (
 	"encoding/json/v2"
@@ -8,7 +8,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
-func encodeEnqueueRequest(req daemon.EnqueueRequest) ([]byte, error) {
+func EncodeEnqueueRequest(req daemon.EnqueueRequest) ([]byte, error) {
 	// Repair display text only. Changing a ref or repository path could select a different review target.
 	req.CustomPrompt = strings.ToValidUTF8(req.CustomPrompt, "\uFFFD")
 	for i, path := range req.AnalysisFiles {

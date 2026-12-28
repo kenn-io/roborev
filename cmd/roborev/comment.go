@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/internal/editor"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -178,7 +179,7 @@ Examples:
 				body, _ := io.ReadAll(resp.Body)
 				var problem generated.ErrorModel
 				if json.Unmarshal(body, &problem) == nil && problem.Detail != nil {
-					return daemonRequestError("failed to add comment", problem)
+					return session.DaemonRequestError("failed to add comment", problem)
 				}
 				return fmt.Errorf("failed to add comment: %s", body)
 			}
@@ -198,7 +199,7 @@ Examples:
 					return fmt.Errorf("comment recorded on job %d but close failed: %w", jobID, err)
 				}
 				fmt.Printf("Job %d closed\n", jobID)
-				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)
+				session.ReportActionOutput(os.Stdout, telemetry.EventReviewClosed)
 			}
 			return nil
 		},
@@ -253,7 +254,7 @@ func closeCmd() *cobra.Command {
 
 			if closed {
 				fmt.Printf("Job %d closed\n", jobID)
-				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)
+				session.ReportActionOutput(os.Stdout, telemetry.EventReviewClosed)
 			} else {
 				fmt.Printf("Job %d reopened\n", jobID)
 			}

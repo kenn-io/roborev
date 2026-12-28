@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -1449,7 +1450,7 @@ func TestCoreActionRefineCommit(t *testing.T) {
 	for _, mode := range []string{"terminal", "commit failure"} {
 		t.Run(mode, func(t *testing.T) {
 			resetCLIUse(t)
-			cliOutputIsTerminal = func(io.Writer) bool { return true }
+			session.CLIOutputIsTerminal = func(io.Writer) bool { return true }
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			originalUnsafe := agent.AllowUnsafeAgents()
 			originalDelay := postCommitWaitDelay

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/cmd/roborev/internal/texttable"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -88,7 +89,7 @@ Shows the display name, path, and number of reviews for each repository.`,
 
 			result, err := api.ListRepos(cmd.Context(), &generated.ListReposRequestOptions{Query: &generated.ListReposQuery{ReviewCounts: new(true)}})
 			if err != nil {
-				return daemonRequestError("list repos", err)
+				return session.DaemonRequestError("list repos", err)
 			}
 
 			repos := result.Repos
@@ -149,7 +150,7 @@ Examples:
 
 			stats, err := id.History(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get repository", err)
+				return session.DaemonRequestError("get repository", err)
 			}
 
 			// Remove this check once the oldest supported --server daemon provides review counts.
@@ -242,7 +243,7 @@ Examples:
 			identifier := id.Root
 			stats, err := id.Lookup(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get repository", err)
+				return session.DaemonRequestError("get repository", err)
 			}
 			if stats != nil && filepath.IsAbs(stats.Repo.RootPath) {
 				identifier = stats.Repo.RootPath
@@ -251,7 +252,7 @@ Examples:
 				Body: &generated.RenameRepoBody{Identifier: identifier, Name: newName, ByPath: filepath.IsAbs(identifier)},
 			})
 			if err != nil {
-				return daemonRequestError("rename repo", err)
+				return session.DaemonRequestError("rename repo", err)
 			}
 
 			fmt.Printf("Renamed repository to %q\n", newName)
@@ -330,7 +331,7 @@ Examples:
 
 			stats, err := id.Get(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get repository", err)
+				return session.DaemonRequestError("get repository", err)
 			}
 			repo := stats.Repo
 
@@ -342,7 +343,7 @@ Examples:
 			if _, err := api.MoveRepo(cmd.Context(), &generated.MoveRepoRequestOptions{
 				Body: &generated.MoveRepoBody{RepoID: repo.ID, Path: newPath, Identity: newIdentity},
 			}); err != nil {
-				return daemonRequestError("move repo", err)
+				return session.DaemonRequestError("move repo", err)
 			}
 
 			fmt.Printf("Moved repository %q to %s\n", repo.Name, newPath)
@@ -389,7 +390,7 @@ Examples:
 
 			stats, err := id.Get(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get repository", err)
+				return session.DaemonRequestError("get repository", err)
 			}
 			repo := stats.Repo
 
@@ -415,7 +416,7 @@ Examples:
 			if _, err := api.DeleteRepo(cmd.Context(), &generated.DeleteRepoRequestOptions{
 				Body: &generated.DeleteRepoBody{RepoID: repo.ID, Cascade: cascade},
 			}); err != nil {
-				return daemonRequestError("delete repo", err)
+				return session.DaemonRequestError("delete repo", err)
 			}
 
 			if cascade {
@@ -495,11 +496,11 @@ Examples:
 
 			sourceStats, err := id.Get(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get source repository", err)
+				return session.DaemonRequestError("get source repository", err)
 			}
 			targetStats, err := targetID.Get(cmd.Context(), api)
 			if err != nil {
-				return daemonRequestError("get target repository", err)
+				return session.DaemonRequestError("get target repository", err)
 			}
 			source, target := sourceStats.Repo, targetStats.Repo
 			if source.ID == target.ID {
@@ -525,7 +526,7 @@ Examples:
 				Body: &generated.MergeReposBody{SourceID: source.ID, TargetID: target.ID},
 			})
 			if err != nil {
-				return daemonRequestError("merge repos", err)
+				return session.DaemonRequestError("merge repos", err)
 			}
 
 			fmt.Printf("Merged %d jobs from %q into %q\n", result.Moved, source.Name, target.Name)

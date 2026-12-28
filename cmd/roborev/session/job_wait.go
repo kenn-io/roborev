@@ -1,6 +1,4 @@
-// ABOUTME: Shared helper functions for job polling and completion
-// ABOUTME: Consolidates duplicate polling logic from compact, analyze, fix, and run commands
-package main
+package session
 
 import (
 	"context"
@@ -16,14 +14,14 @@ import (
 	"go.kenn.io/roborev/internal/streamfmt"
 )
 
-// waitForJobCompletion polls a job until it completes, streaming output if provided.
+// WaitForJobCompletion polls a job until it completes, streaming output if provided.
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
-func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
-	api := newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+func WaitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
+	api := NewDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
 	lastOutputLen := 0
 	lastStatus := ""
 	waitDots := 0
-	var pause queuePauseNotice
+	var pause QueuePauseNotice
 
 	for {
 		select {
@@ -32,11 +30,11 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 		case <-time.After(lifecycle.PollStartInterval):
 		}
 
-		job, err := api.getJob(ctx, jobID)
+		job, err := api.GetJob(ctx, jobID)
 		if err != nil {
 			if _, ok := errors.AsType[*lifecycle.DaemonEndpointSelectionError](err); ok {
 				if errors.Is(err, lifecycle.ErrDaemonNotRunning) {
-					api = newDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
+					api = NewDaemonReviewAPI(serverAddr, lifecycle.GetDaemonHTTPClientForURL(serverAddr, 30*time.Second))
 					continue
 				}
 				return nil, err
@@ -61,7 +59,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		// Show dots while waiting (before any output appears)
 		if output != nil && job.Status == storage.JobStatusQueued {
-			pause.check(ctx, lifecycle.GetDaemonEndpoint(), output)
+			pause.Check(ctx, lifecycle.GetDaemonEndpoint(), output)
 			waitDots++
 			if waitDots%2 == 0 { // Show dot every 2 seconds
 				fmt.Fprint(output, ".")
@@ -77,7 +75,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		// Stream partial output while running
 		if output != nil && job.Status == storage.JobStatusRunning {
-			review, err := api.getReview(ctx, jobID, "review")
+			review, err := api.GetReview(ctx, jobID, "review")
 			if daemon.IsDaemonAccessError(err) {
 				return nil, err
 			}
@@ -93,7 +91,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		switch job.Status {
 		case storage.JobStatusDone:
-			review, err := api.getReview(ctx, jobID, "review")
+			review, err := api.GetReview(ctx, jobID, "review")
 			if err != nil {
 				return nil, err
 			}
@@ -114,18 +112,18 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 	}
 }
 
-func outsideRepositoryError(command string) error {
-	command = followupCommand(lifecycle.GetDaemonEndpoint()) + " " + command
+func OutsideRepositoryError(command string) error {
+	command = FollowupCommand(lifecycle.GetDaemonEndpoint()) + " " + command
 	return cli.WithHint(cli.InvalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., %s 42)", command)),
 		fmt.Sprintf("change into a git repository, or use a job ID: %s --job 42", command))
 }
 
-type queuePauseNotice struct {
+type QueuePauseNotice struct {
 	nextCheck time.Time
 	reported  bool
 }
 
-func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
+func (n *QueuePauseNotice) Check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
 	if ep.IsRemote() || n.reported || time.Now().Before(n.nextCheck) {
 		return
 	}
@@ -135,7 +133,7 @@ func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, 
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if status, err := lifecycle.FetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
-		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", followupCommand(ep))
+		fmt.Fprintf(output, "\nThe queue is paused. To resume it, run: %s daemon resume\n", FollowupCommand(ep))
 		n.reported = true
 	}
 }

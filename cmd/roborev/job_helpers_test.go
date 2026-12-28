@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -68,7 +69,7 @@ func TestWaitForJobCompletionReturnsNotFoundImmediately(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 
-	review, err := waitForJobCompletion(ctx, server.URL, 123, nil)
+	review, err := session.WaitForJobCompletion(ctx, server.URL, 123, nil)
 	require.Error(t, err)
 	assert.Nil(t, review)
 	require.ErrorIs(t, err, lifecycle.ErrJobNotFound)
@@ -106,7 +107,7 @@ func TestAuthJobPollingStopsOnTerminalDenial(t *testing.T) {
 			patchServerAddr(t, server.URL)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			review, err := waitForJobCompletion(ctx, server.URL, 23, io.Discard)
+			review, err := session.WaitForJobCompletion(ctx, server.URL, 23, io.Discard)
 			wantErr := daemon.ErrDaemonAccessDenied
 			if tc.brokenConfig {
 				wantErr = daemon.ErrClientConfig
@@ -165,7 +166,7 @@ func TestWaitForJobCompletionRecoversWhenRuntimeAppears(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		review, err := waitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
+		review, err := session.WaitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
 		require.NoError(t, err)
 		require.NotNil(t, review)
 		assert.Equal(t, "completed", review.Output)
@@ -187,7 +188,7 @@ func TestWaitForJobCompletionPropagatesDiscoveryError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		_, err := waitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
+		_, err := session.WaitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
 		require.ErrorIs(t, err, wantErr)
 	})
 	assert.Equal(t, 1, discoveries)
@@ -204,7 +205,7 @@ func TestWaitForJobCompletionStopsWhenDaemonMoves(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		_, err := waitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
+		_, err := session.WaitForJobCompletion(ctx, lifecycle.DefaultDaemonEndpoint().BaseURL(), 123, nil)
 		require.ErrorIs(t, err, lifecycle.ErrDaemonEndpointChanged)
 		require.ErrorContains(t, err, "from http://127.0.0.1:7373 to http://127.0.0.1:7474")
 	})
