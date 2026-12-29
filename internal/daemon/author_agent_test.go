@@ -221,6 +221,21 @@ func TestAuthorAgentRerunAfterFailover(t *testing.T) {
 	assert.Equal(t, "claude-code", claim().Agent)
 }
 
+func TestAuthorAgentSignInRecoveryWithoutSavedReviewer(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	cfg := config.DefaultConfig()
+	cfg.ReviewAgent, cfg.ReviewAvoidAuthorAgent = "claude-code", true
+	job := &storage.ReviewJob{
+		RepoPath: t.TempDir(), JobType: storage.JobTypeReview, Agent: "codex",
+		Error:        agent.SignInErrorText("codex", "", "Not logged in"),
+		AuthorAgents: []string{"claude-code"},
+	}
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", opts.Agent)
+	assert.Contains(t, opts.SelfReviewReason, "codex")
+}
+
 func TestAuthorAgentRerunWhenBothAgentsWroteCommits(t *testing.T) {
 	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
 	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))

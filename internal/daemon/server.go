@@ -1261,16 +1261,24 @@ func resolveRerunOpts(
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
-	var selected agent.Agent
+	var (
+		selected         agent.Agent
+		selfReviewReason string
+	)
 	// An ordinary review that failed sign-in moves to the agent a new review
-	// would use now. If none is available, it keeps its stored agent.
-	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
+	// would use now. A fallback's sign-in error doesn't apply to the
+	// independent reviewer restored above.
+	restoringReviewer := rerunAgent != "" && len(job.AuthorAgents) > 0
+	if selectedAgent == "" && !restoringReviewer && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
-		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) && !slices.Contains(job.AuthorAgents, picked.Name()) {
+		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
 			selected, selectedAgent = picked, picked.Name()
+			if slices.Contains(job.AuthorAgents, selectedAgent) {
+				selfReviewReason = fmt.Sprintf("%s failed to sign in", job.Agent)
+			}
 		}
 	}
 	if selectedAgent != "" {
@@ -1325,8 +1333,9 @@ func resolveRerunOpts(
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
 		return storage.ReenqueueOpts{
-			Agent: storageName,
-			Model: model,
+			Agent:            storageName,
+			Model:            model,
+			SelfReviewReason: selfReviewReason,
 			// A backup chosen to avoid the author belongs to the original
 			// reviewer. Let the worker resolve the new reviewer's backup.
 			ResetBackup: len(job.AuthorAgents) > 0 && storageName != job.Agent,
