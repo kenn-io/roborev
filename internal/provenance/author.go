@@ -8,8 +8,10 @@ import (
 	"go.kenn.io/roborev/internal/agentname"
 )
 
-var coAuthorLine = regexp.MustCompile(`(?i)^Co-authored-by[ \t]*:.*<([^<>]+)>[ \t]*$`)
-var trailerKey = regexp.MustCompile(`^[[:alnum:]-]+[ \t]*[:=]`)
+var (
+	coAuthorLine = regexp.MustCompile(`(?i)^Co-authored-by[ \t]*:.*<([^<>]+)>[ \t]*$`)
+	trailerKey   = regexp.MustCompile(`^[[:alnum:]-]+[ \t]*[:=]`)
+)
 
 // agentByCoAuthorEmail lists the fixed addresses that agents sign commits with.
 // Whole domains are not matched, since a person at a vendor can be a co-author.
