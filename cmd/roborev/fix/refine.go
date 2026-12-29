@@ -1181,7 +1181,7 @@ retryImplementation:
 	}
 
 	changedMainSubmodules, err := autofix.ChangedSubmodules(
-		ctx, step.repoPath, before.submodules, false,
+		ctx, step.repoPath, before.submodules,
 	)
 	if err != nil {
 		cleanup()
@@ -1204,7 +1204,7 @@ retryImplementation:
 	}
 
 	changedSubmodules, err := autofix.ChangedSubmodules(
-		ctx, worktreePath, submodulesBeforeAgent, false,
+		ctx, worktreePath, submodulesBeforeAgent,
 	)
 	if err != nil {
 		cleanup()
@@ -1561,10 +1561,13 @@ func runRefineAllBranches(
 	var failedBranches []string
 	var waitErr error
 
+	const stopped = "stopped on branch %q and left its uncommitted changes in place"
 	for _, b := range branches {
-		// A skipped branch can leave a submodule on another commit. Any other
-		// change is an edit, which must not move to the next branch.
-		if !git.IsWorkingTreeClean(repoPath, "--ignore-submodules=all") {
+		edited, err := refineCheckoutEdited(ctx, repoPath)
+		if err != nil {
+			return err
+		}
+		if edited {
 			return fmt.Errorf("stopped before branch %q and left the uncommitted changes in place", b)
 		}
 		fmt.Printf("\n=== Refining branch %q ===\n", b)
@@ -1578,9 +1581,13 @@ func runRefineAllBranches(
 			continue
 		}
 		if !git.IsWorkingTreeClean(repoPath) {
-			// Checkout leaves a submodule on its old commit, which is not an edit.
+			if edited, err := refineCheckoutEdited(ctx, repoPath); err != nil {
+				return err
+			} else if edited {
+				return fmt.Errorf(stopped, b)
+			}
 			fmt.Printf(
-				"Warning: checkout of %q left changes, such as a different submodule commit (skipping)\n", b,
+				"Warning: branch %q uses a different submodule commit (skipping)\n", b,
 			)
 			failedBranches = append(failedBranches, b)
 			continue
@@ -1590,7 +1597,7 @@ func runRefineAllBranches(
 		branchOpts.branch = b
 		branchOpts.allBranches = false
 
-		err := runRefine(ctx, runContext{
+		err = runRefine(ctx, runContext{
 			WorkingDir: repoPath,
 		}, branchOpts)
 		if _, changed := errors.AsType[*planningStateError](err); changed {
@@ -1599,7 +1606,6 @@ func runRefineAllBranches(
 		}
 		if !git.IsWorkingTreeClean(repoPath) {
 			// The changes can be the user's, so leave them and the branch alone.
-			const stopped = "stopped on branch %q and left its uncommitted changes in place"
 			if err != nil {
 				return fmt.Errorf(stopped+": %w", b, err)
 			}
@@ -1615,6 +1621,15 @@ func runRefineAllBranches(
 			)
 			failedBranches = append(failedBranches, b)
 		}
+	}
+
+	// A canceled run still returns to the original branch.
+	edited, err := refineCheckoutEdited(context.WithoutCancel(ctx), repoPath)
+	if err != nil {
+		return err
+	}
+	if edited {
+		return fmt.Errorf(stopped, gitrepo.CurrentBranch(ctx, repoPath))
 	}
 
 	// Restore original branch (or detached HEAD)
@@ -1655,6 +1670,20 @@ func runRefineAllBranches(
 	}
 
 	return nil
+}
+
+// refineCheckoutEdited reports whether the checkout has uncommitted changes that
+// a switch would carry to another branch. A submodule on another commit does not
+// count, because Git leaves it there when it switches branches.
+func refineCheckoutEdited(ctx context.Context, repoPath string) (bool, error) {
+	if !git.IsWorkingTreeClean(repoPath, "--ignore-submodules=all") {
+		return true, nil
+	}
+	submodules, err := autofix.SnapshotSubmodules(ctx, repoPath)
+	if err != nil {
+		return false, fmt.Errorf("snapshot submodule state: %w", err)
+	}
+	return len(autofix.EditedSubmodules(submodules)) > 0, nil
 }
 
 func waitAbandoned(ctx context.Context, err error) bool {
@@ -1790,8 +1819,9 @@ func reviewRangeCoversRefineRange(
 	return err == nil && covers
 }
 
-// commitWithHookRetry attempts git.CreateCommit and, on failure,
-// runs the agent to fix whatever the hook complained about. Only
+// commitWithHookRetry commits the staged fix in the user's checkout, where hooks
+// find their installed dependencies. On failure, it runs the agent in a
+// temporary worktree to fix whatever the hook complained about. Only
 // retries when a hook (pre-commit, commit-msg, etc.) caused the
 // failure — other commit failures (missing identity, empty commit,
 // lockfile) are returned immediately. Retries up to 3 total attempts.
@@ -1822,7 +1852,7 @@ func commitWithHookRetry(
 		sha, err := git.CreateCommitWithOptions(ctx, repoPath, commitMsg, commitOpts)
 		if err == nil {
 			changedSubmodules, err := autofix.ChangedSubmodules(
-				ctx, repoPath, submodulesBeforeRetry, false,
+				ctx, repoPath, submodulesBeforeRetry,
 			)
 			if err != nil {
 				return "", rollbackRefineCommit(
@@ -1831,29 +1861,21 @@ func commitWithHookRetry(
 				)
 			}
 			if len(changedSubmodules) > 0 {
-				err := rollbackRefineCommit(
+				return "", rollbackRefineCommit(
 					ctx, repoPath, expectedHead, sha,
 					refineSubmoduleChangesError(changedSubmodules),
 				)
-				if restoreErr := autofix.RestoreParentSubmoduleState(
-					ctx, repoPath, submodulesBeforeRetry, changedSubmodules,
-				); restoreErr != nil {
-					return "", fmt.Errorf("%w; failed to restore parent submodule state: %w", err, restoreErr)
-				}
-				return "", err
 			}
 			return sha, nil
 		}
 
 		// Only retry when a hook positively caused the failure.
-		// Add-phase errors, non-hook commit errors, and commit
-		// failures without hooks are returned immediately.
 		var commitErr *git.CommitError
 		if !errors.As(err, &commitErr) || !commitErr.HookFailed {
 			return "", err
 		}
 		changedSubmodules, checkErr := autofix.ChangedSubmodules(
-			ctx, repoPath, submodulesBeforeRetry, true,
+			ctx, repoPath, submodulesBeforeRetry,
 		)
 		if checkErr != nil {
 			return "", fmt.Errorf(
@@ -1862,12 +1884,8 @@ func commitWithHookRetry(
 			)
 		}
 		if len(changedSubmodules) > 0 {
-			if restoreErr := autofix.RestoreParentSubmoduleState(
-				ctx, repoPath, submodulesBeforeRetry, changedSubmodules,
-			); restoreErr != nil {
-				return "", fmt.Errorf("%w; failed to restore parent submodule state: %w; commit hook failed: %w", refineSubmoduleChangesError(changedSubmodules), restoreErr, err)
-			}
-			return "", fmt.Errorf("roborev refine cannot modify git submodules from the parent repo: %s; commit hook failed: %w", strings.Join(changedSubmodules, ", "), err)
+			// The user can have made these changes, so leave them in place.
+			return "", fmt.Errorf("%w; commit hook failed: %w", refineSubmoduleChangesError(changedSubmodules), err)
 		}
 		if submodulesBeforeRetry.HasSubmodules() {
 			return "", fmt.Errorf(
@@ -1900,12 +1918,9 @@ func commitWithHookRetry(
 			)
 		}
 
-		fixPrompt := fmt.Sprintf(
-			"A git hook rejected this commit with the "+
-				"following error output. Fix the issues so "+
-				"the commit can succeed.\n\n%s",
-			hookErr,
-		)
+		if err := stageHookChanges(ctx, repoPath); err != nil {
+			return "", fmt.Errorf("%w; commit hook failed: %w", err, commitErr)
+		}
 
 		var agentOutput io.Writer
 		if quiet {
@@ -1914,42 +1929,108 @@ func commitWithHookRetry(
 			agentOutput = os.Stdout
 		}
 
-		repair := func() error {
-			fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			defer cancel()
-			_, err := fixAgent.Review(fixCtx, repoPath, "HEAD", fixPrompt, agentOutput)
-			return err
-		}
-		agentErr := repair()
-		if agentErr != nil && failover != nil {
+		patch, err := repairHookFailure(ctx, repoPath, hookErr, fixAgent, agentOutput)
+		if agentErr, ok := errors.AsType[*hookRepairAgentError](err); ok && failover != nil {
 			if backup := failover(); backup != nil {
 				if err := verifyRepoState(ctx, repoPath, expectedHead, expectedBranch); err != nil {
 					return "", fmt.Errorf("aborting hook retry: %w", err)
 				}
-				reportAgentSwitch(agentOutput, fixAgent.Name(), agentErr, backup.Name())
+				reportAgentSwitch(agentOutput, fixAgent.Name(), agentErr.err, backup.Name())
 				fixAgent = backup
-				agentErr = repair()
+				patch, err = repairHookFailure(ctx, repoPath, hookErr, fixAgent, agentOutput)
 			}
 		}
-
-		if agentErr != nil {
-			return "", fmt.Errorf(
-				"agent failed to fix hook issues: %w", agentErr,
-			)
+		if err != nil {
+			return "", err
 		}
 
 		if err := verifyRepoState(
 			ctx, repoPath, expectedHead, expectedBranch,
 		); err != nil {
 			return "", fmt.Errorf(
-				"agent changed repo state during hook fix: %w",
+				"repo state changed during hook fix: %w",
 				err,
 			)
+		}
+		if patch == "" {
+			continue
+		}
+		// Git refuses the patch if the user edited one of its files.
+		if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
+			return "", fmt.Errorf("apply hook repair: %w", err)
 		}
 	}
 
 	// unreachable, but satisfies the compiler
 	return "", fmt.Errorf("commit retry loop exited unexpectedly")
+}
+
+// stageHookChanges adds what a failed hook changed in the files of the fix, such
+// as reformatted code. A change to any other file can be the user's, so it
+// returns an error and leaves that file alone.
+func stageHookChanges(ctx context.Context, repoPath string) error {
+	runner := git.UserConfigRunner()
+	staged, _, err := runner.Run(ctx, repoPath, nil, "diff", "--cached", "--name-only", "--no-renames", "-z")
+	if err != nil {
+		return fmt.Errorf("list staged files: %w", err)
+	}
+	if _, _, err := runner.Run(ctx, repoPath, bytes.NewReader(staged), "update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin"); err != nil {
+		return fmt.Errorf("stage hook changes: %w", err)
+	}
+	others, _, err := runner.Run(ctx, repoPath, nil, "ls-files", "--modified", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return fmt.Errorf("list changed files: %w", err)
+	}
+	if len(others) > 0 {
+		paths := strings.Split(strings.TrimSuffix(string(others), "\x00"), "\x00")
+		return fmt.Errorf("files outside the fix changed while it was being committed: %s; left them in place", strings.Join(paths, ", "))
+	}
+	return nil
+}
+
+// hookRepairAgentError reports that the agent failed, so another agent can try.
+type hookRepairAgentError struct{ err error }
+
+func (e *hookRepairAgentError) Error() string {
+	return fmt.Sprintf("agent failed to fix hook issues: %v", e.err)
+}
+
+func (e *hookRepairAgentError) Unwrap() error { return e.err }
+
+// repairHookFailure runs the agent on the staged fix in a temporary worktree and
+// returns its changes as a patch, which is empty if it made none.
+func repairHookFailure(parent context.Context, repoPath, hookErr string, fixer agent.Agent, output io.Writer) (string, error) {
+	ctx, release := holdSignals(parent)
+	defer release()
+
+	// No branch points to this commit, so Git removes it later.
+	runner := git.UserConfigRunner().WithConfig("user.name", "roborev").WithConfig("user.email", "roborev@localhost")
+	tree, err := runner.Output(ctx, repoPath, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("save staged fix: %w", err)
+	}
+	rejected, err := runner.Output(ctx, repoPath, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", "Commit rejected by a Git hook")
+	if err != nil {
+		return "", fmt.Errorf("save staged fix: %w", err)
+	}
+	wt, err := createRefineWorktreeAtRef(ctx, repoPath, strings.TrimSpace(string(rejected)))
+	if err != nil {
+		return "", fmt.Errorf("create worktree: %w", err)
+	}
+	defer func() { _ = wt.Close(context.WithoutCancel(ctx)) }()
+
+	fixCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	fixPrompt := "A git hook rejected the changes in the HEAD commit with the " +
+		"following error output. Fix the issues so the commit can succeed.\n\n" + hookErr
+	if _, err := fixer.Review(fixCtx, wt.Dir, "HEAD", fixPrompt, output); err != nil {
+		return "", &hookRepairAgentError{err}
+	}
+	patch, err := wt.CapturePatch(ctx)
+	if err != nil {
+		return "", fmt.Errorf("capture hook repair: %w", err)
+	}
+	return patch, nil
 }
 
 func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitworktree.Worktree, error) {

@@ -1085,6 +1085,13 @@ If you edit files in the checkout while refine runs, it stops at its next check
 and leaves your edits in place. `--all-branches` then stays on the branch it was
 refining and does not continue with the others.
 
+Refine commits only its own fix, and your commit hooks run on that commit in
+your checkout. If a hook rejects the fix, an agent repairs it in a temporary
+worktree, and refine tries the commit again. Changes a failed hook makes to the
+files of the fix, such as formatting, become part of the fix. So does an edit
+you save in one of those files while the hook runs. If any other file or a
+submodule changed, refine stops and leaves the changes in place.
+
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
 `--trailer` options. See

@@ -643,6 +643,7 @@ exit 0
 `)
 
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+			repo.Run("add", "new.txt")
 
 			var failedPrompt string
 			primary := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
@@ -684,6 +685,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 	repo := testutil.InitTestRepo(t)
 
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+	repo.Run("add", "new.txt")
 
 	testAgent := agent.NewTestAgent()
 	_, err := commitWithHookRetry(
@@ -886,6 +888,7 @@ func newRepoWithSubmodule(t *testing.T) (parent, submoduleSource *clitest.GitRep
 func requireCommitRefused(t *testing.T, repo *clitest.GitRepo, wantErr ...string) error {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("hello\n"), 0o644))
+	repo.Run("add", "new.txt")
 	agentCalled := false
 	hookFixAgent := &clitest.FunctionalMockAgent{NameVal: "test", ReviewFunc: func(context.Context, string, string, string, io.Writer) (string, error) {
 		agentCalled = true
@@ -927,7 +930,7 @@ func TestChangedRefineSubmodulesDetects(t *testing.T) {
 
 			tc.change(t, parent, submoduleSource)
 
-			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before, false)
+			changed, err := autofix.ChangedSubmodules(t.Context(), parent.Dir, before)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"vendor/sub"}, changed)
 		})
@@ -942,22 +945,6 @@ exit 1
 `), 0o755))
 
 	requireCommitRefused(t, parent, "cannot automatically retry hooks in repositories with git submodules")
-}
-
-func TestCommitWithHookRetryRestoresSubmoduleGitlinkFromFailedHook(t *testing.T) {
-	parent, submoduleSource := newRepoWithSubmodule(t)
-	gitlinkBefore := parent.Run("ls-files", "--stage", "--", "vendor/sub")
-	nextSHA := submoduleSource.CommitFile("sub.txt", "next\n", "submodule next")
-	hookScript := fmt.Sprintf(`#!/bin/sh
-set -e
-git update-index --cacheinfo 160000 %s vendor/sub
-echo "hook failure" >&2
-exit 1
-`, nextSHA)
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
-	assert.Equal(t, gitlinkBefore, parent.Run("ls-files", "--stage", "--", "vendor/sub"))
 }
 
 func TestCommitWithHookRetryPreservesHiddenFileBeforeSubmoduleBranchSwitch(t *testing.T) {
@@ -980,242 +967,41 @@ exit 1
 	assert.Empty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
 }
 
-func TestCommitWithHookRetryPreservesNestedSubmoduleEdit(t *testing.T) {
-	parent, source := newRepoWithSubmodule(t)
-	parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "inner")
-	parent.Run("-C", "vendor/sub", "commit", "-m", "add inner")
-	parent.Run("commit", "-am", "update outer")
-	parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "all")
-	parent.Run("-C", "vendor/sub", "config", "submodule.recurse", "true")
-	keep := filepath.Join(parent.Dir, "vendor/sub/inner/sub.txt")
-	require.NoError(t, os.WriteFile(keep, []byte("keep\n"), 0o644))
+func TestCommitWithHookRetryAllowsSubmoduleBranchSwitch(t *testing.T) {
+	parent, _ := newRepoWithSubmodule(t)
 	hook := `#!/bin/sh
 set -e
 unset $(git rev-parse --local-env-vars)
-git -C vendor/sub checkout --no-recurse-submodules -b feature
-exit 1
+git -C vendor/sub checkout -b feature
 `
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
+	parent.Run("add", "new.txt")
 
-	requireCommitRefused(t, parent, "vendor/sub")
-	assert.NotEmpty(t, parent.Run("-C", "vendor/sub", "branch", "--list", "feature"))
-	got, err := os.ReadFile(keep)
+	sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, "keep\n", string(got))
+	assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
 }
 
-func TestCommitWithHookRetrySubmoduleBranchOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		exit string
-	}{
-		{"success", "0"},
-		{"failure", "1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// Refine cannot tell a hook's changes in a submodule from the user's.
+func TestCommitWithHookRetryKeepsSubmoduleChanges(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		t.Run("hook exits "+exit, func(t *testing.T) {
 			parent, _ := newRepoWithSubmodule(t)
-			parent.Run("-C", "vendor/sub", "checkout", "-b", "original\u00a0")
+			head := parent.HeadSHA()
 			hook := `#!/bin/sh
-set -e
-unset $(git rev-parse --local-env-vars)
-git -C vendor/sub checkout -b feature
-exit ` + tc.exit + "\n"
-			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
-			if tc.exit == "1" {
-				requireCommitRefused(t, parent, "vendor/sub")
-				assert.Equal(t, "original\u00a0:", parent.Run("-C", "vendor/sub", "branch", "--list", "--format=%(if)%(HEAD)%(then)%(refname:short):%(end)"))
-				return
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
-			sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
-			require.NoError(t, err)
-			assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
-		})
-	}
-}
-
-func TestRestoreRefineSubmoduleWorktreeSkipsCheckoutHook(t *testing.T) {
-	parent, _ := newRepoWithSubmodule(t)
-	before, err := autofix.SnapshotSubmodules(t.Context(), parent.Dir)
-	require.NoError(t, err)
-	parent.Run("-C", "vendor/sub", "checkout", "--detach")
-	hooks := t.TempDir()
-	parent.Run("-C", "vendor/sub", "config", "core.hooksPath", hooks)
-	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
-	require.NoError(t, autofix.RestoreParentSubmoduleState(t.Context(), parent.Dir, before, []string{"vendor/sub"}))
-}
-
-func TestCommitWithHookRetryRestoresSubmoduleBranch(t *testing.T) {
-	for _, start := range []string{"attached", "detached"} {
-		t.Run(start, func(t *testing.T) {
-			parent, source := newRepoWithSubmodule(t)
-			sub := func(args ...string) string {
-				return parent.Run(append([]string{"-C", "vendor/sub"}, args...)...)
-			}
-			if start == "detached" {
-				sub("checkout", "--detach")
-			}
-			head := sub("rev-parse", "HEAD")
-			branch := sub("branch", "--show-current")
-			source.CommitFile("sub.txt", "next\n", "feature commit")
-			sub("fetch", "origin", "HEAD")
-			sub("branch", "feature", "FETCH_HEAD")
-			feature := sub("rev-parse", "feature")
-			hook := `#!/bin/sh
-set -e
-unset $(git rev-parse --local-env-vars)
-git -C vendor/sub checkout feature
-exit 1
-`
+printf 'edited\n' > vendor/sub/sub.txt
+printf 'new\n' > vendor/sub/new.txt
+exit ` + exit + "\n"
 			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
 
 			requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
-			assert.Equal(t, feature, sub("rev-parse", "feature"))
-			assert.Equal(t, head, sub("rev-parse", "HEAD"))
-			assert.Equal(t, branch, sub("branch", "--show-current"))
+
+			assert.Equal(t, head, parent.HeadSHA())
+			assert.Equal(t, "edited\n", clitest.ReadFile(t, filepath.Join(parent.Dir, "vendor/sub/sub.txt")))
+			assert.Equal(t, "new\n", clitest.ReadFile(t, filepath.Join(parent.Dir, "vendor/sub/new.txt")))
 		})
 	}
-}
-
-func TestCommitWithHookRetryReportsHookErrorAfterSubmoduleBranchSwitch(t *testing.T) {
-	const repairInstructions = "fix those changes manually"
-	for _, tc := range []struct {
-		name         string
-		blockRestore string
-		restored     bool
-	}{
-		{"restored", "", true},
-		{"restore fails", `touch "$(git -C vendor/sub rev-parse --absolute-git-dir)/index.lock"`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parent, _ := newRepoWithSubmodule(t)
-			branch := parent.Run("-C", "vendor/sub", "branch", "--show-current")
-			hook := `#!/bin/sh
-set -e
-unset $(git rev-parse --local-env-vars)
-git -C vendor/sub checkout -q -b feature
-` + tc.blockRestore + `
-echo "hook failure" >&2
-exit 1
-`
-			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
-
-			err := requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub", "hook failure")
-			var commitErr *git.CommitError
-			require.ErrorAs(t, err, &commitErr)
-			if tc.restored {
-				assert.Contains(t, err.Error(), "from the parent repo: vendor/sub; commit hook failed: ")
-				assert.NotContains(t, err.Error(), repairInstructions)
-				assert.Equal(t, branch, parent.Run("-C", "vendor/sub", "branch", "--show-current"))
-			} else {
-				assert.Contains(t, err.Error(), repairInstructions)
-				assert.Contains(t, err.Error(), "failed to restore parent submodule state")
-			}
-		})
-	}
-}
-
-func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {
-	parent, _ := newRepoWithSubmodule(t)
-	submoduleFile := filepath.Join(parent.Dir, "vendor", "sub", "sub.txt")
-	generatedFile := filepath.Join(parent.Dir, "vendor", "sub", "generated.tmp")
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
-printf 'changed by hook\n' > vendor/sub/sub.txt
-printf 'generated by hook\n' > vendor/sub/generated.tmp
-echo "hook failure" >&2
-exit 1
-`), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/sub")
-	content, readErr := os.ReadFile(submoduleFile)
-	require.NoError(t, readErr)
-	assert.Equal(t, "base\n", string(content))
-	assert.NoFileExists(t, generatedFile)
-}
-
-func TestCommitWithHookRetryRestoresNewSubmoduleFromFailedHook(t *testing.T) {
-	submoduleSource := clitest.NewGitRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := clitest.NewGitRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
-	hookScript := fmt.Sprintf(`#!/bin/sh
-set -e
-git -c protocol.file.allow=always submodule add %s vendor/new
-echo "hook failure" >&2
-exit 1
-`, submoduleSourcePath)
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/new")
-	assert.Empty(t, parent.Run("ls-files", "--stage", "--", "vendor/new"))
-	assert.NoFileExists(t, filepath.Join(parent.Dir, ".gitmodules"))
-	assert.DirExists(t, filepath.Join(parent.Dir, "vendor", "new"))
-}
-
-func TestCommitWithHookRetryPreservesExistingPathFromFailedHook(t *testing.T) {
-	submoduleSource := clitest.NewGitRepo(t)
-	newSubmoduleSHA := submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := clitest.NewGitRepo(t)
-	parent.CommitFile(".gitignore", "/vendor/existing/\n", "ignore existing vendor path")
-	existingFile := filepath.Join(parent.Dir, "vendor", "existing", "keep.txt")
-	require.NoError(t, os.MkdirAll(filepath.Dir(existingFile), 0o755))
-	require.NoError(t, os.WriteFile(existingFile, []byte("keep\n"), 0o644))
-	hookScript := fmt.Sprintf(`#!/bin/sh
-set -e
-git update-index --add --cacheinfo 160000 %s vendor/existing
-echo "hook failure" >&2
-exit 1
-`, newSubmoduleSHA)
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/existing")
-	assert.Empty(t, parent.Run("ls-files", "--stage", "--", "vendor/existing"))
-	content, readErr := os.ReadFile(existingFile)
-	require.NoError(t, readErr)
-	assert.Equal(t, "keep\n", string(content))
-}
-
-func TestCommitWithHookRetryPreservesGitmodulesWithoutPriorGitlinks(t *testing.T) {
-	submoduleSource := clitest.NewGitRepo(t)
-	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
-
-	parent := clitest.NewGitRepo(t)
-	originalGitmodules := "[submodule \"historical\"]\n\tpath = historical\n\turl = https://example.invalid/historical.git\n"
-	parent.CommitFile(".gitmodules", originalGitmodules, "historical gitmodules")
-	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
-	hookScript := fmt.Sprintf(`#!/bin/sh
-set -e
-git -c protocol.file.allow=always submodule add %s vendor/new
-echo "hook failure" >&2
-exit 1
-`, submoduleSourcePath)
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(hookScript), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", "vendor/new")
-	content, readErr := os.ReadFile(filepath.Join(parent.Dir, ".gitmodules"))
-	require.NoError(t, readErr)
-	assert.Equal(t, originalGitmodules, string(content))
-	assert.Empty(t, parent.Run("status", "--porcelain", "--", ".gitmodules"))
-}
-
-func TestCommitWithHookRetryRestoresGitmodulesOnlyFailedHook(t *testing.T) {
-	parent := clitest.NewGitRepo(t)
-	parent.CommitFile("parent.txt", "base\n", "parent base")
-	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
-cat > .gitmodules <<'EOF'
-[submodule "metadata-only"]
-	path = metadata-only
-	url = https://example.invalid/metadata-only.git
-EOF
-echo "hook failure" >&2
-exit 1
-`), 0o755))
-
-	requireCommitRefused(t, parent, "roborev refine cannot modify git submodules", ".gitmodules")
-	assert.NoFileExists(t, filepath.Join(parent.Dir, ".gitmodules"))
 }
 
 func TestCommitWithHookRetryRollsBackIndexedGitmodulesFromSuccessfulHook(t *testing.T) {
@@ -1249,6 +1035,79 @@ exit 0
 	assert.Equal(t, headBefore, parent.Run("rev-parse", "HEAD"))
 }
 
+// newRepoWithRejectedFix returns a repository with a staged fix.txt that the
+// pre-commit hook rejects while it says "bad".
+func newRepoWithRejectedFix(t *testing.T, onReject string) *clitest.GitRepo {
+	t.Helper()
+	repo := clitest.NewGitRepo(t)
+	repo.CommitFile("fix.txt", "base\n", "base")
+	repo.CommitFile("other.txt", "base\n", "other")
+	hook := `#!/bin/sh
+if grep -q bad fix.txt; then
+` + onReject + `
+	echo "bad fix" >&2
+	exit 1
+fi
+`
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "pre-commit"), []byte(hook), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "fix.txt"), []byte("bad\n"), 0o644))
+	repo.Run("add", "fix.txt")
+	return repo
+}
+
+func TestCommitWithHookRetryKeepsEditsMadeDuringRepair(t *testing.T) {
+	for _, edited := range []string{"other.txt", "fix.txt"} {
+		t.Run(edited, func(t *testing.T) {
+			repo := newRepoWithRejectedFix(t, "")
+			head := repo.HeadSHA()
+			fixer := &agent.FakeAgent{ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+				assert.Equal(t, "bad\n", strings.ReplaceAll(clitest.ReadFile(t, filepath.Join(dir, "fix.txt")), "\r\n", "\n"), "the agent must see the rejected fix")
+				assert.NoError(t, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644))
+				assert.NoError(t, os.WriteFile(filepath.Join(repo.Dir, edited), []byte("user edit\n"), 0o644))
+				assert.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "notes.txt"), []byte("notes\n"), 0o644))
+				return "fixed", nil
+			}}
+
+			sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
+
+			assert.Equal(t, "user edit\n", clitest.ReadFile(t, filepath.Join(repo.Dir, edited)))
+			assert.Equal(t, "notes\n", clitest.ReadFile(t, filepath.Join(repo.Dir, "notes.txt")))
+			if edited == "fix.txt" {
+				require.ErrorContains(t, err, "apply hook repair")
+				assert.Equal(t, head, repo.HeadSHA())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
+			assert.Equal(t, "good", repo.Run("show", sha+":fix.txt"))
+			assert.Equal(t, "M other.txt\n?? notes.txt", repo.Run("status", "--porcelain"))
+		})
+	}
+}
+
+func TestCommitWithHookRetryCommitsHookFormatting(t *testing.T) {
+	repo := newRepoWithRejectedFix(t, "printf 'formatted\\n' > fix.txt")
+	noChange := &agent.FakeAgent{ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return "nothing left to fix", nil
+	}}
+
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", noChange, true, git.CommitOptions{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "formatted", repo.Run("show", sha+":fix.txt"))
+}
+
+func TestCommitWithHookRetryStopsOnChangesOutsideFix(t *testing.T) {
+	repo := newRepoWithRejectedFix(t, "echo changed > other.txt; echo new > notes.txt")
+	head := repo.HeadSHA()
+
+	requireCommitRefused(t, repo, "files outside the fix changed", "notes.txt", "other.txt", "bad fix")
+
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, "changed", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(repo.Dir, "other.txt"))))
+	assert.NotContains(t, repo.Run("diff", "--cached", "--name-only"), "other.txt")
+}
+
 func TestCommitWithHookRetryExhausted(t *testing.T) {
 	repo := testutil.InitTestRepo(t)
 
@@ -1256,6 +1115,7 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 		"#!/bin/sh\necho 'always fails' >&2\nexit 1\n")
 
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+	repo.Run("add", "new.txt")
 
 	testAgent := agent.NewTestAgent()
 	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{}, nil)
@@ -1275,9 +1135,10 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 		{"empty commit with passing hook", func(_ *testing.T, repo *testutil.TestRepo) {
 			repo.WriteNamedHook("pre-commit", passingHook)
 		}},
-		{"index locked during add", func(t *testing.T, repo *testutil.TestRepo) {
+		{"index locked", func(t *testing.T, repo *testutil.TestRepo) {
 			repo.WriteNamedHook("pre-commit", passingHook)
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+			repo.Run("add", "new.txt")
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".git", "index.lock"), nil, 0o644))
 		}},
 	} {

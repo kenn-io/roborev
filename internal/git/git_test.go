@@ -2456,6 +2456,7 @@ func TestCreateCommitWithOptions(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
 		repo.WriteFile("new.txt", "content")
 
+		repo.Run("add", "-A")
 		sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with author", CommitOptions{
 			Author: "Fix Author <fix-author@example.com>",
 		})
@@ -2468,6 +2469,7 @@ func TestCreateCommitWithOptions(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
 		repo.WriteFile("new.txt", "content")
 
+		repo.Run("add", "-A")
 		_, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with trailers", CommitOptions{
 			CoAuthors: []string{
 				"Reviewer One <one@example.com>",
@@ -2497,6 +2499,7 @@ func TestCreateCommitWithOptions(t *testing.T) {
 		installSelfAsHook(t, repo.Dir, "pre-commit")
 
 		repo.WriteFile("pwd.txt", "content")
+		repo.Run("add", "-A")
 		sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with pwd hook", CommitOptions{})
 		require.NoError(t, err)
 		assert.Equal(t, sha, repo.HeadSHA())
@@ -2595,6 +2598,7 @@ func TestCreateCommitErrors(t *testing.T) {
 			repo := NewTestRepoWithCommit(t)
 			tt.setup(t, repo)
 
+			repo.Run("add", "-A")
 			_, err := CreateCommitWithOptions(t.Context(), repo.Dir, "should fail", tt.opts)
 			require.Error(t, err)
 			if tt.wantErrContain != "" {
@@ -2730,13 +2734,14 @@ func TestCreateCommitPreservesIdentityEnvWhileIgnoringRepoEnv(t *testing.T) {
 			target := NewTestRepoWithCommit(t)
 			leaked := NewTestRepoWithCommit(t)
 			leakedHead := leaked.HeadSHA()
+			target.WriteFile("created.txt", "content")
+			target.Run("add", "-A")
 
 			env := tt.env(leaked.Dir)
 			for k, v := range env {
 				t.Setenv(k, v)
 			}
 
-			target.WriteFile("created.txt", "content")
 			sha, err := CreateCommitWithOptions(t.Context(), target.Dir, "commit with env", CommitOptions{})
 			require.NoError(t, err)
 
@@ -2769,6 +2774,7 @@ func TestCreateCommitPreservesGlobalConfigEnv(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 	repo.WriteFile("created.txt", "content")
+	repo.Run("add", "-A")
 	sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with global identity", CommitOptions{})
 	require.NoError(t, err)
 

@@ -3033,15 +3033,12 @@ func GetCommitsSince(repoPath, mergeBase string) ([]string, error) {
 }
 
 // CommitError represents a failure during CreateCommit.
-// Phase distinguishes "add" failures (lockfile, permissions) from
-// "commit" failures (hooks, empty commit, identity issues).
 // HookFailed is set by probing whether a hookless commit would
 // succeed — true means a hook (pre-commit, commit-msg, etc.)
 // caused the failure.
 type CommitError struct {
-	Phase              string // "add" or "commit"
-	HookFailed         bool   // true when a hook caused the failure
-	UnsupportedTrailer bool   // true when git commit does not support --trailer
+	HookFailed         bool // true when a hook caused the failure
+	UnsupportedTrailer bool // true when git commit does not support --trailer
 	Stderr             string
 	Err                error
 }
@@ -3049,11 +3046,11 @@ type CommitError struct {
 func (e *CommitError) Error() string {
 	if e.UnsupportedTrailer {
 		return fmt.Sprintf(
-			"git %s: fix_commit_co_authored_by requires git commit --trailer support (Git 2.32 or newer): %v: %s",
-			e.Phase, e.Err, e.Stderr,
+			"git commit: fix_commit_co_authored_by requires git commit --trailer support (Git 2.32 or newer): %v: %s",
+			e.Err, e.Stderr,
 		)
 	}
-	return fmt.Sprintf("git %s: %v: %s", e.Phase, e.Err, e.Stderr)
+	return fmt.Sprintf("git commit: %v: %s", e.Err, e.Stderr)
 }
 
 func (e *CommitError) Unwrap() error {
@@ -3066,19 +3063,9 @@ type CommitOptions struct {
 	CoAuthors []string
 }
 
-// CreateCommitWithOptions stages all changes and creates a commit with the
-// given message and optional commit metadata. Returns the SHA of the new commit.
+// CreateCommitWithOptions commits the staged changes with the given message and
+// optional commit metadata. Returns the SHA of the new commit.
 func CreateCommitWithOptions(ctx context.Context, repoPath, message string, opts CommitOptions) (string, error) {
-	// Stage all changes (respects .gitignore)
-	cmd := newGitCommitCmd(ctx, repoPath, "add", "-A")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", &CommitError{
-			Phase: "add", Stderr: stderr.String(), Err: err,
-		}
-	}
-
 	args := []string{"commit"}
 	if opts.Author != "" {
 		args = append(args, "--author", opts.Author)
@@ -3087,16 +3074,14 @@ func CreateCommitWithOptions(ctx context.Context, repoPath, message string, opts
 		args = append(args, "--trailer", "Co-authored-by: "+coAuthor)
 	}
 	args = append(args, "-m", message)
-	// Create commit.
-	cmd = newGitCommitCmd(ctx, repoPath, args...)
-	stderr.Reset()
+	cmd := newGitCommitCmd(ctx, repoPath, args...)
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		stderrText := stderr.String()
 		unsupportedTrailer := len(opts.CoAuthors) > 0 &&
 			IsUnsupportedCommitTrailerError(stderrText)
 		return "", &CommitError{
-			Phase:              "commit",
 			HookFailed:         !unsupportedTrailer && isHookCausingFailure(ctx, repoPath),
 			UnsupportedTrailer: unsupportedTrailer,
 			Stderr:             stderrText,
