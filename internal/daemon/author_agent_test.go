@@ -45,12 +45,14 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 		},
 		{
 			name: "review agent wrote it", commits: []string{codexTrailer},
+			req:       daemonapi.EnqueueRequest{Source: storage.JobSourcePostCommit},
 			wantAgent: "claude-code", wantModel: "claude-model",
 			wantBackup: "codex", wantBackupMd: "codex-model",
 			wantAuthors: []string{"codex"},
 		},
 		{
 			name: "backup agent wrote it", commits: []string{claudeTrailer},
+			req:       daemonapi.EnqueueRequest{Source: storage.JobSourcePostCommit},
 			wantAgent: "codex", wantModel: "codex-model",
 			wantAuthors: []string{"claude-code"},
 		},
@@ -160,6 +162,26 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			assert.Equal(job.SelfReviewReason, created.SelfReviewReason)
 		})
 	}
+}
+
+func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, &jobtest.StructuredWorkerTestAgent{NameValue: "claude-code"})
+	server, _, _ := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ReviewAvoidAuthorAgent = true
+	cfg.ReviewAgent, cfg.ReviewBackupAgent = "codex", "claude-code"
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "[review.types.custom]\ntemplate = \"custom.tmpl\"\n")
+	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", ReviewType: "custom",
+	}))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	var resp daemonapi.ErrorResponse
+	testutil.DecodeJSON(t, w, &resp)
+	assert.Contains(t, resp.Error, `invalid backup agent: agent "codex"`)
 }
 
 func TestRepoConfigOverridesAvoidAuthorAgent(t *testing.T) {

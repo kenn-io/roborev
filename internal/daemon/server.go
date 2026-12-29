@@ -3519,19 +3519,25 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	agentName := resolved.Name()
+	// Validate the actual fallback, keeping the original agent/model pairs
+	// for model resolution below.
+	fallback := resolution
+	if authors.Swapped {
+		fallback.BackupAgent = resolution.PreferredAgent
+	}
 	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
 	}
 	if err == nil {
-		err = agent.ValidateReviewToolBackup(settings.Tools, resolution, agentName)
+		err = agent.ValidateReviewToolBackup(settings.Tools, fallback, agentName)
 	}
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
 	if err := agent.ValidateStructuredReviewBackup(
-		in.req.ReviewType, resolution, agentName,
+		in.req.ReviewType, fallback, agentName,
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
@@ -3543,7 +3549,7 @@ func (s *Server) resolveSingleAgent(
 		model = override
 	}
 	if authors.Swapped {
-		backupAgent = agent.StorageNameFromConfig(resolution.PreferredAgent, in.repoCfg, in.cfg)
+		backupAgent = agent.StorageNameFromConfig(fallback.BackupAgent, in.repoCfg, in.cfg)
 		backupModel = resolution.ModelForSelectedAgent(backupAgent, "")
 	}
 	return resolvedSingleAgent{
