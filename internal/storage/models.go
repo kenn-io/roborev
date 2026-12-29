@@ -151,6 +151,9 @@ type ReviewJob struct {
 	// over the workflow-resolved backup agent/model for this job's failover.
 	BackupAgent string `json:"backup_agent,omitempty"`
 	BackupModel string `json:"backup_model,omitempty"`
+	// Set only when review_avoid_author_agent applied to this job. Local-only.
+	AuthorAgents     []string `json:"author_agents,omitempty"`      // Agents credited in the reviewed commits' trailers
+	SelfReviewReason string   `json:"self_review_reason,omitempty"` // Why one of AuthorAgents reviews its own commits
 	// Panel relation (subagent review panels). Synced columns group member
 	// + synthesis jobs of one panel run; ClaimBlocked is local-only.
 	PanelRunUUID          *uuid.UUID `json:"panel_run_uuid,omitempty"`
@@ -197,6 +200,12 @@ type ReviewJob struct {
 	BudgetOriginalAgent       string `json:"-"` // Pre-budget choice restored on manual rerun
 	BudgetOriginalBackupAgent string `json:"-"`
 	BudgetOriginalBackupModel string `json:"-"`
+}
+
+// IsSelfReview reports whether the job's agent also wrote the reviewed commits.
+// It is known only for jobs that review_avoid_author_agent applied to.
+func (j ReviewJob) IsSelfReview() bool {
+	return slices.Contains(j.AuthorAgents, j.Agent)
 }
 
 // HookBranch returns the branch used for event and hook matching. CI jobs use

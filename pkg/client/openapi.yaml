@@ -1425,6 +1425,10 @@ components:
           type: array
         analysis_type:
           type: string
+        author_agents:
+          items:
+            type: string
+          type: array
         backup_agent:
           type: string
         backup_model:
@@ -1531,6 +1535,8 @@ components:
         review_type:
           type: string
         rubric_sha256:
+          type: string
+        self_review_reason:
           type: string
         session_id:
           type: string
@@ -4086,6 +4092,10 @@ components:
           type: array
         analysis_type:
           type: string
+        author_agents:
+          items:
+            type: string
+          type: array
         backup_agent:
           type: string
         backup_model:
@@ -4197,6 +4207,8 @@ components:
         review_type:
           type: string
         rubric_sha256:
+          type: string
+        self_review_reason:
           type: string
         session_id:
           type: string
@@ -5192,6 +5204,10 @@ components:
           type: array
         analysis_type:
           type: string
+        author_agents:
+          items:
+            type: string
+          type: array
         backup_agent:
           type: string
         backup_model:
@@ -5300,6 +5316,8 @@ components:
         review_type:
           type: string
         rubric_sha256:
+          type: string
+        self_review_reason:
           type: string
         session_id:
           type: string

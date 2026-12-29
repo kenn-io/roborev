@@ -3,6 +3,7 @@ package workerpool
 import (
 	"context"
 	"log"
+	"slices"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -64,8 +65,11 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 	// Execution resolves the policy again and reports any error.
 	tools, _ := currentReviewTools(*job, repoCfg, cfg)
 	var eligible func(agent.Agent) bool
-	if job.IsGoalReviewJob() || tools != nil {
+	if job.IsGoalReviewJob() || tools != nil || len(job.AuthorAgents) > 0 {
 		eligible = func(candidate agent.Agent) bool {
+			if slices.Contains(job.AuthorAgents, candidate.Name()) && candidate.Name() != agent.CanonicalName(job.Agent) {
+				return false
+			}
 			if agent.ValidateReviewToolSelection(tools, candidate, job.Agentic) != nil {
 				return false
 			}
@@ -104,6 +108,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 		return nil, false
 	}
 	log.Printf("[%s] Budget routing selected %s instead of %s", workerID, selected.Name(), job.Agent)
+	job.SelfReviewReason = ""
 	job.BudgetOriginalAgent = job.Agent
 	job.BudgetOriginalBackupAgent = job.BackupAgent
 	job.BudgetOriginalBackupModel = job.BackupModel

@@ -327,6 +327,7 @@ max_chars = 50000
 | `display_name` | string | Custom name shown in TUI |
 | `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo, but a range review still includes reviews of the commits inside it |
 | `isolate_reviews` | bool | Run committed reviews in daemon-owned detached checkouts. Overrides the global setting; see [Isolated Review Checkouts](#isolated-review-checkouts) |
+| `review_avoid_author_agent` | bool | Review a commit with the backup agent when the review agent wrote it. Overrides the global setting; see [Avoid the Author's Agent](#avoid-the-authors-agent) |
 | `excluded_branches` | array | Branches to skip automatic reviews on |
 | `excluded_branch_patterns` | array | Whole-name branch globs to skip automatic post-commit reviews on |
 | `excluded_commit_patterns` | array | Commit message substrings to skip automatic reviews on (case-insensitive) |
@@ -1290,6 +1291,50 @@ roborev skips the mismatched model and keeps the selected agent's
 `[acp.<name>].model`. Explicitly paired backup models and non-ACP backup
 behavior are unchanged.
 
+### Avoid the Author's Agent
+
+An agent reviewing its own commit can miss the mistake it just made. Set
+`review_avoid_author_agent` so the other of your two review agents reviews it:
+
+```toml
+# ~/.roborev/config.toml
+review_avoid_author_agent = true
+review_agent = "codex"
+review_backup_agent = "claude-code"
+```
+
+With this configuration, Codex reviews commits by Claude Code and by people, and
+Claude Code reviews commits by Codex. Each agent uses the model configured for
+it as the review or backup agent. Set `review_avoid_author_agent` in
+`.roborev.toml` to override the global value for one repository.
+
+roborev reads the author from the commit message. It recognizes these trailers:
+
+- `Co-authored-by` with the address that Claude Code, Codex, Gemini or
+    Antigravity, Cursor, Copilot, or Droid signs commits with
+- `Agent-Session: <cli>:<session-id>`
+
+A commit without one of these trailers uses the normal review agent. For a
+range, every agent credited in any of its commits counts as an author.
+
+A review still runs when no other agent can do it:
+
+- **The other agent hits its quota, times out, or fails:** the job moves to the
+    author's agent under the same rules as any other [backup](#backup-agents).
+- **The other agent isn't installed, no backup is configured, or both agents
+    wrote commits in the range:** the normal review agent reviews.
+
+In both cases `roborev job show` prints a `Self-review` line with the reason,
+and JSON output includes `author_agents` and `self_review_reason`.
+[Budget-aware routing](#budget-aware-agent-routing) doesn't move a review to an
+agent that wrote the commits.
+
+The setting applies to single-agent reviews of commits and ranges, including
+post-commit reviews. It doesn't change reviews that already name an agent,
+model, or provider, reviews of uncommitted changes, panels, experiments, or CI
+reviews. A trailer is text that anyone can write in a commit message, so it can
+only choose between the two agents you configured.
+
 ### Agent Command Overrides
 
 If an agent binary is installed under a non-standard name or path, use a `*_cmd`
@@ -1671,6 +1716,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `agent_memory_max_mb` | int | 0 | Fail a job when the resident memory (RSS) of its processes, added together, exceeds this many MiB. The daemon samples every 2 seconds, stops the job's processes, and fails the job without retry or backup agent; a breach in the CI checker keeps the finished review and marks its check failed. Shared pages count once per process, so the sum can read well above actual use. A job can overshoot between samples; wrap the daemon in a cgroup limit for a hard cap. A change applies to the next job. 0 disables the limit. Linux and macOS only | Yes |
 | `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget. A job that times out moves to its backup agent without rerunning, and the backup gets a full timeout of its own; a timeout on the backup, or with no backup, fails the job | Yes |
 | `isolate_reviews` | bool | false | Run committed reviews in daemon-owned detached checkouts; see [Isolated Review Checkouts](#isolated-review-checkouts) | Yes |
+| `review_avoid_author_agent` | bool | false | Review a commit with the backup agent when the review agent wrote it; see [Avoid the Author's Agent](#avoid-the-authors-agent) | Yes |
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `post_commit_quiet_period` | string | - | Time without a new commit before reviewing a pending batch, as a Go duration such as `5m`. Empty or `0` disables the timer. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |

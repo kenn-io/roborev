@@ -3416,6 +3416,7 @@ func (s *Server) humaEnqueue(
 		checkoutRoot:   checkoutRoot,
 		worktreePath:   worktreePath,
 		resolutionPath: resolutionPath,
+		metadata:       metadata,
 		cfg:            cfg,
 		repoCfg:        repoCfg,
 		rawRepoCfg:     rawRepoCfg,
@@ -3464,6 +3465,7 @@ type singleAgentInputs struct {
 	checkoutRoot   string
 	worktreePath   string
 	resolutionPath string
+	metadata       git.EnqueueMetadataReader
 	cfg            *config.Config
 	repoCfg        *config.RepoConfig
 	rawRepoCfg     map[string]any
@@ -3480,6 +3482,7 @@ type resolvedSingleAgent struct {
 	BackupAgent string
 	BackupModel string
 	Settings    config.ReviewSettings
+	Authors     authorChoice
 }
 
 // resolveSingleAgent resolves the single-review agent for the no-panel path:
@@ -3503,10 +3506,7 @@ func (s *Server) resolveSingleAgent(
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
-	agentName := resolution.PreferredAgent
-	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
-	)
+	resolved, authors, err := selectReviewAgent(in, resolution)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3518,7 +3518,7 @@ func (s *Server) resolveSingleAgent(
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
-	agentName = resolved.Name()
+	agentName := resolved.Name()
 	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
@@ -3542,12 +3542,17 @@ func (s *Server) resolveSingleAgent(
 	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.AnalysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
 		model = override
 	}
+	if authors.Swapped {
+		backupAgent = agent.StorageNameFromConfig(resolution.PreferredAgent, in.repoCfg, in.cfg)
+		backupModel = resolution.ModelForSelectedAgent(backupAgent, "")
+	}
 	return resolvedSingleAgent{
 		Agent:       agentName,
 		Model:       model,
 		BackupAgent: backupAgent,
 		BackupModel: backupModel,
 		Settings:    settings,
+		Authors:     authors,
 	}, nil
 }
 
@@ -3570,6 +3575,12 @@ func (s *Server) enqueueSingleAgent(
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
 	o.Receipt = in.req.Receipt
+	o.AuthorAgents, o.SelfReviewReason = execution.Authors.Agents, execution.Authors.SelfReviewReason
+	if execution.Authors.Swapped {
+		// The worker would otherwise resolve the configured backup, which is
+		// already the agent running this review.
+		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
+	}
 	if in.req.ReviewSettings != nil {
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.

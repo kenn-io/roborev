@@ -4007,6 +4007,26 @@ func TestResolveIsolateReviews(t *testing.T) {
 	}
 }
 
+func TestResolveReviewAvoidAuthorAgent(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name   string
+		global *Config
+		repo   *RepoConfig
+		want   bool
+	}{
+		{name: "nil defaults"},
+		{name: "defaults", global: DefaultConfig(), repo: &RepoConfig{}},
+		{name: "global true", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{}, want: true},
+		{name: "repo true", global: &Config{}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &on}, want: true},
+		{name: "repo false wins", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &off}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ResolveReviewAvoidAuthorAgentFromConfig(tc.repo, tc.global))
+		})
+	}
+}
+
 func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) {
 	for _, tc := range []struct {
 		section, contents string

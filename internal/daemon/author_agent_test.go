@@ -1,0 +1,236 @@
+package daemon
+
+import (
+	"net/http"
+	"runtime"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+)
+
+const (
+	claudeTrailer = "\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+	codexTrailer  = "\n\nCo-authored-by: Codex <codex@openai.com>"
+)
+
+func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PathWithOnlyGit needs symlinks")
+	}
+	const noBackup = "no other agent is configured as the review backup"
+	for _, tc := range []struct {
+		name         string
+		off          bool
+		commits      []string // Trailers of each commit in the reviewed range
+		available    []string
+		backup       string
+		req          daemonapi.EnqueueRequest
+		wantAgent    string
+		wantModel    string
+		wantBackup   string
+		wantBackupMd string
+		wantAuthors  []string
+		wantReason   string
+	}{
+		{
+			name: "setting off", off: true, commits: []string{codexTrailer},
+			wantAgent: "codex", wantModel: "codex-model",
+		},
+		{
+			name: "review agent wrote it", commits: []string{codexTrailer},
+			wantAgent: "claude-code", wantModel: "claude-model",
+			wantBackup: "codex", wantBackupMd: "codex-model",
+			wantAuthors: []string{"codex"},
+		},
+		{
+			name: "backup agent wrote it", commits: []string{claudeTrailer},
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"claude-code"},
+		},
+		{
+			name: "no agent trailer", commits: []string{""},
+			wantAgent: "codex", wantModel: "codex-model",
+		},
+		{
+			name: "one commit of a range", commits: []string{"", codexTrailer, ""},
+			wantAgent: "claude-code", wantModel: "claude-model",
+			wantBackup: "codex", wantBackupMd: "codex-model",
+			wantAuthors: []string{"codex"},
+		},
+		{
+			name: "both agents wrote a range", commits: []string{codexTrailer, claudeTrailer},
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"claude-code", "codex"},
+			wantReason:  "backup agent claude-code also wrote these commits",
+		},
+		{
+			name: "no backup", commits: []string{codexTrailer}, backup: "none",
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"codex"}, wantReason: noBackup,
+		},
+		{
+			name: "backup is the same agent", commits: []string{codexTrailer}, backup: "codex",
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"codex"}, wantReason: noBackup,
+		},
+		{
+			name: "backup not installed", commits: []string{codexTrailer}, available: []string{"codex"},
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"codex"}, wantReason: `agent "claude-code" command "claude" unavailable`,
+		},
+		{
+			name: "misspelled backup keeps the review", commits: []string{codexTrailer}, backup: "cladue",
+			wantAgent: "codex", wantModel: "codex-model",
+			wantAuthors: []string{"codex"}, wantReason: "cladue",
+		},
+		{
+			name: "review agent not installed", commits: []string{claudeTrailer}, available: []string{"claude-code"},
+			wantAgent: "claude-code", wantModel: "claude-model",
+			wantAuthors: []string{"claude-code"}, wantReason: "review agent codex is unavailable",
+		},
+		{
+			name: "requested agent wins", commits: []string{codexTrailer},
+			req:       daemonapi.EnqueueRequest{Agent: "codex"},
+			wantAgent: "codex", wantModel: "codex-model",
+		},
+		{
+			name: "requested model stays with its agent", commits: []string{codexTrailer},
+			req:       daemonapi.EnqueueRequest{Model: "chosen"},
+			wantAgent: "codex", wantModel: "chosen",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobtest.PathWithOnlyGit(t)
+			available := tc.available
+			if available == nil {
+				available = []string{"codex", "claude-code"}
+			}
+			for _, name := range available {
+				jobtest.ReplaceAgent(t, jobtest.PassingAgent(name))
+			}
+			server, db, _ := newTestServer(t)
+			cfg := server.configWatcher.Config()
+			cfg.ReviewAvoidAuthorAgent = !tc.off
+			cfg.ReviewAgent, cfg.ReviewModel = "codex", "codex-model"
+			cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "claude-code", "claude-model"
+			switch tc.backup {
+			case "":
+			case "none":
+				cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "", ""
+			default:
+				cfg.ReviewBackupAgent = tc.backup
+			}
+
+			repo := testutil.NewGitRepo(t)
+			base := repo.CommitFile("base.go", "package base\n", "base")
+			var head string
+			for i, trailer := range tc.commits {
+				head = repo.CommitFile("change.go", "package change\n\nconst N = "+string(rune('0'+i))+"\n", "change"+trailer)
+			}
+			req := tc.req
+			req.RepoPath, req.Panel, req.GitRef = repo.Path(), config.PanelNone, head
+			if len(tc.commits) > 1 {
+				req.GitRef = base + ".." + head
+			}
+
+			created := enqueueViaHTTP(t, server, req)
+			job, err := db.GetJobByID(created.ID)
+			require.NoError(t, err)
+
+			assert := assert.New(t)
+			assert.Equal(tc.wantAgent, job.Agent)
+			assert.Equal(tc.wantModel, job.Model)
+			assert.Equal(tc.wantBackup, job.BackupAgent)
+			assert.Equal(tc.wantBackupMd, job.BackupModel)
+			assert.Equal(tc.wantAuthors, job.AuthorAgents)
+			assert.Equal(tc.wantReason != "", job.IsSelfReview())
+			if tc.wantReason == "" {
+				assert.Empty(job.SelfReviewReason)
+			} else {
+				assert.Contains(job.SelfReviewReason, tc.wantReason)
+			}
+			assert.Equal(job.AuthorAgents, created.AuthorAgents)
+			assert.Equal(job.SelfReviewReason, created.SelfReviewReason)
+		})
+	}
+}
+
+func TestRepoConfigOverridesAvoidAuthorAgent(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server, _, _ := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ReviewAvoidAuthorAgent = true
+	cfg.ReviewAgent, cfg.ReviewBackupAgent = "codex", "claude-code"
+
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "review_avoid_author_agent = false\n")
+	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Panel: config.PanelNone,
+	})
+	assert.Equal(t, "codex", job.Agent)
+	assert.Empty(t, job.AuthorAgents)
+}
+
+// An uncommitted change has no trailers, so its base commit must not decide.
+func TestDirtyReviewIgnoresAuthorAgent(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server, _, _ := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ReviewAvoidAuthorAgent = true
+	cfg.ReviewAgent, cfg.ReviewBackupAgent = "codex", "claude-code"
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "dirty", DiffContent: "diff --git a/a b/a\n", Panel: config.PanelNone,
+	})
+	assert.Equal(t, "codex", job.Agent)
+	assert.Empty(t, job.AuthorAgents)
+}
+
+func TestRerunWithAnotherAgentClearsSelfReviewReason(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+	server.configWatcher.Config().ReviewAvoidAuthorAgent = true
+	server.configWatcher.Config().ReviewAgent = "codex"
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Panel: config.PanelNone,
+	})
+	require.True(t, job.IsSelfReview())
+	require.NotEmpty(t, job.SelfReviewReason)
+	rerun := func(agentName string) *storage.ReviewJob {
+		t.Helper()
+		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
+		body := map[string]any{"job_id": job.ID}
+		if agentName != "" {
+			body["agent"] = agentName
+		}
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		stored, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		return stored
+	}
+
+	same := rerun("")
+	assert.True(t, same.IsSelfReview())
+	assert.Equal(t, job.SelfReviewReason, same.SelfReviewReason)
+
+	other := rerun("claude-code")
+	assert.False(t, other.IsSelfReview())
+	assert.Empty(t, other.SelfReviewReason)
+}

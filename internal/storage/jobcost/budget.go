@@ -55,9 +55,12 @@ func completeCount(usage tokens.Usage) int {
 
 // SetJobBudgetAgent records a substitution only while the worker owns the job.
 // The lock survives automatic retries and failover; explicit reruns reset it.
+// A substitute is never an agent that wrote the commits, so the reason for a
+// self-review no longer applies.
 func SetJobBudgetAgent(db *storage.DB, jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
 	result, err := db.Exec(`UPDATE review_jobs
   SET agent=?,model=?,provider=NULL,session_id=NULL,budget_routing_locked=1,
+      self_review_reason='',
       budget_original_agent=agent,
       budget_original_backup_agent=COALESCE(backup_agent, ''),
       budget_original_backup_model=COALESCE(backup_model, ''),

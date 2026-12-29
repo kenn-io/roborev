@@ -492,7 +492,9 @@ stored prompt of a queued, running, failed, or canceled job that has no review.
 `roborev job show` displays review comments after the review output when
 comments exist, matching the layout in the TUI review detail view. For custom
 review types, it also prints `Rubric: <type>@<digest>` in the header; see
-[Rubric identity](/docs/advanced/custom-review-types/#rubric-identity).
+[Rubric identity](/docs/advanced/custom-review-types/#rubric-identity). With
+[`review_avoid_author_agent`](/docs/configuration/#avoid-the-authors-agent), it
+prints a `Self-review` line when the reviewer also wrote the commits.
 
 Failed Codex jobs report the final turn error when supplied; raw logs retain
 reconnect notices.

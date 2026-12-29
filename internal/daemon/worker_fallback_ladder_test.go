@@ -64,7 +64,7 @@ func TestPanelFallbacksAfterQuota(t *testing.T) {
 			backup, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, backup)
-			assert.False(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, backup, backup.Agent))
+			assert.False(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, backup, backup.Agent, "unavailable"))
 		})
 	}
 }
@@ -117,11 +117,11 @@ func TestSynthesisBackupRunsOnceWithProvider(t *testing.T) {
 	require.NoError(t, err)
 	primary, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
-	require.True(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, primary, primary.Agent))
+	require.True(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, primary, primary.Agent, "unavailable"))
 	backup, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.Equal(t, "p1", backup.Provider)
-	require.False(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, backup, backup.Agent))
+	require.False(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, backup, backup.Agent, "unavailable"))
 }
 
 func TestRerunSynthesisWithOnlyFallbackProgress(t *testing.T) {

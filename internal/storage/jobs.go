@@ -120,6 +120,9 @@ type EnqueueOpts struct {
 	// backup agent/model when the worker fails this job over to a backup.
 	BackupAgent string
 	BackupModel string
+	// Set only when review_avoid_author_agent applies to this job.
+	AuthorAgents     []string // Canonical built-in names, so they never contain a comma
+	SelfReviewReason string
 	// Panel relation (subagent review panels).
 	PanelRunUUID          *uuid.UUID                 // Groups member + synthesis jobs of one run
 	PanelRole             string                     // "", "member", or "synthesis"
@@ -351,8 +354,8 @@ func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, ui
 			status, job_type, review_type, patch_id, dirty_files, agentic, prompt_prebuilt, output_prefix,
 			parent_job_id, uuid, source_machine_id, updated_at, worktree_path, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, claim_blocked, source,
-			analysis_type, analysis_files, analysis_commit_sha, check_log_label, rubric_sha256)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			analysis_type, analysis_files, analysis_commit_sha, check_log_label, rubric_sha256, author_agents, self_review_reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		opts.RepoID, commitIDParam, gitRef, NullString(opts.Branch), NullString(opts.CIBaseBranch), NullString(opts.SessionID), NullString(opts.SessionCLI),
 		sessionResumedInt, opts.ResumeSourceJobUUID,
 		opts.Agent, NullString(opts.Model), NullString(opts.Provider), NullString(opts.RequestedModel), NullString(opts.RequestedProvider), reasoning,
@@ -362,7 +365,8 @@ func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, ui
 		uid, machineID, nowStr, opts.WorktreePath, NormalizeMinSeverityForWrite(opts.MinSeverity), opts.BackupAgent, opts.BackupModel,
 		opts.PanelRunUUID, NullString(opts.PanelRole), NullString(opts.PanelName),
 		NullString(opts.PanelMemberName), opts.PanelMemberIndex, NullString(opts.PanelMemberConfigJSON), nonVotingInt, claimBlockedInt, NullString(opts.Source),
-		NullString(opts.AnalysisType), NullString(analysisFilesJSON), NullString(opts.AnalysisCommitSHA), NullString(opts.CheckLogLabel), opts.RubricSHA256)
+		NullString(opts.AnalysisType), NullString(analysisFilesJSON), NullString(opts.AnalysisCommitSHA), NullString(opts.CheckLogLabel), opts.RubricSHA256,
+		strings.Join(opts.AuthorAgents, ","), opts.SelfReviewReason)
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +416,8 @@ func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, ui
 		MinSeverity:           NormalizeMinSeverityForWrite(opts.MinSeverity),
 		BackupAgent:           opts.BackupAgent,
 		BackupModel:           opts.BackupModel,
+		AuthorAgents:          append([]string(nil), opts.AuthorAgents...),
+		SelfReviewReason:      opts.SelfReviewReason,
 		PanelRunUUID:          opts.PanelRunUUID,
 		PanelRole:             opts.PanelRole,
 		PanelName:             opts.PanelName,
@@ -1976,6 +1982,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
 		    backup_model = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_model ELSE backup_model END,
 		    budget_original_agent = '', budget_original_backup_agent = '', budget_original_backup_model = '',
+		    self_review_reason = CASE WHEN ? AND agent != ? THEN '' ELSE self_review_reason END,
 		    prompt_prebuilt = CASE WHEN source = ? THEN 1 ELSE 0 END,
 		    skip_reason = NULL,
 		    updated_at = ?
@@ -1992,6 +1999,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
 		opts.RestorePlan, opts.BackupAgent,
 		opts.RestorePlan, opts.BackupModel,
+		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		JobSourceReviewPrompt,
 		updatedAt, jobID)
 	if err != nil {
@@ -2206,7 +2214,8 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 
 // FailoverJobToTarget stores panel progress in the same update that transfers
 // the job. Only an explicit panel target may switch models on the same agent.
-func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot string) (bool, error) {
+// selfReviewReason says why an agent that wrote the commits takes over, if one does.
+func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot, selfReviewReason string) (bool, error) {
 	if backupAgent == "" {
 		return false, nil
 	}
@@ -2216,6 +2225,7 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 		    model = ?,
 		    provider = CASE WHEN ? THEN ? ELSE provider END,
 		    panel_member_config_json = COALESCE(?, panel_member_config_json),
+		    self_review_reason = ?,
 		    retry_count = 0,
 		    status = 'queued',
 		    worker_id = NULL,
@@ -2234,7 +2244,7 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 		  AND status = 'running'
 		  AND worker_id = ?
 		  AND (? OR agent != ?)
-	`, backupAgent, NullString(backupModel), snapshot != "", NullString(provider), NullString(snapshot), jobID, workerID, snapshot != "", backupAgent)
+	`, backupAgent, NullString(backupModel), snapshot != "", NullString(provider), NullString(snapshot), selfReviewReason, jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}
