@@ -1561,7 +1561,9 @@ func runRefineAllBranches(
 	var failedBranches []string
 	var waitErr error
 
-	const stopped = "stopped on branch %q and left its uncommitted changes in place"
+	stopped := func() error {
+		return fmt.Errorf("stopped on branch %q and left the uncommitted changes in place", gitrepo.CurrentBranch(context.WithoutCancel(ctx), repoPath))
+	}
 	for _, b := range branches {
 		edited, err := refineCheckoutEdited(ctx, repoPath)
 		if err != nil {
@@ -1584,7 +1586,7 @@ func runRefineAllBranches(
 			if edited, err := refineCheckoutEdited(ctx, repoPath); err != nil {
 				return err
 			} else if edited {
-				return fmt.Errorf(stopped, b)
+				return stopped()
 			}
 			fmt.Printf(
 				"Warning: branch %q uses a different submodule commit (skipping)\n", b,
@@ -1607,9 +1609,9 @@ func runRefineAllBranches(
 		if !git.IsWorkingTreeClean(repoPath) {
 			// The changes can be the user's, so leave them and the branch alone.
 			if err != nil {
-				return fmt.Errorf(stopped+": %w", b, err)
+				return fmt.Errorf("%w: %w", stopped(), err)
 			}
-			return fmt.Errorf(stopped, b)
+			return stopped()
 		}
 		if err != nil {
 			if waitAbandoned(ctx, err) {
@@ -1623,13 +1625,12 @@ func runRefineAllBranches(
 		}
 	}
 
-	// A canceled run still returns to the original branch.
-	edited, err := refineCheckoutEdited(context.WithoutCancel(ctx), repoPath)
+	edited, err := refineCheckoutEdited(ctx, repoPath)
 	if err != nil {
 		return err
 	}
 	if edited {
-		return fmt.Errorf(stopped, gitrepo.CurrentBranch(ctx, repoPath))
+		return stopped()
 	}
 
 	// Restore original branch (or detached HEAD)
@@ -1674,12 +1675,13 @@ func runRefineAllBranches(
 
 // refineCheckoutEdited reports whether the checkout has uncommitted changes that
 // a switch would carry to another branch. A submodule on another commit does not
-// count, because Git leaves it there when it switches branches.
+// count, because Git by default leaves it there when it switches branches.
 func refineCheckoutEdited(ctx context.Context, repoPath string) (bool, error) {
 	if !git.IsWorkingTreeClean(repoPath, "--ignore-submodules=all") {
 		return true, nil
 	}
-	submodules, err := autofix.SnapshotSubmodules(ctx, repoPath)
+	// A canceled run still returns to the original branch.
+	submodules, err := autofix.SnapshotSubmodules(context.WithoutCancel(ctx), repoPath)
 	if err != nil {
 		return false, fmt.Errorf("snapshot submodule state: %w", err)
 	}
@@ -1849,6 +1851,10 @@ func commitWithHookRetry(
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fixFiles, err := stagedFiles(ctx, repoPath)
+		if err != nil {
+			return "", err
+		}
 		sha, err := git.CreateCommitWithOptions(ctx, repoPath, commitMsg, commitOpts)
 		if err == nil {
 			changedSubmodules, err := autofix.ChangedSubmodules(
@@ -1918,7 +1924,8 @@ func commitWithHookRetry(
 			)
 		}
 
-		if err := stageHookChanges(ctx, repoPath); err != nil {
+		tree, err := stageHookChanges(ctx, repoPath, fixFiles)
+		if err != nil {
 			return "", fmt.Errorf("%w; commit hook failed: %w", err, commitErr)
 		}
 
@@ -1929,7 +1936,7 @@ func commitWithHookRetry(
 			agentOutput = os.Stdout
 		}
 
-		patch, err := repairHookFailure(ctx, repoPath, hookErr, fixAgent, agentOutput)
+		patch, err := repairHookFailure(ctx, repoPath, tree, hookErr, fixAgent, agentOutput)
 		if agentErr, ok := errors.AsType[*hookRepairAgentError](err); ok && failover != nil {
 			if backup := failover(); backup != nil {
 				if err := verifyRepoState(ctx, repoPath, expectedHead, expectedBranch); err != nil {
@@ -1937,7 +1944,7 @@ func commitWithHookRetry(
 				}
 				reportAgentSwitch(agentOutput, fixAgent.Name(), agentErr.err, backup.Name())
 				fixAgent = backup
-				patch, err = repairHookFailure(ctx, repoPath, hookErr, fixAgent, agentOutput)
+				patch, err = repairHookFailure(ctx, repoPath, tree, hookErr, fixAgent, agentOutput)
 			}
 		}
 		if err != nil {
@@ -1952,10 +1959,17 @@ func commitWithHookRetry(
 				err,
 			)
 		}
+		// The next attempt must not commit what the user edited or staged meanwhile.
+		current, err := stagedTree(ctx, repoPath)
+		if err != nil {
+			return "", err
+		}
+		if current != tree {
+			return "", fmt.Errorf("staged changes changed while refine repaired its fix; left them in place")
+		}
 		if patch == "" {
 			continue
 		}
-		// Git refuses the patch if the user edited one of its files.
 		if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
 			return "", fmt.Errorf("apply hook repair: %w", err)
 		}
@@ -1965,27 +1979,58 @@ func commitWithHookRetry(
 	return "", fmt.Errorf("commit retry loop exited unexpectedly")
 }
 
-// stageHookChanges adds what a failed hook changed in the files of the fix, such
-// as reformatted code. A change to any other file can be the user's, so it
-// returns an error and leaves that file alone.
-func stageHookChanges(ctx context.Context, repoPath string) error {
-	runner := git.UserConfigRunner()
-	staged, _, err := runner.Run(ctx, repoPath, nil, "diff", "--cached", "--name-only", "--no-renames", "-z")
+// stagedFiles returns the files that differ between HEAD and the index.
+func stagedFiles(ctx context.Context, repoPath string) ([]string, error) {
+	out, _, err := git.UserConfigRunner().Run(ctx, repoPath, nil, "diff", "--cached", "--name-only", "--no-renames", "--no-relative", "-z")
 	if err != nil {
-		return fmt.Errorf("list staged files: %w", err)
+		return nil, fmt.Errorf("list staged files: %w", err)
 	}
-	if _, _, err := runner.Run(ctx, repoPath, bytes.NewReader(staged), "update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin"); err != nil {
-		return fmt.Errorf("stage hook changes: %w", err)
+	return splitNUL(out), nil
+}
+
+func splitNUL(out []byte) []string {
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })
+}
+
+// stageHookChanges adds what a failed hook changed in the files of the fix, such
+// as reformatted code, and returns the resulting tree. A change to any other file
+// can be the user's, so it returns an error and leaves that file alone.
+func stageHookChanges(ctx context.Context, repoPath string, fixFiles []string) (string, error) {
+	staged, err := stagedFiles(ctx, repoPath)
+	if err != nil {
+		return "", err
 	}
+	others := slices.DeleteFunc(staged, func(path string) bool { return slices.Contains(fixFiles, path) })
+	if len(others) > 0 {
+		return "", changedDuringCommitError(others)
+	}
+	paths := strings.NewReader(strings.Join(fixFiles, "\x00"))
+	if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, paths, "update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin"); err != nil {
+		return "", fmt.Errorf("stage hook changes: %w", err)
+	}
+	return stagedTree(ctx, repoPath)
+}
+
+// stagedTree returns the tree of the staged changes, or an error if the checkout
+// also has other changes.
+func stagedTree(ctx context.Context, repoPath string) (string, error) {
+	runner := git.UserConfigRunner()
 	others, _, err := runner.Run(ctx, repoPath, nil, "ls-files", "--modified", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return fmt.Errorf("list changed files: %w", err)
+		return "", fmt.Errorf("list changed files: %w", err)
 	}
 	if len(others) > 0 {
-		paths := strings.Split(strings.TrimSuffix(string(others), "\x00"), "\x00")
-		return fmt.Errorf("files outside the fix changed while it was being committed: %s; left them in place", strings.Join(paths, ", "))
+		return "", changedDuringCommitError(splitNUL(others))
 	}
-	return nil
+	tree, _, err := runner.Run(ctx, repoPath, nil, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("save staged fix: %w", err)
+	}
+	return strings.TrimSpace(string(tree)), nil
+}
+
+func changedDuringCommitError(paths []string) error {
+	return fmt.Errorf("files changed while refine committed its fix: %s; left them in place", strings.Join(paths, ", "))
 }
 
 // hookRepairAgentError reports that the agent failed, so another agent can try.
@@ -1997,19 +2042,15 @@ func (e *hookRepairAgentError) Error() string {
 
 func (e *hookRepairAgentError) Unwrap() error { return e.err }
 
-// repairHookFailure runs the agent on the staged fix in a temporary worktree and
+// repairHookFailure runs the agent on the rejected tree in a temporary worktree and
 // returns its changes as a patch, which is empty if it made none.
-func repairHookFailure(parent context.Context, repoPath, hookErr string, fixer agent.Agent, output io.Writer) (string, error) {
+func repairHookFailure(parent context.Context, repoPath, tree, hookErr string, fixer agent.Agent, output io.Writer) (string, error) {
 	ctx, release := holdSignals(parent)
 	defer release()
 
 	// No branch points to this commit, so Git removes it later.
 	runner := git.UserConfigRunner().WithConfig("user.name", "roborev").WithConfig("user.email", "roborev@localhost")
-	tree, err := runner.Output(ctx, repoPath, "write-tree")
-	if err != nil {
-		return "", fmt.Errorf("save staged fix: %w", err)
-	}
-	rejected, err := runner.Output(ctx, repoPath, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", "Commit rejected by a Git hook")
+	rejected, err := runner.Output(ctx, repoPath, "commit-tree", tree, "-p", "HEAD", "-m", "Commit rejected by a Git hook")
 	if err != nil {
 		return "", fmt.Errorf("save staged fix: %w", err)
 	}

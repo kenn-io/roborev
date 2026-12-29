@@ -150,12 +150,12 @@ func DirtySubmodules(snapshot SubmoduleSnapshot) []string {
 	return paths
 }
 
-// EditedSubmodules returns the submodules with uncommitted changes. Unlike
+// EditedSubmodules returns the submodules with uncommitted files. Unlike
 // DirtySubmodules, it leaves out those that are only on another commit.
 func EditedSubmodules(snapshot SubmoduleSnapshot) []string {
 	var paths []string
 	for path, state := range snapshot.submodules {
-		if state.status != "" {
+		if state.status != "" || state.artifacts {
 			paths = append(paths, path)
 		}
 	}

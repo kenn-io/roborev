@@ -1055,34 +1055,74 @@ fi
 	return repo
 }
 
-func TestCommitWithHookRetryKeepsEditsMadeDuringRepair(t *testing.T) {
-	for _, edited := range []string{"other.txt", "fix.txt"} {
-		t.Run(edited, func(t *testing.T) {
+func TestCommitWithHookRetryStopsOnEditsMadeDuringRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, status string
+		stage, repairs     bool
+	}{
+		{"another file", "other.txt", "M  fix.txt\n M other.txt", false, true},
+		{"new file", "notes.txt", "M  fix.txt\n?? notes.txt", false, true},
+		{"file of the fix", "fix.txt", "MM fix.txt", false, true},
+		{"file of the fix, empty repair", "fix.txt", "MM fix.txt", false, false},
+		{"staged file", "other.txt", "M  fix.txt\nM  other.txt", true, true},
+		{"staged file, empty repair", "other.txt", "M  fix.txt\nM  other.txt", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			repo := newRepoWithRejectedFix(t, "")
 			head := repo.HeadSHA()
 			fixer := &agent.FakeAgent{ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
-				assert.Equal(t, "bad\n", strings.ReplaceAll(clitest.ReadFile(t, filepath.Join(dir, "fix.txt")), "\r\n", "\n"), "the agent must see the rejected fix")
-				assert.NoError(t, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644))
-				assert.NoError(t, os.WriteFile(filepath.Join(repo.Dir, edited), []byte("user edit\n"), 0o644))
-				assert.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "notes.txt"), []byte("notes\n"), 0o644))
-				return "fixed", nil
+				assert.NoError(t, os.WriteFile(filepath.Join(repo.Dir, tc.file), []byte("user edit\n"), 0o644))
+				if tc.stage {
+					repo.Run("add", tc.file)
+				}
+				if tc.repairs {
+					assert.NoError(t, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644))
+				}
+				return "done", nil
 			}}
 
-			sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
+			_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
 
-			assert.Equal(t, "user edit\n", clitest.ReadFile(t, filepath.Join(repo.Dir, edited)))
-			assert.Equal(t, "notes\n", clitest.ReadFile(t, filepath.Join(repo.Dir, "notes.txt")))
-			if edited == "fix.txt" {
-				require.ErrorContains(t, err, "apply hook repair")
-				assert.Equal(t, head, repo.HeadSHA())
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
-			assert.Equal(t, "good", repo.Run("show", sha+":fix.txt"))
-			assert.Equal(t, "M other.txt\n?? notes.txt", repo.Run("status", "--porcelain"))
+			require.ErrorContains(t, err, "left them in place")
+			assert.Equal(t, head, repo.HeadSHA())
+			assert.Equal(t, "user edit\n", clitest.ReadFile(t, filepath.Join(repo.Dir, tc.file)))
+			assert.Equal(t, tc.status, repo.Run("status", "--porcelain"))
 		})
 	}
+}
+
+func TestCommitWithHookRetryCommitsOnlyStagedFix(t *testing.T) {
+	repo := newRepoWithRejectedFix(t, "")
+	head := repo.HeadSHA()
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "fix.txt"), []byte("good\n"), 0o644))
+	repo.Run("add", "fix.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "other.txt"), []byte("user edit\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "notes.txt"), []byte("notes\n"), 0o644))
+
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
+	assert.Equal(t, "M other.txt\n?? notes.txt", repo.Run("status", "--porcelain"))
+}
+
+func TestCommitWithHookRetryRepairsFixInWorktree(t *testing.T) {
+	repo := newRepoWithRejectedFix(t, "")
+	head := repo.HeadSHA()
+	fixer := &agent.FakeAgent{ReviewFn: func(_ context.Context, dir, _, prompt string, _ io.Writer) (string, error) {
+		assert.Contains(t, prompt, "bad fix")
+		assert.Equal(t, "bad", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(dir, "fix.txt"))), "the agent must see the rejected fix")
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644))
+		assert.Equal(t, "bad", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(repo.Dir, "fix.txt"))), "the repair must not touch the checkout")
+		return "fixed", nil
+	}}
+
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
+	assert.Equal(t, "good", repo.Run("show", sha+":fix.txt"))
+	assert.Empty(t, repo.Run("status", "--porcelain"))
 }
 
 func TestCommitWithHookRetryCommitsHookFormatting(t *testing.T) {
@@ -1098,14 +1138,21 @@ func TestCommitWithHookRetryCommitsHookFormatting(t *testing.T) {
 }
 
 func TestCommitWithHookRetryStopsOnChangesOutsideFix(t *testing.T) {
-	repo := newRepoWithRejectedFix(t, "echo changed > other.txt; echo new > notes.txt")
-	head := repo.HeadSHA()
+	for _, tc := range []struct{ name, stage, status string }{
+		{"unstaged", "", "M  fix.txt\n M other.txt\n?? notes.txt"},
+		{"staged", "\ngit add other.txt notes.txt", "M  fix.txt\nA  notes.txt\nM  other.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepoWithRejectedFix(t, "echo changed > other.txt; echo new > notes.txt"+tc.stage)
+			head := repo.HeadSHA()
 
-	requireCommitRefused(t, repo, "files outside the fix changed", "notes.txt", "other.txt", "bad fix")
+			_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
 
-	assert.Equal(t, head, repo.HeadSHA())
-	assert.Equal(t, "changed", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(repo.Dir, "other.txt"))))
-	assert.NotContains(t, repo.Run("diff", "--cached", "--name-only"), "other.txt")
+			require.ErrorContains(t, err, "files changed while refine committed its fix: notes.txt, other.txt; left them in place; commit hook failed")
+			assert.Equal(t, head, repo.HeadSHA())
+			assert.Equal(t, tc.status, repo.Run("status", "--porcelain"))
+		})
+	}
 }
 
 func TestCommitWithHookRetryExhausted(t *testing.T) {

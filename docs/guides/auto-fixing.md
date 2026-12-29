@@ -270,7 +270,8 @@ edits or a fix it could not commit. It leaves the files and the checked-out
 branch as they are. Commit or stash the changes, then run it again.
 
 A branch that uses a different submodule commit is skipped with a warning,
-because Git does not update submodules when refine switches branches.
+because by default Git does not update submodules when refine switches branches.
+If you set `submodule.recurse`, Git updates them and refine includes the branch.
 
 ### Preview
 

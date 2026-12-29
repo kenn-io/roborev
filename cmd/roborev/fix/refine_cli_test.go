@@ -121,9 +121,11 @@ func TestRefineAllBranchesKeepsUserEdits(t *testing.T) {
 func newRefineSubmoduleRepo(t *testing.T) (repo *clitest.GitRepo, other, feature [2]string) {
 	t.Helper()
 	repo, _ = newRefineRepo(t)
-	repo.Run("init", "sub")
-	repo.Run("-C", "sub", "commit", "--allow-empty", "-m", "first")
-	repo.Run("add", "sub")
+	source := clitest.NewGitRepo(t)
+	source.CommitFile("sub.txt", "base\n", "first")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.Run("-C", "sub", "config", "user.name", "Test")
+	repo.Run("-C", "sub", "config", "user.email", "test@example.com")
 	repo.Run("commit", "-m", "Add submodule")
 	repo.Run("checkout", "-b", "other")
 	repo.Run("-C", "sub", "commit", "--allow-empty", "-m", "second")
@@ -165,11 +167,15 @@ func TestRefineAllBranchesKeepsSubmoduleEdits(t *testing.T) {
 func TestRefineAllBranchesSkipsOtherSubmoduleCommit(t *testing.T) {
 	repo, other, feature := newRefineSubmoduleRepo(t)
 	refineDaemon(t, "High: bug", func(string) {}, other, feature)
-	out, err := runRefineCLI(t, func(string, string) error { return errors.New("provider unavailable") }, "--all-branches")
+	runs := 0
+	out, err := runRefineCLI(t, func(string, string) error {
+		runs++
+		return errors.New("provider unavailable")
+	}, "--all-branches")
 
+	assert.Equal(t, 1, runs, "refine must run the agent on the branch with the same submodule commit")
 	require.ErrorContains(t, err, "refine failed on 2 branch(es): other, feature")
 	assert.Contains(t, out, `branch "other" uses a different submodule commit`)
-	assert.Contains(t, out, `Warning: refine on "feature"`, "the run must go on with the next branch")
 	assert.Equal(t, "main", repo.Run("branch", "--show-current"))
 }
 
