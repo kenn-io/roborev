@@ -11,7 +11,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
 	internalgit "go.kenn.io/roborev/internal/git"
@@ -443,7 +442,7 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 	}
 
 	if job.GitRef == "dirty" {
-		m.setFlash(daemon.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
+		m.setFlash(daemonapi.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
 		return m, nil
 	}
 
