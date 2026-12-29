@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"net/http"
 	"runtime"
 	"testing"
@@ -252,6 +253,38 @@ func TestAuthorAgentSignInRecoveryWithoutSavedReviewer(t *testing.T) {
 	assert.Equal(t, "gemini", opts.Agent)
 	assert.Equal(t, "claude-code", opts.BackupAgent)
 	assert.Empty(t, opts.SelfReviewReason)
+}
+
+func TestAuthorAgentSignInRecoveryAfterBudgetSubstitution(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg, _ := configureUnpricedBudgetRouting(t, tc)
+	cfg.ReviewAgent, cfg.ReviewAvoidAuthorAgent = "codex", true
+	jobtest.ReplaceAgent(t, &jobtest.BudgetRecordingAgent{NameValue: "gemini", Err: errors.New("not logged in")})
+	t.Cleanup(func() { agent.ClearSignInNeeded("gemini") })
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server := NewServer(tc.DB, cfg, "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	sha := tc.GitRepo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: tc.TmpDir, GitRef: sha})
+	require.True(t, job.IsSelfReview())
+	run := func() {
+		t.Helper()
+		claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
+	}
+	run()
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	require.Equal(t, "gemini", failed.Agent)
+	require.True(t, agent.IsSignInFailure(failed.Error), failed.Error)
+
+	cfg.ReviewAgent = "claude-code"
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	run()
+	done := tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	assert.Equal(t, "claude-code", done.Agent)
 }
 
 func TestAuthorAgentRerunWhenBothAgentsWroteCommits(t *testing.T) {

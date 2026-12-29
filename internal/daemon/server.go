@@ -1188,6 +1188,7 @@ func resolveRerunOpts(
 	}
 	// Budget substitutions and failover to the author last for one retry
 	// chain. A manual rerun starts with the original reviewer unless overridden.
+	attempt := job
 	rerunAgent := job.BudgetOriginalAgent
 	if rerunAgent != "" {
 		original := *job
@@ -1265,25 +1266,24 @@ func resolveRerunOpts(
 		selected agent.Agent
 		rerun    storage.ReenqueueOpts
 	)
-	// An ordinary review that failed sign-in moves to the agent a new review
-	// would use now. A fallback's sign-in error doesn't apply to the
-	// independent reviewer restored above.
-	restoringReviewer := rerunAgent != "" && len(job.AuthorAgents) > 0
+	// If the author failed to sign in during failover, retry the saved reviewer.
+	// If a budget substitute failed, use the current review settings.
+	restoringReviewer := rerunAgent != "" && attempt.IsSelfReview()
 	if selectedAgent == "" && !restoringReviewer && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
 		candidates := resolution
-		if len(job.AuthorAgents) > 0 && resolution.AgentMatches(resolution.BackupAgent, job.Agent) {
+		if len(job.AuthorAgents) > 0 && resolution.AgentMatches(resolution.BackupAgent, attempt.Agent) {
 			candidates.BackupAgent = ""
 		}
 		picked, choice, err := selectReviewAgent(job.AuthorAgents, candidates)
 		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
 			selected, selectedAgent = picked, picked.Name()
-			if choice.Swapped && !resolution.AgentMatches(resolution.PreferredAgent, job.Agent) {
+			if choice.Swapped && !resolution.AgentMatches(resolution.PreferredAgent, attempt.Agent) {
 				rerun.BackupAgent = agent.StorageNameFromConfig(resolution.PreferredAgent, resolution.RepoConfig, cfg)
 				rerun.BackupModel = resolution.ModelForSelectedAgent(rerun.BackupAgent, "")
 			}
 			if choice.SelfReviewReason != "" {
-				rerun.SelfReviewReason = fmt.Sprintf("%s failed to sign in", job.Agent)
+				rerun.SelfReviewReason = fmt.Sprintf("%s failed to sign in", attempt.Agent)
 			}
 		}
 	}
