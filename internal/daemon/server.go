@@ -3416,6 +3416,7 @@ func (s *Server) humaEnqueue(
 		checkoutRoot:   checkoutRoot,
 		worktreePath:   worktreePath,
 		resolutionPath: resolutionPath,
+		metadata:       metadata,
 		cfg:            cfg,
 		repoCfg:        repoCfg,
 		rawRepoCfg:     rawRepoCfg,
@@ -3464,6 +3465,7 @@ type singleAgentInputs struct {
 	checkoutRoot   string
 	worktreePath   string
 	resolutionPath string
+	metadata       git.EnqueueMetadataReader
 	cfg            *config.Config
 	repoCfg        *config.RepoConfig
 	rawRepoCfg     map[string]any
@@ -3503,10 +3505,8 @@ func (s *Server) resolveSingleAgent(
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
-	agentName := resolution.PreferredAgent
-	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
-	)
+	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	resolved, err := selectReviewAgent(in, target.JobType, resolution)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3518,8 +3518,7 @@ func (s *Server) resolveSingleAgent(
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
-	agentName = resolved.Name()
-	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	agentName := resolved.Name()
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
