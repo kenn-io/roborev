@@ -24,9 +24,9 @@ type authorChoice struct {
 // is unavailable. With review_avoid_author_agent, the backup also goes first
 // when the review agent wrote the commits and the backup did not.
 func selectReviewAgent(
-	in singleAgentInputs, resolution agent.WorkflowConfig,
+	authors []string, resolution agent.WorkflowConfig,
 ) (agent.Agent, authorChoice, error) {
-	choice := authorChoice{Agents: authorAgents(in)}
+	choice := authorChoice{Agents: authors}
 	preferred, backup := resolution.PreferredAgent, strings.TrimSpace(resolution.BackupAgent)
 	wrote := func(name string) bool {
 		return slices.Contains(choice.Agents, agent.CanonicalName(name))
@@ -40,7 +40,7 @@ func selectReviewAgent(
 		case wrote(backup):
 			reason = fmt.Sprintf(bothAuthorsReason, backup)
 		default:
-			other, err := agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, backup, in.cfg)
+			other, err := agent.GetAvailableExactWithConfigFromConfig(resolution.RepoConfig, backup, resolution.GlobalConfig)
 			if err == nil {
 				choice.Swapped = true
 				return other, choice, nil
@@ -50,7 +50,7 @@ func selectReviewAgent(
 	}
 
 	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, preferred, in.cfg, backup,
+		resolution.RepoConfig, preferred, resolution.GlobalConfig, backup,
 	)
 	if err == nil && wrote(selected.Name()) {
 		choice.SelfReviewReason = reason

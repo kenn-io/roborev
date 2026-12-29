@@ -234,6 +234,14 @@ func TestAuthorAgentSignInRecoveryWithoutSavedReviewer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "claude-code", opts.Agent)
 	assert.Contains(t, opts.SelfReviewReason, "codex")
+
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("gemini"))
+	cfg.ReviewBackupAgent = "gemini"
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "gemini", opts.Agent)
+	assert.Equal(t, "claude-code", opts.BackupAgent)
+	assert.Empty(t, opts.SelfReviewReason)
 }
 
 func TestAuthorAgentRerunWhenBothAgentsWroteCommits(t *testing.T) {
