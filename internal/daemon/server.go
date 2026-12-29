@@ -1315,6 +1315,16 @@ func resolveRerunOpts(
 		if err := agent.ValidateReviewToolSelection(tools, selected, job.Agentic); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
+		if rerun.BackupAgent != "" {
+			fallback := resolution
+			fallback.BackupAgent = rerun.BackupAgent
+			if err := agent.ValidateReviewToolBackup(tools, fallback, selected.Name()); err != nil {
+				return storage.ReenqueueOpts{}, err
+			}
+			if err := agent.ValidateStructuredReviewBackup(job.ReviewType, fallback, selected.Name()); err != nil {
+				return storage.ReenqueueOpts{}, err
+			}
+		}
 		if job.IsGoalReviewJob() {
 			if err := goalreview.ValidateAgent(selected); err != nil {
 				return storage.ReenqueueOpts{}, err

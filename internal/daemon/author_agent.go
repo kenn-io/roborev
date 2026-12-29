@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/provenance"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 const bothAuthorsReason = "backup agent %s also wrote these commits"
@@ -63,6 +64,7 @@ func selectReviewAgent(
 // or an experiment already decides which agent, model, or provider to use.
 func authorAgents(in singleAgentInputs) []string {
 	if !config.ResolveReviewAvoidAuthorAgentFromConfig(in.repoCfg, in.cfg) ||
+		in.req.Source == storage.JobSourceCI || in.req.Source == storage.JobSourceCIBranch ||
 		in.experiment != nil || (in.descriptor.Prompt != "" && in.req.ReviewPrompt == "") ||
 		strings.TrimSpace(in.req.Agent) != "" || in.requestedModel != "" ||
 		strings.TrimSpace(in.req.Provider) != "" {

@@ -45,6 +45,16 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			wantAgent: "codex", wantModel: "codex-model",
 		},
 		{
+			name: "CI pull request", commits: []string{codexTrailer},
+			req:       daemonapi.EnqueueRequest{Source: storage.JobSourceCI},
+			wantAgent: "codex", wantModel: "codex-model",
+		},
+		{
+			name: "CI branch", commits: []string{codexTrailer},
+			req:       daemonapi.EnqueueRequest{Source: storage.JobSourceCIBranch},
+			wantAgent: "codex", wantModel: "codex-model",
+		},
+		{
 			name: "review agent wrote it", commits: []string{codexTrailer},
 			req:       daemonapi.EnqueueRequest{Source: storage.JobSourcePostCommit},
 			wantAgent: "claude-code", wantModel: "claude-model",
@@ -271,7 +281,9 @@ func TestAuthorAgentRerunWhenBothAgentsWroteCommits(t *testing.T) {
 
 func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
 	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
-	jobtest.ReplaceAgent(t, &jobtest.StructuredWorkerTestAgent{NameValue: "claude-code"})
+	jobtest.ReplaceAgent(t, &jobtest.StrictWorkerTestAgent{
+		StructuredWorkerTestAgent: &jobtest.StructuredWorkerTestAgent{NameValue: "claude-code"},
+	})
 	server, _, _ := newTestServer(t)
 	cfg := server.configWatcher.Config()
 	cfg.ReviewAvoidAuthorAgent = true
@@ -287,6 +299,18 @@ func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
 	var resp daemonapi.ErrorResponse
 	testutil.DecodeJSON(t, w, &resp)
 	assert.Contains(t, resp.Error, `invalid backup agent: agent "codex"`)
+
+	job := &storage.ReviewJob{
+		RepoPath: repo.Path(), JobType: storage.JobTypeReview, ReviewType: "custom",
+		Agent: "gemini", AuthorAgents: []string{"codex"},
+		Error: agent.SignInErrorText("gemini", "", "Not logged in"),
+	}
+	_, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	assert.ErrorContains(t, err, `invalid backup agent: agent "codex"`)
+
+	repo.WriteFile(".roborev.toml", jobtest.StrictCustomTypeConfig)
+	_, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	assert.ErrorIs(t, err, agent.ErrReviewToolPolicy)
 }
 
 func TestRepoConfigOverridesAvoidAuthorAgent(t *testing.T) {
