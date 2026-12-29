@@ -1269,7 +1269,7 @@ func resolveRerunOpts(
 		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
-		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
+		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) && !slices.Contains(job.AuthorAgents, picked.Name()) {
 			selected, selectedAgent = picked, picked.Name()
 		}
 	}
@@ -1356,7 +1356,11 @@ func resolveRerunOpts(
 	}
 
 	model = resolution.ModelForSelectedAgent(job.Agent, "")
-	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
+	opts := storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}
+	if rerunAgent != "" && job.IsSelfReview() && slices.Contains(job.AuthorAgents, agent.CanonicalName(backupAgent)) {
+		opts.SelfReviewReason = fmt.Sprintf(bothAuthorsReason, backupAgent)
+	}
+	return opts, nil
 }
 
 func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path, selectedAgent, requestedModel string) (string, error) {

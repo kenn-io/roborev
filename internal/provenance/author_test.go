@@ -15,6 +15,7 @@ func TestAuthorAgents(t *testing.T) {
 		{name: "no trailers", message: "fix: handle empty input\n\nWritten with claude."},
 		{name: "claude", message: "body\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>\n", want: []string{"claude-code"}},
 		{name: "codex noreply", message: "Co-authored-by: Codex <noreply@openai.com>", want: []string{"codex"}},
+		{name: "breaking change", message: "BREAKING CHANGE: incompatible API\nCo-authored-by: Codex <codex@openai.com>", want: []string{"codex"}},
 		{name: "codex mailbox and CRLF", message: "Co-authored-by: Codex <codex@openai.com>\r\n", want: []string{"codex"}},
 		{name: "antigravity", message: "Co-authored-by: Antigravity <noreply@google.com>", want: []string{"gemini"}},
 		{name: "cursor", message: "Co-authored-by: Cursor <cursoragent@cursor.com>", want: []string{"cursor"}},

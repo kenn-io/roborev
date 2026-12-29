@@ -10,7 +10,7 @@ import (
 
 var (
 	coAuthorLine = regexp.MustCompile(`(?i)^Co-authored-by[ \t]*:.*<([^<>]+)>[ \t]*$`)
-	trailerKey   = regexp.MustCompile(`^[[:alnum:]-]+[ \t]*[:=]`)
+	trailerKey   = regexp.MustCompile(`^(?:[[:alnum:]-]+[ \t]*[:=]|BREAKING CHANGE:)`)
 )
 
 // agentByCoAuthorEmail lists the fixed addresses that agents sign commits with.

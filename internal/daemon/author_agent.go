@@ -11,6 +11,8 @@ import (
 	"go.kenn.io/roborev/internal/provenance"
 )
 
+const bothAuthorsReason = "backup agent %s also wrote these commits"
+
 // authorChoice records how review_avoid_author_agent affected a review.
 type authorChoice struct {
 	Agents           []string // Agents that wrote the commits; nil when the setting does not apply
@@ -36,7 +38,7 @@ func selectReviewAgent(
 		case backup == "" || resolution.AgentMatches(preferred, backup):
 			reason = "no other agent is configured as the review backup"
 		case wrote(backup):
-			reason = fmt.Sprintf("backup agent %s also wrote these commits", backup)
+			reason = fmt.Sprintf(bothAuthorsReason, backup)
 		default:
 			other, err := agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, backup, in.cfg)
 			if err == nil {

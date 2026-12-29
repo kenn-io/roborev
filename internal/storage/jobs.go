@@ -1855,6 +1855,8 @@ type ReenqueueOpts struct {
 	RestorePlan   bool
 	ResetBackup   bool
 	ScheduleRetry *AnalysisScheduleEntry
+
+	SelfReviewReason string // Reason for a self-review when restoring a different reviewer.
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1983,7 +1985,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
 		    backup_model = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_model ELSE backup_model END,
 		    budget_original_agent = '', budget_original_backup_agent = '', budget_original_backup_model = '',
-		    self_review_reason = CASE WHEN ? AND agent != ? THEN '' ELSE self_review_reason END,
+		    self_review_reason = CASE WHEN ? AND agent != ? THEN ? ELSE self_review_reason END,
 		    prompt_prebuilt = CASE WHEN source = ? THEN 1 ELSE 0 END,
 		    skip_reason = NULL,
 		    updated_at = ?
@@ -2000,7 +2002,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
 		opts.RestorePlan || opts.ResetBackup, opts.BackupAgent,
 		opts.RestorePlan || opts.ResetBackup, opts.BackupModel,
-		opts.RestorePlan || opts.Agent != "", opts.Agent,
+		opts.RestorePlan || opts.Agent != "", opts.Agent, opts.SelfReviewReason,
 		JobSourceReviewPrompt,
 		updatedAt, jobID)
 	if err != nil {

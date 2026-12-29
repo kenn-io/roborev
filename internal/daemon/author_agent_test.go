@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -211,6 +212,38 @@ func TestAuthorAgentRerunAfterFailover(t *testing.T) {
 	assert.Equal(t, "codex", again.Agent)
 	assert.Equal(t, "codex-model", again.Model)
 	assert.Equal(t, "claude-code: timeout", again.SelfReviewReason)
+
+	failed, err := db.FailJob(job.ID, jobtest.TestWorkerID, agent.SignInErrorText(again.Agent, "", "Not logged in"))
+	require.NoError(t, err)
+	require.True(t, failed)
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "claude-code", claim().Agent)
+}
+
+func TestAuthorAgentRerunWhenBothAgentsWroteCommits(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server, db, _ := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ReviewAvoidAuthorAgent = true
+	cfg.ReviewAgent, cfg.ReviewBackupAgent = "codex", "claude-code"
+	repo := testutil.NewGitRepo(t)
+	base := repo.CommitFile("a", "a", "base")
+	repo.CommitFile("a", "b", "first"+codexTrailer)
+	head := repo.CommitFile("a", "c", "second"+claudeTrailer)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: base + ".." + head, Panel: config.PanelNone})
+	primary, err := db.ClaimJob(jobtest.TestWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, primary)
+	require.True(t, server.workerPool.TryFailoverLocked(jobtest.TestWorkerID, primary, primary.Agent, "quota"))
+	jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	restored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", restored.Agent)
+	assert.Equal(t, job.SelfReviewReason, restored.SelfReviewReason)
 }
 
 func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
