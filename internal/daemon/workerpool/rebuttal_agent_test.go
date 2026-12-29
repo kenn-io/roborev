@@ -186,8 +186,9 @@ type disabledStructuredAssessmentAgent struct {
 	structuredCalled bool
 }
 
-func (*disabledStructuredAssessmentAgent) SupportsReadOnlyReview() bool    { return true }
-func (*disabledStructuredAssessmentAgent) StructuredReviewSupported() bool { return false }
+func (*disabledStructuredAssessmentAgent) CheckReadOnlyReview(context.Context) error { return nil }
+func (*disabledStructuredAssessmentAgent) StructuredReviewSupported() bool           { return false }
+
 func (a *disabledStructuredAssessmentAgent) ReviewWithSchema(context.Context, string, string, string, jsontext.Value, io.Writer) (jsontext.Value, error) {
 	a.structuredCalled = true
 	return nil, nil

@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func RebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, error) {
+func RebuttalAgent(ctx context.Context, job *storage.ReviewJob, cfg *config.Config) (agent.Agent, error) {
 	if strings.TrimSpace(job.SessionID) == "" || strings.HasPrefix(job.SessionID, "-") || strings.ContainsAny(job.SessionID, "\x00\r\n") {
 		return nil, fmt.Errorf("review has no valid stored session; cannot re-evaluate in the original session")
 	}
@@ -31,8 +31,11 @@ func RebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, err
 		return nil, fmt.Errorf("agent %s does not support session resume", job.Agent)
 	}
 	readOnlyAgent, ok := a.(agent.ReadOnlyReviewAgent)
-	if !ok || !readOnlyAgent.SupportsReadOnlyReview() {
+	if !ok {
 		return nil, fmt.Errorf("agent %s cannot enforce read-only review permissions for rebuttals", job.Agent)
+	}
+	if err := readOnlyAgent.CheckReadOnlyReview(ctx); err != nil {
+		return nil, fmt.Errorf("agent %s cannot enforce read-only review permissions for rebuttals: %w", job.Agent, err)
 	}
 	if cli := reviewplan.SessionCLIForAgent(a); job.SessionCLI != cli {
 		if job.SessionCLI == "" {
@@ -66,8 +69,11 @@ func runRebuttalAssessment(
 	out io.Writer,
 ) (string, error) {
 	readOnly, ok := a.(agent.ReadOnlyReviewAgent)
-	if !ok || !readOnly.SupportsReadOnlyReview() {
+	if !ok {
 		return "", fmt.Errorf("agent %q cannot enforce read-only assessments", a.Name())
+	}
+	if err := readOnly.CheckReadOnlyReview(ctx); err != nil {
+		return "", fmt.Errorf("agent %q cannot enforce read-only assessments: %w", a.Name(), err)
 	}
 	ctx = agent.WithReadOnlyReview(ctx)
 	if structured, ok := agent.AsStructuredReviewAgent(a); ok {

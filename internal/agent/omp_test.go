@@ -481,7 +481,7 @@ func TestOmpReadOnlyReviewKeepsSession(t *testing.T) {
 	a := NewOmpAgent(mock.CmdPath).WithAgentic(true).(*OmpAgent).WithSessionID("sess-1")
 	ro, ok := a.(ReadOnlyReviewAgent)
 	require.True(t, ok)
-	require.True(t, ro.SupportsReadOnlyReview())
+	require.NoError(t, ro.CheckReadOnlyReview(t.Context()))
 	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
 	require.NoError(t, err)
 

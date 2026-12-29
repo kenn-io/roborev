@@ -246,9 +246,34 @@ print mode soft-denies tool calls that would need a permission confirmation
 instead of silently auto-approving them. A review can hit this on the model's
 first tool call, usually a file read or terminal command. In that case, `agy`
 exits successfully without producing a review. Roborev marks the job failed,
-retries it, then uses a configured backup agent if one is available. Before each
-non-agentic review, roborev automatically merges the required allow-rules into
+retries it, then uses a configured backup agent if one is available.
+
+**agy 1.6.5 and later.** Roborev passes the permissions for each non-agentic
+review through `--settings`, which applies to that run only. It does not change
 `~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["read_file(*)"],
+    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(*)"]
+  }
+}
+```
+
+The review uses agy's own file tools and cannot run shell commands, write files,
+or call MCP tools, even if your saved settings allow them. Roborev adds your
+saved permission rules to this object, because agy would otherwise ignore them
+for the run. Your own `deny` and `ask` rules therefore still apply. If roborev
+cannot parse the saved settings file, the review fails with the parse error.
+These versions also support [rebuttals](../guides/responding-to-reviews.md).
+
+Earlier roborev releases added allow-rules to the saved file. Roborev does not
+remove them. If you did not add them yourself, you can delete the rules listed
+below.
+
+**Older agy versions.** Before each non-agentic review, roborev merges these
+allow-rules into `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
 {
@@ -285,9 +310,8 @@ not confined to agy's scratch directory. Avoid `command(*)` and
 unaffected by this merge because `--dangerously-skip-permissions` auto-approves
 all tools.
 
-Roborev does not currently provide an opt-out for the automatic settings merge
-when using `agy`. To avoid Antigravity's global settings and unsandboxed review
-path, pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
+To stop the automatic settings merge, upgrade `agy` to 1.6.5 or later. You can
+also pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
 another agent.
 
 A configured model reaches `agy` as `--model`. Use the names `agy models` lists,
@@ -359,7 +383,7 @@ both modes:
 |-------|-------------|--------------|
 | Codex | `--sandbox read-only`, with Codex hooks off | `--dangerously-bypass-approvals-and-sandbox` |
 | Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
-| Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
+| Gemini (Antigravity) | `--settings` that allows file reads and denies commands, writes, and MCP (agy 1.6.5 or later); see [permissions](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
 | Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
 | Cursor | `--mode plan` | `--force` |

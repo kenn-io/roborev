@@ -1355,7 +1355,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	if job.Source == storage.JobSourceRebuttal {
-		if _, err := RebuttalAgent(job, cfg); err != nil {
+		if _, err := RebuttalAgent(ctx, job, cfg); err != nil {
 			wp.logJobStarted(workerID, job)
 			wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
 			return
