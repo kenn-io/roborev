@@ -853,6 +853,8 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: lint-${{ steps.golangci.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           path: |
             ${{ github.workspace }}/custom-gcl
             ~/.cache/golangci-lint

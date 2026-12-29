@@ -9,6 +9,10 @@ inputs:
   path:
     description: Additional paths to cache alongside the Go build and module caches
     default: ''
+  hourly:
+    description: Let main save the group once an hour instead of once a day
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -16,12 +20,13 @@ runs:
       shell: bash
       env:
         GROUP: ${{ inputs.group }}
+        PERIOD: ${{ inputs.hourly == 'true' && '%Y-%m-%dT%H' || '%Y-%m-%d' }}
         GO_SUM: ${{ hashFiles('go.sum') }}
         CACHE_PATH: ${{ inputs.path }}
       run: |
-        # One key per group and day: main refreshes it daily instead of freezing on go.sum.
+        # One key per group and day, or hour: main refreshes it instead of freezing on go.sum.
         {
-          echo "GO_CACHE_KEY=go-${GROUP}-${GO_SUM}-$(date -u +%Y-%m-%d)"
+          echo "GO_CACHE_KEY=go-${GROUP}-${GO_SUM}-$(date -u "+$PERIOD")"
           echo "GO_CACHE_PREFIX=go-${GROUP}-${GO_SUM}-"
           echo "GO_CACHE_GROUP_PREFIX=go-${GROUP}-"
           echo "GO_CACHE_PATHS<<EOF"
