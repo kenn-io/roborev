@@ -236,7 +236,7 @@ func TestRenderJobLogUsesPersistedLogIdentityAfterCanceledFailover(t *testing.T)
 		0o600,
 	))
 	require.NoError(t, joblog.RecordJobLogAgent(job.ID, "codex"))
-	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "", "")
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", "grok", "", "", "")
 	require.NoError(t, err)
 	require.True(t, failedOver)
 	require.NoError(t, db.CancelJob(job.ID))

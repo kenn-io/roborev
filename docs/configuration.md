@@ -1322,11 +1322,6 @@ under the usual [backup agent](#backup-agents) rules. If you have no backup
 configured, the backup isn't available, or both agents wrote commits in the
 range, your normal review agent runs it.
 
-When an agent ends up reviewing its own commits, `roborev job show` prints a
-`Self-review` line saying why, and JSON output includes `author_agents` and
-`self_review_reason`. [Budget-aware routing](#budget-aware-agent-routing) won't
-move a review to an agent that wrote the commits.
-
 This applies to single-agent commit and range reviews queued through the daemon,
 including post-commit reviews. If you pick a specific agent, model, or provider,
 your choice wins. Local runs (`--local`), uncommitted changes, automatic design

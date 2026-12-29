@@ -13,7 +13,6 @@ export interface PanelEnqueueResponse {
   analysis_commit_sha?: string;
   analysis_files?: string[];
   analysis_type?: string;
-  author_agents?: string[];
   backup_agent?: string;
   backup_model?: string;
   branch?: string;
@@ -61,7 +60,6 @@ export interface PanelEnqueueResponse {
   retry_count: number;
   review_type?: string;
   rubric_sha256?: string;
-  self_review_reason?: string;
   session_id?: string;
   skip_reason?: string;
   source?: string;

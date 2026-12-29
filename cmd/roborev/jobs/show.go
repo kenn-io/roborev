@@ -426,9 +426,6 @@ Examples:
 				fmt.Println(line)
 			}
 			if review.Job != nil {
-				if review.Job.IsSelfReview() {
-					fmt.Println(selfReviewLine(review.Job))
-				}
 				if id := storage.RubricID(review.Job.ReviewType, review.Job.RubricSHA256); id != "" {
 					fmt.Printf("Rubric: %s\n", id)
 				}
@@ -593,13 +590,4 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	}
 
 	return responses
-}
-
-// selfReviewLine warns that the reviewer also wrote the commits.
-func selfReviewLine(job *storage.ReviewJob) string {
-	line := fmt.Sprintf("Self-review: %s also wrote these commits", job.Agent)
-	if reason := strings.Join(strings.Fields(job.SelfReviewReason), " "); reason != "" {
-		line += " (" + cli.SanitizeLine(reason) + ")"
-	}
-	return line
 }

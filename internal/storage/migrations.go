@@ -68,7 +68,6 @@ var SchemaMigrations = []schemaMigration{
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
-	{31, "review author agents", migrateReviewAuthorAgents},
 }
 
 func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
@@ -96,22 +95,6 @@ func migrateDroppedAttemptCost(ctx context.Context, db *DB) error {
 			CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL AND status IN ('done','applied','rebased','failed','canceled','skipped') AND (agent_invoked = 1 OR (json_valid(token_usage) AND (json_extract(token_usage, '$.has_cost') OR json_extract(token_usage, '$.total_output_tokens') > 0 OR json_extract(token_usage, '$.peak_context_tokens') > 0 OR json_extract(token_usage, '$.cache_creation_tokens') > 0 OR json_extract(token_usage, '$.cost_usd') > 0))) AND json_valid(token_usage) AND COALESCE(json_extract(token_usage, '$.has_cost'), 0) AND json_extract(token_usage, '$.cost_usd') IS NOT NULL THEN json_extract(token_usage, '$.cost_usd') ELSE 0 END, git_ref, job_type
 		)`)
 	return err
-}
-
-func migrateReviewAuthorAgents(ctx context.Context, db *DB) error {
-	for _, column := range []string{"author_agents", "self_review_reason"} {
-		exists, err := hasColumn(ctx, db, "review_jobs", column)
-		if err != nil {
-			return err
-		}
-		if exists {
-			continue
-		}
-		if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {

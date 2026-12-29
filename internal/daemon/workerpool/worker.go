@@ -13,7 +13,6 @@ import (
 	"log"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2625,7 +2624,7 @@ func (wp *WorkerPool) FailOrRetryInnerLocked(
 		log.Printf("[%s] Job %d %s queued for retry (%d/%d)",
 			workerID, job.ID, job.RepoName, retryCount, MaxRetries)
 	} else {
-		if agentError && wp.TryFailoverLocked(workerID, job, agentName, errorMsg) {
+		if agentError && wp.TryFailoverLocked(workerID, job, agentName) {
 			return
 		}
 
@@ -2659,7 +2658,7 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentContext(
 func (wp *WorkerPool) FailoverOrFailNonRetryableAgentLocked(
 	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
 ) {
-	if wp.TryFailoverLocked(workerID, job, agentName, errorMsg) {
+	if wp.TryFailoverLocked(workerID, job, agentName) {
 		return
 	}
 	wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
@@ -3149,7 +3148,7 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, prefix, label string,
 ) {
-	if wp.TryFailoverLocked(workerID, job, agentName, errorMsg) {
+	if wp.TryFailoverLocked(workerID, job, agentName) {
 		return
 	}
 	wp.failJobWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label)
@@ -3227,9 +3226,7 @@ func normalizedFallback(target config.FallbackTarget) config.FallbackTarget {
 	return target
 }
 
-// TryFailoverLocked moves the job to its next fallback or backup. errorMsg is
-// why agentName could not review; it is kept when an author agent takes over.
-func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob, agentName, errorMsg string) bool {
+func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob, agentName string) bool {
 	s := JobFallbacks(job)
 	current := config.FallbackTarget{Agent: job.Agent, Model: job.Model, Provider: job.Provider}
 	if s.Progress == nil {
@@ -3276,12 +3273,8 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 			return false
 		}
 	}
-	selfReviewReason := ""
-	if slices.Contains(job.AuthorAgents, target.Agent) {
-		selfReviewReason = agentName + ": " + errorMsg
-	}
 	// Finalize the owned attempt even if the agent context was canceled.
-	changed, err := wp.db.FailoverJobToTarget(context.Background(), job.ID, workerID, target.Agent, target.Model, target.Provider, snapshot, selfReviewReason)
+	changed, err := wp.db.FailoverJobToTarget(context.Background(), job.ID, workerID, target.Agent, target.Model, target.Provider, snapshot)
 	if err != nil {
 		log.Printf("[%s] Error attempting failover for job %d: %v", workerID, job.ID, err)
 	}

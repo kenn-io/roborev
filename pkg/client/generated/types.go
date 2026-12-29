@@ -1249,7 +1249,6 @@ type EnqueueCreatedResponse struct {
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
 	AnalysisType          *string                `json:"analysis_type,omitempty"`
-	AuthorAgents          []string               `json:"author_agents,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -1296,7 +1295,6 @@ type EnqueueCreatedResponse struct {
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
-	SelfReviewReason      *string                `json:"self_review_reason,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`
@@ -3781,7 +3779,6 @@ type PanelEnqueueResponse struct {
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
 	AnalysisType          *string                `json:"analysis_type,omitempty"`
-	AuthorAgents          []string               `json:"author_agents,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -3829,7 +3826,6 @@ type PanelEnqueueResponse struct {
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
-	SelfReviewReason      *string                `json:"self_review_reason,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`
@@ -4638,7 +4634,6 @@ type ReviewJob struct {
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
 	AnalysisFiles         []string               `json:"analysis_files,omitempty"`
 	AnalysisType          *string                `json:"analysis_type,omitempty"`
-	AuthorAgents          []string               `json:"author_agents,omitempty"`
 	BackupAgent           *string                `json:"backup_agent,omitempty"`
 	BackupModel           *string                `json:"backup_model,omitempty"`
 	Branch                *string                `json:"branch,omitempty"`
@@ -4686,7 +4681,6 @@ type ReviewJob struct {
 	RetryCount            int64                  `json:"retry_count"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	RubricSha256          *string                `json:"rubric_sha256,omitempty"`
-	SelfReviewReason      *string                `json:"self_review_reason,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
 	Source                *string                `json:"source,omitempty"`

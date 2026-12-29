@@ -1186,9 +1186,9 @@ func resolveRerunOpts(
 	if events.HasSuppliedReviewSettings(job) {
 		return suppliedReviewRerunOpts(job, cfg, selectedAgent)
 	}
-	// Budget substitutions and failover to the author last for one retry
-	// chain. A manual rerun starts with the original reviewer unless overridden.
-	attempt := job
+	// Budget routing changes the effective execution choice for one retry
+	// chain. Resolve a manual rerun's model and availability from its original
+	// choice, unless the caller selects a different agent.
 	rerunAgent := job.BudgetOriginalAgent
 	if rerunAgent != "" {
 		original := *job
@@ -1262,29 +1262,16 @@ func resolveRerunOpts(
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
-	var (
-		selected agent.Agent
-		rerun    storage.ReenqueueOpts
-	)
-	// If the author failed to sign in during failover, retry the saved reviewer.
-	// If a budget substitute failed, use the current review settings.
-	restoringReviewer := rerunAgent != "" && attempt.IsSelfReview()
-	if selectedAgent == "" && !restoringReviewer && job.IsReviewJob() && !job.IsGoalReviewJob() &&
+	var selected agent.Agent
+	// An ordinary review that failed sign-in moves to the agent a new review
+	// would use now. If none is available, it keeps its stored agent.
+	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
-		candidates := resolution
-		if len(job.AuthorAgents) > 0 && resolution.AgentMatches(resolution.BackupAgent, attempt.Agent) {
-			candidates.BackupAgent = ""
-		}
-		picked, choice, err := selectReviewAgent(job.AuthorAgents, candidates)
+		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
+			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
+		)
 		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
 			selected, selectedAgent = picked, picked.Name()
-			if choice.Swapped && !resolution.AgentMatches(resolution.PreferredAgent, attempt.Agent) {
-				rerun.BackupAgent = agent.StorageNameFromConfig(resolution.PreferredAgent, resolution.RepoConfig, cfg)
-				rerun.BackupModel = resolution.ModelForSelectedAgent(rerun.BackupAgent, "")
-			}
-			if choice.SelfReviewReason != "" {
-				rerun.SelfReviewReason = fmt.Sprintf("%s failed to sign in", attempt.Agent)
-			}
 		}
 	}
 	if selectedAgent != "" {
@@ -1315,16 +1302,6 @@ func resolveRerunOpts(
 		if err := agent.ValidateReviewToolSelection(tools, selected, job.Agentic); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
-		if rerun.BackupAgent != "" {
-			fallback := resolution
-			fallback.BackupAgent = rerun.BackupAgent
-			if err := agent.ValidateReviewToolBackup(tools, fallback, selected.Name()); err != nil {
-				return storage.ReenqueueOpts{}, err
-			}
-			if err := agent.ValidateStructuredReviewBackup(job.ReviewType, fallback, selected.Name()); err != nil {
-				return storage.ReenqueueOpts{}, err
-			}
-		}
 		if job.IsGoalReviewJob() {
 			if err := goalreview.ValidateAgent(selected); err != nil {
 				return storage.ReenqueueOpts{}, err
@@ -1348,9 +1325,10 @@ func resolveRerunOpts(
 		if job.JobType == storage.JobTypeClassify {
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
-		rerun.Agent, rerun.Model = storageName, model
-		rerun.ResetBackup = len(job.AuthorAgents) > 0 && storageName != job.Agent
-		return rerun, nil
+		return storage.ReenqueueOpts{
+			Agent: storageName,
+			Model: model,
+		}, nil
 	}
 
 	backupAgent := resolution.BackupAgent
@@ -1376,11 +1354,7 @@ func resolveRerunOpts(
 	}
 
 	model = resolution.ModelForSelectedAgent(job.Agent, "")
-	opts := storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}
-	if rerunAgent != "" && job.IsSelfReview() && slices.Contains(job.AuthorAgents, agent.CanonicalName(backupAgent)) {
-		opts.SelfReviewReason = fmt.Sprintf(bothAuthorsReason, backupAgent)
-	}
-	return opts, nil
+	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 }
 
 func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path, selectedAgent, requestedModel string) (string, error) {
@@ -3508,7 +3482,7 @@ type resolvedSingleAgent struct {
 	BackupAgent string
 	BackupModel string
 	Settings    config.ReviewSettings
-	Authors     authorChoice
+	Swapped     bool
 }
 
 // resolveSingleAgent resolves the single-review agent for the no-panel path:
@@ -3532,7 +3506,8 @@ func (s *Server) resolveSingleAgent(
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
-	resolved, authors, err := selectReviewAgent(authorAgents(in), resolution)
+	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	resolved, swapped, err := selectReviewAgent(in, target.JobType, resolution)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3548,10 +3523,9 @@ func (s *Server) resolveSingleAgent(
 	// Validate the actual fallback, keeping the original agent/model pairs
 	// for model resolution below.
 	fallback := resolution
-	if authors.Swapped {
+	if swapped {
 		fallback.BackupAgent = resolution.PreferredAgent
 	}
-	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
@@ -3574,7 +3548,7 @@ func (s *Server) resolveSingleAgent(
 	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.AnalysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
 		model = override
 	}
-	if authors.Swapped {
+	if swapped {
 		backupAgent = agent.StorageNameFromConfig(fallback.BackupAgent, in.repoCfg, in.cfg)
 		backupModel = resolution.ModelForSelectedAgent(backupAgent, "")
 	}
@@ -3584,7 +3558,7 @@ func (s *Server) resolveSingleAgent(
 		BackupAgent: backupAgent,
 		BackupModel: backupModel,
 		Settings:    settings,
-		Authors:     authors,
+		Swapped:     swapped,
 	}, nil
 }
 
@@ -3607,8 +3581,7 @@ func (s *Server) enqueueSingleAgent(
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
 	o.Receipt = in.req.Receipt
-	o.AuthorAgents, o.SelfReviewReason = execution.Authors.Agents, execution.Authors.SelfReviewReason
-	if execution.Authors.Swapped {
+	if execution.Swapped {
 		// The worker would otherwise resolve the configured backup, which is
 		// already the agent running this review.
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel

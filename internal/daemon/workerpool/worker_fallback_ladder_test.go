@@ -26,7 +26,7 @@ func TestLocalPanelFallbackThenWorkflowBackup(t *testing.T) {
 		claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
-		require.True(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, claimed, claimed.Agent, "unavailable"))
+		require.True(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, claimed, claimed.Agent))
 		next, err := tc.DB.GetJobByID(job.ID)
 		require.NoError(t, err)
 		assert.Equal(t, "test", next.Agent)

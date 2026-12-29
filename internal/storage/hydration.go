@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"strings"
 	"uuid"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -54,7 +53,6 @@ type ReviewJobScanFields struct {
 	MinSeverity       string
 	BackupAgent       string
 	BackupModel       string
-	AuthorAgents      string
 	PanelRunUUID      sql.Null[uuid.UUID]
 	PanelRole         sql.NullString
 	PanelName         sql.NullString
@@ -174,9 +172,6 @@ func ApplyReviewJobScan(job *ReviewJob, fields ReviewJobScanFields) {
 	job.MinSeverity = fields.MinSeverity
 	job.BackupAgent = fields.BackupAgent
 	job.BackupModel = fields.BackupModel
-	if fields.AuthorAgents != "" {
-		job.AuthorAgents = strings.Split(fields.AuthorAgents, ",")
-	}
 	if fields.PanelRunUUID.Valid {
 		job.PanelRunUUID = &fields.PanelRunUUID.V
 	}

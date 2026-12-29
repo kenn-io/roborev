@@ -502,31 +502,6 @@ func TestShowTokenUsageSummary(t *testing.T) {
 	}
 }
 
-func TestShowSaysWhenAuthorReviewedOwnCommits(t *testing.T) {
-	for _, tc := range []struct {
-		name, reason, want string
-		authors            []string
-	}{
-		{name: "fallback", authors: []string{"codex"}, reason: "claude-code: quota\nexhausted", want: "Self-review: codex also wrote these commits (claude-code: quota exhausted)\n"},
-		{name: "chosen by the user", authors: []string{"codex"}, want: "Self-review: codex also wrote these commits\n"},
-		{name: "another author", authors: []string{"claude-code"}},
-		{name: "unknown author"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clitest.MockReviewDaemon(t, storage.Review{
-				ID: 1, JobID: 42, Output: "No issues found.", Agent: "codex",
-				Job: &storage.ReviewJob{ID: 42, Agent: "codex", AuthorAgents: tc.authors, SelfReviewReason: tc.reason},
-			})
-			output := runShowCmd(t, "--job", "42")
-			if tc.want == "" {
-				assert.NotContains(t, output, "Self-review:")
-			} else {
-				assert.Contains(t, output, tc.want)
-			}
-		})
-	}
-}
-
 func TestShowKeepsCharactersWholeInUnresolvedRef(t *testing.T) {
 	repo := clitest.NewGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")

@@ -19,7 +19,7 @@ func TestBudgetFailoverLockSurvivesRestart(t *testing.T) {
 	claimed, err := db.ClaimJob("worker-a")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	changed, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-a", "test", "", "", "", "")
+	changed, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-a", "test", "", "", "")
 	require.NoError(t, err)
 	require.True(t, changed)
 	claimed, err = db.ClaimJob("worker-b")
