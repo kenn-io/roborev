@@ -155,8 +155,10 @@ func TestRefineAllBranchesKeepsSubmoduleEdits(t *testing.T) {
 					assert.NoError(t, os.WriteFile("sub/notes.txt", []byte("notes"), 0o600))
 				}
 			}, feature)
-			_, err := runRefineCLI(t, func(string, string) error { return errors.New("the agent must not run") }, "--all-branches")
+			runs := 0
+			_, err := runRefineCLI(t, func(string, string) error { runs++; return nil }, "--all-branches")
 
+			assert.Zero(t, runs, "an agent must not start on a checkout with user edits")
 			require.ErrorContains(t, err, "stopped")
 			assert.Equal(t, tc.branch, repo.Run("branch", "--show-current"))
 			assert.Equal(t, "notes", clitest.ReadFile(t, "sub/notes.txt"))

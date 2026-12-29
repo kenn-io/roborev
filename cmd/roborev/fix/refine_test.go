@@ -659,7 +659,7 @@ exit 0
 				return "fixed", nil
 			}}
 			switches := 0
-			sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", primary, true, git.CommitOptions{}, func() agent.Agent {
+			sha, err := commitWithHookRetry(t.Context(), repo.Root, repo.Run("write-tree"), "test commit", primary, true, git.CommitOptions{}, func() agent.Agent {
 				switches++
 				return backup
 			})
@@ -691,6 +691,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 	_, err := commitWithHookRetry(
 		t.Context(),
 		repo.Root,
+		repo.Run("write-tree"),
 		"test commit",
 		testAgent,
 		true,
@@ -895,7 +896,7 @@ func requireCommitRefused(t *testing.T, repo *clitest.GitRepo, wantErr ...string
 		return "Changes:\n- no-op", nil
 	}}
 
-	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{}, nil)
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", hookFixAgent, true, git.CommitOptions{}, nil)
 
 	require.Error(t, err)
 	for _, want := range wantErr {
@@ -978,7 +979,7 @@ git -C vendor/sub checkout -b feature
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "new.txt"), []byte("hello\n"), 0o644))
 	parent.Run("add", "new.txt")
 
-	sha, err := commitWithHookRetry(t.Context(), parent.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+	sha, err := commitWithHookRetry(t.Context(), parent.Dir, parent.Run("write-tree"), "test commit", nil, true, git.CommitOptions{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, sha, parent.Run("rev-parse", "HEAD"))
 }
@@ -1081,7 +1082,7 @@ func TestCommitWithHookRetryStopsOnEditsMadeDuringRepair(t *testing.T) {
 				return "done", nil
 			}}
 
-			_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
+			_, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", fixer, true, git.CommitOptions{}, nil)
 
 			require.ErrorContains(t, err, "left them in place")
 			assert.Equal(t, head, repo.HeadSHA())
@@ -1099,7 +1100,7 @@ func TestCommitWithHookRetryCommitsOnlyStagedFix(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "other.txt"), []byte("user edit\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "notes.txt"), []byte("notes\n"), 0o644))
 
-	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", nil, true, git.CommitOptions{}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
@@ -1115,12 +1116,83 @@ func TestCommitWithHookRetryRepairsFixInWorktree(t *testing.T) {
 		return "fixed", os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644)
 	}}
 
-	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", fixer, true, git.CommitOptions{}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "fix.txt", repo.Run("diff", "--name-only", head, sha))
 	assert.Equal(t, "good", repo.Run("show", sha+":fix.txt"))
 	assert.Empty(t, repo.Run("status", "--porcelain"))
+}
+
+// An agent that looks at an old commit and leaves it checked out did no work.
+func TestCommitWithHookRetryKeepsFixWhenAgentChecksOutOldCommit(t *testing.T) {
+	repo := newRepoWithRejectedFix(t, "")
+	fixer := &agent.FakeAgent{ReviewFn: func(ctx context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+		_, err := git.UserConfigRunner().Output(ctx, dir, "checkout", "--detach", "HEAD~1")
+		return "looked around", err
+	}}
+
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", fixer, true, git.CommitOptions{}, nil)
+
+	require.ErrorContains(t, err, "after 3 attempts")
+	assert.Equal(t, "M  fix.txt", repo.Run("status", "--porcelain"))
+	assert.Equal(t, "bad\n", clitest.ReadFile(t, filepath.Join(repo.Dir, "fix.txt")))
+}
+
+func TestCommitWithHookRetryRefusesOtherStagedFiles(t *testing.T) {
+	repo := clitest.NewGitRepo(t)
+	head := repo.CommitFile("fix.txt", "base\n", "base")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "fix.txt"), []byte("good\n"), 0o644))
+	repo.Run("add", "fix.txt")
+	fix := repo.Run("write-tree")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "user.txt"), []byte("mine\n"), 0o644))
+	repo.Run("add", "user.txt")
+
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, fix, "test commit", nil, true, git.CommitOptions{}, nil)
+
+	require.ErrorContains(t, err, "the staged files are not the fix")
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, "M  fix.txt\nA  user.txt", repo.Run("status", "--porcelain"))
+}
+
+func TestHasEditsInSubmodules(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, parent *clitest.GitRepo)
+		want   bool
+	}{
+		{"unchanged", func(*testing.T, *clitest.GitRepo) {}, false},
+		{"other commit", func(_ *testing.T, parent *clitest.GitRepo) {
+			parent.Run("-C", "vendor/sub", "commit", "--allow-empty", "-m", "next")
+		}, false},
+		{"other commit staged", func(_ *testing.T, parent *clitest.GitRepo) {
+			parent.Run("-C", "vendor/sub", "commit", "--allow-empty", "-m", "next")
+			parent.Run("add", "vendor/sub")
+		}, true},
+		{"nested file", func(t *testing.T, parent *clitest.GitRepo) {
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "vendor/sub/inner/sub.txt"), []byte("edit\n"), 0o644))
+		}, true},
+		{"file in a submodule that is not set up", func(t *testing.T, parent *clitest.GitRepo) {
+			parent.Run("submodule", "deinit", "--force", "vendor/sub")
+			require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, "vendor/sub/new.txt"), []byte("new\n"), 0o644))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, source := newRepoWithSubmodule(t)
+			parent.Run("-C", "vendor/sub", "-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "inner")
+			parent.Run("-C", "vendor/sub", "commit", "-m", "add inner")
+			parent.Run("commit", "-am", "update outer")
+			// These settings hide the changes from a plain git status.
+			parent.Run("config", "diff.ignoreSubmodules", "all")
+			parent.Run("-C", "vendor/sub", "config", "submodule.inner.ignore", "all")
+
+			tc.change(t, parent)
+
+			got, err := autofix.HasEdits(t.Context(), parent.Dir)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestCommitWithHookRetryCommitsHookFormatting(t *testing.T) {
@@ -1129,7 +1201,7 @@ func TestCommitWithHookRetryCommitsHookFormatting(t *testing.T) {
 		return "nothing left to fix", nil
 	}}
 
-	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", noChange, true, git.CommitOptions{}, nil)
+	sha, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", noChange, true, git.CommitOptions{}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "formatted", repo.Run("show", sha+":fix.txt"))
@@ -1144,7 +1216,7 @@ func TestCommitWithHookRetryStopsOnChangesOutsideFix(t *testing.T) {
 			repo := newRepoWithRejectedFix(t, "echo changed > other.txt; echo new > notes.txt"+tc.stage)
 			head := repo.HeadSHA()
 
-			_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", nil, true, git.CommitOptions{}, nil)
+			_, err := commitWithHookRetry(t.Context(), repo.Dir, repo.Run("write-tree"), "test commit", nil, true, git.CommitOptions{}, nil)
 
 			require.ErrorContains(t, err, "files changed while refine committed its fix: notes.txt, other.txt; left them in place; commit hook failed")
 			assert.Equal(t, head, repo.HeadSHA())
@@ -1163,7 +1235,7 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 	repo.Run("add", "new.txt")
 
 	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{}, nil)
+	_, err := commitWithHookRetry(t.Context(), repo.Root, repo.Run("write-tree"), "test commit", testAgent, true, git.CommitOptions{}, nil)
 	require.Error(t, err, "expected error after exhausting retries")
 	assert.Contains(t, err.Error(), "after 3 attempts")
 }
@@ -1191,7 +1263,7 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 			repo := testutil.InitTestRepo(t)
 			tc.setup(t, repo)
 
-			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{}, nil)
+			_, err := commitWithHookRetry(t.Context(), repo.Root, repo.RevParse("HEAD^{tree}"), "test commit", agent.NewTestAgent(), true, git.CommitOptions{}, nil)
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "pre-commit hook failed")

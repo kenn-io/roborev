@@ -150,17 +150,41 @@ func DirtySubmodules(snapshot SubmoduleSnapshot) []string {
 	return paths
 }
 
-// EditedSubmodules returns the submodules with uncommitted files. Unlike
-// DirtySubmodules, it leaves out those that are only on another commit.
-func EditedSubmodules(snapshot SubmoduleSnapshot) []string {
-	var paths []string
-	for path, state := range snapshot.submodules {
-		if state.status != "" || state.artifacts {
-			paths = append(paths, path)
+// HasEdits reports whether repoPath or a submodule at any depth has uncommitted
+// changes, including those that Git settings hide. A submodule on another commit
+// does not count, because Git by default leaves it there when it switches branches.
+func HasEdits(ctx context.Context, repoPath string) (bool, error) {
+	out, err := refineGitCmd(ctx, "-C", repoPath, "status", "--porcelain=v2", "-z",
+		"--no-renames", "--untracked-files=normal").Output()
+	if err != nil {
+		return false, fmt.Errorf("git status in %s: %w", repoPath, err)
+	}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		// "1 .M S" is an unstaged change in a submodule. Its files are checked below.
+		if entry != "" && !strings.HasPrefix(entry, "1 .M S") {
+			return true, nil
 		}
 	}
-	sort.Strings(paths)
-	return paths
+	gitlinks, _, err := readRefineSubmoduleIndex(ctx, repoPath)
+	if err != nil {
+		return false, err
+	}
+	for path := range gitlinks {
+		initialized, err := isInitializedRefineSubmodule(ctx, repoPath, path)
+		if err != nil {
+			return false, err
+		}
+		edited := false
+		if initialized {
+			edited, err = HasEdits(ctx, filepath.Join(repoPath, filepath.FromSlash(path)))
+		} else {
+			edited, err = hasRefineSubmoduleArtifacts(repoPath, path)
+		}
+		if edited || err != nil {
+			return edited, err
+		}
+	}
+	return false, nil
 }
 
 func refineGitCmd(ctx context.Context, args ...string) *exec.Cmd {
