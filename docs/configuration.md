@@ -1303,9 +1303,8 @@ review_agent = "codex"
 review_backup_agent = "claude-code"
 ```
 
-Each agent keeps its own review or backup model, and the author's agent becomes
-the backup for that review. You can override `review_avoid_author_agent` for one
-repository in `.roborev.toml`.
+Each agent keeps its own review or backup model. You can override
+`review_avoid_author_agent` for one repository in `.roborev.toml`.
 
 To see who wrote a commit, roborev checks its message trailers. It looks for
 `Co-authored-by` addresses from Claude Code, Codex, Gemini or Antigravity,
@@ -1316,11 +1315,8 @@ range, every agent credited in any commit counts as an author. Since anyone can
 put a trailer in a commit message, roborev only picks between the review and
 backup agents you configured.
 
-Your review still runs if no other agent can take it. If the other agent runs
-out of quota, times out, or fails, the job falls back to the author's agent
-under the usual [backup agent](#backup-agents) rules. If you have no backup
-configured, the backup isn't available, or both agents wrote commits in the
-range, your normal review agent runs it.
+If you have no backup configured, the backup isn't available, or both agents
+wrote commits in the range, your normal review agent runs it.
 
 This applies to single-agent commit and range reviews queued through the daemon,
 including post-commit reviews. If you pick a specific agent, model, or provider,

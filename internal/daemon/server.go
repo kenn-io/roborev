@@ -3482,7 +3482,6 @@ type resolvedSingleAgent struct {
 	BackupAgent string
 	BackupModel string
 	Settings    config.ReviewSettings
-	Swapped     bool
 }
 
 // resolveSingleAgent resolves the single-review agent for the no-panel path:
@@ -3507,7 +3506,7 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
 	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
-	resolved, swapped, err := selectReviewAgent(in, target.JobType, resolution)
+	resolved, err := selectReviewAgent(in, target.JobType, resolution)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3520,24 +3519,18 @@ func (s *Server) resolveSingleAgent(
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	agentName := resolved.Name()
-	// Validate the actual fallback, keeping the original agent/model pairs
-	// for model resolution below.
-	fallback := resolution
-	if swapped {
-		fallback.BackupAgent = resolution.PreferredAgent
-	}
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
 	}
 	if err == nil {
-		err = agent.ValidateReviewToolBackup(settings.Tools, fallback, agentName)
+		err = agent.ValidateReviewToolBackup(settings.Tools, resolution, agentName)
 	}
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
 	if err := agent.ValidateStructuredReviewBackup(
-		in.req.ReviewType, fallback, agentName,
+		in.req.ReviewType, resolution, agentName,
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
@@ -3548,17 +3541,12 @@ func (s *Server) resolveSingleAgent(
 	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.AnalysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
 		model = override
 	}
-	if swapped {
-		backupAgent = agent.StorageNameFromConfig(fallback.BackupAgent, in.repoCfg, in.cfg)
-		backupModel = resolution.ModelForSelectedAgent(backupAgent, "")
-	}
 	return resolvedSingleAgent{
 		Agent:       agentName,
 		Model:       model,
 		BackupAgent: backupAgent,
 		BackupModel: backupModel,
 		Settings:    settings,
-		Swapped:     swapped,
 	}, nil
 }
 
@@ -3581,11 +3569,6 @@ func (s *Server) enqueueSingleAgent(
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
 	o.Receipt = in.req.Receipt
-	if execution.Swapped {
-		// The worker would otherwise resolve the configured backup, which is
-		// already the agent running this review.
-		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
-	}
 	if in.req.ReviewSettings != nil {
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.

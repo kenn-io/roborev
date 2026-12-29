@@ -11,18 +11,15 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// selectReviewAgent reports whether the backup took first place so the caller
-// can keep each agent paired with its configured model.
-func selectReviewAgent(in singleAgentInputs, jobType string, resolution agent.WorkflowConfig) (agent.Agent, bool, error) {
+func selectReviewAgent(in singleAgentInputs, jobType string, resolution agent.WorkflowConfig) (agent.Agent, error) {
 	preferred, backup := resolution.PreferredAgent, resolution.BackupAgent
 	if backup != "" && !resolution.AgentMatches(preferred, backup) &&
 		preferReviewBackup(in, jobType, agent.CanonicalName(preferred), agent.CanonicalName(backup)) {
 		if other, err := agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, backup, in.cfg); err == nil {
-			return other, true, nil
+			return other, nil
 		}
 	}
-	selected, err := agent.GetPreferredOrBackupWithConfigFromConfig(in.repoCfg, preferred, in.cfg, backup)
-	return selected, false, err
+	return agent.GetPreferredOrBackupWithConfigFromConfig(in.repoCfg, preferred, in.cfg, backup)
 }
 
 func preferReviewBackup(in singleAgentInputs, jobType, preferred, backup string) bool {

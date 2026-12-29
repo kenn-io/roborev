@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"net/http"
 	"runtime"
 	"testing"
 
@@ -36,16 +35,14 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	cfg := server.configWatcher.Config()
 	for _, tc := range []struct {
-		name            string
-		off             bool
-		commits         []string // Trailers of each commit in the reviewed range
-		available       []string
-		backup          string
-		req             daemonapi.EnqueueRequest
-		wantAgent       string
-		wantModel       string
-		wantBackup      string
-		wantBackupModel string
+		name      string
+		off       bool
+		commits   []string // Trailers of each commit in the reviewed range
+		available []string
+		backup    string
+		req       daemonapi.EnqueueRequest
+		wantAgent string
+		wantModel string
 	}{
 		{
 			name: "setting off", off: true, commits: []string{codexTrailer},
@@ -65,13 +62,11 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			name: "review agent wrote it", commits: []string{codexTrailer},
 			req:       daemonapi.EnqueueRequest{Source: storage.JobSourcePostCommit},
 			wantAgent: "claude-code", wantModel: "claude-model",
-			wantBackup: "codex", wantBackupModel: "codex-model",
 		},
 		{
 			name: "review prompt with a range", commits: []string{codexTrailer, ""},
 			req:       daemonapi.EnqueueRequest{ReviewPrompt: "Review the changes."},
 			wantAgent: "claude-code", wantModel: "claude-model",
-			wantBackup: "codex", wantBackupModel: "codex-model",
 		},
 		{
 			name: "backup agent wrote it", commits: []string{claudeTrailer},
@@ -85,7 +80,6 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 		{
 			name: "one commit of a range", commits: []string{"", codexTrailer, ""},
 			wantAgent: "claude-code", wantModel: "claude-model",
-			wantBackup: "codex", wantBackupModel: "codex-model",
 		},
 		{
 			name: "both agents wrote a range", commits: []string{codexTrailer, claudeTrailer},
@@ -161,30 +155,10 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			assert := assert.New(t)
 			assert.Equal(tc.wantAgent, job.Agent)
 			assert.Equal(tc.wantModel, job.Model)
-			assert.Equal(tc.wantBackup, job.BackupAgent)
-			assert.Equal(tc.wantBackupModel, job.BackupModel)
+			assert.Empty(job.BackupAgent)
+			assert.Empty(job.BackupModel)
 		})
 	}
-}
-
-func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
-	stubReviewAgent(t, &agent.FakeAgent{NameStr: "codex"})
-	stubReviewAgent(t, &jobtest.StructuredWorkerTestAgent{NameValue: "claude-code"})
-	server, _, _ := newTestServer(t)
-	cfg := server.configWatcher.Config()
-	cfg.ReviewAvoidAuthorAgent = true
-	cfg.ReviewAgent, cfg.ReviewBackupAgent = "codex", "claude-code"
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", "[review.types.custom]\ntemplate = \"custom.tmpl\"\n")
-	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
-
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
-		RepoPath: repo.Path(), GitRef: "HEAD", ReviewType: "custom",
-	}))
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	var resp daemonapi.ErrorResponse
-	testutil.DecodeJSON(t, w, &resp)
-	assert.Contains(t, resp.Error, `invalid backup agent: agent "codex"`)
 }
 
 func TestRepoConfigOverridesAvoidAuthorAgent(t *testing.T) {
