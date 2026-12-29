@@ -170,8 +170,10 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 		prompt += "\n\n" + readOnlyReviewNotice
 	}
 	capabilities := a.capabilities(ctx)
-	if a.usesAntigravity() && capabilities.versionErr != nil && (a.ModelExplicit || schema != nil) {
-		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --model and --json-schema support: %w", capabilities.versionErr)
+	// Without a version, a non-agentic run cannot tell whether agy takes
+	// permissions for one run, and must not fall back to editing saved settings.
+	if a.usesAntigravity() && capabilities.versionErr != nil && (!agenticMode || a.ModelExplicit || schema != nil) {
+		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --settings, --model, and --json-schema support: %w", capabilities.versionErr)
 	}
 	if a.usesAntigravity() && a.ModelExplicit && !capabilities.model {
 		return "", fmt.Errorf("antigravity CLI before %s ignores --model in print mode; upgrade agy or remove the model override", antigravityModelVersion)
@@ -182,8 +184,8 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 	// Only rebuttal assessments run read-only with a session ID (planning
 	// clears it), and a fresh session would judge a finding it never produced.
 	mustResume := a.SessionID != "" && planningReadOnly(ctx)
-	if mustResume && !capabilities.resume {
-		return "", fmt.Errorf("installed %s cannot resume sessions; a rebuttal needs the original review conversation", a.SessionCLI())
+	if mustResume && !capabilities.settings {
+		return "", fmt.Errorf("a rebuttal needs agy %s or later to stay read-only; upgrade agy", antigravitySettingsVersion)
 	}
 	if a.SessionID != "" && !capabilities.resume {
 		if resetErr := resetSessionCapture(output); resetErr != nil {

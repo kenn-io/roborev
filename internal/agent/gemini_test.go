@@ -55,7 +55,7 @@ func TestVersionGatesFeatures(t *testing.T) {
 		{name: "Antigravity 1.0.8 without resume", cli: "agy", version: "1.0.8", sessionID: "old-session", wantPrint: true, wantStdin: "prompt\n\n" + readOnlyReviewNotice + "\n", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.7 prompt without resume", cli: "agy", version: "1.1.7", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.8 stream", cli: "agy", version: "1.1.8", sessionID: "old-session", resumeFlag: "--conversation", wantStream: true, wantResult: "RESUME_OK", wantPrompt: "prompt"},
-		{name: "Antigravity version probe fails", cli: "agy", version: "unknown", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
+		{name: "Antigravity agentic version probe fails", cli: "agy", version: "unknown", agentic: true, sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
 	}
 	testdata, err := filepath.Abs("testdata")
 	require.NoError(t, err)
@@ -241,9 +241,11 @@ func TestGeminiAntigravitySessionPermissions(t *testing.T) {
 		version                   string
 		agentic, readOnly, unsafe bool
 		wantSession, wantMerged   bool
+		wantError                 string
 	}{
 		{name: "review", version: "1.6.5", wantSession: true},
 		{name: "review on older agy", version: "1.6.4", wantMerged: true},
+		{name: "review with unknown version", version: "unknown", wantError: "could not read the antigravity CLI version"},
 		{name: "agentic", version: "1.6.5", agentic: true},
 		{name: "unsafe review", version: "1.6.5", unsafe: true},
 		{name: "read-only with unsafe agents", version: "1.6.5", agentic: true, unsafe: true, readOnly: true, wantSession: true},
@@ -263,6 +265,11 @@ func TestGeminiAntigravitySessionPermissions(t *testing.T) {
 				ctx = WithReadOnlyReview(ctx)
 			}
 			_, err := NewGeminiAgent(agy).WithAgentic(tc.agentic).Review(ctx, t.TempDir(), "sha", "prompt", io.Discard)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				assert.JSONEq(t, saved, string(readRaw(t, settingsPath)))
+				return
+			}
 			require.NoError(t, err)
 
 			args := readFakeAntigravityArgs(t, argsFile)
@@ -324,6 +331,11 @@ exit 1
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(string(calls), "--print-timeout"))
 	assert.Contains(t, string(calls), "--conversation old-session")
+
+	older, argsFile := writeFakeAntigravity(t, "1.6.4", "")
+	_, err = NewGeminiAgent(older).WithSessionID("old-session").Review(WithReadOnlyReview(t.Context()), t.TempDir(), "sha", "prompt", io.Discard)
+	require.ErrorContains(t, err, "needs agy 1.6.5 or later")
+	assert.NoFileExists(t, argsFile, "agy must not start without per-run permissions")
 }
 
 func TestGeminiAntigravityReviewAddsRepositoryWorkspace(t *testing.T) {
