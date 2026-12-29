@@ -306,7 +306,7 @@ type Config struct {
 	DefaultBackupModel         string                          `toml:"default_backup_model"`
 	JobTimeoutMinutes          int                             `toml:"job_timeout_minutes"`
 	IsolateReviews             bool                            `toml:"isolate_reviews" comment:"Run committed reviews in daemon-owned detached checkouts."`
-	ReviewAvoidAuthorAgent     bool                            `toml:"review_avoid_author_agent" comment:"Review a commit with the backup agent when the review agent wrote it."`
+	ReviewAvoidAuthorAgent     bool                            `toml:"review_avoid_author_agent" comment:"Use the backup agent for reviews when the review agent wrote the commits."`
 	PostCommitBatchSize        int                             `toml:"post_commit_batch_size" comment:"Enqueue an automatic post-commit review after this many commits. Values below 2 disable the count threshold."`
 	PostCommitQuietPeriod      string                          `toml:"post_commit_quiet_period" comment:"Enqueue pending post-commit reviews after this long without a new commit, such as 5m. Empty or 0 disables the timer."`
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
@@ -950,7 +950,7 @@ type RepoConfig struct {
 	ReviewGuidelinesSupersedeGlobal bool                            `toml:"review_guidelines_supersede_global" comment:"Use repo review_guidelines instead of appending global review_guidelines."`
 	JobTimeoutMinutes               int                             `toml:"job_timeout_minutes" comment:"Override the review job timeout in minutes for this repo."`
 	IsolateReviews                  *bool                           `toml:"isolate_reviews" comment:"Run committed reviews in daemon-owned detached checkouts for this repo."`
-	ReviewAvoidAuthorAgent          *bool                           `toml:"review_avoid_author_agent" comment:"Review a commit with the backup agent when the review agent wrote it, for this repo."`
+	ReviewAvoidAuthorAgent          *bool                           `toml:"review_avoid_author_agent" comment:"Use the backup agent for reviews in this repo when the review agent wrote the commits."`
 	HookTimeoutSeconds              int                             `toml:"hook_timeout_seconds" comment:"Override the post-commit hook request timeout (in seconds) for this repo. Useful for large repos where the enqueue handler's git calls are slow. 0 or negative inherits the global / platform default."`
 	ExcludedBranches                []string                        `toml:"excluded_branches" comment:"Branches that should be skipped for automatic review in this repo."`
 	ExcludedBranchPatterns          []string                        `toml:"excluded_branch_patterns" comment:"Branch glob patterns that should be skipped for automatic post-commit review in this repo."`
