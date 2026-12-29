@@ -538,7 +538,8 @@ If you are reviewing untrusted code (e.g., open-source contributions
 from unknown authors), run roborev inside a sandboxed environment
 (container, VM, or similar) to limit the blast radius of any
 prompt-injection attack that could cause an agent to execute
-unintended commands.
+unintended commands. For reviews that the CI poller starts, roborev can
+[sandbox Codex itself](https://roborev.io/docs/integrations/github/#sandboxing-ci-reviews).
 
 ## Documentation
 

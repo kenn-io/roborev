@@ -56,7 +56,11 @@ func TestCICheckCodexResolution(t *testing.T) {
 			} else {
 				assert.Equal(t, installed, got)
 			}
-			assert.Equal(t, filepath.Dir(installed), readPath)
+			if name == "mise npm" {
+				assert.Equal(t, filepath.Dir(installed), readPath)
+			} else {
+				assert.Equal(t, installed, readPath, "neighboring files stay unreadable")
+			}
 		})
 	}
 }
