@@ -306,11 +306,11 @@ func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {
 		Error: agent.SignInErrorText("gemini", "", "Not logged in"),
 	}
 	_, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
-	assert.ErrorContains(t, err, `invalid backup agent: agent "codex"`)
+	require.ErrorContains(t, err, `invalid backup agent: agent "codex"`)
 
 	repo.WriteFile(".roborev.toml", jobtest.StrictCustomTypeConfig)
 	_, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
-	assert.ErrorIs(t, err, agent.ErrReviewToolPolicy)
+	require.ErrorIs(t, err, agent.ErrReviewToolPolicy)
 }
 
 func TestRepoConfigOverridesAvoidAuthorAgent(t *testing.T) {
