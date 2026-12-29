@@ -406,7 +406,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 			}
 			args = append(slices.Clone(args), "--settings", settings)
 		}
-	} else if !a.Agentic {
+	} else if !agenticMode {
 		if err := ensureAntigravityReviewSettings(ctx); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", "", false, ctxErr

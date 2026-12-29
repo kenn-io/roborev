@@ -248,6 +248,7 @@ func TestGeminiAntigravitySessionPermissions(t *testing.T) {
 		{name: "review with unknown version", version: "unknown", wantError: "could not read the antigravity CLI version"},
 		{name: "agentic", version: "1.6.5", agentic: true},
 		{name: "unsafe review", version: "1.6.5", unsafe: true},
+		{name: "unsafe review with unknown version", version: "unknown", unsafe: true},
 		{name: "read-only with unsafe agents", version: "1.6.5", agentic: true, unsafe: true, readOnly: true, wantSession: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
