@@ -21,9 +21,8 @@ var errCIReviewSandboxAgent = errors.New("ci.sandbox_reviews runs only Codex")
 
 // ciReviewSandbox is the disposable directory tree behind one sandboxed CI review.
 type ciReviewSandbox struct {
-	root    string // holds the agent's writable directories and its clone
-	repo    string // the clone the agent reads
-	objects string // the shared object store the clone borrows
+	root string // holds the agent's writable directories and its clone
+	repo string // the clone the agent reads
 }
 
 // sandboxesCIReview reports whether the job's agent must run in the sandbox.
@@ -33,19 +32,19 @@ func sandboxesCIReview(job *storage.ReviewJob, cfg *config.Config, ciPanel bool)
 }
 
 // newCIReviewSandbox clones the exact checkout, because a linked worktree
-// needs the shared repository's Git directory, whose config can hold credentials.
+// needs the shared repository's Git directory.
 // The checkout owns everything created here, so its cleanup and startup
 // recovery remove it.
-func newCIReviewSandbox(ctx context.Context, job *storage.ReviewJob, checkout string) (*ciReviewSandbox, error) {
+func newCIReviewSandbox(ctx context.Context, checkout string) (*ciReviewSandbox, error) {
 	root, err := os.MkdirTemp(checkout, "roborev-ci-review-*")
 	if err != nil {
 		return nil, fmt.Errorf("create review sandbox: %w", err)
 	}
-	repo, objects, err := cloneCICheckRepo(ctx, job.RepoPath, checkout, filepath.Join(root, "source"))
+	repo, err := cloneCICheckRepo(ctx, checkout, filepath.Join(root, "source"))
 	if err != nil {
 		return nil, err
 	}
-	return &ciReviewSandbox{root: root, repo: repo, objects: objects}, nil
+	return &ciReviewSandbox{root: root, repo: repo}, nil
 }
 
 // sandboxCIReviewAgent confines a to the job's sandbox. The clone is a read
@@ -60,7 +59,7 @@ func (wp *WorkerPool) sandboxCIReviewAgent(ctx context.Context, job *storage.Rev
 		return nil, err
 	}
 	miseRoots, miseBins, miseData := ciCheckMisePaths(ctx, log.Writer())
-	readPaths := append([]string{codexPath, s.objects, s.repo}, miseRoots...)
+	readPaths := append([]string{codexPath, s.repo}, miseRoots...)
 	if err := validateCICheckReadPaths(readPaths); err != nil {
 		return nil, err
 	}

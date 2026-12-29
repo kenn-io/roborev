@@ -2,6 +2,7 @@ package workerpool
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,15 +14,15 @@ import (
 	"go.kenn.io/roborev/internal/daemon/checkouts"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
-// claimCIJob marks a panel job as claimed CI work with no retries left, so a
-// failure is terminal.
-func claimCIJob(t *testing.T, tc *workerTestContext, jobID int64, agentName string) *storage.ReviewJob {
+// claimCIJob marks a panel job as claimed CI work that has used some retries.
+func claimCIJob(t *testing.T, tc *workerTestContext, jobID int64, agentName string, retries int) *storage.ReviewJob {
 	t.Helper()
 	_, err := tc.DB.ExecContext(t.Context(),
 		`UPDATE review_jobs SET status = 'running', worker_id = ?, retry_count = ?, agent = ?, source = ? WHERE id = ?`,
-		jobtest.TestWorkerID, MaxRetries, agentName, storage.JobSourceCI, jobID)
+		jobtest.TestWorkerID, retries, agentName, storage.JobSourceCI, jobID)
 	require.NoError(t, err)
 	job, err := tc.DB.GetJobByID(jobID)
 	require.NoError(t, err)
@@ -69,7 +70,12 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 					require.NoError(t, tc.DB.MaybeReleasePanelSynthesis(run))
 					jobID = synth.ID
 				}
-				job := claimCIJob(t, tc, jobID, agentName)
+				// An unsupported agent is never retried. A broken sandbox is, so use up its retries.
+				retries := 0
+				if tt.name == "unusable sandbox" {
+					retries = MaxRetries
+				}
+				job := claimCIJob(t, tc, jobID, agentName, retries)
 				if tt.name == "unsupported agent with Codex backup" {
 					job.BackupAgent = "codex"
 					tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
@@ -77,7 +83,7 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, storage.JobStatusQueued, requeued.Status, requeued.Error)
 					require.Equal(t, "codex", requeued.Agent)
-					job = claimCIJob(t, tc, jobID, "codex")
+					job = claimCIJob(t, tc, jobID, "codex", MaxRetries)
 				}
 				tc.Pool.ProcessJob(jobtest.TestWorkerID, job)
 
@@ -92,6 +98,40 @@ func TestCIReviewSandboxNeverRunsUnconfined(t *testing.T) {
 				assert.Empty(t, left, "the checkout and its sandbox are removed")
 			})
 		}
+	}
+}
+
+// The agent's clone holds the reviewed history and nothing else from the host's
+// repository, also when that repository is a partial clone.
+func TestCICheckCloneHoldsOnlyReviewedHistory(t *testing.T) {
+	source := testutil.NewTestRepoWithCommit(t)
+	reviewed := source.CommitFile("fixture.txt", "first\n", "reviewed parent")
+	source.CommitFile("fixture.txt", "second\n", "reviewed head")
+	source.Run("config", "uploadpack.allowFilter", "true")
+	partial := filepath.Join(t.TempDir(), "partial")
+	source.Run("clone", "--quiet", "--filter=blob:none", "file://"+filepath.ToSlash(source.Root), partial)
+	source.Run("checkout", "-b", "unpublished")
+	private := source.CommitFile("private.txt", "private\n", "unpublished work")
+	source.Run("checkout", "--detach", "HEAD~1")
+
+	for name, checkout := range map[string]string{"full": source.Root, "partial": partial} {
+		t.Run(name, func(t *testing.T) {
+			repo, err := cloneCICheckRepo(t.Context(), checkout, t.TempDir())
+			require.NoError(t, err)
+			git := func(args ...string) (string, error) {
+				out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+				return string(out), err
+			}
+			out, err := git("show", reviewed+":fixture.txt")
+			require.NoError(t, err, out)
+			assert.Equal(t, "first\n", out)
+			out, err = git("cat-file", "-e", private)
+			require.Error(t, err, out)
+			out, err = git("for-each-ref")
+			require.NoError(t, err)
+			assert.NotContains(t, out, "unpublished")
+			assert.NoFileExists(t, filepath.Join(repo, ".git", "objects", "info", "alternates"))
+		})
 	}
 }
 

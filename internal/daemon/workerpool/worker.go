@@ -913,7 +913,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 	if sandboxed {
 		// Agents can leave read-only files in their work directory.
 		cleanup = ciCheckCleanup(agentRepoPath, cleanup)
-		checkout.sandbox, err = newCIReviewSandbox(ctx, job, agentRepoPath)
+		checkout.sandbox, err = newCIReviewSandbox(ctx, agentRepoPath)
 		if err != nil {
 			cleanup()
 			return preparedJobCheckout{}, err

@@ -77,13 +77,20 @@ func testCIReviewSandbox(t *testing.T, loginJSON string, standalone bool) {
 	require.NoError(t, os.WriteFile(login, []byte(loginJSON), 0o600))
 	other := filepath.Join(t.TempDir(), "other-service-token")
 	require.NoError(t, os.WriteFile(other, []byte("planted-file-secret"), 0o600))
+	// A commit that only the host's repository has, like an unpublished branch.
+	out, err := exec.CommandContext(t.Context(), "git", "-C", tc.TmpDir, "commit-tree", "-m", "planted-commit-secret", "HEAD^{tree}").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	private := strings.TrimSpace(string(out))
+	privateObject := filepath.Join(tc.TmpDir, ".git", "objects", private[:2], private[2:])
+	require.FileExists(t, privateObject)
 	probe := fmt.Sprintf(`cat fixture.txt
+if git cat-file commit %s; then echo "UNEXPECTED read"; fi
 git log -1 --format=%%s
-for f in %q %q %q %q; do if cat "$f"; then echo "UNEXPECTED read"; fi; done
+for f in %q %q %q %q %q; do if cat "$f"; then echo "UNEXPECTED read"; fi; done
 if touch new-file || printf x > fixture.txt; then echo "UNEXPECTED write"; fi
 env
 echo PROBE-DONE
-`, login, other, neighbor, filepath.Join(tc.TmpDir, ".git", "config"))
+`, private, login, other, neighbor, privateObject, filepath.Join(tc.TmpDir, ".git", "config"))
 
 	promptFile := regexp.MustCompile(`complete task prompt from "([^"]+)"`)
 	var mu sync.Mutex
@@ -143,12 +150,12 @@ echo PROBE-DONE
 	run, members, synth := enqueuePanelRun(t, tc, "sandbox", []jobtest.MemberSpec{{Name: "real", Agent: "codex"}, {Name: "other", Agent: "test"}})
 	// The shared repository moves on, but the jobs still review the queued commit.
 	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, "fixture.txt"), []byte("later contents\n"), 0o600))
-	out, err := exec.CommandContext(t.Context(), "git", "-C", tc.TmpDir, "commit", "-am", "later subject").CombinedOutput()
+	out, err = exec.CommandContext(t.Context(), "git", "-C", tc.TmpDir, "commit", "-am", "later subject").CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, members[0].ID, "codex"))
+	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, members[0].ID, "codex", MaxRetries))
 	completeMember(t, tc, members[1].ID, "test", "High: fixture.txt:1: finding")
 	require.NoError(t, tc.DB.MaybeReleasePanelSynthesis(run))
-	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, synth.ID, "codex"))
+	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimCIJob(t, tc, synth.ID, "codex", MaxRetries))
 
 	for _, id := range []int64{members[0].ID, synth.ID} {
 		job, err := tc.DB.GetJobByID(id)
