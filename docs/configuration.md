@@ -1329,12 +1329,12 @@ and JSON output includes `author_agents` and `self_review_reason`.
 [Budget-aware routing](#budget-aware-agent-routing) doesn't move a review to an
 agent that wrote the commits.
 
-The setting applies to single-agent commit and range reviews queued through
-the daemon, including post-commit reviews. Explicit agent, model, or provider
+The setting applies to single-agent commit and range reviews queued through the
+daemon, including post-commit reviews. Explicit agent, model, or provider
 selections take precedence. Local runs (`--local`), uncommitted changes,
 automatic design follow-ups, panels, experiments, and CI reviews keep their
-usual routing. Anyone can write a trailer, so it can only choose between the
-two agents you configured.
+usual routing. Anyone can write a trailer, so it can only choose between the two
+agents you configured.
 
 ### Agent Command Overrides
 
