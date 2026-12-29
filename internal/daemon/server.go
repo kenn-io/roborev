@@ -1186,9 +1186,8 @@ func resolveRerunOpts(
 	if events.HasSuppliedReviewSettings(job) {
 		return suppliedReviewRerunOpts(job, cfg, selectedAgent)
 	}
-	// Budget routing changes the effective execution choice for one retry
-	// chain. Resolve a manual rerun's model and availability from its original
-	// choice, unless the caller selects a different agent.
+	// Budget substitutions and failover to the author last for one retry
+	// chain. A manual rerun starts with the original reviewer unless overridden.
 	rerunAgent := job.BudgetOriginalAgent
 	if rerunAgent != "" {
 		original := *job

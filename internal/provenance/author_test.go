@@ -24,6 +24,9 @@ func TestAuthorAgents(t *testing.T) {
 		{name: "address outside a trailer", message: "Mail noreply@anthropic.com for help"},
 		{name: "session trailer", message: "Agent-Session: claude:0123abcd", want: []string{"claude-code"}},
 		{name: "unknown session CLI", message: "Agent-Session: other:0123abcd"},
+		{name: "example in body", message: "Co-authored-by: Codex <codex@openai.com>\nThis is an example."},
+		{name: "example after prose", message: "Use this format\nAgent-Session: claude:0123abcd"},
+		{name: "example before trailers", message: "Agent-Session: claude:0123abcd\r\n\r\nSigned-off-by: A <a@example.com>\r\nCo-authored-by: Codex <codex@openai.com>\r\n", want: []string{"codex"}},
 		{
 			name: "several agents once each",
 			message: "Co-authored-by: Codex <codex@openai.com>\nCo-authored-by: Claude <noreply@anthropic.com>\n" +

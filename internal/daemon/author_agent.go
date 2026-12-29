@@ -61,7 +61,7 @@ func selectReviewAgent(
 // or an experiment already decides which agent, model, or provider to use.
 func authorAgents(in singleAgentInputs) []string {
 	if !config.ResolveReviewAvoidAuthorAgentFromConfig(in.repoCfg, in.cfg) ||
-		in.experiment != nil || in.descriptor.Prompt != "" ||
+		in.experiment != nil || (in.descriptor.Prompt != "" && in.req.ReviewPrompt == "") ||
 		strings.TrimSpace(in.req.Agent) != "" || in.requestedModel != "" ||
 		strings.TrimSpace(in.req.Provider) != "" {
 		return nil

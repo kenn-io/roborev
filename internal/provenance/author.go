@@ -9,6 +9,7 @@ import (
 )
 
 var coAuthorLine = regexp.MustCompile(`(?i)^Co-authored-by[ \t]*:.*<([^<>]+)>[ \t]*$`)
+var trailerKey = regexp.MustCompile(`^[[:alnum:]-]+[ \t]*[:=]`)
 
 // agentByCoAuthorEmail lists the fixed addresses that agents sign commits with.
 // Whole domains are not matched, since a person at a vendor can be a co-author.
@@ -28,8 +29,20 @@ var agentByCoAuthorEmail = map[string]string{
 // between agents the user already configured.
 func AuthorAgents(message string) []string {
 	var agents []string
-	for line := range strings.Lines(message) {
-		line = strings.TrimRight(line, "\r\n")
+	// Only the final trailer block credits authors. Earlier paragraphs may
+	// contain examples of the same trailers.
+	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
+	for _, line := range slices.Backward(lines) {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			continue // Continuation of a trailer.
+		}
+		if !trailerKey.MatchString(line) {
+			return nil
+		}
 		if m := coAuthorLine.FindStringSubmatch(line); m != nil {
 			if name, ok := agentByCoAuthorEmail[strings.ToLower(strings.TrimSpace(m[1]))]; ok {
 				agents = append(agents, name)

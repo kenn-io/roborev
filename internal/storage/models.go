@@ -197,7 +197,7 @@ type ReviewJob struct {
 	SortKey []any `json:"-"`
 
 	BudgetRoutingLocked       bool   `json:"-"` // Local retry/failover scheduling guard
-	BudgetOriginalAgent       string `json:"-"` // Pre-budget choice restored on manual rerun
+	BudgetOriginalAgent       string `json:"-"` // Reviewer before budget substitution or failover to the author
 	BudgetOriginalBackupAgent string `json:"-"`
 	BudgetOriginalBackupModel string `json:"-"`
 }

@@ -51,6 +51,13 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			wantAuthors: []string{"codex"},
 		},
 		{
+			name: "review prompt with a range", commits: []string{codexTrailer, ""},
+			req:       daemonapi.EnqueueRequest{ReviewPrompt: "Review the changes."},
+			wantAgent: "claude-code", wantModel: "claude-model",
+			wantBackup: "codex", wantBackupMd: "codex-model",
+			wantAuthors: []string{"codex"},
+		},
+		{
 			name: "backup agent wrote it", commits: []string{claudeTrailer},
 			req:       daemonapi.EnqueueRequest{Source: storage.JobSourcePostCommit},
 			wantAgent: "codex", wantModel: "codex-model",
@@ -162,6 +169,48 @@ func TestEnqueueAvoidsAuthorAgent(t *testing.T) {
 			assert.Equal(job.SelfReviewReason, created.SelfReviewReason)
 		})
 	}
+}
+
+func TestAuthorAgentRerunAfterFailover(t *testing.T) {
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
+	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
+	server, db, _ := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ReviewAvoidAuthorAgent = true
+	cfg.ReviewAgent, cfg.ReviewModel = "codex", "codex-model"
+	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "claude-code", "claude-model"
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("change.go", "package change\n", "change"+codexTrailer)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Panel: config.PanelNone,
+	})
+	claim := func() *storage.ReviewJob {
+		t.Helper()
+		j, err := db.ClaimJob(jobtest.TestWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, j)
+		require.Equal(t, job.ID, j.ID)
+		return j
+	}
+	reviewer := claim()
+	require.Equal(t, "claude-code", reviewer.Agent)
+	require.True(t, server.workerPool.TryFailoverLocked(jobtest.TestWorkerID, reviewer, reviewer.Agent, "quota"))
+	author := claim()
+	require.Equal(t, "codex", author.Agent)
+	require.NotEmpty(t, author.SelfReviewReason)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, author.Agent, "prompt", "No issues found."))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	retry := claim()
+	require.Equal(t, "claude-code", retry.Agent)
+	assert.Equal(t, "claude-model", retry.Model)
+	assert.Empty(t, retry.SelfReviewReason)
+	require.True(t, server.workerPool.TryFailoverLocked(jobtest.TestWorkerID, retry, retry.Agent, "timeout"))
+	again := claim()
+	assert.Equal(t, "codex", again.Agent)
+	assert.Equal(t, "codex-model", again.Model)
+	assert.Equal(t, "claude-code: timeout", again.SelfReviewReason)
 }
 
 func TestAuthorAgentMustSupportCustomReviewAfterSwap(t *testing.T) {

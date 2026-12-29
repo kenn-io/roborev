@@ -2220,9 +2220,16 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 	if backupAgent == "" {
 		return false, nil
 	}
+	// Falling back to the author is temporary, like a budget substitution.
+	// Keep the original pair for manual reruns, including any choice already
+	// saved before budget routing.
+	savePair := selfReviewReason != ""
 	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,
+		    budget_original_agent = CASE WHEN ? AND budget_original_agent = '' THEN agent ELSE budget_original_agent END,
+		    budget_original_backup_agent = CASE WHEN ? AND budget_original_agent = '' THEN COALESCE(backup_agent, '') ELSE budget_original_backup_agent END,
+		    budget_original_backup_model = CASE WHEN ? AND budget_original_agent = '' THEN COALESCE(backup_model, '') ELSE budget_original_backup_model END,
 		    model = ?,
 		    provider = CASE WHEN ? THEN ? ELSE provider END,
 		    panel_member_config_json = COALESCE(?, panel_member_config_json),
@@ -2245,7 +2252,7 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 		  AND status = 'running'
 		  AND worker_id = ?
 		  AND (? OR agent != ?)
-	`, backupAgent, NullString(backupModel), snapshot != "", NullString(provider), NullString(snapshot), selfReviewReason, jobID, workerID, snapshot != "", backupAgent)
+	`, backupAgent, savePair, savePair, savePair, NullString(backupModel), snapshot != "", NullString(provider), NullString(snapshot), selfReviewReason, jobID, workerID, snapshot != "", backupAgent)
 	if err != nil {
 		return false, err
 	}
