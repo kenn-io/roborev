@@ -3887,11 +3887,6 @@ func (s *Server) humaRemap(
 	}}, nil
 }
 
-// DirtyFixHint directs users to fix uncommitted changes in place.
-func DirtyFixHint(jobID int64) string {
-	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
-}
-
 func (s *Server) humaFixJob(
 	ctx context.Context, input *daemonapi.FixJobInput,
 ) (*daemonapi.RawJSONOutput, error) {
@@ -3979,7 +3974,7 @@ func (s *Server) humaFixJob(
 			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
 		}
 		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
-			return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
+			return errorJSON(http.StatusBadRequest, daemonapi.DirtyFixHint(req.ParentJobID)), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()

@@ -87,7 +87,7 @@ func TestRunRefineSurfacesResponseErrors(t *testing.T) {
 	ctx := newFastRunContext(t, repoDir)
 
 	err := runRefine(t.Context(), ctx, refineOptions{agentName: "test", maxIterations: 1, quiet: true})
-	require.Error(t, err, "expected error, got nil")
+	require.ErrorContains(t, err, "fetch previous comments")
 }
 
 func TestRunRefineFailsOnInvalidGlobalConfigBeforeDaemonStartup(t *testing.T) {
