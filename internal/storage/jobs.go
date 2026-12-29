@@ -1853,6 +1853,7 @@ type ReenqueueOpts struct {
 	BackupAgent   string
 	BackupModel   string
 	RestorePlan   bool
+	ResetBackup   bool
 	ScheduleRetry *AnalysisScheduleEntry
 }
 
@@ -1997,8 +1998,8 @@ func (db *DB) ReenqueueJobWithRequest(
 		opts.RestorePlan, opts.Reasoning,
 		opts.RestorePlan, opts.ReviewType,
 		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
-		opts.RestorePlan, opts.BackupAgent,
-		opts.RestorePlan, opts.BackupModel,
+		opts.RestorePlan || opts.ResetBackup, opts.BackupAgent,
+		opts.RestorePlan || opts.ResetBackup, opts.BackupModel,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		JobSourceReviewPrompt,
 		updatedAt, jobID)

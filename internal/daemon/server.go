@@ -1328,6 +1328,9 @@ func resolveRerunOpts(
 		return storage.ReenqueueOpts{
 			Agent: storageName,
 			Model: model,
+			// A backup chosen to avoid the author belongs to the original
+			// reviewer. Let the worker resolve the new reviewer's backup.
+			ResetBackup: len(job.AuthorAgents) > 0 && storageName != job.Agent,
 		}, nil
 	}
 

@@ -221,7 +221,7 @@ func TestDirtyReviewIgnoresAuthorAgent(t *testing.T) {
 	assert.Empty(t, job.AuthorAgents)
 }
 
-func TestRerunWithAnotherAgentClearsSelfReviewReason(t *testing.T) {
+func TestRerunWithAnotherAgentResetsAuthorAgentRouting(t *testing.T) {
 	jobtest.ReplaceAgent(t, jobtest.PassingAgent("codex"))
 	jobtest.ReplaceAgent(t, jobtest.PassingAgent("claude-code"))
 	server, db, _ := newTestServer(t)
@@ -255,4 +255,16 @@ func TestRerunWithAnotherAgentClearsSelfReviewReason(t *testing.T) {
 	other := rerun("claude-code")
 	assert.False(t, other.IsSelfReview())
 	assert.Empty(t, other.SelfReviewReason)
+
+	cfg := server.configWatcher.Config()
+	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = "claude-code", "claude-model"
+	job = enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Panel: config.PanelNone,
+	})
+	require.Equal(t, "claude-code", job.Agent)
+	assert.Equal(t, "codex", server.workerPool.ResolveBackupAgent(rerun("")))
+
+	changed := rerun("codex")
+	assert.Equal(t, "claude-code", server.workerPool.ResolveBackupAgent(changed))
+	assert.Equal(t, "claude-model", server.workerPool.ResolveBackupModel(changed))
 }
