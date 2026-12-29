@@ -1861,12 +1861,8 @@ func commitWithHookRetry(
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		staged, err := writeStagedTree(ctx, repoPath)
-		if err != nil {
+		if err := requireStagedTree(ctx, repoPath, tree); err != nil {
 			return "", err
-		}
-		if staged != tree {
-			return "", fmt.Errorf("the staged files are not the fix that refine made; left them in place")
 		}
 		fixFiles, err := stagedFiles(ctx, repoPath)
 		if err != nil {
@@ -1980,6 +1976,10 @@ func commitWithHookRetry(
 		if err := requireOnlyStagedChanges(ctx, repoPath); err != nil {
 			return "", err
 		}
+		// Check before the repair changes the files, so they stay as the user has them.
+		if err := requireStagedTree(ctx, repoPath, tree); err != nil {
+			return "", err
+		}
 		if repair.patch == "" {
 			continue
 		}
@@ -2035,6 +2035,17 @@ func requireOnlyStagedChanges(ctx context.Context, repoPath string) error {
 	}
 	if len(others) > 0 {
 		return changedDuringCommitError(splitNUL(others))
+	}
+	return nil
+}
+
+func requireStagedTree(ctx context.Context, repoPath, tree string) error {
+	staged, err := writeStagedTree(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+	if staged != tree {
+		return fmt.Errorf("the staged files are not the fix that refine made; left them in place")
 	}
 	return nil
 }

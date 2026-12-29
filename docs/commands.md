@@ -1091,9 +1091,9 @@ again. Changes that a failed hook makes to the files of the fix, such as
 formatting, become part of it. If anything else in your checkout changes before
 the next attempt, refine stops and leaves the changes in place.
 
-While a hook runs, refine cannot tell its changes from yours. Until it ends, do
-not edit the files of the fix or stage other files, because the fix commit can
-include them.
+While refine commits the fix, which includes the time your hooks run, it cannot
+always tell your changes from theirs. Until it ends, do not edit the files of
+the fix or stage other files, because the fix commit can include them.
 
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and

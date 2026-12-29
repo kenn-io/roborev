@@ -1088,6 +1088,7 @@ func TestCommitWithHookRetryStopsOnEditsMadeDuringRepair(t *testing.T) {
 			assert.Equal(t, head, repo.HeadSHA())
 			assert.Equal(t, "user edit\n", clitest.ReadFile(t, filepath.Join(repo.Dir, tc.file)))
 			assert.Equal(t, tc.status, repo.Run("status", "--porcelain"))
+			assert.Equal(t, "bad", repo.Run("show", ":fix.txt"), "refine must not apply the repair")
 		})
 	}
 }
