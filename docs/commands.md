@@ -1085,11 +1085,11 @@ If you edit files in the checkout while refine runs, it stops at its next check
 and leaves your edits in place. `--all-branches` then stays on the branch it was
 refining and does not continue with the others.
 
-Your commit hooks run on the fix in your checkout. If a hook rejects it, an agent
-repairs the fix in a temporary worktree, and refine tries the commit again.
-Changes that a failed hook makes to the files of the fix, such as formatting,
-become part of it. If anything else in your checkout changes before the next
-attempt, refine stops and leaves the changes in place.
+Your commit hooks run on the fix in your checkout. If a hook rejects it, an
+agent repairs the fix in a temporary worktree, and refine tries the commit
+again. Changes that a failed hook makes to the files of the fix, such as
+formatting, become part of it. If anything else in your checkout changes before
+the next attempt, refine stops and leaves the changes in place.
 
 While a hook runs, refine cannot tell its changes from yours. Until it ends, do
 not edit the files of the fix or stage other files, because the fix commit can

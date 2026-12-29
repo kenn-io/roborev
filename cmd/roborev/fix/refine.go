@@ -1965,7 +1965,7 @@ func commitWithHookRetry(
 			return "", err
 		}
 		if current != tree {
-			return "", fmt.Errorf("staged changes changed while refine repaired its fix; left them in place")
+			return "", fmt.Errorf("staged files changed while refine repaired its fix; left them in place")
 		}
 		if patch == "" {
 			continue

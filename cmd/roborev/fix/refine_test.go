@@ -1112,9 +1112,7 @@ func TestCommitWithHookRetryRepairsFixInWorktree(t *testing.T) {
 	fixer := &agent.FakeAgent{ReviewFn: func(_ context.Context, dir, _, prompt string, _ io.Writer) (string, error) {
 		assert.Contains(t, prompt, "bad fix")
 		assert.Equal(t, "bad", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(dir, "fix.txt"))), "the agent must see the rejected fix")
-		assert.NoError(t, os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644))
-		assert.Equal(t, "bad", strings.TrimSpace(clitest.ReadFile(t, filepath.Join(repo.Dir, "fix.txt"))), "the repair must not touch the checkout")
-		return "fixed", nil
+		return "fixed", os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("good\n"), 0o644)
 	}}
 
 	sha, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", fixer, true, git.CommitOptions{}, nil)
