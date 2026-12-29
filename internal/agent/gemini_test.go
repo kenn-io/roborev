@@ -230,6 +230,102 @@ echo "Review after settings merge"
 	assert.Equal(t, []any{"command(rm -rf)"}, permissions["deny"])
 }
 
+// Only these runs need session permissions: agentic runs skip permission
+// checks, and a read-only run must keep them even when unsafe agents are on.
+func TestGeminiAntigravitySessionPermissions(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	const stream = `{"event":"result","result":{"status":"SUCCESS","response":"Review","num_turns":1}}` + "\n"
+	const sessionRules = `{"permissions":{"allow":["read_file(*)"],"deny":["command(rm)","command(*)","write_file(*)","execute_url(*)","mcp(*)"]}}`
+	for _, tc := range []struct {
+		name                      string
+		version                   string
+		agentic, readOnly, unsafe bool
+		wantSession, wantMerged   bool
+	}{
+		{name: "review", version: "1.6.5", wantSession: true},
+		{name: "review on older agy", version: "1.6.4", wantMerged: true},
+		{name: "agentic", version: "1.6.5", agentic: true},
+		{name: "unsafe review", version: "1.6.5", unsafe: true},
+		{name: "read-only with unsafe agents", version: "1.6.5", agentic: true, unsafe: true, readOnly: true, wantSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withUnsafeAgents(t, tc.unsafe)
+			settingsPath := filepath.Join(t.TempDir(), "settings.json")
+			const saved = `{"permissions":{"deny":["command(rm)"]}}`
+			require.NoError(t, os.WriteFile(settingsPath, []byte(saved), 0o600))
+			prev := antigravitySettingsPathForTest
+			antigravitySettingsPathForTest = func() string { return settingsPath }
+			t.Cleanup(func() { antigravitySettingsPathForTest = prev })
+
+			agy, argsFile := writeFakeAntigravity(t, tc.version, stream)
+			ctx := t.Context()
+			if tc.readOnly {
+				ctx = WithReadOnlyReview(ctx)
+			}
+			_, err := NewGeminiAgent(agy).WithAgentic(tc.agentic).Review(ctx, t.TempDir(), "sha", "prompt", io.Discard)
+			require.NoError(t, err)
+
+			args := readFakeAntigravityArgs(t, argsFile)
+			if tc.wantSession {
+				assertFlagValue(t, args, "--settings", sessionRules)
+				assert.NotContains(t, args, "--dangerously-skip-permissions")
+			} else {
+				assert.NotContains(t, args, "--settings")
+			}
+			if tc.wantMerged {
+				assertSettingsAllow(t, settingsPath, "read_file(*)")
+			} else {
+				assert.JSONEq(t, saved, string(readRaw(t, settingsPath)))
+			}
+		})
+	}
+}
+
+func TestGeminiCheckReadOnlyReview(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	for version, wantError := range map[string]string{
+		"1.6.5":   "",
+		"1.6.4":   "needs agy 1.6.5 or later",
+		"unknown": "could not read the antigravity CLI version",
+	} {
+		t.Run(version, func(t *testing.T) {
+			agy, _ := writeFakeAntigravity(t, version, "")
+			err := NewGeminiAgent(agy).CheckReadOnlyReview(t.Context())
+			if wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, wantError)
+			}
+		})
+	}
+	require.ErrorContains(t, NewGeminiAgent("gemini").CheckReadOnlyReview(t.Context()), "legacy gemini CLI")
+}
+
+// A rebuttal must judge the finding in the conversation that produced it, so a
+// rejected resume fails instead of starting fresh.
+func TestGeminiReadOnlyReviewRequiresResumableSession(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	callsFile := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("CALLS_FILE", callsFile)
+	script := agenttest.WriteTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+`+mockCLIVersionBlock("1.6.5")+`printf '%s\n' "$*" >> "$CALLS_FILE"
+echo "conversation missing" >&2
+exit 1
+`)
+	agy := filepath.Join(filepath.Dir(script), "agy")
+	require.NoError(t, os.Rename(script, agy))
+
+	a := NewGeminiAgent(agy).WithSessionID("old-session")
+	_, err := a.Review(WithReadOnlyReview(t.Context()), t.TempDir(), "sha", "prompt", io.Discard)
+	require.ErrorContains(t, err, "conversation missing")
+
+	calls, err := os.ReadFile(callsFile)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(calls), "--print-timeout"))
+	assert.Contains(t, string(calls), "--conversation old-session")
+}
+
 func TestGeminiAntigravityReviewAddsRepositoryWorkspace(t *testing.T) {
 	agenttest.SkipIfWindows(t)
 

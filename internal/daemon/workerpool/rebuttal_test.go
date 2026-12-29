@@ -26,7 +26,7 @@ type structuredRebuttalTestAgent struct {
 	proseCalls      int
 }
 
-func (*structuredRebuttalTestAgent) SupportsReadOnlyReview() bool { return true }
+func (*structuredRebuttalTestAgent) CheckReadOnlyReview(context.Context) error { return nil }
 
 func (a *structuredRebuttalTestAgent) Name() string { return "test" }
 
