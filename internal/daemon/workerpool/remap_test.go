@@ -26,7 +26,7 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 	)
 	remap := func(from, to string) {
 		_, err := tc.Pool.RemapReviews(tc.Repo.ID, daemonapi.RemapMapping{
-			OldSHA: from, NewSHA: to, Author: "Test", Subject: "rebased",
+			OldSHA: from, NewSHA: to, PatchID: "patch", Author: "Test", Subject: "rebased",
 		}, time.Now())
 		assert.NoError(t, err)
 	}
@@ -43,14 +43,17 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 			remap(oldSHA, otherBranch)
 			// Someone asks for the old commit again. It stays where it is.
 			later, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-				RepoID: tc.Repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: "test",
+				RepoID: tc.Repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: "test", PatchID: "patch",
 			})
 			assert.NoError(t, err)
 			assert.NoError(t, tc.DB.CancelJob(later.ID))
 			laterID = later.ID
 		},
 	})
-	job := tc.createJobWithAgent(t, oldSHA, agentName)
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: agentName, PatchID: "patch",
+	})
+	require.NoError(t, err)
 	_, events := tc.Broadcaster.Subscribe("")
 	tc.Pool.Start()
 	defer tc.Pool.Stop()
@@ -76,7 +79,7 @@ func TestFirstRebaseWinsBeforeAnEndedReviewMoves(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	remap := func(from, to string) int {
 		n, err := tc.Pool.RemapReviews(tc.Repo.ID, daemonapi.RemapMapping{
-			OldSHA: from, NewSHA: to, Author: "Test", Subject: "rebased",
+			OldSHA: from, NewSHA: to, PatchID: "patch", Author: "Test", Subject: "rebased",
 		}, time.Now())
 		require.NoError(t, err)
 		return n
