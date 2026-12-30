@@ -36,6 +36,8 @@ func TestOpenRelaxesSyncingOnlyWhileCreatingSchema(t *testing.T) {
 		levels = append(levels, row[0])
 		return nil
 	})
+	// Register the process-wide SQLite hook before other parallel tests run.
+	t.Parallel()
 
 	check := func(want ...driver.Value) {
 		t.Helper()
