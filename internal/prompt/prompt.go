@@ -104,6 +104,13 @@ type Builder struct {
 	pullRequest      PullRequest
 	// binaryEvidence hands reviewers committed copies of changed binary files.
 	binaryEvidence bool
+	suppliedPolicy *SuppliedPolicy
+}
+
+// SuppliedPolicy is review policy chosen by the caller of the review.
+type SuppliedPolicy struct {
+	Guidelines      string
+	ExcludePatterns []string
 }
 
 // PullRequest is the title and description of the pull request whose
@@ -191,6 +198,14 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 	return &next
 }
 
+// WithSuppliedPolicy returns a builder that uses policy instead of the
+// guidelines and exclude patterns in global and repository config.
+func (b *Builder) WithSuppliedPolicy(policy SuppliedPolicy) *Builder {
+	next := *b
+	next.suppliedPolicy = &policy
+	return &next
+}
+
 // WithKataClient returns a builder that resolves kata task context via client.
 // A nil client disables kata context.
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
@@ -237,6 +252,9 @@ func (b *Builder) WithRepoConfig(
 func (b *Builder) resolveExcludes(
 	reviewType string,
 ) []string {
+	if b.suppliedPolicy != nil {
+		return b.suppliedPolicy.ExcludePatterns
+	}
 	return config.ResolveExcludePatterns(
 		b.context(), b.resolvedConfigRepoPath(), b.globalCfg, reviewType,
 	)
@@ -786,16 +804,22 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 	}, nil
 }
 
-func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) ReviewOptionalContext {
+func (b *Builder) defaultOptionalSections(additionalContext string) ReviewOptionalContext {
+	var guidelines string
+	if b.suppliedPolicy != nil {
+		guidelines = b.suppliedPolicy.Guidelines
+	} else {
+		guidelines = LoadGuidelinesWithConfig(b.context(), b.resolvedConfigRepoPath(), b.globalCfg)
+	}
 	return ReviewOptionalContext{
-		ProjectGuidelines: buildProjectGuidelinesSectionView(LoadGuidelinesWithConfig(ctx, repoPath, globalCfg)),
+		ProjectGuidelines: buildProjectGuidelinesSectionView(guidelines),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
 }
 
 // buildSinglePrompt constructs a prompt for a single commit
 func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
@@ -858,7 +882,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 
 // buildRangePrompt constructs a prompt for a commit range
 func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}

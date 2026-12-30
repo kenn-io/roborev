@@ -265,6 +265,7 @@ export * from "./structuredReviewDocument";
 export * from "./structuredReviewFinding";
 export * from "./summary";
 export * from "./suppliedPanelCheck";
+export * from "./suppliedPanelContext";
 export * from "./suppliedPanelMember";
 export * from "./suppliedPanelPullRequest";
 export * from "./suppliedPanelSynthesis";

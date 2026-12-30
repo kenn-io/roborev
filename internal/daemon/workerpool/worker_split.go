@@ -13,18 +13,19 @@ import (
 )
 
 // failPromptTooLarge ends an attempt whose agent could not read its whole
-// prompt; retrying the same prompt cannot help. A CI panel member is replaced
-// by two members that each review part of its diff, split by file from
-// splitSource, so the whole change is still reviewed and the panel's synthesis
-// combines the parts. A review that cannot be split fails over to a different
-// backup agent or fails with errorMsg, which carries the too-large code the CI
-// poller reports.
+// prompt; retrying the same prompt cannot help. A CI panel member, or a
+// supplied panel member whose prompt roborev built, is replaced by two members
+// that each review part of its diff, split by file from splitSource, so the
+// whole change is still reviewed and the panel's synthesis combines the parts.
+// A review that cannot be split fails over to a different backup agent or fails
+// with errorMsg, which carries the too-large code the CI poller reports.
 func (wp *WorkerPool) failPromptTooLarge(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 	agentName, errorMsg, splitSource string,
 ) {
 	parts, splittable := prompt.SplitDiffPrompt(splitSource)
-	splittable = splittable && ciPollerJob(job) && job.PanelRole == storage.PanelRoleMember
+	splittable = splittable && job.PanelRole == storage.PanelRoleMember &&
+		(ciPollerJob(job) || hasBuiltPanelPrompt(job))
 	wp.runAttemptTransition(workerID, job, func() {
 		if splittable {
 			// The split records the attempt's outcome, which must land even
@@ -49,4 +50,14 @@ func (wp *WorkerPool) failPromptTooLarge(
 		}
 		wp.FailoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
 	})
+}
+
+// hasBuiltPanelPrompt reports whether roborev built a supplied member's prompt.
+// A caller's own prompt may use diff blocks for anything, so it is never split.
+func hasBuiltPanelPrompt(job *storage.ReviewJob) bool {
+	if !events.HasSuppliedReviewSettings(job) {
+		return false
+	}
+	snapshot, err := ReadSuppliedReviewSnapshot(job)
+	return err == nil && snapshot.BuiltPrompt
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"uuid"
 
@@ -33,10 +34,18 @@ type SuppliedPanelExecution struct {
 type SuppliedPanelMember struct {
 	SuppliedPanelExecution
 	Name           string                           `json:"name" minLength:"1"`
-	ReviewPrompt   string                           `json:"review_prompt" minLength:"1"`
+	ReviewPrompt   string                           `json:"review_prompt,omitempty" minLength:"1" doc:"Complete review prompt; omit it to have roborev build one for the review type"`
+	Instructions   string                           `json:"instructions,omitempty" doc:"Reviewer instructions added to the end of the prompt"`
 	ReviewSettings daemonapi.SuppliedReviewSettings `json:"review_settings"`
 	ReviewType     string                           `json:"review_type,omitempty"`
 	MinSeverity    string                           `json:"min_severity,omitempty"`
+}
+
+// SuppliedPanelContext is what built prompts show besides the change itself.
+type SuppliedPanelContext struct {
+	Guidelines  string                    `json:"guidelines,omitempty" doc:"Project review guidelines"`
+	PullRequest *SuppliedPanelPullRequest `json:"pull_request,omitempty" doc:"Pull request text shown with a commit range"`
+	Additional  string                    `json:"additional,omitempty" doc:"Markdown shown before the diff, such as pull request discussion"`
 }
 
 // SuppliedPanelCheck tries the combined findings in a disposable copy of the
@@ -70,6 +79,7 @@ type EnqueueSuppliedPanelInput struct {
 		RepoPath      string                 `json:"repo_path" minLength:"1"`
 		GitRef        string                 `json:"git_ref" minLength:"1" doc:"Commit or range resolved once for every reviewer and synthesis"`
 		Members       []SuppliedPanelMember  `json:"members" minItems:"1"`
+		Context       *SuppliedPanelContext  `json:"context,omitempty" doc:"Context for the prompts roborev builds"`
 		Synthesis     SuppliedPanelSynthesis `json:"synthesis"`
 		HoldSynthesis bool                   `json:"hold_synthesis,omitempty"`
 	}
@@ -124,6 +134,10 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	descriptor.JobType = storage.JobTypeForEnqueue(descriptor.BaseOpts())
 	descriptor.Branch = git.InferBranchForCommit(ctx, checkoutRoot, descriptor.SessionSHA)
 	cfg := s.configWatcher.Config().ForRepo(checkoutRoot)
+	buildsPrompt := func(m SuppliedPanelMember) bool { return m.ReviewPrompt == "" }
+	if req.Context != nil && !slices.ContainsFunc(req.Members, buildsPrompt) {
+		return errorJSON(http.StatusBadRequest, "context applies only to members without a review_prompt"), nil
+	}
 	run := uuid.New()
 	members := make([]storage.EnqueueOpts, len(req.Members))
 	names := make(map[string]bool, len(req.Members))
@@ -138,9 +152,25 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 			ReviewPrompt: member.ReviewPrompt, ReviewSettings: &member.ReviewSettings,
 			ReviewType: member.ReviewType, MinSeverity: member.MinSeverity,
 		}
-		members[i], err = suppliedPanelJobOpts(descriptor, memberReq, cfg)
+		if buildsPrompt(member) {
+			// The prompt depends on the resolved agent, so it is built below.
+			memberReq.ReviewPrompt = "built"
+		}
+		members[i], err = suppliedPanelJobOpts(descriptor, memberReq, reviewplan.SuppliedReviewSnapshot{
+			Instructions: strings.TrimSpace(member.Instructions), BuiltPrompt: buildsPrompt(member),
+		}, cfg)
 		if err != nil {
 			return errorJSON(http.StatusBadRequest, fmt.Sprintf("member %q: %v", member.Name, err)), nil
+		}
+		if buildsPrompt(member) {
+			if !config.IsBuiltInReviewType(members[i].ReviewType) {
+				return errorJSON(http.StatusBadRequest, fmt.Sprintf(
+					"member %q: custom review type %q requires review_prompt", member.Name, members[i].ReviewType)), nil
+			}
+			members[i].Prompt, err = req.Context.buildPrompt(ctx, checkoutRoot, members[i], member.ReviewSettings.ExcludePatterns)
+			if err != nil {
+				return nil, fmt.Errorf("build prompt for member %q: %w", member.Name, err)
+			}
 		}
 		members[i].PanelRunUUID, members[i].PanelRole = &run, storage.PanelRoleMember
 		members[i].PanelName, members[i].PanelMemberName, members[i].PanelMemberIndex = "supplied", member.Name, i
@@ -154,7 +184,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 			Tools: synth.Tools, BackupAgent: synth.BackupAgent, BackupModel: synth.BackupModel,
 		},
 		MinSeverity: synth.MinSeverity,
-	}, cfg)
+	}, reviewplan.SuppliedReviewSnapshot{}, cfg)
 	if err != nil {
 		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis: %v", err)), nil
 	}
@@ -197,6 +227,27 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: run, MemberJobIDs: ids})
 }
 
+// buildPrompt builds the prompt a member runs, retries, and reruns with. It
+// reads the change from Git and its policy from the request alone.
+func (c *SuppliedPanelContext) buildPrompt(
+	ctx context.Context, repoPath string, opts storage.EnqueueOpts, excludes []string,
+) (string, error) {
+	if c == nil {
+		c = &SuppliedPanelContext{}
+	}
+	var pr prompt.PullRequest
+	if c.PullRequest != nil {
+		pr = prompt.PullRequest{Title: c.PullRequest.Title, Description: c.PullRequest.Description}
+	}
+	return prompt.NewBuilder(nil).
+		WithContext(ctx).
+		ForRepo(repoPath, 0).
+		WithSuppliedPolicy(prompt.SuppliedPolicy{Guidelines: c.Guidelines, ExcludePatterns: excludes}).
+		WithStructuredOutput(true).
+		WithPullRequest(pr).
+		BuildWithAdditionalContext(opts.GitRef, 0, opts.Agent, opts.ReviewType, opts.MinSeverity, c.Additional)
+}
+
 func (c *SuppliedPanelCheck) jobConfig() (*reviewplan.CiCheckConfig, error) {
 	if c == nil {
 		return nil, nil
@@ -232,6 +283,8 @@ func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int
 	if err != nil {
 		return suppliedPanelRequestError(err)
 	}
+	// Parts that replaced a member too large to review are not new members.
+	members = configuredPanelMembers(members)
 	if len(members) != memberCount {
 		return errorJSON(http.StatusGone, "the panel for request_id has been deleted"), nil
 	}
@@ -242,7 +295,9 @@ func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int
 	return rawJSONOutput(http.StatusCreated, daemonapi.PanelEnqueueResponse{ReviewJob: parent, PanelRunUUID: *receipt.PanelRunUUID, MemberJobIDs: ids})
 }
 
-func suppliedPanelJobOpts(descriptor cipoll.TargetDescriptor, req daemonapi.EnqueueRequest, cfg *config.Config) (storage.EnqueueOpts, error) {
+func suppliedPanelJobOpts(
+	descriptor cipoll.TargetDescriptor, req daemonapi.EnqueueRequest, frozen reviewplan.SuppliedReviewSnapshot, cfg *config.Config,
+) (storage.EnqueueOpts, error) {
 	if strings.TrimSpace(req.Agent) == "" {
 		return storage.EnqueueOpts{}, fmt.Errorf("agent is required")
 	}
@@ -281,7 +336,8 @@ func suppliedPanelJobOpts(descriptor cipoll.TargetDescriptor, req daemonapi.Enqu
 			return storage.EnqueueOpts{}, err
 		}
 	}
-	if err := snapshotSuppliedReviewSettings(&opts, *req.ReviewSettings); err != nil {
+	frozen.SuppliedReviewSettings = *req.ReviewSettings
+	if err := snapshotSuppliedReviewSettings(&opts, frozen); err != nil {
 		return storage.EnqueueOpts{}, err
 	}
 	return opts, nil

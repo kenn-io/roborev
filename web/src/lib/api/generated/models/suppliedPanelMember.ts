@@ -6,14 +6,19 @@ import type { SuppliedReviewSettings } from "./suppliedReviewSettings";
 export interface SuppliedPanelMember {
   /** @minLength 1 */
   agent: string;
+  /** Reviewer instructions added to the end of the prompt */
+  instructions?: string;
   min_severity?: string;
   model?: string;
   /** @minLength 1 */
   name: string;
   provider?: string;
   reasoning?: string;
-  /** @minLength 1 */
-  review_prompt: string;
+  /**
+   * Complete review prompt; omit it to have roborev build one for the review type
+   * @minLength 1
+   */
+  review_prompt?: string;
   review_settings: SuppliedReviewSettings;
   review_type?: string;
 }
