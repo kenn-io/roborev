@@ -17,17 +17,14 @@ import (
 )
 
 func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
-	const full int64 = 2
+	const off, full int64 = 0, 2
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	interrupted := errors.New("interrupted")
 	interrupt := true
-	var levels []driver.Value
+	var setupLevels, levels []driver.Value
 	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
 		if interrupt {
 			return interrupted
-		}
-		if !strings.HasPrefix(dsn, path+"?") {
-			return nil
 		}
 		rows, err := conn.QueryContext(t.Context(), "PRAGMA synchronous", nil)
 		if err != nil {
@@ -38,7 +35,11 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 		if err := rows.Next(row[:]); err != nil {
 			return err
 		}
-		levels = append(levels, row[0])
+		if name, _, _ := strings.Cut(dsn, "?"); name == path {
+			levels = append(levels, row[0])
+		} else {
+			setupLevels = append(setupLevels, row[0])
+		}
 		return nil
 	})
 	// Register the process-wide SQLite hook before other parallel tests run.
@@ -57,6 +58,10 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 		conn, err := db.Conn(t.Context())
 		require.NoError(t, err)
 		defer conn.Close()
+	}
+	require.NotEmpty(t, setupLevels)
+	for _, level := range setupLevels {
+		assert.Equal(t, off, level)
 	}
 	require.GreaterOrEqual(t, len(levels), 2)
 	for _, level := range levels {

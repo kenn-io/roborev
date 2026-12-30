@@ -15,7 +15,6 @@ import (
 	"uuid"
 
 	"go.kenn.io/kit/atomicfile"
-	"go.kenn.io/kit/pathresolve"
 	"modernc.org/sqlite"
 
 	"go.kenn.io/roborev/internal/config"
@@ -347,16 +346,15 @@ func openPool(dbPath, synchronous string) (*sql.DB, error) {
 	return sql.OpenDB(newWriteGateConnector(connector)), nil
 }
 
-// Build without syncing in a private directory so an interrupted first
-// start leaves no partial database for the next start to migrate.
+// Build without syncing in the staging file so a retry after an interrupted
+// first start never has to migrate a partially built database.
 func createDatabase(dbPath string) error {
-	dir, err := os.MkdirTemp("", "roborev-db-*")
+	f, err := atomicfile.Create(dbPath, atomicfile.WithCreatePerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "reviews.db")
-	db, err := open(path, "OFF")
+	defer func() { _ = f.Abort() }()
+	db, err := open(f.TempName(), "OFF")
 	if err != nil {
 		return err
 	}
@@ -369,24 +367,18 @@ func createDatabase(dbPath string) error {
 	if err := errors.Join(err, db.Close()); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	// Read the empty database so SQLite discards stale logs before it
+	// can replay them into the new file. SQLite decides which side of
+	// a symlink holds the logs on this platform.
+	empty, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return err
 	}
-	// SQLite could replay a deleted database's log into the new file.
-	// Windows uses the supplied path and Unix uses the symlink target.
-	target, err := pathresolve.EvalSymlinksAllowMissing(dbPath)
-	if err != nil {
+	_, err = empty.Exec("SELECT 1 FROM sqlite_schema")
+	if err := errors.Join(err, empty.Close()); err != nil {
 		return err
 	}
-	for _, name := range []string{dbPath, target} {
-		for _, suffix := range []string{"-wal", "-journal"} {
-			if err := os.Remove(name + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	return atomicfile.WriteFile(dbPath, data, atomicfile.WithCreatePerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
+	return f.Commit()
 }
 
 // OpenReadOnly opens an existing database without creating directories,

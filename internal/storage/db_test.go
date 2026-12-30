@@ -46,6 +46,27 @@ func TestOpenIgnoresLogOfDeletedDatabase(t *testing.T) {
 	}
 }
 
+func TestOpenPreservesFilesBesideDanglingSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps logs beside the link")
+	}
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	require.NoError(t, os.Symlink("target.db", path))
+	files := []string{path + "-journal", path + "-wal"}
+	for _, file := range files {
+		require.NoError(t, os.WriteFile(file, []byte("unrelated"), 0o600))
+	}
+	db, err := Open(path)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Equal(t, "unrelated", string(data))
+	}
+}
+
 func TestOpenKeepsModeOfEmptyFile(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
