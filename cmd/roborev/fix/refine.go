@@ -437,10 +437,11 @@ func runRefine(ctx context.Context, runCtx runContext, opts refineOptions) error
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 
-	client, err := daemonapi.NewHTTPClientFromRuntime(ctx)
+	endpoint, err := lifecycle.ResolveDaemonEndpoint()
 	if err != nil {
 		return fmt.Errorf("cannot connect to daemon: %w", err)
 	}
+	client := daemonapi.NewHTTPClient(endpoint)
 	client.BindCheckout(ctx, repoPath)
 	if runCtx.PollInterval > 0 {
 		client.SetPollInterval(runCtx.PollInterval)

@@ -90,6 +90,42 @@ func TestRunRefineSurfacesResponseErrors(t *testing.T) {
 	require.ErrorContains(t, err, "fetch previous comments")
 }
 
+// Job IDs from one daemon name unrelated reviews on another, so an explicit
+// --server must also decide where refine reads each review.
+func TestRunRefineReadsReviewsFromSelectedServer(t *testing.T) {
+	repoDir, headSHA := setupRefineRepo(t)
+
+	selected := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnComments: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+			// Stop refine once it has picked the selected daemon's review.
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		},
+	})
+	selected.State.Reviews[headSHA] = &storage.Review{
+		ID: 1, JobID: 1, Output: "**Bug found**: fail", VerdictBool: new(0),
+	}
+
+	// The second mock daemon owns the runtime record, like a local daemon.
+	var localRequests []string
+	record := func(_ http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+		localRequests = append(localRequests, r.Method+" "+r.URL.Path)
+		return false
+	}
+	local := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		OnGetJobs: record, OnReview: record, OnReviewClose: record, OnComments: record,
+	})
+	local.State.Reviews["unrelated"] = &storage.Review{
+		ID: 1, JobID: 1, Output: "No issues found.", VerdictBool: new(1),
+	}
+	clitest.PatchServerAddr(t, selected.Server.URL)
+
+	err := runRefine(t.Context(), newFastRunContext(t, repoDir), refineOptions{agentName: "test", maxIterations: 1, quiet: true})
+	local.Close()
+	assert.Empty(t, localRequests)
+	require.ErrorContains(t, err, "fetch previous comments")
+}
+
 func TestRunRefineFailsOnInvalidGlobalConfigBeforeDaemonStartup(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
