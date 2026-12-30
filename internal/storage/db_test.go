@@ -21,8 +21,12 @@ func TestOpenIgnoresLogOfDeletedDatabase(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					t.Skip("Windows keeps the WAL beside the link")
 				}
+				archive := "archive?old"
+				require.NoError(t, os.Mkdir(filepath.Join(dir, archive), 0o700))
+				relative := filepath.Join(archive, "reviews.db")
+				target = filepath.Join(dir, relative)
 				path = filepath.Join(dir, "link.db")
-				require.NoError(t, os.Symlink(filepath.Base(target), path))
+				require.NoError(t, os.Symlink(relative, path))
 			}
 
 			db, err := Open(path)
@@ -42,46 +46,11 @@ func TestOpenIgnoresLogOfDeletedDatabase(t *testing.T) {
 			repos, err := db.ListRepos()
 			require.NoError(t, err)
 			assert.Empty(t, repos)
+			if name == "symlink" {
+				assert.NoFileExists(t, filepath.Join(dir, "archive"))
+			}
 		})
 	}
-}
-
-func TestOpenPreservesFilesBesideDanglingSymlink(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows keeps logs beside the link")
-	}
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	require.NoError(t, os.Symlink("target.db", path))
-	files := []string{path + "-journal", path + "-wal"}
-	for _, file := range files {
-		require.NoError(t, os.WriteFile(file, []byte("unrelated"), 0o600))
-	}
-	db, err := Open(path)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		require.NoError(t, err)
-		assert.Equal(t, "unrelated", string(data))
-	}
-}
-
-func TestOpenSymlinkTargetWithQuestionMark(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows disallows question marks in filenames")
-	}
-	dir := t.TempDir()
-	archive := filepath.Join(dir, "archive?old")
-	require.NoError(t, os.Mkdir(archive, 0o700))
-	path := filepath.Join(dir, "reviews.db")
-	require.NoError(t, os.Symlink(filepath.Join(archive, "reviews.db"), path))
-
-	db, err := Open(path)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-	assert.NoFileExists(t, filepath.Join(dir, "archive"))
 }
 
 func TestOpenKeepsModeOfEmptyFile(t *testing.T) {

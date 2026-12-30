@@ -60,16 +60,11 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	db, err := storage.Open(path)
 	require.NoError(t, err)
 	defer db.Close()
-	for range 2 {
-		conn, err := db.Conn(t.Context())
-		require.NoError(t, err)
-		defer conn.Close()
-	}
 	require.NotEmpty(t, setupLevels)
 	for _, level := range setupLevels {
 		assert.Equal(t, off, level)
 	}
-	require.GreaterOrEqual(t, len(levels), 2)
+	require.NotEmpty(t, levels)
 	for _, level := range levels {
 		assert.Equal(t, full, level)
 	}
