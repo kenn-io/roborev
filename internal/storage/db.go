@@ -266,10 +266,7 @@ func Open(dbPath string) (*DB, error) {
 	}
 
 	info, err := os.Stat(dbPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("inspect database: %w", err)
-	}
-	if info == nil || info.Size() == 0 {
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Size() == 0 {
 		if err := createSchema(dbPath); err != nil {
 			return nil, fmt.Errorf("create schema: %w", err)
 		}
