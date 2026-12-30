@@ -30,6 +30,8 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 		}, time.Now())
 		assert.NoError(t, err)
 	}
+	commit, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, oldSHA, "Test", "original", time.Now())
+	require.NoError(t, err)
 	var laterID int64
 	const agentName = "rebase-during-review"
 	agent.RegisterForTest(t, &jobtest.StructuredWorkerTestAgent{
@@ -40,8 +42,6 @@ func TestRebaseDuringReviewMovesTheFinishedReview(t *testing.T) {
 			remap(firstRebase, secondRebase)
 			remap(oldSHA, otherBranch)
 			// Someone asks for the old commit again. It stays where it is.
-			commit, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, oldSHA, "Test", "original", time.Now())
-			assert.NoError(t, err)
 			later, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 				RepoID: tc.Repo.ID, CommitID: commit.ID, GitRef: oldSHA, Agent: "test",
 			})
