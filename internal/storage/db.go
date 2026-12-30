@@ -265,12 +265,20 @@ func Open(dbPath string) (*DB, error) {
 		return nil, err
 	}
 
-	// Queue in-process writers fairly; busy_timeout covers other processes.
-	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)", dbPath, sqliteWriteWait.Milliseconds()))
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
+	info, err := os.Stat(dbPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect database: %w", err)
 	}
-	db := sql.OpenDB(newWriteGateConnector(connector))
+	if info == nil || info.Size() == 0 {
+		if err := createSchema(dbPath); err != nil {
+			return nil, fmt.Errorf("create schema: %w", err)
+		}
+	}
+
+	db, err := openPool(dbPath, "FULL")
+	if err != nil {
+		return nil, err
+	}
 
 	wrapped := &DB{DB: db}
 
@@ -325,6 +333,28 @@ func Open(dbPath string) (*DB, error) {
 	}
 
 	return wrapped, nil
+}
+
+func openPool(dbPath, synchronous string) (*sql.DB, error) {
+	// Queue in-process writers fairly; busy_timeout covers other processes.
+	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)&_pragma=synchronous(%s)", dbPath, sqliteWriteWait.Milliseconds(), synchronous))
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	return sql.OpenDB(newWriteGateConnector(connector)), nil
+}
+
+// In WAL mode, NORMAL avoids a disk sync per statement on a new database.
+// A power cut can lose recent migrations without corrupting the database.
+// Open reruns missing steps on restart. Close this pool before saving reviews.
+func createSchema(dbPath string) error {
+	db, err := openPool(dbPath, "NORMAL")
+	if err != nil {
+		return err
+	}
+	wrapped := &DB{DB: db}
+	err = wrapped.RunSchemaMigrations(context.Background(), SchemaMigrations)
+	return errors.Join(err, db.Close())
 }
 
 // OpenReadOnly opens an existing database without creating directories,
