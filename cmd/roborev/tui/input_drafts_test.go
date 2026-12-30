@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -254,4 +255,25 @@ func TestFixPanelRestoresTextWhenSubmitFails(t *testing.T) {
 			assert.Equal(t, tc.want, m.fixPromptText)
 		})
 	}
+}
+
+func TestFixPanelRestoredTextSurvivesFailedReviewLoad(t *testing.T) {
+	t.Parallel()
+	m := splitModel(withReview(splitTestReview()), withSelection(1, 2), withTasksEnabled(true))
+	m, _ = pressKey(m, 'F')
+	require.True(t, m.reviewFixPanelPending)
+	m, _ = updateModel(t, m, fixTriggerResultMsg{
+		err: errors.New("rejected"), parentJobID: 2, prompt: "keep the API",
+	})
+	m.dispatchReviewFollow(2)
+	for range 2 { // the first failure retries, the second gives up
+		m, _ = updateModel(t, m, reviewFollowErrMsg{
+			jobID: 2, gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
+			err: errors.New("offline"),
+		})
+	}
+	require.False(t, m.reviewFixPanelPending)
+
+	m, _ = pressKey(m, 'F')
+	assert.Equal(t, "keep the API", m.fixPromptText)
 }

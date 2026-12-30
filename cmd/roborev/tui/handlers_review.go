@@ -608,13 +608,10 @@ func (m *model) closeFixPanel() {
 // restoreFailedFixPrompt puts back the instructions of a fix request that
 // failed. Text typed for the same job since then takes precedence.
 func (m *model) restoreFailedFixPrompt(jobID int64, prompt string) {
-	if m.fixPromptJobID == jobID {
-		if m.fixPromptText == "" {
-			m.fixPromptText = prompt
-		}
-		return
-	}
 	if m.fixPromptDrafts[jobID] == "" {
 		m.fixPromptDrafts.save(jobID, prompt)
+	}
+	if m.fixPromptJobID == jobID && m.fixPromptText == "" {
+		m.fixPromptText = m.fixPromptDrafts[jobID]
 	}
 }
