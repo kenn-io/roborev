@@ -105,6 +105,10 @@ type WorkerPool struct {
 	FailedUpdateRequeues   map[int64]string
 	RunningJobsMu          sync.Mutex
 	scheduledYieldMu       sync.Mutex
+	// remapMu guards pendingRemaps and keeps each update of it in one step
+	// with the database read or write that it goes with.
+	remapMu       sync.Mutex
+	pendingRemaps map[int64]pendingRemap // job ID -> move once the job ends
 	// AttemptTransitionsMu linearizes update-target registration and HTTP
 	// cancellation ownership publication with attempt-scoped transitions.
 	AttemptTransitionsMu sync.RWMutex
@@ -174,6 +178,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter events.ConfigGetter, numWorkers int
 		stopCancel:                   stopCancel,
 		ReadyCh:                      make(chan struct{}),
 		runningJobs:                  make(map[int64]runningJobCancellation),
+		pendingRemaps:                make(map[int64]pendingRemap),
 		WorkerJobs:                   make(map[string]int64),
 		pendingCancels:               make(map[int64]bool),
 		UpdateInterruptTargets:       make(map[int64]struct{}),
@@ -1176,6 +1181,7 @@ func (wp *WorkerPool) worker(id int) {
 		// Process the job
 		wp.ActiveWorkersValue.Add(1)
 		wp.ProcessJob(workerID, job)
+		wp.applyPendingRemap(job)
 		wp.RunningJobsMu.Lock()
 		delete(wp.WorkerJobs, workerID)
 		wp.RunningJobsMu.Unlock()

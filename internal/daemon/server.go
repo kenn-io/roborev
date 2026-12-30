@@ -3856,10 +3856,7 @@ func (s *Server) humaRemap(
 
 	var remapped, skipped int
 	for i, m := range input.Body.Mappings {
-		n, err := s.db.RemapJob(
-			repo.ID, m.OldSHA, m.NewSHA, m.PatchID,
-			m.Author, m.Subject, timestamps[i],
-		)
+		n, err := s.workerPool.RemapReviews(repo.ID, m, timestamps[i])
 		if err != nil {
 			skipped++
 			continue

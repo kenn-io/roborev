@@ -262,6 +262,7 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 		}},
 		{name: "session_id changed", diverge: set(`session_id = 's2'`)},
 		{name: "attempt dropped", diverge: set(`attempt_dropped = 1`)},
+		{name: "moved to a rebased commit", diverge: set(`git_ref = 'rebased-sha'`)},
 		{name: "agent_invoked changed", diverge: set(`agent_invoked = 0`)},
 		{name: "enqueue time changed", diverge: set(`enqueued_at = ?`, storage.PreciseTimestampAt(time.Now().Add(time.Hour)))},
 		{name: "producing machine changed", unpushed: true, diverge: set(`source_machine_id = ?`, storagetest.TestUUID("other-executor"))},

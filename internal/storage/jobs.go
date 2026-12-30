@@ -2741,29 +2741,70 @@ func (db *DB) RemapJobGitRef(
 // row, and updates git_ref — all in a single transaction to prevent
 // orphan commit rows or races between concurrent remaps.
 // Supplied-prompt reviews keep their original revision even for identical patches.
+// Running jobs keep oldSHA, which their prompt names. running holds their IDs,
+// so the caller can move each with RemapEndedJob later. Jobs in waiting already
+// have such a move ahead, so they stay even if they have ended meanwhile.
 func (db *DB) RemapJob(
 	repoID int64, oldSHA, newSHA, patchID string,
+	author, subject string, timestamp time.Time, waiting ...int64,
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(0, waiting, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+}
+
+// RemapEndedJob is RemapJob for one job that was running when its commit was
+// rebased. Other jobs of oldSHA stay: they may have been requested since.
+func (db *DB) RemapEndedJob(
+	jobID, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
-) (int, error) {
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(jobID, nil, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+}
+
+// remapJobs remaps the matching jobs except those in waiting, or only jobID
+// when it is not zero.
+func (db *DB) remapJobs(
+	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID string,
+	author, subject string, timestamp time.Time,
+) (remapped int, running []int64, err error) {
+	except, err := json.Marshal(waiting)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encode waiting jobs: %w", err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("begin remap tx: %w", err)
+		return 0, nil, fmt.Errorf("begin remap tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var matchCount int
-	err = tx.QueryRow(`
-		SELECT COUNT(*) FROM review_jobs
-		WHERE git_ref = ? AND repo_id = ?
-		AND status != 'running'
+	rows, err := tx.Query(`
+		SELECT id, status = 'running' FROM review_jobs
+		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
+		AND id NOT IN (SELECT value FROM json_each(?))
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, oldSHA, repoID, JobSourceReviewPrompt, patchID).Scan(&matchCount)
+	`, oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
 	if err != nil {
-		return 0, fmt.Errorf("count matching jobs: %w", err)
+		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
 	}
-	if matchCount == 0 {
-		return 0, nil
+	matched := false
+	for rows.Next() {
+		var id int64
+		var isRunning bool
+		if err := rows.Scan(&id, &isRunning); err != nil {
+			_ = rows.Close()
+			return 0, nil, fmt.Errorf("scan matching job: %w", err)
+		}
+		if isRunning {
+			running = append(running, id)
+		} else {
+			matched = true
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
+	}
+	if !matched {
+		return 0, running, nil
 	}
 
 	// Create or find commit row for the new SHA
@@ -2779,35 +2820,40 @@ func (db *DB) RemapJob(
 		`, repoID, newSHA, author, subject,
 			timestamp.Format(time.RFC3339))
 		if insertErr != nil {
-			return 0, fmt.Errorf("create commit: %w", insertErr)
+			return 0, nil, fmt.Errorf("create commit: %w", insertErr)
 		}
 		commitID, _ = result.LastInsertId()
 	} else if err != nil {
-		return 0, fmt.Errorf("find commit: %w", err)
+		return 0, nil, fmt.Errorf("find commit: %w", err)
 	}
 
 	now := time.Now().Format(time.RFC3339)
+	// Only the computer that made a review sends it. Clearing synced_at on
+	// another one's review would hold back the comments made on it here.
 	result, err := tx.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?
-		WHERE git_ref = ? AND repo_id = ?
+		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?,
+			synced_at = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN NULL ELSE synced_at END
+		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
+		AND id NOT IN (SELECT value FROM json_each(?))
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
 	`, newSHA, commitID, NullString(patchID), now,
-		oldSHA, repoID, JobSourceReviewPrompt, patchID)
+		oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
 	if err != nil {
-		return 0, fmt.Errorf("remap job git_ref: %w", err)
+		return 0, nil, fmt.Errorf("remap job git_ref: %w", err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit remap tx: %w", err)
+		return 0, nil, fmt.Errorf("commit remap tx: %w", err)
 	}
-	return int(n), nil
+	return int(n), running, nil
 }
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.

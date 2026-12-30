@@ -496,6 +496,7 @@ type JobSyncMark struct {
 	EnqueuedAtRaw   string
 	SourceMachineID uuid.UUID
 	ID              int64
+	GitRef          string // git_ref from the pushed snapshot
 	UpdatedAt       string // raw updated_at string from the pushed snapshot
 	TokenUsage      string // token_usage from the pushed snapshot ("" when NULL)
 	Status          string // status from the pushed snapshot (always terminal)
@@ -519,6 +520,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 		EnqueuedAtRaw:   j.EnqueuedAtRaw,
 		SourceMachineID: j.SourceMachineID,
 		ID:              j.ID,
+		GitRef:          j.GitRef,
 		UpdatedAt:       j.UpdatedAtRaw,
 		TokenUsage:      j.TokenUsage,
 		Status:          j.Status,
@@ -555,6 +557,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 //     status moves off the terminal push set on every reset; session_id and
 //     agent_invoked further pin the attempt against a same-second re-completion.
 //   - rubric_sha256: a same-second digest write must invalidate a stale mark.
+//   - git_ref: a review can move to a rebased commit in the second it finishes.
 //   - agent, model, provider, error, started_at, finished_at: for sessionless,
 //     unpriced attempts, the fields above can all match again after a reset plus
 //     same-second terminal re-completion. These attempt metadata fields keep a
@@ -580,7 +583,7 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
 		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
 		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
-		   AND rubric_sha256 IS ?`)
+		   AND rubric_sha256 IS ? AND git_ref = ?`)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
@@ -593,7 +596,7 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 		}
 		if _, err := stmt.Exec(
 			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
+			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256, m.GitRef,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
 		}
