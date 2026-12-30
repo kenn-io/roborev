@@ -2,6 +2,8 @@ package workerpool
 
 import (
 	"log"
+	"maps"
+	"slices"
 	"time"
 
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -23,37 +25,24 @@ type pendingRemap struct {
 func (wp *WorkerPool) RemapReviews(repoID int64, m daemonapi.RemapMapping, timestamp time.Time) (int, error) {
 	wp.remapMu.Lock()
 	defer wp.remapMu.Unlock()
-	moved := 0
 	for id, p := range wp.pendingRemaps {
-		if p.repoID != repoID {
-			continue
-		}
-		if p.target.NewSHA == m.OldSHA {
-			// A second rebase during the same review.
+		// A second rebase during the same review.
+		if p.repoID == repoID && p.target.NewSHA == m.OldSHA {
 			p.target, p.timestamp = m, timestamp
 			wp.pendingRemaps[id] = p
 		}
-		if p.oldSHA == m.OldSHA {
-			// Another branch with the same commit was rebased too. The first
-			// move wins, also for a review that ended but has not moved yet.
-			n, err := wp.movePending(id, p)
-			if err != nil {
-				return moved, err
-			}
-			moved += n
-		}
 	}
-	n, running, err := wp.db.RemapJob(repoID, m.OldSHA, m.NewSHA, m.PatchID, m.Author, m.Subject, timestamp)
+	// Another branch with the same commit can be rebased too. The first move
+	// wins, also for a review that ended but that its worker has not moved yet.
+	waiting := slices.Collect(maps.Keys(wp.pendingRemaps))
+	n, running, err := wp.db.RemapJob(repoID, m.OldSHA, m.NewSHA, m.PatchID, m.Author, m.Subject, timestamp, waiting...)
 	if err != nil {
-		return moved, err
+		return 0, err
 	}
 	for _, id := range running {
-		if _, ok := wp.pendingRemaps[id]; ok {
-			continue
-		}
 		wp.pendingRemaps[id] = pendingRemap{repoID: repoID, oldSHA: m.OldSHA, target: m, timestamp: timestamp}
 	}
-	return moved + n, nil
+	return n, nil
 }
 
 // applyPendingRemap moves job, whose attempt has ended, to the commit that
@@ -65,27 +54,16 @@ func (wp *WorkerPool) applyPendingRemap(job *storage.ReviewJob) {
 	if !ok {
 		return
 	}
-	n, err := wp.movePending(job.ID, p)
+	m := p.target
+	n, running, err := wp.db.RemapEndedJob(job.ID, p.repoID, p.oldSHA, m.NewSHA, m.PatchID, m.Author, m.Subject, p.timestamp)
 	if err != nil {
-		log.Printf("Move review of job %d to rebased commit %s: %v", job.ID, p.target.NewSHA, err)
+		log.Printf("Move review of job %d to rebased commit %s: %v", job.ID, m.NewSHA, err)
+	}
+	// Another worker can already be retrying the job; it moves it then.
+	if len(running) == 0 {
 		delete(wp.pendingRemaps, job.ID)
 	}
 	if n > 0 {
 		wp.Broadcaster.Broadcast(daemonapi.Event{Type: "review.remapped", TS: time.Now(), Repo: job.RepoPath})
 	}
-}
-
-// movePending moves one job if it has ended, and then forgets the move. A job
-// that runs, or that another worker already retries, moves later. The caller
-// holds remapMu.
-func (wp *WorkerPool) movePending(jobID int64, p pendingRemap) (int, error) {
-	m := p.target
-	n, running, err := wp.db.RemapEndedJob(jobID, p.repoID, p.oldSHA, m.NewSHA, m.PatchID, m.Author, m.Subject, p.timestamp)
-	if err != nil {
-		return 0, err
-	}
-	if len(running) == 0 {
-		delete(wp.pendingRemaps, jobID)
-	}
-	return n, nil
 }

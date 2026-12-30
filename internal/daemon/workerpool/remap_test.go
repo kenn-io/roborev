@@ -86,7 +86,7 @@ func TestFirstRebaseWinsBeforeAnEndedReviewMoves(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJob(running.ID, "test", noFindings))
 	later := tc.createJob(t, "shared")
 
-	assert.Equal(t, 2, remap("shared", "second"))
+	assert.Equal(t, 1, remap("shared", "second"), "only the later review moves")
 	tc.Pool.applyPendingRemap(running)
 
 	assert.Equal(t, "first", tc.assertJobStatus(t, running.ID, storage.JobStatusDone).GitRef)

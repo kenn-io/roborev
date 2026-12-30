@@ -2742,12 +2742,13 @@ func (db *DB) RemapJobGitRef(
 // orphan commit rows or races between concurrent remaps.
 // Supplied-prompt reviews keep their original revision even for identical patches.
 // Running jobs keep oldSHA, which their prompt names. running holds their IDs,
-// so the caller can move each with RemapEndedJob later.
+// so the caller can move each with RemapEndedJob later. Jobs in waiting already
+// have such a move ahead, so they stay even if they have ended meanwhile.
 func (db *DB) RemapJob(
 	repoID int64, oldSHA, newSHA, patchID string,
-	author, subject string, timestamp time.Time,
+	author, subject string, timestamp time.Time, waiting ...int64,
 ) (remapped int, running []int64, err error) {
-	return db.remapJobs(0, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+	return db.remapJobs(0, waiting, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
 }
 
 // RemapEndedJob is RemapJob for one job that was running when its commit was
@@ -2756,14 +2757,19 @@ func (db *DB) RemapEndedJob(
 	jobID, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
-	return db.remapJobs(jobID, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+	return db.remapJobs(jobID, nil, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
 }
 
-// remapJobs remaps the matching jobs, or only jobID when it is not zero.
+// remapJobs remaps the matching jobs except those in waiting, or only jobID
+// when it is not zero.
 func (db *DB) remapJobs(
-	jobID, repoID int64, oldSHA, newSHA, patchID string,
+	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
+	except, err := json.Marshal(waiting)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encode waiting jobs: %w", err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, nil, fmt.Errorf("begin remap tx: %w", err)
@@ -2773,9 +2779,10 @@ func (db *DB) remapJobs(
 	rows, err := tx.Query(`
 		SELECT id, status = 'running' FROM review_jobs
 		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
+		AND id NOT IN (SELECT value FROM json_each(?))
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, oldSHA, repoID, jobID, jobID, JobSourceReviewPrompt, patchID)
+	`, oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
 	}
@@ -2821,15 +2828,20 @@ func (db *DB) remapJobs(
 	}
 
 	now := time.Now().Format(time.RFC3339)
+	// Only the computer that made a review sends it. Clearing synced_at on
+	// another one's review would hold back the comments made on it here.
 	result, err := tx.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?, synced_at = NULL
+		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?,
+			synced_at = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN NULL ELSE synced_at END
 		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
+		AND id NOT IN (SELECT value FROM json_each(?))
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
 	`, newSHA, commitID, NullString(patchID), now,
-		oldSHA, repoID, jobID, jobID, JobSourceReviewPrompt, patchID)
+		oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("remap job git_ref: %w", err)
 	}
