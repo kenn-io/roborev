@@ -41,6 +41,8 @@ func (m *model) openCommentDraft(jobID int64) {
 	m.commentDrafts.save(m.commentJobID, m.commentText)
 	m.commentJobID = jobID
 	m.commentText = m.commentDrafts[jobID]
+	// The box now owns this text; a second copy would go stale as it is edited.
+	delete(m.commentDrafts, jobID)
 }
 
 // clearPostedComment drops the text of a comment that was posted. Text that
