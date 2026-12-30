@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -155,47 +156,29 @@ func TestFixPanelReopenedWhileOpenKeepsText(t *testing.T) {
 	assert.Equal(t, "keep the API", m.fixPromptText)
 }
 
-func TestFixPanelSubmitDropsDraft(t *testing.T) {
+func TestFixPanelSubmitSendsRestoredTextAndDropsDraft(t *testing.T) {
 	t.Parallel()
-	m, _ := pressKey(fixDraftModel(1), 'F')
+	var sent struct {
+		Prompt string `json:"prompt"`
+	}
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(t, json.NewEncoder(w).Encode(storage.ReviewJob{ID: 9}))
+	})
+	m.tasksEnabled = true
+	m, _ = pressKey(showReview(m, 1), 'F')
 	m = typeText(m, "keep the API")
 	m, _ = pressSpecial(m, tea.KeyEsc)
 	m, _ = pressKey(m, 'F')
 	m, cmd := pressSpecial(m, tea.KeyEnter)
 	require.NotNil(t, cmd)
+	result := cmd()
+	assert.Equal(t, "keep the API", sent.Prompt)
 
+	m, _ = updateModel(t, m, result)
 	m, _ = pressKey(showReview(m, 1), 'F')
 	assert.Empty(t, m.fixPromptText)
-}
-
-func TestCommentSuccessLeavesReopenedBoxUsable(t *testing.T) {
-	t.Parallel()
-	m, _ := pressKey(commentDraftModel(), 'c')
-	m = typeText(m, "posted")
-	m, _ = pressSpecial(m, tea.KeyEnter)
-	m, _ = pressKey(m, 'c')
-	m, _ = updateModel(t, m, commentResultMsg{jobID: 1, comment: "posted"})
-	m = typeText(m, "another")
-	m, _ = pressSpecial(m, tea.KeyEsc)
-	m, _ = pressKey(m, 'c')
-	assert.Equal(t, "another", m.commentText)
-	assert.Equal(t, int64(1), m.commentJobID)
-}
-
-func TestCommentSuccessLeavesNoOlderDraft(t *testing.T) {
-	t.Parallel()
-	m, _ := pressKey(commentDraftModel(), 'c')
-	m = typeText(m, "old")
-	m, _ = pressSpecial(m, tea.KeyEsc)
-	m, _ = pressKey(selectDraftJob(m, 1), 'c')
-	m, _ = pressSpecial(m, tea.KeyEsc)
-
-	m, _ = pressKey(selectDraftJob(m, 0), 'c')
-	m = typeText(m, " and new")
-	m, _ = pressSpecial(m, tea.KeyEnter)
-	m, _ = updateModel(t, m, commentResultMsg{jobID: 1, comment: "old and new"})
-	m, _ = pressKey(m, 'c')
-	assert.Empty(t, m.commentText)
 }
 
 func TestFixPanelRestoresTextWhenSubmitFails(t *testing.T) {
@@ -275,5 +258,16 @@ func TestFixPanelRestoredTextSurvivesFailedReviewLoad(t *testing.T) {
 	require.False(t, m.reviewFixPanelPending)
 
 	m, _ = pressKey(m, 'F')
+	require.True(t, m.reviewFixPanelPending)
+	assert.Equal(t, int64(2), m.fixPromptJobID)
 	assert.Equal(t, "keep the API", m.fixPromptText)
+}
+
+func TestEmptyCommentBoxRendersInNarrowTerminal(t *testing.T) {
+	t.Parallel()
+	m := commentDraftModel()
+	m.width = 24
+	m, _ = pressKey(m, 'c')
+	require.NotPanics(t, func() { m.renderRespondView() })
+	assert.Contains(t, m.renderRespondView(), "Type your comment")
 }

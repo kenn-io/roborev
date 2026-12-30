@@ -496,7 +496,7 @@ func (m model) renderRespondView() string {
 	if m.commentText == "" {
 		// Show placeholder (styled, but we pad manually to avoid ANSI issues)
 		placeholder := "Type your comment..."
-		padded := placeholder + strings.Repeat(" ", boxWidth-2-len(placeholder))
+		padded := runewidth.FillRight(runewidth.Truncate(placeholder, boxWidth-2, ""), boxWidth-2)
 		b.WriteString("│ ")
 		b.WriteString(statusStyle.Render(padded))
 		b.WriteString(" │\x1b[K\n")
