@@ -11,12 +11,14 @@ import (
 )
 
 // SynthesisCheckout is the checkout used for agent execution and prompt file
-// handoff. ConfigRepoPath overrides the hook's config path when set; Cleanup
-// may be nil.
+// handoff. ConfigRepoPath overrides the hook's config path when set; Agent
+// replaces the synthesis agent when the checkout must confine it; Cleanup may
+// be nil.
 type SynthesisCheckout struct {
 	RepoPath       string
 	ConfigRepoPath string
 	GitRef         string
+	Agent          agent.Agent
 	Cleanup        func()
 }
 
@@ -79,6 +81,9 @@ func RunSynthesisAgent(
 	}
 	if checkout.Cleanup != nil {
 		defer checkout.Cleanup()
+	}
+	if checkout.Agent != nil {
+		a = checkout.Agent
 	}
 	configRepoPath := checkout.ConfigRepoPath
 	if configRepoPath == "" {

@@ -55,7 +55,7 @@ func TestVersionGatesFeatures(t *testing.T) {
 		{name: "Antigravity 1.0.8 without resume", cli: "agy", version: "1.0.8", sessionID: "old-session", wantPrint: true, wantStdin: "prompt\n\n" + readOnlyReviewNotice + "\n", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.7 prompt without resume", cli: "agy", version: "1.1.7", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.8 stream", cli: "agy", version: "1.1.8", sessionID: "old-session", resumeFlag: "--conversation", wantStream: true, wantResult: "RESUME_OK", wantPrompt: "prompt"},
-		{name: "Antigravity version probe fails", cli: "agy", version: "unknown", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
+		{name: "Antigravity agentic version probe fails", cli: "agy", version: "unknown", agentic: true, sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
 	}
 	testdata, err := filepath.Abs("testdata")
 	require.NoError(t, err)
@@ -228,6 +228,115 @@ echo "Review after settings merge"
 	assert.Equal(t, "keep-me", doc["model"])
 	permissions := doc["permissions"].(map[string]any)
 	assert.Equal(t, []any{"command(rm -rf)"}, permissions["deny"])
+}
+
+// Only these runs need session permissions: agentic runs skip permission
+// checks, and a read-only run must keep them even when unsafe agents are on.
+func TestGeminiAntigravitySessionPermissions(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	const stream = `{"event":"result","result":{"status":"SUCCESS","response":"Review","num_turns":1}}` + "\n"
+	const sessionRules = `{"permissions":{"allow":["read_file(*)"],"deny":["command(rm)","command(*)","write_file(*)","execute_url(*)","mcp(*)"]}}`
+	for _, tc := range []struct {
+		name                      string
+		version                   string
+		agentic, readOnly, unsafe bool
+		wantSession, wantMerged   bool
+		wantError                 string
+	}{
+		{name: "review", version: "1.6.5", wantSession: true},
+		{name: "review on older agy", version: "1.6.4", wantMerged: true},
+		{name: "review with unknown version", version: "unknown", wantError: "could not read the antigravity CLI version"},
+		{name: "agentic", version: "1.6.5", agentic: true},
+		{name: "unsafe review", version: "1.6.5", unsafe: true},
+		{name: "unsafe review with unknown version", version: "unknown", unsafe: true},
+		{name: "read-only with unsafe agents", version: "1.6.5", agentic: true, unsafe: true, readOnly: true, wantSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withUnsafeAgents(t, tc.unsafe)
+			settingsPath := filepath.Join(t.TempDir(), "settings.json")
+			const saved = `{"permissions":{"deny":["command(rm)"]}}`
+			require.NoError(t, os.WriteFile(settingsPath, []byte(saved), 0o600))
+			prev := antigravitySettingsPathForTest
+			antigravitySettingsPathForTest = func() string { return settingsPath }
+			t.Cleanup(func() { antigravitySettingsPathForTest = prev })
+
+			agy, argsFile := writeFakeAntigravity(t, tc.version, stream)
+			ctx := t.Context()
+			if tc.readOnly {
+				ctx = WithReadOnlyReview(ctx)
+			}
+			_, err := NewGeminiAgent(agy).WithAgentic(tc.agentic).Review(ctx, t.TempDir(), "sha", "prompt", io.Discard)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				assert.JSONEq(t, saved, string(readRaw(t, settingsPath)))
+				return
+			}
+			require.NoError(t, err)
+
+			args := readFakeAntigravityArgs(t, argsFile)
+			if tc.wantSession {
+				assertFlagValue(t, args, "--settings", sessionRules)
+				assert.NotContains(t, args, "--dangerously-skip-permissions")
+			} else {
+				assert.NotContains(t, args, "--settings")
+			}
+			if tc.wantMerged {
+				assertSettingsAllow(t, settingsPath, "read_file(*)")
+			} else {
+				assert.JSONEq(t, saved, string(readRaw(t, settingsPath)))
+			}
+		})
+	}
+}
+
+func TestGeminiCheckReadOnlyReview(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	for version, wantError := range map[string]string{
+		"1.6.5":   "",
+		"1.6.4":   "needs agy 1.6.5 or later",
+		"unknown": "could not read the antigravity CLI version",
+	} {
+		t.Run(version, func(t *testing.T) {
+			agy, _ := writeFakeAntigravity(t, version, "")
+			err := NewGeminiAgent(agy).CheckReadOnlyReview(t.Context())
+			if wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, wantError)
+			}
+		})
+	}
+	require.ErrorContains(t, NewGeminiAgent("gemini").CheckReadOnlyReview(t.Context()), "legacy gemini CLI")
+}
+
+// A rebuttal must judge the finding in the conversation that produced it, so a
+// rejected resume fails instead of starting fresh.
+func TestGeminiReadOnlyReviewRequiresResumableSession(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	callsFile := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("CALLS_FILE", callsFile)
+	script := agenttest.WriteTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+`+mockCLIVersionBlock("1.6.5")+`printf '%s\n' "$*" >> "$CALLS_FILE"
+echo "conversation missing" >&2
+exit 1
+`)
+	agy := filepath.Join(filepath.Dir(script), "agy")
+	require.NoError(t, os.Rename(script, agy))
+
+	a := NewGeminiAgent(agy).WithSessionID("old-session")
+	_, err := a.Review(WithReadOnlyReview(t.Context()), t.TempDir(), "sha", "prompt", io.Discard)
+	require.ErrorContains(t, err, "conversation missing")
+
+	calls, err := os.ReadFile(callsFile)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(calls), "--print-timeout"))
+	assert.Contains(t, string(calls), "--conversation old-session")
+
+	older, argsFile := writeFakeAntigravity(t, "1.6.4", "")
+	_, err = NewGeminiAgent(older).WithSessionID("old-session").Review(WithReadOnlyReview(t.Context()), t.TempDir(), "sha", "prompt", io.Discard)
+	require.ErrorContains(t, err, "needs agy 1.6.5 or later")
+	assert.NoFileExists(t, argsFile, "agy must not start without per-run permissions")
 }
 
 func TestGeminiAntigravityReviewAddsRepositoryWorkspace(t *testing.T) {

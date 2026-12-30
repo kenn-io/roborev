@@ -23,6 +23,11 @@ import (
 	"go.kenn.io/roborev/internal/tokens"
 )
 
+// DirtyFixHint directs users to fix uncommitted changes in place.
+func DirtyFixHint(jobID int64) string {
+	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
+}
+
 type EnqueueRequest struct {
 	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"` // Authoritative policy for review_prompt; ignores repository configuration
 	SpecFile          *string                 `json:"spec_file,omitempty"`

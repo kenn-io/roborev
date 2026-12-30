@@ -3416,6 +3416,7 @@ func (s *Server) humaEnqueue(
 		checkoutRoot:   checkoutRoot,
 		worktreePath:   worktreePath,
 		resolutionPath: resolutionPath,
+		metadata:       metadata,
 		cfg:            cfg,
 		repoCfg:        repoCfg,
 		rawRepoCfg:     rawRepoCfg,
@@ -3464,6 +3465,7 @@ type singleAgentInputs struct {
 	checkoutRoot   string
 	worktreePath   string
 	resolutionPath string
+	metadata       git.EnqueueMetadataReader
 	cfg            *config.Config
 	repoCfg        *config.RepoConfig
 	rawRepoCfg     map[string]any
@@ -3503,10 +3505,8 @@ func (s *Server) resolveSingleAgent(
 	if err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
-	agentName := resolution.PreferredAgent
-	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
-		in.repoCfg, agentName, in.cfg, resolution.BackupAgent,
-	)
+	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	resolved, err := selectReviewAgent(in, target.JobType, resolution)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
@@ -3518,8 +3518,7 @@ func (s *Server) resolveSingleAgent(
 	); err != nil {
 		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
-	agentName = resolved.Name()
-	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.BaseOpts()), ReviewType: in.req.ReviewType}
+	agentName := resolved.Name()
 	settings, err := workerpool.CurrentReviewSettings(target, in.repoCfg, in.cfg)
 	if err == nil {
 		err = agent.ValidateReviewToolSelection(settings.Tools, resolved, in.req.Agentic)
@@ -3887,11 +3886,6 @@ func (s *Server) humaRemap(
 	}}, nil
 }
 
-// DirtyFixHint directs users to fix uncommitted changes in place.
-func DirtyFixHint(jobID int64) string {
-	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
-}
-
 func (s *Server) humaFixJob(
 	ctx context.Context, input *daemonapi.FixJobInput,
 ) (*daemonapi.RawJSONOutput, error) {
@@ -3979,7 +3973,7 @@ func (s *Server) humaFixJob(
 			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
 		}
 		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
-			return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
+			return errorJSON(http.StatusBadRequest, daemonapi.DirtyFixHint(req.ParentJobID)), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()

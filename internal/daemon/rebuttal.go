@@ -67,7 +67,7 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	if isolated {
 		return nil, huma.Error400BadRequest("isolated review sessions cannot be reused for rebuttals")
 	}
-	if _, err := workerpool.RebuttalAgent(parent, s.configWatcher.Config()); err != nil {
+	if _, err := workerpool.RebuttalAgent(ctx, parent, s.configWatcher.Config()); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if review.UUID == nil {

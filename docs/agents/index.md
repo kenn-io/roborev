@@ -246,9 +246,34 @@ print mode soft-denies tool calls that would need a permission confirmation
 instead of silently auto-approving them. A review can hit this on the model's
 first tool call, usually a file read or terminal command. In that case, `agy`
 exits successfully without producing a review. Roborev marks the job failed,
-retries it, then uses a configured backup agent if one is available. Before each
-non-agentic review, roborev automatically merges the required allow-rules into
+retries it, then uses a configured backup agent if one is available.
+
+**agy 1.6.5 and later.** Roborev passes the permissions for each non-agentic
+review through `--settings`, which applies to that run only. It does not change
 `~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["read_file(*)"],
+    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(*)"]
+  }
+}
+```
+
+The review uses agy's own file tools and cannot run shell commands, write files,
+or call MCP tools, even if your saved settings allow them. Roborev adds your
+saved permission rules to this object, because agy would otherwise ignore them
+for the run. Your own `deny` and `ask` rules therefore still apply. If roborev
+cannot parse the saved settings file, the review fails with the parse error.
+These versions also support [rebuttals](../guides/responding-to-reviews.md).
+
+Earlier roborev releases added allow-rules to the saved file. Roborev does not
+remove them. If you did not add them yourself, you can delete the rules listed
+below.
+
+**Older agy versions.** Before each non-agentic review, roborev merges these
+allow-rules into `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
 {
@@ -285,9 +310,8 @@ not confined to agy's scratch directory. Avoid `command(*)` and
 unaffected by this merge because `--dangerously-skip-permissions` auto-approves
 all tools.
 
-Roborev does not currently provide an opt-out for the automatic settings merge
-when using `agy`. To avoid Antigravity's global settings and unsandboxed review
-path, pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
+To stop the automatic settings merge, upgrade `agy` to 1.6.5 or later. You can
+also pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
 another agent.
 
 A configured model reaches `agy` as `--model`. Use the names `agy models` lists,
@@ -359,7 +383,7 @@ both modes:
 |-------|-------------|--------------|
 | Codex | `--sandbox read-only`, with Codex hooks off | `--dangerously-bypass-approvals-and-sandbox` |
 | Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
-| Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
+| Gemini (Antigravity) | `--settings` that allows file reads and denies commands, writes, and MCP (agy 1.6.5 or later); see [permissions](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
 | Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
 | Cursor | `--mode plan` | `--force` |
@@ -389,7 +413,9 @@ The Codex backend can run agentic jobs inside nono. This is an internal API for
 callers that supply a job directory, read-only paths, an explicit environment, a
 memory cap in bytes, and a host Codex login file. The CI checker uses this API
 when
-[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting).
+[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting),
+and CI reviewers and synthesis use it when
+[`ci.sandbox_reviews` is enabled](/docs/integrations/github/#sandboxing-ci-reviews).
 
 The job can write its work directory and read the caller's read-only paths plus
 nono's default system paths. Keep the Git directory outside the work directory
@@ -411,8 +437,8 @@ Host requirements:
 - A systemd user manager reachable through `XDG_RUNTIME_DIR` and, when needed,
     `DBUS_SESSION_BUS_ADDRESS`. Each run uses a scope with the caller's
     `MemoryMax` and `MemorySwapMax=0`.
-- A Codex login file with `tokens.access_token`, by default in the host's
-    `CODEX_HOME` or `~/.codex`.
+- A Codex login file with a ChatGPT login or an OpenAI API key, by default in
+    the host's `CODEX_HOME` or `~/.codex`.
 - `/bin/sh` for the scope launcher.
 - Bash, cat, touch, and rm under `/bin`, plus `/usr/bin/python3`, for the
     self-check.
@@ -425,11 +451,11 @@ unenforceable policy stops the run before Codex starts.
 Codex runs in agentic mode with a private `CODEX_HOME`. By default, it is inside
 the job directory. When log retention is enabled, it is inside the configured
 log directory. Its provider uses nono's credential route. The nono supervisor
-reads the host login on demand and injects the access token into model requests.
-The job sees only a placeholder key and a loopback URL. Only `POST /responses`
-to the Codex upstream goes out. The configuration file contains provider
-settings. Web search is disabled. The host login and user D-Bus stay outside the
-sandbox. Planning refuses this agentic mode.
+reads the host login on demand and injects its access token or API key into
+model requests. The job sees only a placeholder key and a loopback URL. Only
+`POST /responses` to the Codex upstream goes out. The configuration file
+contains provider settings. Web search is disabled. The host login and user
+D-Bus stay outside the sandbox. Planning refuses this agentic mode.
 
 Tests that start a loopback server, such as `httptest.NewServer`, fail inside
 this sandbox. Run `make test-sandbox-integration` with nono and Codex on PATH to

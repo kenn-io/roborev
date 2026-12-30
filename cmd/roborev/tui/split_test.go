@@ -855,7 +855,7 @@ func TestFixPanelPaneLinesLongInputKeepsHelpLine(t *testing.T) {
 	m.reviewFixPanelFocused = true
 	lines := m.renderReviewFixPanelPaneLines(96)
 	assert.Len(lines, reviewFixPanelPaneReserve)
-	assert.Contains(lines[len(lines)-1], "esc: cancel",
+	assert.Contains(lines[len(lines)-1], "esc: close",
 		"help line must survive a long input")
 
 	m.reviewFixPanelFocused = false
@@ -3638,7 +3638,7 @@ func TestReviewPaneFixPanelFocusedRendersInline(t *testing.T) {
 	joined := strings.Join(lines, "\n")
 	assert.Contains(joined, "first finding", "review body must still render above the panel")
 	assert.Contains(joined, " > add nil check_", "focused input line must show the prompt text and cursor")
-	assert.Contains(joined, "tab: scroll review | enter: submit | esc: cancel")
+	assert.Contains(joined, "tab: scroll review | enter: submit | esc: close")
 }
 
 // TestReviewPaneFixPanelUnfocusedRendersDimmed covers the unfocused variant

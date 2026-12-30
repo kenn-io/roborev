@@ -354,7 +354,7 @@ func (m model) renderReviewView() string {
 				b.WriteString(line)
 				b.WriteString("\x1b[K\n")
 			}
-			b.WriteString(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: cancel"))
+			b.WriteString(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: close"))
 			b.WriteString("\x1b[K\n")
 		} else {
 			// Label line (dimmed)
@@ -496,7 +496,7 @@ func (m model) renderRespondView() string {
 	if m.commentText == "" {
 		// Show placeholder (styled, but we pad manually to avoid ANSI issues)
 		placeholder := "Type your comment..."
-		padded := placeholder + strings.Repeat(" ", boxWidth-2-len(placeholder))
+		padded := runewidth.FillRight(runewidth.Truncate(placeholder, boxWidth-2, ""), boxWidth-2)
 		b.WriteString("│ ")
 		b.WriteString(statusStyle.Render(padded))
 		b.WriteString(" │\x1b[K\n")
@@ -540,7 +540,7 @@ func (m model) renderRespondView() string {
 	}
 
 	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
-		{{Key: "↵", Description: "submit"}, {Key: "esc", Description: "cancel"}},
+		{{Key: "↵", Description: "submit"}, {Key: "esc", Description: "close"}},
 	}, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts

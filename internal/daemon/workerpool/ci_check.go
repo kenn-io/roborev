@@ -199,7 +199,7 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 				stepJob.WorkDir = filepath.Join(root, name)
 				stepJob.Env = append(slices.Clone(run.Job.Env), "TMPDIR="+stepJob.WorkDir, "GOCACHE="+filepath.Join(stepJob.WorkDir, "gocache"), "MISE_STATE_DIR="+filepath.Join(stepJob.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(stepJob.WorkDir, "mise-system"))
 				var err error
-				repo, _, err = cloneCICheckRepo(ctx, job.RepoPath, run.checkout, filepath.Join(root, name+"-source"))
+				repo, err = cloneCICheckRepo(ctx, run.checkout, filepath.Join(root, name+"-source"))
 				if err != nil {
 					return nil, err
 				}
@@ -288,7 +288,7 @@ type ciCheckRun struct {
 // prepareCICheck checks out the committed input before warming can update metadata.
 // Its caller owns both checkouts until cleanup returns.
 func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob, command string, gitEnv []string, out io.Writer) (run ciCheckRun, err error) {
-	command, codexDir, err := cicheck.ResolveCICheckCodex(ctx, "/", command)
+	command, codexPath, err := cicheck.ResolveCICheckCodex(ctx, "/", command)
 	if err != nil {
 		return
 	}
@@ -310,19 +310,14 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 		return
 	}
 	run.Command = command
-	readPaths := []string{codexDir}
-	toolPath := os.Getenv("PATH")
+	readPaths := []string{codexPath}
 	miseRoots, miseBins, miseData := ciCheckMisePaths(ctx, out)
 	readPaths = append(readPaths, miseRoots...)
-	if len(miseBins) > 0 {
-		toolPath = strings.Join(miseBins, string(os.PathListSeparator)) + string(os.PathListSeparator) + toolPath
-	}
+	toolPath := ciSandboxToolPath(miseBins)
 	run.Job.WorkDir = filepath.Join(root, "work")
-	var objects string
-	if run.Repo, objects, err = cloneCICheckRepo(ctx, job.RepoPath, checkout, run.Job.WorkDir); err != nil {
+	if run.Repo, err = cloneCICheckRepo(ctx, checkout, run.Job.WorkDir); err != nil {
 		return
 	}
-	readPaths = append(readPaths, objects)
 	var goPaths []string
 	goPaths, err = warmGoModules(ctx, checkout, gitEnv, out)
 	if err != nil {
@@ -347,9 +342,9 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 	if err = os.Symlink(filepath.Join(run.Job.WorkDir, "tmp"), filepath.Join(tmpAlias, "t")); err != nil {
 		return
 	}
-	env := []string{"PATH=" + toolPath, "HOME=" + filepath.Join(root, "home"), "TMPDIR=" + filepath.Join(tmpAlias, "t"), "GOCACHE=" + filepath.Join(run.Job.WorkDir, "gocache"), "GOPROXY=off", "LANG=C.UTF-8", "TERM=dumb"}
-	if miseData != "" {
-		env = append(env, "MISE_DATA_DIR="+miseData, "MISE_STATE_DIR="+filepath.Join(run.Job.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(run.Job.WorkDir, "mise-system"), "MISE_CEILING_PATHS="+root)
+	env, err := ciSandboxEnv(root, run.Job.WorkDir, filepath.Join(tmpAlias, "t"), miseBins, miseData)
+	if err != nil {
+		return
 	}
 	if len(goPaths) == 2 {
 		env[0] = "PATH=" + filepath.Join(goPaths[0], "bin") + string(os.PathListSeparator) + toolPath
@@ -358,31 +353,47 @@ func (wp *WorkerPool) prepareCICheck(ctx context.Context, job *storage.ReviewJob
 	if pythonBin != "" {
 		env[0] = "PATH=" + pythonBin + string(os.PathListSeparator) + strings.TrimPrefix(env[0], "PATH=")
 	}
-	// nono protects HOME/.nono, so HOME sits outside its writable grant.
-	for _, dir := range []string{filepath.Join(root, "home"), filepath.Join(run.Job.WorkDir, "tmp"), filepath.Join(run.Job.WorkDir, "gocache")} {
-		if err = os.Mkdir(dir, 0o700); err != nil {
-			return
-		}
-	}
 	run.Job.ReadPaths = readPaths
-	// Matches the checker evaluation's 8 GiB process budget.
-	run.Job.MemoryMax = 8 << 30
+	run.Job.MemoryMax = ciSandboxMemoryMax
 	run.Job.Env = env
 	return
 }
 
-// cloneCICheckRepo gives the checker its own Git config, since the shared clone's can hold credentials.
-// The clone borrows the shared object store, which is the only Git directory the checker needs to read.
-func cloneCICheckRepo(ctx context.Context, repoPath, checkout, dir string) (repo, objects string, err error) {
-	commonDir, err := gitpkg.ResolveGitCommonDir(repoPath)
-	if err != nil {
-		return "", "", err
+// ciSandboxMemoryMax matches the checker evaluation's 8 GiB process budget.
+const ciSandboxMemoryMax = 8 << 30
+
+func ciSandboxToolPath(miseBins []string) string {
+	return strings.Join(append(slices.Clone(miseBins), os.Getenv("PATH")), string(os.PathListSeparator))
+}
+
+// ciSandboxEnv creates a sandboxed job's private directories and returns the
+// environment that points at them, with PATH first. tmp may be a link to workDir/tmp.
+func ciSandboxEnv(root, workDir, tmp string, miseBins []string, miseData string) ([]string, error) {
+	// nono protects HOME/.nono, so HOME sits outside its writable grant.
+	for _, dir := range []string{filepath.Join(root, "home"), filepath.Join(workDir, "tmp"), filepath.Join(workDir, "gocache")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
 	}
-	repo = filepath.Join(dir, "repo")
-	if output, err := gitcmd.New().WithConfig("core.hooksPath", os.DevNull).Command(ctx, "", "clone", "--quiet", "--shared", checkout, repo).CombinedOutput(); err != nil {
-		return "", "", fmt.Errorf("clone checker repository: %w: %s", err, output)
+	env := []string{"PATH=" + ciSandboxToolPath(miseBins), "HOME=" + filepath.Join(root, "home"), "TMPDIR=" + tmp, "GOCACHE=" + filepath.Join(workDir, "gocache"), "GOPROXY=off", "LANG=C.UTF-8", "TERM=dumb"}
+	if miseData != "" {
+		env = append(env, "MISE_DATA_DIR="+miseData, "MISE_STATE_DIR="+filepath.Join(workDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(workDir, "mise-system"), "MISE_CEILING_PATHS="+root)
 	}
-	return repo, filepath.Join(commonDir, "objects"), nil
+	return env, nil
+}
+
+// cloneCICheckRepo copies only the checked-out commit and its history. The shared repository stays
+// outside the sandbox, because its config can hold credentials and its object store can hold
+// unpublished branches and stashes.
+func cloneCICheckRepo(ctx context.Context, checkout, dir string) (string, error) {
+	repo := filepath.Join(dir, "repo")
+	cmd := gitcmd.New().WithConfig("core.hooksPath", os.DevNull).Command(ctx, "", "clone", "--quiet", "--no-local", "--single-branch", "--no-tags", checkout, repo)
+	// A partial clone must fetch the objects it lacks, which Git turns off when serving a clone.
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("clone checker repository: %w: %s", err, output)
+	}
+	return repo, nil
 }
 
 func ciCheckCleanup(checkout string, closeCheckout func()) func() {

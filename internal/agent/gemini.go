@@ -86,6 +86,22 @@ func (a *GeminiAgent) signInProbe() ([]string, []string, bool) {
 	return []string{"login", "--status"}, nil, a.usesAntigravity()
 }
 
+// CheckReadOnlyReview requires an agy that takes per-run permissions. The legacy
+// gemini CLI and older agy versions have no enforced read-only mode here.
+func (a *GeminiAgent) CheckReadOnlyReview(ctx context.Context) error {
+	if !a.usesAntigravity() {
+		return fmt.Errorf("the legacy gemini CLI is not supported; use agy %s or later", antigravitySettingsVersion)
+	}
+	capabilities := a.capabilities(ctx)
+	if capabilities.versionErr != nil {
+		return fmt.Errorf("could not read the antigravity CLI version: %w", capabilities.versionErr)
+	}
+	if !capabilities.settings {
+		return fmt.Errorf("needs agy %s or later for permissions that apply to one run; upgrade agy", antigravitySettingsVersion)
+	}
+	return nil
+}
+
 // SessionCLI identifies which Gemini-compatible executable owns a session.
 func (a *GeminiAgent) SessionCLI() string {
 	return commandBaseName(a.Command)
@@ -154,14 +170,22 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 		prompt += "\n\n" + readOnlyReviewNotice
 	}
 	capabilities := a.capabilities(ctx)
-	if a.usesAntigravity() && capabilities.versionErr != nil && (a.ModelExplicit || schema != nil) {
-		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --model and --json-schema support: %w", capabilities.versionErr)
+	// Without a version, a non-agentic run cannot tell whether agy takes
+	// permissions for one run, and must not fall back to editing saved settings.
+	if a.usesAntigravity() && capabilities.versionErr != nil && (!agenticMode || a.ModelExplicit || schema != nil) {
+		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --settings, --model, and --json-schema support: %w", capabilities.versionErr)
 	}
 	if a.usesAntigravity() && a.ModelExplicit && !capabilities.model {
 		return "", fmt.Errorf("antigravity CLI before %s ignores --model in print mode; upgrade agy or remove the model override", antigravityModelVersion)
 	}
 	if schema != nil && !capabilities.streamJSON {
 		return "", fmt.Errorf("antigravity CLI before %s has no --json-schema; upgrade agy to run schema-constrained reviews", antigravityStreamJSONVersion)
+	}
+	// Only rebuttal assessments run read-only with a session ID (planning
+	// clears it), and a fresh session would judge a finding it never produced.
+	mustResume := a.SessionID != "" && planningReadOnly(ctx)
+	if mustResume && !capabilities.settings {
+		return "", fmt.Errorf("a rebuttal needs agy %s or later to stay read-only; upgrade agy", antigravitySettingsVersion)
 	}
 	if a.SessionID != "" && !capabilities.resume {
 		if resetErr := resetSessionCapture(output); resetErr != nil {
@@ -172,7 +196,7 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 	model := a.Model
 	for {
 		args := a.buildArgsWithModel(model, agenticMode)
-		result, stderrStr, turnStarted, err := a.runGemini(ctx, repoPath, prompt, args, schema, capabilities, output)
+		result, stderrStr, turnStarted, err := a.runGemini(ctx, repoPath, prompt, args, agenticMode, schema, capabilities, output)
 		switch {
 		case err != nil && !turnStarted && model == defaultGeminiModel && isModelNotFoundError(stderrStr):
 			// Built-in default model may be stale (Google renames
@@ -184,7 +208,7 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 			}
 			log.Printf("gemini: model %q not found, retrying without -m flag", model)
 			model = ""
-		case a.SessionID != "" && ctx.Err() == nil && !turnStarted &&
+		case a.SessionID != "" && !mustResume && ctx.Err() == nil && !turnStarted &&
 			(err != nil || result == "No review output generated"):
 			if resetErr := resetSessionCapture(output); resetErr != nil {
 				return "", errors.Join(err, resetErr)
@@ -255,6 +279,7 @@ type geminiCLICapabilities struct {
 	resume     bool
 	promptFlag bool
 	model      bool // agy applies --model in print mode
+	settings   bool // agy takes this run's permissions through --settings
 	versionErr error
 }
 
@@ -271,6 +296,7 @@ func (a *GeminiAgent) capabilities(ctx context.Context) geminiCLICapabilities {
 			// An undetectable version keeps the established --prompt contract.
 			promptFlag: err != nil || antigravityVersionUsesPromptFlag(version),
 			model:      versionAtLeast(version, antigravityModelVersion),
+			settings:   versionAtLeast(version, antigravitySettingsVersion),
 			versionErr: err,
 		}
 	}
@@ -309,9 +335,9 @@ func (a *GeminiAgent) buildAntigravityArgs(model string, agenticMode bool) []str
 
 // runGemini returns the review result, captured stderr, whether the turn
 // started, and any error from the CLI.
-func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, args []string, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
+func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, args []string, agenticMode bool, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
 	if a.usesAntigravity() {
-		return a.runAntigravity(ctx, repoPath, prompt, args, schema, capabilities, output)
+		return a.runAntigravity(ctx, repoPath, prompt, args, agenticMode, schema, capabilities, output)
 	}
 
 	var turnStarted bool
@@ -357,18 +383,30 @@ func (a *GeminiAgent) runGemini(ctx context.Context, repoPath, prompt string, ar
 // bare --print. agy is an unstable CLI target, so the invocation is gated on
 // the reported version rather than assuming one contract.
 const (
-	antigravityPromptFlagVersion   = "1.1.1"
-	antigravityStreamJSONVersion   = "1.1.8"  // stream-json, --conversation, and --json-schema
-	antigravityModelVersion        = "1.1.10" // earlier print mode ignored --model
+	antigravityPromptFlagVersion = "1.1.1"
+	antigravityStreamJSONVersion = "1.1.8"  // stream-json, --conversation, and --json-schema
+	antigravityModelVersion      = "1.1.10" // earlier print mode ignored --model
+	// antigravitySettingsVersion is the release whose --settings permissions were
+	// checked in print mode, including after --conversation. Earlier releases
+	// also have the flag, but later ones fixed deny-rule bypasses.
+	antigravitySettingsVersion     = "1.6.5"
 	antigravityVersionProbeTimeout = 10 * time.Second
 )
 
-func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt string, args []string, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
-	// Headless print mode soft-denies tools that need a confirmation. Merge
-	// read_file(*) and inspect command() allows into the official settings
-	// file before launch so reviews emit output. Agentic runs already pass
-	// --dangerously-skip-permissions and do not need this.
-	if !a.Agentic {
+func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt string, args []string, agenticMode bool, schema jsontext.Value, capabilities geminiCLICapabilities, output io.Writer) (string, string, bool, error) {
+	// Headless print mode soft-denies tools that need a confirmation, so a
+	// review needs read_file(*) allowed to emit output. Pass the permissions for
+	// this run only, or merge them into the saved settings file when agy is too
+	// old for that. Agentic runs already pass --dangerously-skip-permissions.
+	if capabilities.settings {
+		if !agenticMode {
+			settings, err := antigravitySessionSettings(antigravitySettingsPath())
+			if err != nil {
+				return "", "", false, fmt.Errorf("carry saved agy permissions into the review: %w", err)
+			}
+			args = append(slices.Clone(args), "--settings", settings)
+		}
+	} else if !agenticMode {
 		if err := ensureAntigravityReviewSettings(ctx); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", "", false, ctxErr
@@ -468,7 +506,7 @@ func (a *GeminiAgent) runAntigravity(ctx context.Context, repoPath, prompt strin
 	// print mode and exits 0 having produced nothing. Returning an error lets
 	// the worker retry and fail over instead of recording an empty review.
 	msg := "antigravity produced no review output"
-	if strings.Contains(runResult.Stderr, "permissions.allow") {
+	if !capabilities.settings && strings.Contains(runResult.Stderr, "permissions.allow") {
 		msg += "; add read_file(*) to permissions.allow in agy's settings.json"
 	}
 	if s := runResult.Stderr; s != "" {
@@ -813,7 +851,10 @@ func (event *antigravityStreamEvent) reviewResult() (string, error) {
 	return strings.TrimSpace(event.Result.Response), nil
 }
 
-var _ StructuredReviewAgent = (*GeminiAgent)(nil)
+var (
+	_ StructuredReviewAgent = (*GeminiAgent)(nil)
+	_ ReadOnlyReviewAgent   = (*GeminiAgent)(nil)
+)
 
 func init() {
 	Register(NewGeminiAgent(""))
