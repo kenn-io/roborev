@@ -465,6 +465,8 @@ func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
 	defer md.Close()
 	output := clitest.CaptureStdout(t, func() { require.NoError(t, StatusCmd().Execute()) })
 	assert.Contains(t, output, "Health: OK")
+	assert.Contains(t, output, "Search: waiting for index counts")
+	assert.NotContains(t, output, "0 indexed")
 	assert.Contains(t, output, "Credential: missing (env:EMBEDDING_KEY)")
 	assert.Contains(t, output, "no embedding API key (env EMBEDDING_KEY is unset)")
 }

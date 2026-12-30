@@ -175,6 +175,11 @@ func (r *Reconciler) Health() HealthSnapshot {
 	return cloneHealth(r.health)
 }
 
+// StopBeforeStart releases waiting searches when the daemon stops without calling Run.
+func (r *Reconciler) StopBeforeStart() {
+	r.index.finishAttempt()
+}
+
 // Run reconciles immediately on startup, then on wakes and safety sweeps.
 func (r *Reconciler) Run(ctx context.Context) error {
 	for {

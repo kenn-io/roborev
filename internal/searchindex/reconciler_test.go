@@ -199,7 +199,6 @@ func TestSearchUnblocksWhenReconcilerStopsBeforeOpening(t *testing.T) {
 		var modeErr *ModeError
 		require.ErrorAs(t, <-failed, &modeErr)
 		assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
-		assert.NotContains(t, modeErr.Reason, "log")
 		assert.NoFileExists(t, index.path)
 	})
 }

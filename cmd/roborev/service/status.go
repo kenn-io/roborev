@@ -225,32 +225,7 @@ func StatusCmd() *cobra.Command {
 					}
 				}
 				if health.Search != nil {
-					fmt.Println("Search:")
-					mirrorState := "scanning"
-					if health.Search.MirrorComplete {
-						mirrorState = "complete"
-					}
-					mirrorBacklog := "unknown pending"
-					if health.Search.MirrorBacklog != nil {
-						mirrorBacklog = fmt.Sprintf("%d pending", *health.Search.MirrorBacklog)
-					}
-					fmt.Printf("  Full-text search: %d indexed, review index %s, %s\n",
-						health.Search.Indexed, mirrorState, mirrorBacklog)
-					if health.Search.EmbeddingsConfigured {
-						vectorLine := fmt.Sprintf("  Semantic search: %s, %d indexed, %d pending, %d skipped",
-							health.Search.VectorState, health.Search.Embedded,
-							health.Search.EmbeddingBacklog, health.Search.Skipped)
-						if health.Search.RatePerSecond != nil {
-							vectorLine += fmt.Sprintf(", %.2f/s", *health.Search.RatePerSecond)
-						}
-						if health.Search.ETASeconds != nil {
-							vectorLine += fmt.Sprintf(", ETA %s",
-								(time.Duration(*health.Search.ETASeconds) * time.Second).String())
-						}
-						fmt.Println(vectorLine)
-					} else {
-						fmt.Println("  Semantic search: disabled")
-					}
+					printSearchCounts(health.Search)
 					if health.Search.Credential != "" {
 						line := "  Credential: " + health.Search.Credential
 						if health.Search.CredentialSource != "" {
@@ -372,4 +347,37 @@ func formatUpdateDrainStatus(status storage.DaemonStatus, now time.Time) string 
 		return "update " + status.UpdateDrainPolicy
 	}
 	return "update drain"
+}
+
+func printSearchCounts(search *storage.SearchHealth) {
+	if search.LastSuccessAt == nil && !search.MirrorComplete && search.Indexed == 0 {
+		fmt.Println("Search: waiting for index counts")
+		return
+	}
+	fmt.Println("Search:")
+	mirrorState := "scanning"
+	if search.MirrorComplete {
+		mirrorState = "complete"
+	}
+	mirrorBacklog := "unknown pending"
+	if search.MirrorBacklog != nil {
+		mirrorBacklog = fmt.Sprintf("%d pending", *search.MirrorBacklog)
+	}
+	fmt.Printf("  Full-text search: %d indexed, review index %s, %s\n",
+		search.Indexed, mirrorState, mirrorBacklog)
+	if search.EmbeddingsConfigured {
+		vectorLine := fmt.Sprintf("  Semantic search: %s, %d indexed, %d pending, %d skipped",
+			search.VectorState, search.Embedded,
+			search.EmbeddingBacklog, search.Skipped)
+		if search.RatePerSecond != nil {
+			vectorLine += fmt.Sprintf(", %.2f/s", *search.RatePerSecond)
+		}
+		if search.ETASeconds != nil {
+			vectorLine += fmt.Sprintf(", ETA %s",
+				(time.Duration(*search.ETASeconds) * time.Second).String())
+		}
+		fmt.Println(vectorLine)
+	} else {
+		fmt.Println("  Semantic search: disabled")
+	}
 }

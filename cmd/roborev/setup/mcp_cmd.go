@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -67,6 +68,16 @@ snooze Agent Hooks, and complete hook fix sessions. Reviews cannot be started.
 	return cmd
 }
 
+// Only search may need to wait for the daemon to check its index at startup.
+type stdioBackend struct {
+	*mcpserver.HTTPBackend
+	search *mcpserver.HTTPBackend
+}
+
+func (b stdioBackend) Search(ctx context.Context, query mcpserver.SearchQuery) (storage.SearchResponse, error) {
+	return b.search.Search(ctx, query)
+}
+
 func mcpServeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "serve",
@@ -93,7 +104,10 @@ Example client configuration:
 				return err
 			}
 			ep := lifecycle.GetDaemonEndpoint()
-			backend := mcpserver.NewHTTPBackend(ep.BaseURL(), ep.HTTPClient(mcpRequestTimeout))
+			backend := stdioBackend{
+				HTTPBackend: mcpserver.NewHTTPBackend(ep.BaseURL(), ep.HTTPClient(mcpRequestTimeout)),
+				search:      mcpserver.NewHTTPBackend(ep.BaseURL(), ep.HTTPClient(lifecycle.DaemonStartTimeout)),
+			}
 			server := mcpserver.New(backend, version.Version, func(ctx context.Context) { session.ReportMCPActivity(ctx, ep) })
 			return server.RunStdio(cmd.Context())
 		},

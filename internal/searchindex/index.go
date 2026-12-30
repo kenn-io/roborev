@@ -41,7 +41,12 @@ func (e *CapabilityError) Error() string {
 
 func (e *CapabilityError) Unwrap() error { return e.Err }
 
-type sidecarOpener func(context.Context, string) (*Index, error)
+type sidecarHandles struct {
+	db      *sql.DB
+	vectors *sqlitevec.Store[string, string]
+}
+
+type sidecarOpener func(context.Context, string) (*sidecarHandles, error)
 
 // PathFor derives the disposable search database path from the canonical
 // review database path.
@@ -74,7 +79,7 @@ func (index *Index) open(ctx context.Context) error {
 		return ctx.Err()
 	}
 	// Release waiting searches even if shutdown won the race with startup.
-	defer index.firstAttempt.Do(func() { close(index.attempted) })
+	defer index.finishAttempt()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -84,6 +89,10 @@ func (index *Index) open(ctx context.Context) error {
 		index.opened.Store(true)
 	}
 	return err
+}
+
+func (index *Index) finishAttempt() {
+	index.firstAttempt.Do(func() { close(index.attempted) })
 }
 
 func (index *Index) wait(ctx context.Context) error {
@@ -98,7 +107,7 @@ func (index *Index) wait(ctx context.Context) error {
 	}
 }
 
-func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*Index, error) {
+func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*sidecarHandles, error) {
 	index, err := opener(ctx, path)
 	if err == nil {
 		return index, nil
@@ -118,7 +127,7 @@ func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*
 	return index, nil
 }
 
-func openOnce(ctx context.Context, path string) (_ *Index, err error) {
+func openOnce(ctx context.Context, path string) (_ *sidecarHandles, err error) {
 	// The index stores and compares folded text, and this database can open
 	// without the main one.
 	if err := storage.RegisterSQLFunctions(); err != nil {
@@ -185,7 +194,7 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 			return nil, err
 		}
 	}
-	return &Index{db: db, vectors: vectors}, nil
+	return &sidecarHandles{db: db, vectors: vectors}, nil
 }
 
 func isNewSidecar(path string) (bool, error) {
