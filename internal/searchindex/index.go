@@ -71,14 +71,18 @@ func Open(ctx context.Context, path string) (*Index, error) {
 // before waking searches, including when a retry succeeds.
 func (index *Index) open(ctx context.Context) error {
 	if index.opened.Load() {
-		return nil
+		return ctx.Err()
+	}
+	// Release waiting searches even if shutdown won the race with startup.
+	defer index.firstAttempt.Do(func() { close(index.attempted) })
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ready, err := openWithRecovery(ctx, index.path, openOnce)
 	if err == nil {
 		index.db, index.vectors = ready.db, ready.vectors
 		index.opened.Store(true)
 	}
-	index.firstAttempt.Do(func() { close(index.attempted) })
 	return err
 }
 
@@ -88,7 +92,7 @@ func (index *Index) wait(ctx context.Context) error {
 		return ctx.Err()
 	case <-index.attempted:
 		if !index.opened.Load() {
-			return &ModeError{Status: 503, Reason: "search database could not be opened; see the daemon log"}
+			return &ModeError{Status: 503, Reason: "search database is unavailable"}
 		}
 		return nil
 	}

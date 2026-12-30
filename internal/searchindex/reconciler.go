@@ -222,9 +222,6 @@ func (r *Reconciler) Run(ctx context.Context) error {
 }
 
 func (r *Reconciler) reconcileTurn(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	if err := r.index.open(ctx); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("open search database: %v", err)

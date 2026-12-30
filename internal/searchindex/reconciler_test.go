@@ -177,6 +177,33 @@ func TestSearchWaitsForReconcilerToOpenIndex(t *testing.T) {
 	})
 }
 
+func TestSearchUnblocksWhenReconcilerStopsBeforeOpening(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		index := New(filepath.Join(t.TempDir(), "reviews.search.db"))
+		t.Cleanup(func() { require.NoError(t, index.Close()) })
+		r := NewReconciler(&reconcilerStore{}, index, nil, ReconcilerConfig{})
+		service := NewService(newServiceStore(), index, nil, r)
+		request, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		failed := make(chan error, 1)
+		go func() {
+			_, err := service.Search(request, SearchParams{Query: "needle"})
+			failed <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, failed)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, r.Run(ctx), context.Canceled)
+		var modeErr *ModeError
+		require.ErrorAs(t, <-failed, &modeErr)
+		assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
+		assert.NotContains(t, modeErr.Reason, "log")
+		assert.NoFileExists(t, index.path)
+	})
+}
+
 func TestReconcilerRetriesFailedIndexOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "reviews.search.db")
