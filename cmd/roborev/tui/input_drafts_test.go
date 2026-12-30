@@ -181,6 +181,36 @@ func TestFixPanelSubmitSendsRestoredTextAndDropsDraft(t *testing.T) {
 	assert.Empty(t, m.fixPromptText)
 }
 
+func TestCommentSuccessLeavesReopenedBoxUsable(t *testing.T) {
+	t.Parallel()
+	m, _ := pressKey(commentDraftModel(), 'c')
+	m = typeText(m, "posted")
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	m, _ = pressKey(m, 'c')
+	m, _ = updateModel(t, m, commentResultMsg{jobID: 1, comment: "posted"})
+	m = typeText(m, "another")
+	m, _ = pressSpecial(m, tea.KeyEsc)
+	m, _ = pressKey(m, 'c')
+	assert.Equal(t, "another", m.commentText)
+	assert.Equal(t, int64(1), m.commentJobID)
+}
+
+func TestCommentSuccessLeavesNoOlderDraft(t *testing.T) {
+	t.Parallel()
+	m, _ := pressKey(commentDraftModel(), 'c')
+	m = typeText(m, "old")
+	m, _ = pressSpecial(m, tea.KeyEsc)
+	m, _ = pressKey(selectDraftJob(m, 1), 'c')
+	m, _ = pressSpecial(m, tea.KeyEsc)
+
+	m, _ = pressKey(selectDraftJob(m, 0), 'c')
+	m = typeText(m, " and new")
+	m, _ = pressSpecial(m, tea.KeyEnter)
+	m, _ = updateModel(t, m, commentResultMsg{jobID: 1, comment: "old and new"})
+	m, _ = pressKey(m, 'c')
+	assert.Empty(t, m.commentText)
+}
+
 func TestFixPanelRestoresTextWhenSubmitFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
