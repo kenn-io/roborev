@@ -39,10 +39,7 @@ var (
 	daemonDiscover = uiRuntimeInfo
 )
 
-var (
-	openDaemonSearchIndex  = searchindex.Open
-	closeDaemonSearchIndex = func(index *searchindex.Index) error { return index.Close() }
-)
+var openDaemonSearch = newDaemonSearch
 
 type daemonSearch struct {
 	path       string
@@ -59,20 +56,7 @@ func newDaemonTelemetry(owner *lifecycle.DaemonDatabaseOwner, opts telemetry.Opt
 	return telemetry.NewReporterOrDisabled(opts)
 }
 
-func newDaemonSearch(
-	ctx context.Context, db *storage.DB, dbPath string, cfg *config.Config,
-) (_ *daemonSearch, err error) {
-	path := searchindex.PathFor(dbPath)
-	index, err := openDaemonSearchIndex(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("open search sidecar: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, closeDaemonSearchIndex(index))
-		}
-	}()
-
+func newDaemonSearch(db *storage.DB, dbPath string, cfg *config.Config) (*daemonSearch, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate daemon config: %w", err)
 	}
@@ -105,6 +89,8 @@ func newDaemonSearch(
 		}
 	}
 
+	path := searchindex.PathFor(dbPath)
+	index := searchindex.New(path)
 	reconciler := searchindex.NewReconciler(db, index, embedder, reconcilerConfig)
 	service := searchindex.NewService(db, index, embedder, reconciler)
 	return &daemonSearch{
@@ -139,7 +125,7 @@ func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
 
 func (s *daemonSearch) Close() error {
 	s.closeOnce.Do(func() {
-		s.closeErr = closeDaemonSearchIndex(s.index)
+		s.closeErr = s.index.Close()
 	})
 	return s.closeErr
 }
@@ -436,7 +422,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			log.Printf("Database: %s", dbPath)
 
-			search, err := newDaemonSearch(cmd.Context(), db, dbPath, cfg)
+			search, err := openDaemonSearch(db, dbPath, cfg)
 			if err != nil {
 				return err
 			}

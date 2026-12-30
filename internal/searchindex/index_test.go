@@ -356,6 +356,32 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	}
 }
 
+func TestRecoveryPreservesFilesOnCanceledOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reviews.search.db")
+	require.NoError(t, os.WriteFile(path, []byte("existing data"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	_, err := openWithRecovery(ctx, path, func(context.Context, string) (*Index, error) {
+		calls++
+		cancel()
+		return nil, &schemaMismatchError{reason: ctx.Err().Error()}
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "existing data", string(data))
+}
+
+func TestUnopenedIndexWaitCanBeCanceled(t *testing.T) {
+	index := New(filepath.Join(t.TempDir(), "reviews.search.db"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, index.wait(ctx), context.Canceled)
+	require.NoError(t, index.Close())
+}
+
 func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	index, err := Open(t.Context(), path)

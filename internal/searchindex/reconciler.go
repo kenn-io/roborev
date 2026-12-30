@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"net/http"
 	"sync"
@@ -53,11 +54,12 @@ type ReconcilerConfig struct {
 
 // Reconciler keeps the disposable search sidecar current with canonical data.
 type Reconciler struct {
-	store    searchDocumentStore
-	index    *Index
-	embedder Embedder
-	config   ReconcilerConfig
-	wake     chan struct{}
+	store          searchDocumentStore
+	index          *Index
+	embedder       Embedder
+	config         ReconcilerConfig
+	wake           chan struct{}
+	planGeneration sync.Once
 
 	mu                 sync.Mutex
 	health             HealthSnapshot
@@ -175,9 +177,6 @@ func (r *Reconciler) Health() HealthSnapshot {
 
 // Run reconciles immediately on startup, then on wakes and safety sweeps.
 func (r *Reconciler) Run(ctx context.Context) error {
-	if r.embedder != nil {
-		r.notePlannedGeneration(ctx)
-	}
 	for {
 		more, err := r.reconcileTurn(ctx)
 		if err != nil {
@@ -225,6 +224,15 @@ func (r *Reconciler) Run(ctx context.Context) error {
 func (r *Reconciler) reconcileTurn(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if err := r.index.open(ctx); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("open search database: %v", err)
+		}
+		return false, err
+	}
+	if r.embedder != nil {
+		r.planGeneration.Do(func() { r.notePlannedGeneration(ctx) })
 	}
 	mirrorMore, err := r.refreshMirror(ctx)
 	if err != nil {
@@ -627,7 +635,7 @@ func (r *Reconciler) recordError(err error) {
 	category, status := errorCategory(err)
 	matchingActive := false
 	activeGeneration := ""
-	if r.embedder != nil && r.index != nil {
+	if r.embedder != nil && r.index != nil && r.index.opened.Load() {
 		r.notePlannedGeneration(context.Background())
 		active, hasActive, activeErr := r.index.ActiveGeneration(context.Background())
 		if activeErr == nil && hasActive {

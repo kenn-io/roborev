@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,6 +136,76 @@ func (e *reconcilerEmbedder) callCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.calls)
+}
+
+func TestSearchWaitsForReconcilerToOpenIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reviews.search.db")
+		sources := makeSearchSources(2)
+		sources[0].Output = "existing"
+		sources[1].Output = "recent"
+		docs := []searchdoc.Document{searchdoc.Render(sources[0]), searchdoc.Render(sources[1])}
+		seed, err := Open(t.Context(), path)
+		require.NoError(t, err)
+		_, err = seed.RefreshMirrorPage(t.Context(), docs[:1], nil)
+		require.NoError(t, err)
+		require.NoError(t, seed.Close())
+
+		index := New(path)
+		t.Cleanup(func() { require.NoError(t, index.Close()) })
+		r := NewReconciler(&reconcilerStore{sources: sources}, index, nil, ReconcilerConfig{})
+		service := NewService(newServiceStore(docs...), index, nil, r)
+		ctx := t.Context()
+		var result SearchResult
+		finished := make(chan error, 1)
+		go func() {
+			result, err = service.Search(ctx, SearchParams{Query: "existing"})
+			finished <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, finished)
+		startReconciler(t, r)
+		require.NoError(t, <-finished)
+		require.Len(t, result.Hits, 1)
+		assert.Equal(t, sources[0].JobID, result.Hits[0].JobID)
+		synctest.Wait()
+		require.True(t, r.Health().MirrorComplete)
+		result, err = service.Search(ctx, SearchParams{Query: "recent"})
+		require.NoError(t, err)
+		require.Len(t, result.Hits, 1)
+		assert.Equal(t, sources[1].JobID, result.Hits[0].JobID)
+	})
+}
+
+func TestReconcilerRetriesFailedIndexOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reviews.search.db")
+		require.NoError(t, os.Mkdir(path, 0o700))
+		index := New(path)
+		t.Cleanup(func() { require.NoError(t, index.Close()) })
+		r := NewReconciler(&reconcilerStore{}, index, nil, ReconcilerConfig{})
+		service := NewService(newServiceStore(), index, nil, r)
+		ctx := t.Context()
+		failed := make(chan error, 1)
+		go func() {
+			_, err := service.Search(ctx, SearchParams{Query: "needle"})
+			failed <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, failed)
+		startReconciler(t, r)
+		var modeErr *ModeError
+		require.ErrorAs(t, <-failed, &modeErr)
+		assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
+		synctest.Wait()
+		assert.Equal(t, "mirror", r.Health().LastError)
+		require.NoError(t, os.Remove(path))
+		time.Sleep(defaultMinBackoff)
+		synctest.Wait()
+		_, err := service.Search(ctx, SearchParams{Query: "needle"})
+		require.NoError(t, err)
+		assert.Empty(t, r.Health().LastError)
+	})
 }
 
 func TestReconcilerWakeCoalescesAndRunScansOnStartup(t *testing.T) {

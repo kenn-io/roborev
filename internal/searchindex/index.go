@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"go.kenn.io/kit/vector/sqlitevec"
 
@@ -17,6 +19,11 @@ import (
 
 // Index owns the lexical and vector search sidecar.
 type Index struct {
+	path         string
+	attempted    chan struct{}
+	firstAttempt sync.Once
+	opened       atomic.Bool
+
 	db      *sql.DB
 	vectors *sqlitevec.Store[string, string]
 }
@@ -45,10 +52,46 @@ func PathFor(canonicalPath string) string {
 	return canonicalPath + ".search.db"
 }
 
+// New leaves the sidecar unopened until the reconciler starts.
+func New(path string) *Index {
+	return &Index{path: path, attempted: make(chan struct{})}
+}
+
 // Open opens or creates a sidecar. Schema mismatches and confirmed SQLite
 // corruption are rebuilt; runtime capability failures preserve existing data.
 func Open(ctx context.Context, path string) (*Index, error) {
-	return openWithRecovery(ctx, path, openOnce)
+	index := New(path)
+	if err := index.open(ctx); err != nil {
+		return nil, err
+	}
+	return index, nil
+}
+
+// Only the reconciler opens a deferred index. Publish both handles together
+// before waking searches, including when a retry succeeds.
+func (index *Index) open(ctx context.Context) error {
+	if index.opened.Load() {
+		return nil
+	}
+	ready, err := openWithRecovery(ctx, index.path, openOnce)
+	if err == nil {
+		index.db, index.vectors = ready.db, ready.vectors
+		index.opened.Store(true)
+	}
+	index.firstAttempt.Do(func() { close(index.attempted) })
+	return err
+}
+
+func (index *Index) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-index.attempted:
+		if !index.opened.Load() {
+			return &ModeError{Status: 503, Reason: "search database could not be opened; see the daemon log"}
+		}
+		return nil
+	}
 }
 
 func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*Index, error) {
@@ -58,7 +101,7 @@ func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*
 	}
 	var capabilityErr *CapabilityError
 	var mismatchErr *schemaMismatchError
-	if errors.As(err, &capabilityErr) || (!errors.As(err, &mismatchErr) && !isSQLiteCorruption(err)) {
+	if ctx.Err() != nil || errors.As(err, &capabilityErr) || (!errors.As(err, &mismatchErr) && !isSQLiteCorruption(err)) {
 		return nil, err
 	}
 	if err := removeSidecarFiles(path); err != nil {
@@ -248,5 +291,8 @@ func removeSidecarFiles(path string) error {
 
 // Close closes the sidecar database.
 func (index *Index) Close() error {
+	if index.db == nil {
+		return nil
+	}
 	return index.db.Close()
 }
