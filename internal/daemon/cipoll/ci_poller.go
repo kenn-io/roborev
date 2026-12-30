@@ -3697,7 +3697,13 @@ func (p *CIPoller) CleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("check closed PR #%d: %w", prNumber, err))
 			continue
 		}
-		if target.Open || (p.keepPanelTarget(target) && unfinished) {
+		if target.Open {
+			continue
+		}
+		if p.keepPanelTarget(target) && unfinished {
+			if err := p.finishRetiredPanelCancellation(ctx, ghRepo, prNumber); err != nil {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("finish canceled panels of merged PR #%d: %w", prNumber, err))
+			}
 			continue
 		}
 		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
@@ -3792,6 +3798,52 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 			continue
 		}
 		log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
+	}
+	return errors.Join(cleanupErrors...)
+}
+
+// finishRetiredPanelCancellation cancels the jobs that an interrupted
+// cancellation left behind on a merged PR's retired runs. ProcessPR does this
+// for open PRs. Active runs and scheduled retries stay, so they can still post.
+func (p *CIPoller) finishRetiredPanelCancellation(ctx context.Context, ghRepo string, prNumber int) error {
+	rows, err := cistore.GetUnpostedPanelsForPR(p.Db, ghRepo, prNumber)
+	if err != nil {
+		return fmt.Errorf("list unposted panels: %w", err)
+	}
+	var cleanupErrors []error
+	for i := range rows {
+		row := &rows[i]
+		if row.RetiredAt == nil {
+			continue
+		}
+		synth, err := p.Db.GetSynthesisJob(row.PanelRunUUID)
+		if err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("get synthesis for %s: %w", row.PanelRunUUID, err))
+			continue
+		}
+		// Complete the cancellation snapshot even if the poll is interrupted.
+		canceled, err := cancelPanelRunParentFirst(context.WithoutCancel(ctx), p.Db, p.JobCancelFn, synth)
+		p.broadcastCanceledJobs(canceled)
+		if err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
+			continue
+		}
+		if len(canceled) == 0 {
+			continue
+		}
+		attempt, err := cistore.GetReviewAttempt(p.Db, ghRepo, prNumber, row.HeadSHA)
+		if err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("get attempt for run %s: %w", row.PanelRunUUID, err))
+			continue
+		}
+		// A deferred attempt is a scheduled retry. Any other attempt would make
+		// the poller start the canceled review again.
+		if attempt == nil || attempt.State == "deferred" {
+			continue
+		}
+		if err := cistore.RetirePanelAndDeleteAttempt(p.Db, row.ID, cistore.PanelRetireReasonSuperseded); err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("delete attempt for run %s: %w", row.PanelRunUUID, err))
+		}
 	}
 	return errors.Join(cleanupErrors...)
 }
