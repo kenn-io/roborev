@@ -65,7 +65,10 @@ modal:
 1. Navigate to the review you want to comment on
 1. Press `c` to open the comment modal
 1. Type your comment (multi-line supported)
-1. Press `Enter` to submit, or `Esc` to cancel
+1. Press `Enter` to submit, or `Esc` to close the modal
+
+`Esc` keeps your unsent text. Press `c` on the same review to continue. The text
+is lost when you quit the TUI.
 
 ### From the CLI
 

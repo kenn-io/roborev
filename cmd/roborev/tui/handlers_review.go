@@ -333,20 +333,14 @@ func (m model) handleLogKey2() (tea.Model, tea.Cmd) {
 func (m model) handleCommentOpenKey() (tea.Model, tea.Cmd) {
 	if job, ok := m.selectedJob(); m.currentView == viewQueue && ok {
 		if job.Status == storage.JobStatusDone || job.Status == storage.JobStatusFailed {
-			if m.commentJobID != job.ID {
-				m.commentText = ""
-			}
-			m.commentJobID = job.ID
+			m.openCommentDraft(job.ID)
 			m.commentCommit = internalgit.ShortSHA(job.GitRef)
 			m.commentFromView = viewQueue
 			m.currentView = viewKindComment
 		}
 		return m, nil
 	} else if m.currentView == viewReview && m.currentReview != nil {
-		if m.commentJobID != m.currentReview.JobID {
-			m.commentText = ""
-		}
-		m.commentJobID = m.currentReview.JobID
+		m.openCommentDraft(m.currentReview.JobID)
 		m.commentCommit = ""
 		if m.currentReview.Job != nil {
 			m.commentCommit = internalgit.ShortSHA(
@@ -446,22 +440,20 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Saves the text of a panel that is still open before restoring this job's.
+	m.closeFixPanel()
+	m.fixPromptJobID = job.ID
+	m.fixPromptText = m.fixPromptDrafts[job.ID]
+
 	if m.currentView == viewReview {
 		// Open inline fix panel within review view
-		m.fixPromptJobID = job.ID
-		m.fixPromptText = ""
-		m.fixPlanFirst = false
 		m.reviewFixPanelOpen = true
 		m.reviewFixPanelFocused = true
 		return m, nil
 	}
 
 	// Fetch the review and open the inline fix panel when it loads
-	m.fixPromptJobID = job.ID
-	m.fixPromptText = ""
-	m.fixPlanFirst = false
 	m.reviewFixPanelPending = true
-	m.fixPromptFollowRetried = false
 	// The origin of this fix REQUEST, for the consume-time view-switch
 	// decision -- recorded rather than assumed, since the response that
 	// eventually serves it may come from an entirely different dispatcher
@@ -486,50 +478,22 @@ func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "esc":
-		m.reviewFixPanelOpen = false
-		m.reviewFixPanelFocused = false
-		m.fixPromptText = ""
-		m.fixPlanFirst = false
-		m.fixPromptJobID = 0
-		// Complete the reset to match fixPromptSeq's doc claim (tui.go):
-		// "reset alongside fixPromptJobID wherever that is." These three
-		// sites only ever run on an already-OPEN panel (reviewFixPanelPending
-		// is false by the time reviewFixPanelOpen is true, so fixPromptSeq/
-		// Origin/FollowRetried are already inert leftovers from the arm
-		// cycle here) -- harmless today, but zeroing them keeps every
-		// fixPromptJobID-clearing site in this file uniform instead of
-		// leaving a partial-reset shape for a future change to trip on.
-		m.fixPromptOrigin = 0
-		m.fixPromptSeq = 0
-		m.fixPromptFollowRetried = false
+		m.closeFixPanel()
 		return m, nil
 	case "tab":
 		m.reviewFixPanelFocused = false
 		return m, nil
 	case "enter":
 		if !m.tasksWorkflowEnabled() {
-			m.reviewFixPanelOpen = false
-			m.reviewFixPanelFocused = false
-			m.fixPromptText = ""
-			m.fixPlanFirst = false
-			m.fixPromptJobID = 0
-			m.fixPromptOrigin = 0
-			m.fixPromptSeq = 0
-			m.fixPromptFollowRetried = false
+			m.closeFixPanel()
 			m.setFlash(m.tasksDisabledMessage(), 3*time.Second, viewReview)
 			return m, nil
 		}
 		jobID := m.fixPromptJobID
 		prompt := m.fixPromptText
 		planFirst := m.fixPlanFirst
-		m.reviewFixPanelOpen = false
-		m.reviewFixPanelFocused = false
-		m.fixPromptText = ""
-		m.fixPlanFirst = false
-		m.fixPromptJobID = 0
-		m.fixPromptOrigin = 0
-		m.fixPromptSeq = 0
-		m.fixPromptFollowRetried = false
+		m.closeFixPanel()
+		m.fixPromptDrafts.save(jobID, "") // submitted, so no longer a draft
 		m.currentView = viewTasks
 		return m, m.triggerFix(jobID, prompt, "", planFirst)
 	case "backspace":
@@ -597,8 +561,6 @@ func (m model) handleToggleTasksKey() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// closeFixPanel resets all inline fix panel state. Call this when
-// leaving review view or navigating to a different review.
 // closeFixPanelIfJobChanged drops an open or pending inline fix panel that
 // is bound to a job other than the currently selected one. The panel is
 // keyed to fixPromptJobID, so it does not follow the pane's content the way
@@ -627,7 +589,11 @@ func (m *model) closeFixPanelIfJobChanged() {
 	}
 }
 
+// closeFixPanel resets all inline fix panel state. Call this when
+// leaving review view or navigating to a different review. The typed text is
+// kept as the job's draft, which handleFixKey restores.
 func (m *model) closeFixPanel() {
+	m.fixPromptDrafts.save(m.fixPromptJobID, m.fixPromptText)
 	m.reviewFixPanelOpen = false
 	m.reviewFixPanelFocused = false
 	m.reviewFixPanelPending = false

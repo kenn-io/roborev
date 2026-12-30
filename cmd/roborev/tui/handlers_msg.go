@@ -1973,10 +1973,7 @@ func (m model) handleCommentResultMsg(
 	if msg.err != nil {
 		m.err = msg.err
 	} else {
-		if m.commentJobID == msg.jobID {
-			m.commentText = ""
-			m.commentJobID = 0
-		}
+		m.clearPostedComment(msg.jobID, msg.comment)
 		// A synthesized failed-job review has no persisted review row
 		// (ID == 0): the refresh fetch below would 404 against
 		// /api/review and the just-created comment would never appear.

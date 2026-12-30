@@ -186,10 +186,11 @@ type model struct {
 	filterBranchMode  bool              // True when opened via 'b' key (auto-expand repo to branches)
 
 	// Comment modal state
-	commentText     string   // The response text being typed
-	commentJobID    int64    // Job ID we're responding to
-	commentCommit   string   // Short commit SHA for display
-	commentFromView viewKind // View to return to after comment modal closes
+	commentText     string      // The response text being typed
+	commentJobID    int64       // Job ID we're responding to
+	commentDrafts   inputDrafts // Unsent text of jobs other than commentJobID
+	commentCommit   string      // Short commit SHA for display
+	commentFromView viewKind    // View to return to after comment modal closes
 
 	// Active filter (applied to queue view)
 	activeRepoFilter   []string // Empty = show all, otherwise repo root_paths to filter by
@@ -306,6 +307,7 @@ type model struct {
 	fixPlanFirst         bool                // Plan before implementing an inline fix
 	fixPromptText        string              // Editable fix prompt text
 	fixPromptJobID       int64               // Parent job ID for fix prompt modal
+	fixPromptDrafts      inputDrafts         // Text of closed fix panels, by parent job ID
 	fixShowHelp          bool                // Show help overlay in tasks view
 	patchText            string              // Current patch text for patch viewer
 	patchScroll          int                 // Scroll offset in patch viewer
