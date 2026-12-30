@@ -376,7 +376,7 @@
   /* The list scrolls under the search field, not the whole panel. */
   .repo-picker :global(.dropdown) {
     display: flex;
-    max-height: 320px;
+    max-height: min(320px, var(--kit-popover-max-height, 80vh));
     overflow: hidden;
   }
 
