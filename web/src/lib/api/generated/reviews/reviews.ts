@@ -10,11 +10,13 @@ import type {
   ExportCiMetricsParams,
   ExportReviewsDocument,
   ExportReviewsParams,
+  GetPanelCommentParams,
   GetReviewParams,
   GoalGateRequest,
   GoalGateResponse,
   MigrateReviewInputBody,
   MigrateReviewOutputBody,
+  PanelCommentOutputBody,
   Review,
   SearchResponse,
   SearchReviewsParams,
@@ -177,6 +179,35 @@ export const goalReview = async (
       ...getHeaders(options?.headers),
     },
     body: JSON.stringify(goalGateRequest),
+  });
+};
+
+export const getGetPanelCommentUrl = (params: GetPanelCommentParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/panel/comment?${stringifiedParams}`
+    : `/api/panel/comment`;
+};
+
+/**
+ * @summary Render a finished panel as a pull request comment
+ */
+export const getPanelComment = async (
+  params: GetPanelCommentParams,
+  options?: RequestInit,
+): Promise<PanelCommentOutputBody> => {
+  return roborevFetch<PanelCommentOutputBody>(getGetPanelCommentUrl(params), {
+    ...options,
+    method: "GET",
   });
 };
 

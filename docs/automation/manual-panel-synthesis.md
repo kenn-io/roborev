@@ -60,6 +60,20 @@ insights job, or a goal review. It does not supply panel policy: the panel's
 normal configuration still applies. Without `hold_synthesis`, panels synthesize
 automatically as before, including CI and post-commit panels.
 
+## Get the pull request comment
+
+To post a finished panel yourself, call
+`GET /api/panel/comment?panel_run=<panel_run_uuid>`. The `comment` field holds
+the Markdown that the CI poller writes: the reviewed commit, a verdict line,
+findings at or above the synthesis `min_severity`, and the reviewers. Nits and
+unlikely findings are folded. If synthesis failed, the comment shows each
+reviewer's result instead.
+
+RoboRev does not post this comment or change the panel. The poller's comment
+settings, such as `comment_max_findings`, do not apply. The route returns
+`409 Conflict` until synthesis finishes and `404 Not Found` for an unknown
+panel.
+
 ## Supply a panel through the API
 
 To choose every reviewer's prompt and policy without editing `.roborev.toml`,

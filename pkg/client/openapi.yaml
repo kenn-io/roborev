@@ -4064,6 +4064,22 @@ components:
         - applied
         - rebased
       type: object
+    PanelCommentOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/PanelCommentOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        comment:
+          description: Pull request comment in Markdown
+          type: string
+      required:
+        - comment
+      type: object
     PanelEnqueueResponse:
       additionalProperties: false
       properties:
@@ -8620,6 +8636,35 @@ paths:
       summary: Backfill legacy review verdicts
       tags:
         - maintenance
+  /api/panel/comment:
+    get:
+      operationId: get-panel-comment
+      parameters:
+        - description: Panel to render after its synthesis finishes
+          explode: false
+          in: query
+          name: panel_run
+          required: true
+          schema:
+            description: Panel to render after its synthesis finishes
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PanelCommentOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Render a finished panel as a pull request comment
+      tags:
+        - reviews
   /api/panel/enqueue:
     post:
       operationId: enqueue-supplied-panel

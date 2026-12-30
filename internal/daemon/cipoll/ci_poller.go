@@ -3154,20 +3154,49 @@ type panelCommentPublication struct {
 }
 
 func (p *CIPoller) preparePanelComment(ctx context.Context, row *cistore.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
+	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(ctx, row.GithubRepo)
+	return renderPanelComment(p.Db, row.PanelRunUUID, row.HeadSHA, members, panelCommentPolicy{
+		maxFindings: maxFindings, minConfidence: minConfidence, whenClean: whenClean, showAll: showAll,
+		includeCosts: p.resolveIncludeCosts(ctx, row.GithubRepo),
+	})
+}
+
+// PanelComment renders the comment the CI poller would post for a finished
+// panel under its default comment settings.
+func PanelComment(db *storage.DB, run uuid.UUID, headSHA string) (string, error) {
+	members, err := db.GetPanelMemberReviews(run)
+	if err != nil {
+		return "", fmt.Errorf("load panel members: %w", err)
+	}
+	comment, err := renderPanelComment(db, run, headSHA, members, panelCommentPolicy{whenClean: true})
+	return comment.body, err
+}
+
+type panelCommentPolicy struct {
+	maxFindings   int
+	minConfidence float64
+	whenClean     bool
+	showAll       bool
+	includeCosts  bool
+}
+
+func renderPanelComment(
+	db *storage.DB, run uuid.UUID, headSHA string, members []storage.BatchReviewResult, policy panelCommentPolicy,
+) (panelCommentPublication, error) {
 	results := reviewplan.ToReviewResults(members)
 	for i, result := range results {
 		if !reviewpkg.IsTooLargeFailure(result) {
 			continue
 		}
-		job, err := p.Db.GetJobByID(members[i].JobID)
+		job, err := db.GetJobByID(members[i].JobID)
 		if err != nil {
-			log.Printf("CI poller: load unread job %d: %v", members[i].JobID, err)
+			log.Printf("panel comment: load unread job %d: %v", members[i].JobID, err)
 			continue
 		}
 		text := strings.TrimSuffix(job.Prompt, reviewplan.MemberInstructionSuffix(job))
 		results[i].UnreadFiles = prompt.DiffPromptFiles(text)
 	}
-	synth, err := p.Db.GetSynthesisJob(row.PanelRunUUID)
+	synth, err := db.GetSynthesisJob(run)
 	if err != nil {
 		return panelCommentPublication{}, fmt.Errorf("load synthesis for PR comment: %w", err)
 	}
@@ -3175,33 +3204,32 @@ func (p *CIPoller) preparePanelComment(ctx context.Context, row *cistore.CIPanel
 	if synth != nil {
 		threshold = synth.MinSeverity
 	}
-	commentConfig := reviewpkg.CommentConfig{MinSeverity: reviewpkg.ResolveSynthesisMinSeverity(results, threshold)}
+	commentConfig := reviewpkg.CommentConfig{
+		MinSeverity: reviewpkg.ResolveSynthesisMinSeverity(results, threshold), ShowAll: policy.showAll,
+	}
 	raw := func() panelCommentPublication {
-		_, _, _, commentConfig.ShowAll = p.resolveCommentPolicy(ctx, row.GithubRepo)
-		return panelCommentPublication{body: reviewpkg.FormatRawBatchComment(commentConfig, results, row.HeadSHA)}
+		return panelCommentPublication{body: reviewpkg.FormatRawBatchComment(commentConfig, results, headSHA)}
 	}
 	if synth == nil || synth.Status != storage.JobStatusDone {
 		return raw(), nil
 	}
-	rev, err := p.Db.GetReviewByJobID(synth.ID)
+	rev, err := db.GetReviewByJobID(synth.ID)
 	if err != nil || rev == nil {
 		return raw(), nil
 	}
-	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(ctx, row.GithubRepo)
-	commentConfig.ShowAll = showAll
-	commentConfig.MaxFindings = maxFindings
-	commentConfig.MinConfidence = minConfidence
+	commentConfig.MaxFindings = policy.maxFindings
+	commentConfig.MinConfidence = policy.minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	failed, _ := reviewpkg.RequiredMemberFailures(results)
 	commentConfig.RequiredReviewerFailed = failed > 0
 	prepared := preparePanelReviewComment(commentConfig, rev)
 	unread := reviewpkg.UnreadNotice(results)
-	hideFolded := !whenClean && prepared.IsClean()
+	hideFolded := !policy.whenClean && prepared.IsClean()
 	if hideFolded {
 		prepared = prepared.WithoutFoldedFindings()
 	}
 	body := formatPreparedPanelPRCommentWithHead(
-		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(ctx, row.GithubRepo), row.HeadSHA, unread,
+		prepared, rev, string(rev.Verdict()), members, policy.includeCosts, headSHA, unread,
 	)
 	return panelCommentPublication{body: body, silent: hideFolded && unread.Warning == ""}, nil
 }

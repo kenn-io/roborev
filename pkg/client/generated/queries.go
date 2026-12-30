@@ -376,6 +376,24 @@ type KataDiscussionQuery struct {
 	Workdir *string `json:"workdir,omitempty"`
 }
 
+type GetPanelCommentQuery struct {
+	// PanelRun Panel to render after its synthesis finishes
+	PanelRun uuid.UUID `json:"panel_run" validate:"required"`
+}
+
+func (g GetPanelCommentQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(g.PanelRun).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PanelRun", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type ListReposQuery struct {
 	// Branch Filter to repos with jobs on this branch
 	Branch *string `json:"branch,omitempty"`

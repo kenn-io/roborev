@@ -327,6 +327,8 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 
 	huma.Post(api, "/api/panel/synthesize", s.humaStartPanelSynthesis, op("start-panel-synthesis", "Start a held panel's synthesis after its voting members finish", "jobs"))
 
+	huma.Get(api, "/api/panel/comment", s.humaPanelComment, op("get-panel-comment", "Render a finished panel as a pull request comment", "reviews"))
+
 	huma.Post(api, "/api/review/migrate", s.humaMigrateReview, op("migrate-review", "Replace a legacy review with a validated structured document", "reviews"))
 
 	huma.Post(api, "/api/review/close", s.humaCloseReview, op("close-review", "Close or reopen a review", "reviews"),
