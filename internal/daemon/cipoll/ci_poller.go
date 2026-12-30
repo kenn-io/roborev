@@ -3826,24 +3826,11 @@ func (p *CIPoller) finishRetiredPanelCancellation(ctx context.Context, ghRepo st
 		p.broadcastCanceledJobs(canceled)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
-			continue
 		}
-		if len(canceled) == 0 {
-			continue
-		}
-		attempt, err := cistore.GetReviewAttempt(p.Db, ghRepo, prNumber, row.HeadSHA)
-		if err != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("get attempt for run %s: %w", row.PanelRunUUID, err))
-			continue
-		}
-		// A deferred attempt is a scheduled retry. Any other attempt would make
-		// the poller start the canceled review again.
-		if attempt == nil || attempt.State == "deferred" {
-			continue
-		}
-		if err := cistore.RetirePanelAndDeleteAttempt(p.Db, row.ID, cistore.PanelRetireReasonSuperseded); err != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("delete attempt for run %s: %w", row.PanelRunUUID, err))
-		}
+	}
+	// Do this on every pass: an earlier pass can stop after it cancels the jobs.
+	if err := cistore.DeleteSupersededReviewAttempts(ctx, p.Db, ghRepo, prNumber); err != nil {
+		cleanupErrors = append(cleanupErrors, err)
 	}
 	return errors.Join(cleanupErrors...)
 }

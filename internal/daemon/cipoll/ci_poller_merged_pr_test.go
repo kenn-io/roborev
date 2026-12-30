@@ -164,33 +164,58 @@ func TestMergedPanelCleanup(t *testing.T) {
 	assert.Nil(t, attempt)
 }
 
-// A crash or a failed write can stop a superseded run's cancellation halfway.
-// When the PR merges before the next poll, cleanup must finish that work and
-// still keep the review of the merged commit.
+// A crash or a failed write can stop a superseded run's cancellation at any
+// step. When the PR merges before the next poll, cleanup must finish that work
+// and still keep the review of the merged commit.
 func TestMergedPRFinishesInterruptedCancellation(t *testing.T) {
 	const repo = "acme/api"
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.CompleteMergedReviews = true
-	h.Poller.PrPostTargetFn = func(context.Context, string, int) (PanelPostTarget, error) {
-		return PanelPostTarget{Merged: true, HeadSHA: "new"}, nil
+	for _, tc := range []struct {
+		name      string
+		interrupt func(t *testing.T, h *ciPollerHarness, synth, member *storage.ReviewJob)
+	}{
+		{"member still queued", func(t *testing.T, h *ciPollerHarness, synth, _ *storage.ReviewJob) {
+			require.NoError(t, h.DB.CancelJob(synth.ID))
+		}},
+		{"attempt not deleted", func(t *testing.T, h *ciPollerHarness, synth, member *storage.ReviewJob) {
+			require.NoError(t, h.DB.CancelJob(synth.ID))
+			require.NoError(t, h.DB.CancelJob(member.ID))
+		}},
+		{"attempt scheduled again", func(t *testing.T, h *ciPollerHarness, synth, _ *storage.ReviewJob) {
+			require.NoError(t, h.DB.CancelJob(synth.ID))
+			require.NoError(t, h.Poller.reconcileStuckAttempts(repo))
+			attempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "old")
+			require.NoError(t, err)
+			require.Equal(t, "deferred", attempt.State)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.CompleteMergedReviews = true
+			h.Poller.PrPostTargetFn = func(context.Context, string, int) (PanelPostTarget, error) {
+				return PanelPostTarget{Merged: true, HeadSHA: "new"}, nil
+			}
+			specs := []jobtest.JobSpec{{Agent: "test", ReviewType: "review"}}
+			// The merged commit was also replaced once and then pushed again.
+			replaced, _, _ := h.seedBlockedPanelRun(t, repo, 1, "new", "base..new", specs)
+			require.NoError(t, cistore.MarkPanelRetired(h.DB, replaced.ID, cistore.PanelRetireReasonSuperseded))
+			old, oldSynth, oldMembers := h.seedBlockedPanelRun(t, repo, 1, "old", "base..old", specs)
+			_, newSynth, newMembers := h.seedBlockedPanelRun(t, repo, 1, "new", "base..new", specs)
+			require.NoError(t, cistore.MarkPanelRetired(h.DB, old.ID, cistore.PanelRetireReasonSuperseded))
+			tc.interrupt(t, h, oldSynth, oldMembers[0])
+
+			require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
+
+			assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, oldMembers[0].ID))
+			oldAttempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "old")
+			require.NoError(t, err)
+			assert.Nil(t, oldAttempt, "a kept attempt would review the superseded commit again")
+			assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, newSynth.ID))
+			assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, newMembers[0].ID))
+			newAttempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "new")
+			require.NoError(t, err)
+			assert.NotNil(t, newAttempt)
+		})
 	}
-	specs := []jobtest.JobSpec{{Agent: "test", ReviewType: "review"}}
-	old, oldSynth, oldMembers := h.seedBlockedPanelRun(t, repo, 1, "old", "base..old", specs)
-	_, newSynth, newMembers := h.seedBlockedPanelRun(t, repo, 1, "new", "base..new", specs)
-	require.NoError(t, cistore.MarkPanelRetired(h.DB, old.ID, cistore.PanelRetireReasonSuperseded))
-	require.NoError(t, h.DB.CancelJob(oldSynth.ID))
-
-	require.NoError(t, h.Poller.CleanupClosedPRPanels(t.Context(), repo, nil))
-
-	assert.Equal(t, storage.JobStatusCanceled, h.jobStatus(t, oldMembers[0].ID))
-	oldAttempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "old")
-	require.NoError(t, err)
-	assert.Nil(t, oldAttempt, "a kept attempt would review the superseded commit again")
-	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, newSynth.ID))
-	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, newMembers[0].ID))
-	newAttempt, err := cistore.GetReviewAttempt(h.DB, repo, 1, "new")
-	require.NoError(t, err)
-	assert.NotNil(t, newAttempt)
 }
 
 func TestOpenPRRangeAfterBaseAdvances(t *testing.T) {

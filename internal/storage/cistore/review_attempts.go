@@ -362,6 +362,23 @@ func DeleteReviewAttemptsForPR(db *storage.DB, repo string, pr int) (int64, erro
 	return n, nil
 }
 
+// DeleteSupersededReviewAttempts removes a PR's attempts at commits whose latest
+// run a newer push replaced. A kept attempt would review such a commit again.
+// Runs retired for another reason, such as a scheduled retry, keep theirs.
+func DeleteSupersededReviewAttempts(ctx context.Context, db *storage.DB, repo string, pr int) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM ci_pr_review_attempts
+		WHERE github_repo = ? AND pr_number = ?
+		  AND (SELECT p.retire_reason FROM ci_pr_panels p
+		       WHERE p.github_repo = ci_pr_review_attempts.github_repo
+		         AND p.pr_number = ci_pr_review_attempts.pr_number
+		         AND p.head_sha = ci_pr_review_attempts.head_sha
+		       ORDER BY p.id DESC LIMIT 1) = ?`, repo, pr, PanelRetireReasonSuperseded)
+	if err != nil {
+		return fmt.Errorf("delete superseded review attempts: %w", err)
+	}
+	return nil
+}
+
 // Keep attempt removal and failed-panel retirement atomic: leaving either one
 // behind can suppress the next review or lose the health failure on cleanup errors.
 // Retain any publication lease until its owner finishes skip or status delivery.
