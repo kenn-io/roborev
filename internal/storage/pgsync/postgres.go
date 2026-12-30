@@ -192,23 +192,6 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("insert schema version: %w", err)
 		}
-		// Create indexes not in base schema (to support upgrades from older versions)
-		_, err = p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_branch ON review_jobs(branch)`)
-		if err != nil {
-			return fmt.Errorf("create branch index: %w", err)
-		}
-		_, err = p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_job_type ON review_jobs(job_type)`)
-		if err != nil {
-			return fmt.Errorf("create job_type index: %w", err)
-		}
-		_, err = p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_patch_id ON review_jobs(patch_id)`)
-		if err != nil {
-			return fmt.Errorf("create patch_id index: %w", err)
-		}
-		_, err = p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_panel ON review_jobs(panel_run_uuid, panel_role, panel_member_index)`)
-		if err != nil {
-			return fmt.Errorf("create panel index: %w", err)
-		}
 	} else if currentVersion > pgSchemaVersion {
 		return &pgSchemaTooNewError{current: currentVersion}
 	} else if currentVersion < 23 {
@@ -488,6 +471,20 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		}
 	}
 
+	// First setup can stop after recording v23 but before creating these
+	// indexes. Retry after older schemas have gained the indexed columns.
+	if _, err := p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_branch ON review_jobs(branch)`); err != nil {
+		return fmt.Errorf("create branch index: %w", err)
+	}
+	if _, err := p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_job_type ON review_jobs(job_type)`); err != nil {
+		return fmt.Errorf("create job_type index: %w", err)
+	}
+	if _, err := p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_patch_id ON review_jobs(patch_id)`); err != nil {
+		return fmt.Errorf("create patch_id index: %w", err)
+	}
+	if _, err := p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_panel ON review_jobs(panel_run_uuid, panel_role, panel_member_index)`); err != nil {
+		return fmt.Errorf("create panel index: %w", err)
+	}
 	if _, err := p.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_responses_inserted ON responses(inserted_at)`); err != nil {
 		return fmt.Errorf("ensure response inserted_at index: %w", err)
 	}
