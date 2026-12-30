@@ -3,7 +3,6 @@ package opensync_test
 
 import (
 	"database/sql/driver"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +18,6 @@ import (
 func TestOpenRelaxesSyncingOnlyWhileCreatingSchema(t *testing.T) {
 	const normal, full int64 = 1, 2
 	path := filepath.Join(t.TempDir(), "reviews.db")
-	require.NoError(t, os.WriteFile(path, nil, 0o600))
 
 	var levels []driver.Value
 	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
