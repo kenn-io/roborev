@@ -12,6 +12,7 @@ import (
 
 func (s *Server) registerTelemetryCaptureRoute(mux *http.ServeMux) {
 	mux.HandleFunc(http.MethodPost+" "+daemonapi.TelemetryEventsPath, s.handleTelemetryEvent)
+	mux.HandleFunc(http.MethodPost+" "+promoClaimPath, s.handlePromoClaim)
 	mux.HandleFunc(http.MethodPost+" "+daemonapi.TelemetryAgentCallPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
 			http.Error(w, "browser origin is forbidden", http.StatusForbidden)

@@ -57,6 +57,7 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 	{http.MethodPost, "/api/review/close"}:           mutationRoute,
 	{http.MethodPost, "/api/comment"}:                mutationRoute,
 	{http.MethodPost, "/api/telemetry/events"}:       mutationRoute,
+	{http.MethodPost, promoClaimPath}:                mutationRoute,
 }
 
 type browserPrincipalContextKey struct{}

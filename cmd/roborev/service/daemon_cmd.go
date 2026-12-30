@@ -251,6 +251,7 @@ func DaemonCmd() *cobra.Command {
 func writeDaemonLifecycleResult(message string) {
 	fmt.Println(message)
 	fmt.Printf("Web UI: %s\n", displayWebUI(discoverWebUI(daemonDiscover)))
+	cli.ShowPromo()
 }
 
 // webUIStatus describes the daemon's browser UI: either a reachable URL, or

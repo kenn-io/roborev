@@ -62,6 +62,7 @@ All notable changes to roborev, grouped by minor release.
     older daemon can re-enable automatic reviews). See
     [Multiple Clones](/docs/guides/repository-management/#multiple-clones) and
     [Repositories](/docs/web-ui/#repositories).
+
 - Load the daemon shared key from `auth_key_file`, `ROBOREV_AUTH_KEY`, or
     `ROBOREV_AUTH_KEY_FILE` (environment variables are stripped from agent
     processes and hooks run by agents). Serve the browser UI on a non-loopback
@@ -72,12 +73,14 @@ All notable changes to roborev, grouped by minor release.
     plain HTTP only on a trusted network). See
     [Daemon authentication](/docs/configuration/#daemon-authentication) and
     [Proxy in Another Container](/docs/web-ui/#proxy-in-another-container).
+
 - Inspect coding-agent hook registrations and readiness with
     `roborev agent hook check` (exits nonzero unless every hook is `ok` or
     `registered`) and remove only roborev's hook registrations with
     `roborev agent hook uninstall --agent <profile|all>` (supports `--dry-run`;
     preserves unrelated hooks, MCP settings, skills, and trust). See
     [Check and remove registrations](/docs/agent-hook/#check-and-remove-registrations).
+
 - Run foreground Codex fixes across turns until goal completion with
     `roborev fix --goal` (requires Codex CLI with App Server Goal support;
     incompatible with `--list` and `--plan-only`), and start fixes in an
@@ -85,11 +88,13 @@ All notable changes to roborev, grouped by minor release.
     `--agent` if it differs from your configured fix agent; stops with an error
     if the session cannot resume; incompatible with `--list` and `--plan-only`).
     See [Fixing Reviews](/docs/commands/#fixing-reviews).
+
 - Record a comment and close the review in one command with
     `roborev job comment <job-id> "<message>" --close` without requiring
     `--rebuttal` (requires a numeric job ID; aborts without commenting or
     closing if a rerun replaces the review while editing). See
     [Commenting on Reviews](/docs/commands/#commenting-on-reviews).
+
 - In the browser UI, **Settings > Agents** now provides a **Default model**
     picker for Reviews, Fixes, Analysis, and the backup agent (using the
     installed Codex client catalog when available, plus configured models and
@@ -100,6 +105,7 @@ All notable changes to roborev, grouped by minor release.
     commit, range, and dirty reviews offer a one-click switch to the other
     agent. See [Settings](/docs/web-ui/#settings) and
     [Review agent not signed in](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+
 - CI poller panel members that report `unable_to_review` on a file-delivered
     prompt now split the diff by file across two members (recursively if needed)
     and synthesize all parts into one PR comment instead of retrying the same
@@ -111,10 +117,15 @@ All notable changes to roborev, grouped by minor release.
     [Pull requests too large to read](/docs/integrations/github/#pull-requests-too-large-to-read)
     and
     [Wildcard Repository Patterns](/docs/integrations/github/#wildcard-repository-patterns).
+
 - MCP `roborev_get_review` now returns `review_state` (`pending`, `not_queued`,
     `failed`, `canceled`, or `skipped`) instead of a `not_found` error when a
     review is still running or ended without output (an unknown `job_id` still
     returns `not_found`). See [MCP Server](/docs/integrations/mcp/#tools).
+
+- `roborev init`, `roborev daemon start`, or the web UI now mentions the Kenn
+    app private beta once per data directory. Set `KENN_NO_PROMO=1` or
+    `disable_promo = true` to never see it.
 
 **Bug fixes**
 

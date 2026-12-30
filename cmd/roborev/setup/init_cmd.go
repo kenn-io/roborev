@@ -165,6 +165,9 @@ func InitCmd() *cobra.Command {
 			fmt.Println("  roborev status      - view queue and daemon status")
 			fmt.Println("  roborev show HEAD   - view review for a commit")
 			fmt.Println("  roborev tui         - interactive terminal UI")
+			if err == nil {
+				cli.ShowPromo()
+			}
 
 			return nil
 		},
