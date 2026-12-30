@@ -222,7 +222,8 @@ Outside a checkout, it shows every repo.
 - `filter_repo = false` in the `[tui]` section turns off the repository filter.
 - `filter_branch = false` in the `[tui]` section turns off the branch filter.
 - Auto-filters can be cleared with `Esc`.
-- CLI flags (`--repo`, `--branch`) take priority and lock the filter.
+- CLI flags (`--repo`, `--branch`) take priority and lock the filter. `Esc`
+    skips locked filters.
 
 To show all repositories and branches at startup, add this to
 `~/.roborev/config.toml`:
