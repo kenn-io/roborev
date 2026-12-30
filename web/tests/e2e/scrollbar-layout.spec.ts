@@ -125,6 +125,22 @@ test("keeps repository counts in place when expanding branches makes the picker 
   await expect(page.locator(".branch-item").first()).toBeVisible();
   await expectOverlayScrollbar(dropdown, list, { hover: false });
   expect(await left(count)).toBe(collapsedX);
+
+  // In a short window the panel shrinks, and its last row can still be reached.
+  await page.setViewportSize({ width: 1700, height: 300 });
+  await expect
+    .poll(async () => {
+      const box = (await dropdown.boundingBox())!;
+      return box.y >= 0 && box.y + box.height <= 300;
+    })
+    .toBe(true);
+  await expect(
+    page.getByRole("searchbox", { name: "Filter repos" }),
+  ).toBeInViewport();
+  const last = dropdown.getByRole("button", { name: /repo-5/ });
+  await last.scrollIntoViewIfNeeded();
+  await last.click();
+  await expect(dropdown).toBeHidden();
 });
 
 test("keeps job table columns in place when opening a review makes the table scroll", async ({

@@ -1,8 +1,8 @@
 <script lang="ts">
   import {
     Button,
+    Popover,
     SearchInput,
-    dismissable,
     foldText,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
@@ -31,8 +31,6 @@
   let branches = $state.raw<BranchWithCount[]>([]);
   let loadingBranches = $state(false);
   let branchError = $state(false);
-  let pickerRef = $state<HTMLDivElement>();
-  let triggerRef = $state<HTMLButtonElement>();
   let dropdownEl = $state<HTMLDivElement>();
   let branchGeneration = 0;
 
@@ -179,20 +177,6 @@
     open = false;
   }
 
-  function toggle(): void {
-    open = !open;
-    if (open) loadRepos();
-  }
-
-  $effect(() => {
-    if (!open) return;
-    return dismissable({
-      owners: () => [pickerRef],
-      dismiss: () => (open = false),
-      escapeFocus: () => triggerRef,
-    });
-  });
-
   // The closed label needs the catalog to tell repeated names apart.
   onMount(loadRepos);
 
@@ -202,16 +186,26 @@
   });
 </script>
 
-<div class="repo-picker" bind:this={pickerRef}>
-  <button
-    class="picker-button"
-    bind:this={triggerRef}
-    onclick={toggle}
-    title="Filter by repository"
+<div class="repo-picker">
+  <Popover
+    bind:open
+    ariaLabel="Repositories"
+    padding="none"
+    width="260px"
+    class="dropdown"
+    onopenchange={(next) => {
+      if (next) loadRepos();
+    }}
   >
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-      <path
-        d="M2 2.5A2.5 2.5 0 014.5 0h8.75a.75.75
+    {#snippet trigger({ toggle })}
+      <button
+        class="picker-button"
+        onclick={toggle}
+        title="Filter by repository"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+          <path
+            d="M2 2.5A2.5 2.5 0 014.5 0h8.75a.75.75
           0 01.75.75v12.5a.75.75 0
           01-.75.75h-2.5a.75.75 0
           010-1.5h1.75v-2h-8a1 1 0
@@ -220,28 +214,27 @@
           012 11.5v-9zm10.5-1h-6a1 1 0
           00-1 1v6.708A2.486 2.486 0
           016.5 9h6V1.5z"
-      />
-    </svg>
-    <span class="picker-label" title={displayLabel}>{displayLabel}</span>
-    <svg
-      class="chevron"
-      class:chevron-up={open}
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="currentColor"
-    >
-      <path
-        d="M4.427 7.427l3.396 3.396a.25.25
+          />
+        </svg>
+        <span class="picker-label" title={displayLabel}>{displayLabel}</span>
+        <svg
+          class="chevron"
+          class:chevron-up={open}
+          width="12"
+          height="12"
+          viewBox="0 0 16 16"
+          fill="currentColor"
+        >
+          <path
+            d="M4.427 7.427l3.396 3.396a.25.25
         0 00.354 0l3.396-3.396A.25.25 0
         0011.396 7H4.604a.25.25 0
         00-.177.427z"
-      />
-    </svg>
-  </button>
-
-  {#if open}
-    <div class="dropdown" bind:this={dropdownEl}>
+          />
+        </svg>
+      </button>
+    {/snippet}
+    <div class="dropdown-body" bind:this={dropdownEl}>
       <div class="search-wrap">
         <SearchInput
           bind:value={search}
@@ -340,14 +333,10 @@
         {/if}
       </div>
     </div>
-  {/if}
+  </Popover>
 </div>
 
 <style>
-  .repo-picker {
-    position: relative;
-  }
-
   .picker-button {
     display: inline-flex;
     align-items: center;
@@ -384,19 +373,19 @@
     transform: rotate(180deg);
   }
 
-  .dropdown {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
-    z-index: 90;
-    width: 260px;
-    max-height: 320px;
+  /* The list scrolls under the search field, not the whole panel. */
+  .repo-picker :global(.dropdown) {
     display: flex;
+    max-height: min(320px, var(--kit-popover-max-height, 80vh));
+    overflow: hidden;
+  }
+
+  .dropdown-body {
+    position: relative;
+    display: flex;
+    flex: 1;
     flex-direction: column;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
+    min-width: 0;
   }
 
   .search-wrap {
