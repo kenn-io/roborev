@@ -387,6 +387,11 @@ truth for review content or liveness. Synced daemons share vectors separately;
 see
 [Shared vectors across synced machines](#shared-vectors-across-synced-machines).
 
+The daemon checks the search database in the background at startup. Searches
+wait for the check. If the database can't open, reviews continue while the
+daemon retries. Run `roborev daemon status` to see the error category. Check the
+daemon log for the cause.
+
 On a schema mismatch or structural corruption, the daemon removes and rebuilds
 the search sidecar and its SQLite journal files. The canonical `reviews.db` is
 not removed or rewritten by this recovery. Missing FTS5 or vector runtime

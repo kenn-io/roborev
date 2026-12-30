@@ -326,7 +326,7 @@ func TestRecoveryRecreatesCorruptSidecarWithoutTouchingCanonicalDatabase(t *test
 	assert.Equal(t, 1, mirrorTable)
 }
 
-func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
+func TestRecoveryPreservesFilesForMissingRuntimeModuleOrCanceledOpen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	original := map[string][]byte{
@@ -339,7 +339,7 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	}
 
 	calls := 0
-	index, err := openWithRecovery(ctx, path, func(context.Context, string) (*Index, error) {
+	index, err := openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
 		calls++
 		return nil, &CapabilityError{Module: "vec0", Err: errors.New("no such module: vec0")}
 	})
@@ -349,6 +349,17 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	var capabilityErr *CapabilityError
 	require.ErrorAs(t, err, &capabilityErr)
 	assert.Equal(t, "vec0", capabilityErr.Module)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	calls = 0
+	_, err = openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
+		calls++
+		cancel()
+		return nil, &schemaMismatchError{reason: ctx.Err().Error()}
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
 	for name, want := range original {
 		got, readErr := os.ReadFile(name)
 		require.NoError(t, readErr)
@@ -381,12 +392,12 @@ func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T)
 	require.ErrorIs(t, validationErr, context.Canceled)
 
 	calls := 0
-	index, err = openWithRecovery(t.Context(), path, func(context.Context, string) (*Index, error) {
+	handles, err := openWithRecovery(t.Context(), path, func(context.Context, string) (*sidecarHandles, error) {
 		calls++
 		return nil, validationErr
 	})
 	require.Error(t, err)
-	assert.Nil(t, index)
+	assert.Nil(t, handles)
 	assert.Equal(t, 1, calls)
 	for name, want := range original {
 		got, readErr := os.ReadFile(name)

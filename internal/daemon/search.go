@@ -35,6 +35,7 @@ type reviewSearcher interface {
 
 type searchReconciler interface {
 	Run(context.Context) error
+	StopBeforeStart()
 	WakeChanges()
 	WakeJob(int64)
 	Health() searchindex.HealthSnapshot
@@ -107,6 +108,9 @@ func isSearchWakeEvent(eventType string) bool {
 
 func (s *Server) stopSearch() {
 	s.searchMu.Lock()
+	if !s.searchStopped && s.searchCancel == nil && s.searchReconciler != nil {
+		s.searchReconciler.StopBeforeStart()
+	}
 	s.searchStopped = true
 	cancel := s.searchCancel
 	subscriberID := s.searchSubscriberID

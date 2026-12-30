@@ -34,24 +34,31 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, config.DefaultConfig())
+	search, err := newDaemonSearch(db, dbPath, config.DefaultConfig())
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), "reviews.search.db"), search.path)
-	assert.FileExists(t, search.path)
+	assert.NoFileExists(t, search.path)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- search.reconciler.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.NoError(t, search.Close())
+		_, _, err := search.index.ActiveGeneration(context.WithoutCancel(t.Context()))
+		require.Error(t, err)
+	})
 
 	result, err := search.service.Search(t.Context(), searchindex.SearchParams{
 		Query: "needle", Mode: searchindex.ModeLexical, Limit: 20,
 	})
 	require.NoError(t, err)
+	assert.FileExists(t, search.path)
 	assert.Empty(t, result.Hits)
 	assert.Equal(t, searchindex.ModeLexical, result.Mode)
-
-	require.NoError(t, search.Close())
-	_, _, err = search.index.ActiveGeneration(t.Context())
-	require.Error(t, err)
 }
 
-func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
+func TestDaemonSearchRejectsInvalidConfig(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(*config.Config)
@@ -82,20 +89,11 @@ func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-			originalClose := closeDaemonSearchIndex
-			closeCalls := 0
-			closeDaemonSearchIndex = func(index *searchindex.Index) error {
-				closeCalls++
-				return originalClose(index)
-			}
-			t.Cleanup(func() { closeDaemonSearchIndex = originalClose })
-
 			cfg := config.DefaultConfig()
 			tc.configure(cfg)
-			_, err = newDaemonSearch(t.Context(), db, dbPath, cfg)
+			_, err = newDaemonSearch(db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			assert.Equal(t, 1, closeCalls)
 		})
 	}
 }
@@ -180,7 +178,7 @@ func TestDaemonSearchMissingCredentialStartsLexical(t *testing.T) {
 	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: []byte(`{"schema_version":1,"summary":"needle review","findings":[]}`), Verdict: storage.VerdictPass}))
 	cfg := config.DefaultConfig()
 	cfg.Search.Embeddings = &embedconfig.Embedder{BaseURL: provider.URL, Model: "test", Dims: 2, APIKey: secretref.Ref{Env: "ROBOREV_TEST_EMBEDDING_KEY"}, TrustPrivateNetwork: true}
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	search, err := newDaemonSearch(db, dbPath, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, search.Close()) })
 	ctx, cancel := context.WithCancel(t.Context())
@@ -244,7 +242,7 @@ func TestDaemonSearchCredentialFiles(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			cfg := config.DefaultConfig()
 			cfg.Search.Embeddings = &embedconfig.Embedder{BaseURL: "https://api.example.test/v1", Model: "test", Dims: 2, APIKey: secretref.Ref{File: path}}
-			search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+			search, err := newDaemonSearch(db, dbPath, cfg)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, search.Close()) })
 			health := search.reconciler.Health()
@@ -295,7 +293,7 @@ trust_private_network = true
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-			search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+			search, err := newDaemonSearch(db, dbPath, cfg)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, search.Close()) })
 
@@ -360,11 +358,11 @@ func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) 
 			t.Setenv("ROBOREV_DATA_DIR", relDataDir)
 
 			stop := errors.New("stop after daemon working directory switch")
-			origOpenSearch := openDaemonSearchIndex
-			t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })
+			origOpenSearch := openDaemonSearch
+			t.Cleanup(func() { openDaemonSearch = origOpenSearch })
 			var observedWD string
 			var observedDBPath string
-			openDaemonSearchIndex = func(_ context.Context, path string) (*searchindex.Index, error) {
+			openDaemonSearch = func(_ *storage.DB, path string, _ *config.Config) (*daemonSearch, error) {
 				var wdErr error
 				observedWD, wdErr = os.Getwd()
 				require.NoError(t, wdErr)
@@ -385,7 +383,7 @@ func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) 
 			require.ErrorIs(t, cmd.Execute(), stop)
 
 			clitest.AssertSameDirectory(t, dataDir, observedWD)
-			assert.True(t, filepath.IsAbs(observedDBPath), "search sidecar path %q should come from absolute db path", observedDBPath)
+			assert.True(t, filepath.IsAbs(observedDBPath), "database path %q should be absolute", observedDBPath)
 			assert.FileExists(t, filepath.Join(dataDir, "custom.db"))
 			if removeCaller {
 				_, statErr := os.Stat(callerDir)
@@ -431,9 +429,9 @@ func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
 	// working directory the running daemon uses.
 	require.NoError(t, secretref.WriteFile(filepath.Join(dataDir, "web-token"), strings.TrimSpace(validToken)))
 	stop := errors.New("stop after config validation")
-	origOpenSearch := openDaemonSearchIndex
-	t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })
-	openDaemonSearchIndex = func(context.Context, string) (*searchindex.Index, error) {
+	origOpenSearch := openDaemonSearch
+	t.Cleanup(func() { openDaemonSearch = origOpenSearch })
+	openDaemonSearch = func(*storage.DB, string, *config.Config) (*daemonSearch, error) {
 		return nil, stop
 	}
 

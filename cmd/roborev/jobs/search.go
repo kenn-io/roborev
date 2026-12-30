@@ -158,7 +158,7 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 
 	endpoint := lifecycle.GetDaemonEndpoint()
 	api, err := roborevclient.NewWithHTTPClient(
-		endpoint.BaseURL(), endpoint.HTTPClient(30*time.Second),
+		endpoint.BaseURL(), endpoint.HTTPClient(lifecycle.DaemonStartTimeout),
 	)
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)

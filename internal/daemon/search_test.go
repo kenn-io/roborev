@@ -83,6 +83,8 @@ func (r *countingSearchReconciler) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (r *countingSearchReconciler) StopBeforeStart() {}
+
 func (r *countingSearchReconciler) WakeChanges() {}
 
 func (r *countingSearchReconciler) WakeJob(int64) {}
@@ -125,6 +127,8 @@ func (r *recordingSearchReconciler) Run(ctx context.Context) error {
 	close(r.stopped)
 	return ctx.Err()
 }
+
+func (r *recordingSearchReconciler) StopBeforeStart() {}
 
 func (r *recordingSearchReconciler) WakeChanges() {
 	select {
@@ -451,6 +455,28 @@ func TestSearchReconcilerLifecycleAndEventWakes(t *testing.T) {
 
 		server.stopSearch()
 		assert.Equal(t, initialSubscribers, server.broadcaster.SubscriberCount())
+	})
+}
+
+func TestSearchLifecycleStopBeforeStartReleasesWaitingSearch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := setupTestServer(t)
+		index := searchindex.New(filepath.Join(t.TempDir(), "reviews.search.db"))
+		t.Cleanup(func() { require.NoError(t, index.Close()) })
+		r := searchindex.NewReconciler(server.db, index, nil, searchindex.ReconcilerConfig{})
+		WithSearch(searchindex.NewService(server.db, index, nil, r), r)(server)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := server.search.Search(ctx, searchindex.SearchParams{Query: "needle"})
+			done <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, done)
+		server.stopSearch()
+		var modeErr *searchindex.ModeError
+		require.ErrorAs(t, <-done, &modeErr)
 	})
 }
 
