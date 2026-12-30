@@ -2419,6 +2419,7 @@ func (m model) handleFixTriggerResultMsg(
 ) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.err = msg.err
+		m.restoreFailedFixPrompt(msg.parentJobID, msg.prompt)
 		m.setFlash(fmt.Sprintf(
 			"Fix failed: %v", msg.err,
 		), 3*time.Second, viewTasks)

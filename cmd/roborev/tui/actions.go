@@ -316,6 +316,9 @@ func (m model) submitComment(jobID int64, text string) tea.Cmd {
 
 // triggerFix triggers a background fix job for a parent review.
 func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bool) tea.Cmd {
+	failed := func(err error) tea.Msg {
+		return fixTriggerResultMsg{err: err, parentJobID: parentJobID, prompt: prompt}
+	}
 	return func() tea.Msg {
 		req := daemonclient.FixJobRequest{
 			ParentJobID: parentJobID,
@@ -334,16 +337,14 @@ func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bo
 			&daemonclient.CreateFixJobRequestOptions{Body: &req},
 		)
 		if err != nil && resp == nil {
-			return fixTriggerResultMsg{err: err}
+			return failed(err)
 		}
 		if resp.StatusCode != http.StatusCreated {
-			return fixTriggerResultMsg{
-				err: apiStatusError(resp.StatusCode, resp.Body),
-			}
+			return failed(apiStatusError(resp.StatusCode, resp.Body))
 		}
 		var job storage.ReviewJob
 		if err := decodeAPIBody(resp.Body, &job); err != nil {
-			return fixTriggerResultMsg{err: err}
+			return failed(err)
 		}
 		return fixTriggerResultMsg{job: &job}
 	}

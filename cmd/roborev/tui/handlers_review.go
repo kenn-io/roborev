@@ -493,7 +493,7 @@ func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		prompt := m.fixPromptText
 		planFirst := m.fixPlanFirst
 		m.closeFixPanel()
-		m.fixPromptDrafts.save(jobID, "") // submitted, so no longer a draft
+		m.fixPromptDrafts.save(jobID, "") // restored if the request fails
 		m.currentView = viewTasks
 		return m, m.triggerFix(jobID, prompt, "", planFirst)
 	case "backspace":
@@ -603,4 +603,18 @@ func (m *model) closeFixPanel() {
 	m.fixPromptOrigin = 0
 	m.fixPromptFollowRetried = false
 	m.fixPromptSeq = 0
+}
+
+// restoreFailedFixPrompt puts back the instructions of a fix request that
+// failed. Text typed for the same job since then takes precedence.
+func (m *model) restoreFailedFixPrompt(jobID int64, prompt string) {
+	if m.fixPromptJobID == jobID {
+		if m.fixPromptText == "" {
+			m.fixPromptText = prompt
+		}
+		return
+	}
+	if m.fixPromptDrafts[jobID] == "" {
+		m.fixPromptDrafts.save(jobID, prompt)
+	}
 }

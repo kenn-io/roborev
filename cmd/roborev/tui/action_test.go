@@ -853,7 +853,7 @@ func TestTUIRespondSuccessClearsOnlyMatchingJob(t *testing.T) {
 		m.commentText = "New draft for job 2"
 	})
 
-	successMsg := commentResultMsg{jobID: 1, err: nil}
+	successMsg := commentResultMsg{jobID: 1, comment: "New draft for job 2"}
 	m, _ = updateModel(t, m, successMsg)
 	assert.Equal(t, "New draft for job 2", m.commentText, "Expected draft preserved for different job, got %q", m.commentText)
 	assert.Equal(t, int64(2), m.commentJobID, "Expected commentJobID=2 preserved, got %d", m.commentJobID)

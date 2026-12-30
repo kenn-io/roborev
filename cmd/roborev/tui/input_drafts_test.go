@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"net/http"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -194,4 +195,63 @@ func TestCommentSuccessLeavesNoOlderDraft(t *testing.T) {
 	m, _ = updateModel(t, m, commentResultMsg{jobID: 1, comment: "old and new"})
 	m, _ = pressKey(m, 'c')
 	assert.Empty(t, m.commentText)
+}
+
+func TestFixPanelRestoresTextWhenSubmitFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// before runs while the request is in flight.
+		before func(model) model
+		want   string
+	}{
+		{
+			name:   "panel closed",
+			before: func(m model) model { return m },
+			want:   "keep the API",
+		},
+		{
+			name: "panel reopened empty",
+			before: func(m model) model {
+				m, _ = pressKey(showReview(m, 1), 'F')
+				return m
+			},
+			want: "keep the API",
+		},
+		{
+			name: "newer text wins in an open panel",
+			before: func(m model) model {
+				m, _ = pressKey(showReview(m, 1), 'F')
+				return typeText(m, "newer")
+			},
+			want: "newer",
+		},
+		{
+			name: "newer text wins in a closed panel",
+			before: func(m model) model {
+				m, _ = pressKey(showReview(m, 1), 'F')
+				m, _ = pressSpecial(typeText(m, "newer"), tea.KeyEsc)
+				return m
+			},
+			want: "newer",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			m.tasksEnabled = true
+			m, _ = pressKey(showReview(m, 1), 'F')
+			m = typeText(m, "keep the API")
+			m, cmd := pressSpecial(m, tea.KeyEnter)
+			require.NotNil(t, cmd)
+			result := cmd()
+
+			m, _ = updateModel(t, tc.before(m), result)
+			m, _ = pressSpecial(showReview(m, 1), tea.KeyEsc)
+			m, _ = pressKey(showReview(m, 1), 'F')
+			assert.Equal(t, tc.want, m.fixPromptText)
+		})
+	}
 }

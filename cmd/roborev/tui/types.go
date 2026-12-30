@@ -489,9 +489,12 @@ type fixJobsMsg struct {
 }
 
 type fixTriggerResultMsg struct {
-	job     *storage.ReviewJob
-	err     error
-	warning string // non-fatal issue (e.g. failed to mark stale job)
+	// parentJobID and prompt echo a failed request so its text can be restored.
+	parentJobID int64
+	prompt      string
+	job         *storage.ReviewJob
+	err         error
+	warning     string // non-fatal issue (e.g. failed to mark stale job)
 }
 
 type applyPatchResultMsg struct {
