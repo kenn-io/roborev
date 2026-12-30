@@ -702,6 +702,43 @@ func ListSkills() ([]SkillInfo, error) {
 	return out, nil
 }
 
+// AgentsWithFixAndRefine lists display names of available agents with both skills installed.
+func AgentsWithFixAndRefine(statuses []AgentStatus) []string {
+	required := []string{"roborev-fix", "roborev-refine"}
+	labels := map[Agent]string{
+		AgentClaude: "Claude Code",
+		AgentCodex:  "Codex",
+		AgentDroid:  "Factory Droid",
+		AgentGrok:   "Grok Build",
+		AgentPi:     "Pi",
+		AgentZcode:  "ZCode",
+	}
+	var installedFor []string
+	for _, status := range statuses {
+		if !status.Available {
+			continue
+		}
+		complete := true
+		for _, name := range required {
+			if status.Skills[name] == SkillMissing {
+				complete = false
+				break
+			}
+		}
+		if !complete {
+			continue
+		}
+		label := labels[status.Agent]
+		if label == "" {
+			label = string(status.Agent)
+		}
+		if label != "" {
+			installedFor = append(installedFor, label)
+		}
+	}
+	return installedFor
+}
+
 // Status returns per-agent, per-skill installation state.
 func Status() []AgentStatus {
 	out := make([]AgentStatus, 0, len(supportedAgents))

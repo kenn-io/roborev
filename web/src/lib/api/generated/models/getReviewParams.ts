@@ -4,6 +4,10 @@
 
 export type GetReviewParams = {
   /**
+   * Include ranges ending at the commit only when it has no exact review
+   */
+  range_fallback?: boolean;
+  /**
    * Scope SHA lookup to the review history of this local repository path
    */
   repo?: string;

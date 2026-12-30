@@ -20,6 +20,7 @@ import (
 
 	robogit "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -33,6 +34,34 @@ func TestTUICloseReviewSuccess(t *testing.T) {
 	require.NoError(t, result.err, "Expected no error, got %v", result.err)
 	require.True(t, result.reviewView, "Expected reviewView to be true")
 	require.EqualValues(t, 100, result.jobID, "Expected jobID=100, got %d", result.jobID)
+}
+
+func TestCommitPatchHookLeavesIndexClean(t *testing.T) {
+	t.Parallel()
+	repo := testutil.InitTestRepo(t)
+	repo.CommitFile("restored.txt", "original\n", "add restored")
+	repo.CommitFile("notes.txt", "original\n", "add notes")
+	repo.WriteFile("base.txt", "changed\n")
+	repo.WriteFile("restored.txt", "changed\n")
+	patch := repo.Run("diff") + "\n" // left applied in the working tree
+	repo.WriteFile("other.txt", "unrelated")
+	repo.WriteFile("notes.txt", "staged\n")
+	repo.Run("add", "other.txt", "notes.txt")
+	repo.WriteFile("notes.txt", "unstaged\n")
+	hooks := t.TempDir()
+	repo.Run("config", "core.hooksPath", hooks)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\n"+
+		"echo formatted >base.txt\n"+
+		"echo generated >generated.txt\n"+
+		"git checkout -q HEAD -- restored.txt\n"+
+		"git add base.txt generated.txt notes.txt\n"), 0o755))
+
+	require.NoError(t, commitPatch(t.Context(), repo.Root, patch, "apply", robogit.CommitOptions{}))
+
+	assert.Equal(t, "formatted", repo.Run("show", "HEAD:base.txt"))
+	assert.Equal(t, "generated", repo.Run("show", "HEAD:generated.txt"))
+	assert.Equal(t, "staged", repo.Run("show", ":notes.txt"))
+	assert.Equal(t, "MM notes.txt\nA  other.txt", repo.Run("status", "--porcelain"))
 }
 
 func TestCommitPatchWithMetadata(t *testing.T) {
@@ -218,7 +247,7 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 0, Open: 1}
+		m.jobStats = listing.JobStats{Done: 1, Closed: 0, Open: 1}
 		m.pendingClosed = make(map[int64]pendingState)
 	})
 
@@ -231,7 +260,7 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 			makeJob(42, withStatus(storage.JobStatusDone),
 				withClosed(new(false))),
 		},
-		stats: storage.JobStats{Done: 1, Closed: 0, Open: 1},
+		stats: listing.JobStats{Done: 1, Closed: 0, Open: 1},
 	}
 	m, _ = updateModel(t, m, pollMsg)
 
@@ -260,7 +289,7 @@ func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 0, Open: 1}
+		m.jobStats = listing.JobStats{Done: 1, Closed: 0, Open: 1}
 		m.pendingClosed = make(map[int64]pendingState)
 	})
 
@@ -273,7 +302,7 @@ func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
 			makeJob(42, withStatus(storage.JobStatusDone),
 				withClosed(new(true))),
 		},
-		stats: storage.JobStats{Done: 1, Closed: 1, Open: 0},
+		stats: listing.JobStats{Done: 1, Closed: 1, Open: 0},
 	}
 	m, _ = updateModel(t, m, pollMsg)
 
@@ -347,7 +376,7 @@ func TestTUIClosedRollbackRestoresSelection(t *testing.T) {
 			between: func(t *testing.T, m model) model {
 				m, _ = updateModel(t, m, jobsMsg{
 					jobs:  threeOpen(),
-					stats: storage.JobStats{Done: 3, Closed: 0, Open: 3},
+					stats: listing.JobStats{Done: 3, Closed: 0, Open: 3},
 				})
 				assertSelection(t, m, 2, 3)
 				return m
@@ -375,7 +404,7 @@ func TestTUIClosedRollbackRestoresSelection(t *testing.T) {
 				m.hideClosed = true
 				m.selectedIdx = 1
 				m.selectedJobID = 2
-				m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
+				m.jobStats = listing.JobStats{Done: 3, Closed: 0, Open: 3}
 				m.pendingClosed = make(map[int64]pendingState)
 			})
 
@@ -431,7 +460,7 @@ func TestCloseFromReviewViewRefreshPreservesAnchor(t *testing.T) {
 			Closed: false,
 			Job:    &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone},
 		}
-		m.jobStats = storage.JobStats{Done: 5, Closed: 0, Open: 5}
+		m.jobStats = listing.JobStats{Done: 5, Closed: 0, Open: 5}
 		m.pendingClosed = make(map[int64]pendingState)
 		m.pendingReviewClosed = make(map[int64]pendingState)
 	})
@@ -449,7 +478,7 @@ func TestCloseFromReviewViewRefreshPreservesAnchor(t *testing.T) {
 			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
 			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
 		},
-		stats: storage.JobStats{Done: 5, Closed: 1, Open: 4},
+		stats: listing.JobStats{Done: 5, Closed: 1, Open: 4},
 	})
 
 	// Anchor should be preserved (out of bounds) so navigation stays
@@ -824,12 +853,12 @@ func TestTUIRespondSuccessClearsOnlyMatchingJob(t *testing.T) {
 		m.commentText = "New draft for job 2"
 	})
 
-	successMsg := commentResultMsg{jobID: 1, err: nil}
+	successMsg := commentResultMsg{jobID: 1, comment: "New draft for job 2"}
 	m, _ = updateModel(t, m, successMsg)
 	assert.Equal(t, "New draft for job 2", m.commentText, "Expected draft preserved for different job, got %q", m.commentText)
 	assert.Equal(t, int64(2), m.commentJobID, "Expected commentJobID=2 preserved, got %d", m.commentJobID)
 
-	successMsg = commentResultMsg{jobID: 2, err: nil}
+	successMsg = commentResultMsg{jobID: 2, comment: "New draft for job 2"}
 	m, _ = updateModel(t, m, successMsg)
 
 	assert.Empty(t, m.commentText, "Expected text cleared for matching job")
@@ -936,7 +965,7 @@ func TestClosedKeyUpdatesStatsOptimistically(t *testing.T) {
 		m.currentView = viewQueue
 		m.selectedIdx = 0
 		m.selectedJobID = 1
-		m.jobStats = storage.JobStats{
+		m.jobStats = listing.JobStats{
 			Done: 2, Closed: 0, Open: 2,
 		}
 		m.pendingClosed = make(map[int64]pendingState)
@@ -963,7 +992,7 @@ func TestClosedKeyUpdatesStatsFromReviewView(t *testing.T) {
 				Status: storage.JobStatusDone,
 			},
 		}
-		m.jobStats = storage.JobStats{
+		m.jobStats = listing.JobStats{
 			Done: 1, Closed: 0, Open: 1,
 		}
 		m.pendingClosed = make(map[int64]pendingState)
@@ -1033,4 +1062,93 @@ func assertJobStats(t *testing.T, m model, closed, open int) {
 	t.Helper()
 	require.Equal(t, m.jobStats.Closed, closed, "expected Closed=%d, got %d", closed, m.jobStats.Closed)
 	require.Equal(t, m.jobStats.Open, open, "expected Open=%d, got %d", open, m.jobStats.Open)
+}
+
+func TestApplyFixPatchConfirmsOtherFolder(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"own folder", "linked worktree", "changed target",
+		"temporary worktree", "temporary worktree, changed clone",
+	}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reviewed, other, third := testutil.InitTestRepo(t), testutil.InitTestRepo(t), testutil.InitTestRepo(t)
+			reviewed.WriteFile("base.txt", "fixed\n")
+			patch := reviewed.Run("diff") + "\n"
+			reviewed.Run("restore", "base.txt")
+
+			branch, target, cwd := "main", reviewed.Root, other.Root
+			temporary := strings.HasPrefix(name, "temporary")
+			switch {
+			case name == "own folder":
+				cwd = reviewed.Root
+			case name == "linked worktree":
+				branch, target, cwd = "feature", filepath.Join(t.TempDir(), "linked"), reviewed.Root
+				reviewed.Run("worktree", "add", "-q", "-b", branch, target)
+			case temporary:
+				branch = "feature"
+				reviewed.Run("branch", branch)
+				third.Run("branch", branch)
+			}
+
+			job := storage.ReviewJob{ID: 2, RepoPath: reviewed.Root, Branch: branch, JobType: storage.JobTypeFix}
+			_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/job/patch":
+					fmt.Fprint(w, patch)
+				case "/api/jobs":
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{job}}))
+				default:
+					fmt.Fprint(w, "{}")
+				}
+			})
+			m.cwdWorktreePath = filepath.ToSlash(cwd)
+			head := reviewed.Run("rev-parse", branch)
+			assertCommitted := func(result applyPatchResultMsg) {
+				require.NoError(t, result.err)
+				require.True(t, result.success)
+				assert.Equal(t, "fixed", reviewed.Run("show", branch+":base.txt"))
+			}
+
+			result := assertMsgType[applyPatchResultMsg](t, m.applyFixPatch(2, "")())
+			if name == "own folder" {
+				assert.Empty(t, result.confirmDir)
+				assertCommitted(result)
+				return
+			}
+
+			require.True(t, sameDir(target, result.confirmDir), "confirm %q", result.confirmDir)
+			assert.Equal(t, temporary, result.needWorktree)
+			asked, _ := m.handleApplyPatchResultMsg(result)
+			confirm := asked.(model)
+			require.Equal(t, viewKindWorktreeConfirm, confirm.currentView)
+			wantLine := fmt.Sprintf("Branch %q is checked out in:", branch)
+			if temporary {
+				wantLine = fmt.Sprintf("Branch %q is not checked out in any worktree of:", branch)
+			}
+			assert.Contains(t, confirm.renderWorktreeConfirmView(), wantLine+"\n  "+result.confirmDir)
+
+			canceled, cmd := pressSpecial(confirm, tea.KeyEscape)
+			assert.Nil(t, cmd)
+			assert.Equal(t, viewTasks, canceled.currentView)
+			assert.Equal(t, head, reviewed.Run("rev-parse", branch))
+
+			changed := strings.Contains(name, "changed")
+			if changed {
+				job.RepoPath = third.Root
+			}
+			_, cmd = pressSpecial(confirm, tea.KeyEnter)
+			result = assertMsgType[applyPatchResultMsg](t, cmd())
+			if changed {
+				assert.True(t, sameDir(third.Root, result.confirmDir), "confirm %q", result.confirmDir)
+				assert.Equal(t, temporary, result.needWorktree)
+				assert.Equal(t, head, reviewed.Run("rev-parse", branch))
+				assert.Equal(t, "base", third.Run("show", branch+":base.txt"))
+				return
+			}
+			assert.Empty(t, result.confirmDir)
+			assertCommitted(result)
+		})
+	}
 }

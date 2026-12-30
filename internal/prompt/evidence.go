@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/git"
 )
@@ -105,7 +106,7 @@ func evidenceFileName(n int, repoPath string) string {
 const maxEvidenceFileNameBytes = 255
 
 // trimEvidenceFileName shortens the name part of prefix+name to fit the file
-// name limit, keeping the extension and cutting on a UTF-8 boundary.
+// name limit, keeping the extension and keeping each character whole.
 func trimEvidenceFileName(prefix, name string) string {
 	if len(prefix)+len(name) <= maxEvidenceFileNameBytes {
 		return prefix + name
@@ -116,8 +117,5 @@ func trimEvidenceFileName(prefix, name string) string {
 	}
 	stem := strings.TrimSuffix(name, ext)
 	keep := maxEvidenceFileNameBytes - len(prefix) - len(ext)
-	for keep > 0 && !utf8.RuneStart(stem[keep]) {
-		keep--
-	}
-	return prefix + stem[:keep] + ext
+	return prefix + textcut.PrefixBytes(stem, keep) + ext
 }

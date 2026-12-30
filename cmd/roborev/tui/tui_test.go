@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
@@ -35,18 +35,18 @@ const testServerAddr = "http://test.invalid:9999"
 var testEndpoint = testEndpointFromURL(testServerAddr)
 
 // localhostEndpoint is a convenience DaemonEndpoint for tests using "http://localhost".
-var localhostEndpoint = daemon.DaemonEndpoint{Network: "tcp", Address: "localhost"}
+var localhostEndpoint = daemonapi.DaemonEndpoint{Network: "tcp", Address: "localhost"}
 
 // testEndpointFromURL parses a URL string into a DaemonEndpoint for tests.
 // It strips the http:// prefix and uses the host:port as the TCP address.
-func testEndpointFromURL(rawURL string) daemon.DaemonEndpoint {
-	ep, err := daemon.ParseEndpoint(rawURL)
+func testEndpointFromURL(rawURL string) daemonapi.DaemonEndpoint {
+	ep, err := daemonapi.ParseEndpoint(rawURL)
 	if err != nil {
 		// Fallback for test URLs that ParseEndpoint may reject
 		// (e.g. non-loopback hosts like test.invalid)
 		addr := strings.TrimPrefix(rawURL, "https://")
 		addr = strings.TrimPrefix(addr, "http://")
-		return daemon.DaemonEndpoint{Network: "tcp", Address: addr}
+		return daemonapi.DaemonEndpoint{Network: "tcp", Address: addr}
 	}
 	return ep
 }
@@ -1816,20 +1816,22 @@ func TestSSEPendingRefreshStateMachine(t *testing.T) {
 
 func TestIncompletePanelFixKey(t *testing.T) {
 	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.tasksEnabled = true
-	job := storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}
-	m.jobs = []storage.ReviewJob{job}
-	m.selectedIdx, m.selectedJobID = 0, 42
-	m.currentView = viewQueue
-	job.FindingCounts = nil
-	m.currentReview = &storage.Review{Job: &job, VerdictBool: new(0), StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "fail", "findings": []any{}}}
-	for range 2 {
-		result, cmd := m.Update(keyPressMsg('F'))
-		updated := result.(model)
-		assert.Nil(t, cmd)
-		assert.Contains(t, updated.flashMessage, "Rerun this panel")
-		assert.False(t, updated.reviewFixPanelOpen)
-		m.currentView = viewReview
+	for _, gitRef := range []string{"HEAD", "dirty"} {
+		m := newModel(testEndpoint, withExternalIODisabled())
+		m.tasksEnabled = true
+		job := storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}, GitRef: gitRef}
+		m.jobs = []storage.ReviewJob{job}
+		m.selectedIdx, m.selectedJobID = 0, 42
+		m.currentView = viewQueue
+		job.FindingCounts = nil
+		m.currentReview = &storage.Review{Job: &job, VerdictBool: new(0), StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "fail", "findings": []any{}}}
+		for range 2 {
+			result, cmd := m.Update(keyPressMsg('F'))
+			updated := result.(model)
+			assert.Nil(t, cmd)
+			assert.Contains(t, updated.flashMessage, "Rerun this panel")
+			assert.False(t, updated.reviewFixPanelOpen)
+			m.currentView = viewReview
+		}
 	}
 }

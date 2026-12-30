@@ -40,6 +40,9 @@ linters:
         description: Kit analyzers for test deadlines and benchtest guards in test files.
         original-url: go.kenn.io/kit/lint
         settings:
+          enable: [packagesize]
+          packagesize:
+            max-lines: 100000
           benchtest:
             enabled: true
           disable: [errtext, nohttpmux, rowserrcheck, sleeptest, sqlcheck, sqlclosecheck, testifyhelper]

@@ -1,12 +1,13 @@
 <script lang="ts">
   import {
     Button,
-    Modal,
+    ConfirmDialog,
     Notice,
     SearchInput,
     SettingsSection,
     TextInput,
     Toggle,
+    foldText,
   } from "@kenn-io/kit-ui";
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -31,7 +32,7 @@
 
   let repositories = $state<WebRepository[] | null>(null);
   let filter = $state("");
-  let query = $derived(filter.trim().toLowerCase());
+  let query = $derived(foldText(filter.trim()));
   let tracked = $derived(
     (repositories ?? []).filter((repo) => repo.review_origin),
   );
@@ -39,11 +40,11 @@
   let visible = $derived(
     Array.from(origins).filter(
       ([origin, checkouts]) =>
-        origin.toLowerCase().includes(query) ||
+        foldText(origin).includes(query) ||
         checkouts.some(
           (repo) =>
-            repo.name.toLowerCase().includes(query) ||
-            repo.root_path.toLowerCase().includes(query),
+            foldText(repo.name).includes(query) ||
+            foldText(repo.root_path).includes(query),
         ),
     ),
   );
@@ -344,7 +345,13 @@
 
 {#if removing}
   {@const repo = removing}
-  <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
+  <ConfirmDialog
+    open
+    title={`Remove ${repo.name}?`}
+    confirmLabel="Remove"
+    onconfirm={() => remove(repo)}
+    oncancel={() => (removing = null)}
+  >
     <p class="path">{repo.review_origin}</p>
     <p class="confirm">
       This stops future automatic reviews of new commits, scheduled analysis,
@@ -352,16 +359,7 @@
       still finish. Manual reviews and CI polling remain available. Past reviews
       stay in Reviews. Your files and commits don't change.
     </p>
-    {#snippet footer()}
-      <Button label="Cancel" onclick={() => (removing = null)} />
-      <Button
-        label="Remove"
-        tone="danger"
-        surface="solid"
-        onclick={() => remove(repo)}
-      />
-    {/snippet}
-  </Modal>
+  </ConfirmDialog>
 {/if}
 
 <style>

@@ -11,6 +11,8 @@ import (
 	"unicode"
 
 	"go.kenn.io/kit/search/rrf"
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -208,6 +210,9 @@ type semanticQuery struct {
 // Search runs the effective retrieval mode and loads the returned page from
 // the canonical store.
 func (service *Service) Search(ctx context.Context, params SearchParams) (SearchResult, error) {
+	if err := service.index.wait(ctx); err != nil {
+		return SearchResult{}, err
+	}
 	params = normalizeSearchParams(params)
 	health := service.health()
 	result := SearchResult{
@@ -629,7 +634,7 @@ func (service *Service) page(
 			source storage.SearchReviewSource
 		}
 		var chosen []choice
-		var chunkDocs []string
+		var excerptDocs []string
 		for _, group := range batch {
 			if len(group.Members) == 0 {
 				staleChanges = true
@@ -640,13 +645,11 @@ func (service *Service) page(
 					continue
 				}
 				chosen = append(chosen, choice{group: group, member: member, source: sources[member.DocKey]})
-				if _, lexical := group.LexicalExcerpts[member.DocKey]; member.Semantic && !lexical {
-					chunkDocs = append(chunkDocs, member.DocKey)
-				}
+				excerptDocs = append(excerptDocs, member.DocKey)
 				break
 			}
 		}
-		contents, err := service.index.mirrorContents(ctx, chunkDocs)
+		contents, err := service.index.mirrorContents(ctx, excerptDocs)
 		if err != nil {
 			return nil, err
 		}
@@ -708,7 +711,7 @@ func searchHit(
 	}
 	switch excerpt, lexical := group.LexicalExcerpts[member.DocKey]; {
 	case lexical && excerpt != "":
-		hit.Excerpt = sanitizePlainExcerpt(excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], excerpt))
 	case member.Semantic:
 		chunks := vector.Split(contents[member.DocKey], vector.SplitOptions{
 			MaxRunes: searchChunkRunes, Overlap: searchChunkOverlap,
@@ -717,9 +720,37 @@ func searchHit(
 			hit.Excerpt = sanitizePlainExcerpt(chunks[member.ChunkIndex].Text)
 		}
 	default:
-		hit.Excerpt = sanitizePlainExcerpt(member.Excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(originalExcerpt(contents[member.DocKey], member.Excerpt))
 	}
 	return hit
+}
+
+// originalExcerpt restores the review's spelling in a lexical excerpt, which the
+// index returns folded, keeping the marks that show where text was cut. An
+// excerpt with no closing mark runs to the end, so the caller's cut is the only
+// one.
+func originalExcerpt(content, excerpt string) string {
+	body, cut := strings.CutSuffix(excerpt, " … ")
+	head := ""
+	start := strings.Index(content, body)
+	end := start + len(body)
+	if start < 0 {
+		for _, mark := range []string{" … ", "… "} {
+			if rest, ok := strings.CutPrefix(body, mark); ok {
+				body, head = rest, mark
+				break
+			}
+		}
+		start, end, _ = textmatch.Find(content, body, true)
+	}
+	switch {
+	case start < 0:
+		return excerpt
+	case cut:
+		whole := textcut.PrefixBytes(content, end)
+		return head + whole[min(start, len(whole)):] + " … "
+	}
+	return head + content[start:]
 }
 
 func sourceMatchesFilters(source storage.SearchReviewSource, filters SearchFilters) bool {
@@ -753,7 +784,7 @@ func semanticPageBounded(resultCount, requestedLimit int, ceilingReached bool) b
 }
 
 func sanitizePlainExcerpt(value string) string {
-	return truncateRunes(sanitizeControls(value), excerptRuneLimit)
+	return textcut.PrefixRunes(sanitizeControls(value), excerptRuneLimit)
 }
 
 func sanitizeControls(value string) string {
@@ -764,14 +795,6 @@ func sanitizeControls(value string) string {
 		}
 		return -1
 	}, value)
-}
-
-func truncateRunes(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit])
 }
 
 func (service *Service) semanticReason(err error) string {

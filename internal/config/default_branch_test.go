@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,4 +27,15 @@ func TestRememberDefaultBranchConfigs(t *testing.T) {
 	other.CommitFile(".roborev.toml", "exclude_patterns = [\"other\"]\n", "other")
 	other.WriteFile(".roborev.toml", "exclude_patterns = [\"uncommitted\"]\n")
 	assert.Equal([]string{"other"}, config.ResolveExcludePatterns(job, other.Path(), nil, ""), "a missing default branch is not remembered")
+}
+
+func TestLoadDefaultBranchConfigStopsWithItsContext(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", "exclude_patterns = [\"first\"]\n", "first")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, _, err := config.LoadRepoConfigFromRefWithRaw(ctx, repo.Path(), "HEAD")
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

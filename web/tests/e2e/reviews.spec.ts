@@ -142,6 +142,78 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".job-row")).toHaveCount(54);
   });
 
+  test("keeps the Agent column and a range's branch whole on a phone", async ({
+    page,
+  }) => {
+    await page.route("**/api/jobs?**", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const job of body.jobs) {
+        Object.assign(job, { agent: "codex", model: "", branch: "main" });
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReviews(page);
+
+    const table = await page
+      .getByRole("region", { name: "Review jobs" })
+      .boundingBox();
+    // The text, not the cell: its padding may sit past the edge.
+    const agentRight = await page
+      .locator(".job-row .col-agent")
+      .first()
+      .evaluate((el) => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return text.getBoundingClientRect().right;
+      });
+    expect.soft(agentRight).toBeLessThanOrEqual(table!.x + table!.width);
+
+    const branch = page
+      .locator(".job-row", { has: page.locator(".git-ref", { hasText: ".." }) })
+      .first()
+      .locator(".branch-name");
+    expect
+      .soft(await branch.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeLessThanOrEqual(0);
+  });
+
+  test.describe("on a touch phone", () => {
+    // A touch device gets larger text, which leaves a range less room.
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("keeps a short branch whole beside a commit range", async ({
+      page,
+    }) => {
+      await page.route("**/api/jobs?**", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        for (const job of body.jobs) {
+          // A range review has no commit subject.
+          Object.assign(job, {
+            repo_name: "widgets",
+            branch: "main",
+            commit_subject: "",
+          });
+        }
+        await route.fulfill({ response, json: body });
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openReviews(page);
+
+      const branch = page
+        .locator(".job-row", {
+          has: page.locator(".git-ref", { hasText: ".." }),
+        })
+        .first()
+        .locator(".branch-name");
+      expect(
+        await branch.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+    });
+  });
+
   test("retries an older page that failed to load", async ({ page }) => {
     let failPages = true;
     await page.route("**/api/jobs?**", async (route) => {
@@ -746,5 +818,51 @@ test.describe.serial("native review workspace", () => {
     await expect(page).toHaveURL(new RegExp(`/reviews/${id}$`));
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(/\/reviews$/);
+  });
+
+  test("Escape closes the repository picker before the review drawer", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const picker = page.getByTitle("Filter by repository");
+    const search = page.getByRole("searchbox", { name: "Filter repos" });
+
+    await picker.click();
+    await expect(search).toBeFocused();
+    await search.fill("repo");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(drawer).toBeVisible();
+
+    // Move off the search box: the page's own shortcuts ignore keys typed there.
+    await page.keyboard.press("Tab");
+    await expect(search).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+    await expect(picker).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  });
+
+  test("Escape closes the filter dropdown before the review drawer", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const panel = page.locator(".kit-filter-dropdown__panel");
+
+    await page
+      .locator(".kit-filter-dropdown__btn", { hasText: "Filter" })
+      .click();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
   });
 });

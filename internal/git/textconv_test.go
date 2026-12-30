@@ -57,27 +57,10 @@ func TestReviewDiffsFallBackWhenTextconvFails(t *testing.T) {
 }
 
 func TestReviewDiffsKeepWorkingTextconvOutput(t *testing.T) {
-	ctx := t.Context()
 	repo, base := newTextconvTestRepo(t)
 	repo.WriteFile("notes.txt", "new note\n")
 
-	dirty, err := GetDirtyDiff(repo.Dir)
-	require.NoError(t, err)
-
-	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "change notes")
-	head := repo.HeadSHA()
-
-	commit, err := GetDiffCtx(ctx, repo.Dir, head)
-	require.NoError(t, err)
-	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
-	require.NoError(t, err)
-
-	for name, diff := range map[string]string{
-		"dirty":  dirty,
-		"commit": commit,
-		"range":  rangeDiff,
-	} {
+	for name, diff := range collectReviewDiffs(t, repo, base) {
 		assert.Contains(t, diff, "+CONV:new note", name)
 		assert.Contains(t, diff, "-CONV:old note", name)
 	}

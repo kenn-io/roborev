@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"uuid"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,9 +27,11 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -109,36 +110,21 @@ func convertAndReflowHelpRows(rows [][]helplayout.HelpItem, width int) [][]helpl
 // fullSHAPattern matches a 40-character hex git SHA (not ranges or branch names)
 var fullSHAPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
 
-// ansiEscapePattern matches ANSI escape sequences (colors, cursor movement, etc.)
-// Handles CSI sequences (\x1b[...X) and OSC sequences terminated by BEL (\x07) or ST (\x1b\\)
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]([^\x07\x1b]|\x1b[^\\])*(\x07|\x1b\\)`)
-
-// sanitizeForDisplay strips ANSI escape sequences and control characters from text
-// to prevent terminal injection when displaying untrusted content (e.g., commit messages).
+// sanitizeForDisplay prepares untrusted multiline text for the terminal.
 func sanitizeForDisplay(s string) string {
-	// Strip ANSI escape sequences
-	s = ansiEscapePattern.ReplaceAllString(s, "")
-	// Strip control characters except newline (\n) and tab (\t)
-	var result strings.Builder
-	result.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			result.WriteRune(r)
-		}
-	}
-	return result.String()
+	return streamfmt.SanitizeBlock(s)
 }
 
 type model struct {
-	endpoint             daemon.DaemonEndpoint
+	endpoint             daemonapi.DaemonEndpoint
 	daemonVersion        string
 	client               *http.Client
 	api                  *roborevclient.Client
 	glamourStyle         gansi.StyleConfig // updated when the terminal reports its background
 	jobs                 []storage.ReviewJob
-	jobStats             storage.JobStats       // aggregate done/closed/open from server
+	jobStats             listing.JobStats       // aggregate done/closed/open from server
 	jobsErr              error                  // latest full jobs-list request failure
-	cost                 *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
+	cost                 *jobcost.CostAggregate // approx agent spend for the active filter scope; nil = hidden
 	costSeq              int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq
 	status               storage.DaemonStatus
 	selectedIdx          int
@@ -200,10 +186,11 @@ type model struct {
 	filterBranchMode  bool              // True when opened via 'b' key (auto-expand repo to branches)
 
 	// Comment modal state
-	commentText     string   // The response text being typed
-	commentJobID    int64    // Job ID we're responding to
-	commentCommit   string   // Short commit SHA for display
-	commentFromView viewKind // View to return to after comment modal closes
+	commentText     string      // The response text being typed
+	commentJobID    int64       // Job ID we're responding to
+	commentDrafts   inputDrafts // Unsent text of jobs other than commentJobID
+	commentCommit   string      // Short commit SHA for display
+	commentFromView viewKind    // View to return to after comment modal closes
 
 	// Active filter (applied to queue view)
 	activeRepoFilter   []string // Empty = show all, otherwise repo root_paths to filter by
@@ -320,6 +307,7 @@ type model struct {
 	fixPlanFirst         bool                // Plan before implementing an inline fix
 	fixPromptText        string              // Editable fix prompt text
 	fixPromptJobID       int64               // Parent job ID for fix prompt modal
+	fixPromptDrafts      inputDrafts         // Text of closed fix panels, by parent job ID
 	fixShowHelp          bool                // Show help overlay in tasks view
 	patchText            string              // Current patch text for patch viewer
 	patchScroll          int                 // Scroll offset in patch viewer
@@ -367,6 +355,8 @@ type model struct {
 
 	worktreeConfirmJobID  int64  // Job ID pending worktree-apply confirmation
 	worktreeConfirmBranch string // Branch name for worktree confirmation prompt
+	worktreeConfirmDir    string // Folder the patch would be applied in
+	worktreeConfirmTemp   bool   // Applying needs a temporary worktree
 
 	// Column options modal
 	colOptionsIdx        int            // Cursor in modal
@@ -791,7 +781,7 @@ func detectCwdRepoContext(
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 
-func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
+func newModel(ep daemonapi.DaemonEndpoint, opts ...option) model {
 	var opt options
 	for _, o := range opts {
 		o(&opt)
@@ -818,7 +808,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 
 	if !opt.disableExternalIO {
 		// Read daemon version from runtime file
-		if info, err := daemon.GetAnyRunningDaemon(); err == nil && info.Version != "" {
+		if info, err := daemonapi.GetAnyRunningDaemon(); err == nil && info.Version != "" {
 			daemonVersion = info.Version
 		}
 
@@ -837,8 +827,19 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			splitListWidth = cfg.TUI.SplitListWidth
 			layoutPref = cfg.TUI.Layout
 
+			hidden, order, version := cfg.HiddenColumns, cfg.ColumnOrder, cfg.ColumnConfigVersion
 			if migrateColumnConfig(cfg) {
-				if err := config.SaveGlobal(cfg); err != nil {
+				if err := config.EditGlobal(func(doc map[string]any) {
+					if !slices.Equal(hidden, cfg.HiddenColumns) {
+						setColumnNames(doc, "hidden_columns", cfg.HiddenColumns)
+					}
+					if !slices.Equal(order, cfg.ColumnOrder) {
+						setColumnNames(doc, "column_order", cfg.ColumnOrder)
+					}
+					if version != cfg.ColumnConfigVersion {
+						setSetting(doc, "column_config_version", cfg.ColumnConfigVersion)
+					}
+				}); err != nil {
 					log.Printf("warning: failed to save migrated config: %v", err)
 				}
 			}
@@ -1449,7 +1450,7 @@ func (m model) View() tea.View {
 
 // Config holds resolved parameters for running the TUI.
 type Config struct {
-	Endpoint      daemon.DaemonEndpoint
+	Endpoint      daemonapi.DaemonEndpoint
 	RepoFilter    string
 	BranchFilter  string
 	ControlSocket string // Unix socket path for external control (default: auto)

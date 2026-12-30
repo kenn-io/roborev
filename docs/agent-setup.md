@@ -63,9 +63,11 @@ roborev daemon status
 
 `roborev quickstart --json` reports whether the daemon is running, the git hook
 is installed, the repository is registered, a review agent is configured, and
-skills are installed. Summarize what is already done and skip those steps below.
-`roborev quickstart` without `--json` also prints a configuration playbook you
-can use in steps 5 and 7.
+skills are installed. A `disabled` post-commit hook is installed, but automatic
+reviews are off because the current branch is excluded or someone paused or
+removed the repository in the web UI; `details` says which. Summarize what is
+already done and skip those steps below. `roborev quickstart` without `--json`
+also prints a configuration playbook you can use in steps 5 and 7.
 
 ### Step 3: Install the git hooks
 
@@ -97,7 +99,11 @@ Before running it, ask the user:
     pass `--no-daemon` so `init` only registers the repository.
 1. Is roborev installed through a version manager shim (mise, asdf, and
     similar)? If so, pass `--binary <shim path>` so the hooks keep working
-    after upgrades.
+    after upgrades. Pass it again each time you run `init`, which otherwise
+    picks a path itself. Daemon starts and `roborev update` keep the program
+    your hooks name while it can run, even an older roborev, unless it is
+    inside a mise or Homebrew version folder. After switching installs, remove
+    the old one or run `roborev init` with the new one.
 
 Then run, with the chosen flags:
 

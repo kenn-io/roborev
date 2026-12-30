@@ -79,7 +79,16 @@ func FindingCountsFromStructured(structured StructuredOutput) *FindingCounts {
 
 // IncompletePanelOutput removes the clean footer and older stored clean summaries.
 func IncompletePanelOutput(output string) string {
-	return strings.Replace(strings.TrimSuffix(output, "\nNo issues found.\n"), "## Summary\n\nNo issues found.\n\n**Reviewers:**", "## Summary\n\n**Reviewers:**", 1)
+	return strings.Replace(trimCleanFooter(output), "## Summary\n\nNo issues found.\n\n**Reviewers:**", "## Summary\n\n**Reviewers:**", 1)
+}
+
+// trimCleanFooter removes the footer below a summary. A summary that is only
+// that sentence has no footer, and removing it would leave an empty section.
+func trimCleanFooter(output string) string {
+	if strings.HasSuffix(output, "## Summary\n\nNo issues found.\n") {
+		return output
+	}
+	return strings.TrimSuffix(output, "\nNo issues found.\n")
 }
 
 // IncompletePanel reports a failed synthesis with no findings to fix.

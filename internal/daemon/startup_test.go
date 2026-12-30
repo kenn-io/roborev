@@ -12,12 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 	t.Run("missing TLS files", func(t *testing.T) {
 		dir := t.TempDir()
-		clientPKI := newTestPKI(t)
+		clientPKI := testutil.NewDaemonTLSFiles(t)
 		path := filepath.Join(dir, "config.toml")
 		body := fmt.Sprintf("[daemon_tls]\nca_file = %q\ncert_file = %q\nkey_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
 			clientPKI.CAFile, filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),
@@ -95,6 +96,17 @@ func TestPrepareStartupValidatesClientTLSOnlyForTCP(t *testing.T) {
 	})
 }
 
+func TestPrepareStartupRejectsRegularFileAsSocket(t *testing.T) {
+	path := filepath.Join(testutil.ShortRuntimeDir(t), "notes.txt")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "unix://" + path
+
+	_, err := PrepareStartup(cfg)
+
+	require.ErrorContains(t, err, "is not a socket")
+}
+
 func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets are not supported on Windows")
@@ -113,7 +125,7 @@ func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "unix://" + socketPath
 	_, err = PrepareStartup(cfg)
-	require.ErrorContains(t, err, "unsafe permissions")
+	require.ErrorContains(t, err, "is not mode 0700")
 	entries, err := os.ReadDir(socketDir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)

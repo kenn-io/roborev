@@ -21,8 +21,15 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -32,7 +39,7 @@ func repositoriesTestServer(t *testing.T) (*Server, context.Context) {
 	binary := filepath.Join(t.TempDir(), "roborev")
 	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755))
 	server.hookBinary = func() (string, error) { return binary, nil }
-	ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+	ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true})
 	return server, ctx
 }
 
@@ -84,7 +91,7 @@ func errorStatus(err error) int {
 
 func postCommitEnqueue(t *testing.T, server *Server, repo *testutil.TestRepo, sha string) *httptest.ResponseRecorder {
 	t.Helper()
-	return enqueueRaw(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha, Branch: "main", Source: storage.JobSourcePostCommit})
+	return enqueueRaw(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: sha, Branch: "main", Source: storage.JobSourcePostCommit})
 }
 
 // checkoutFiles records hook files and modes before an attempted change.
@@ -145,7 +152,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	response := postCommitEnqueue(t, server, repo, first)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "reviews are paused for this repository")
-	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: first})
+	enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: first})
 
 	out = setWebRepositoryPaused(t, ctx, server, repo.Path(), false)
 	row, _ = listedWebRepository(out, repo.Path())
@@ -173,11 +180,11 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	third := repo.CommitFile("a.txt", "c\n", "third")
 	response = postCommitEnqueue(t, server, repo, third)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Contains(response.Body.String(), "paused")
+	assert.Contains(response.Body.String(), "removed")
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
-	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
-	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
+	jobs, err := listing.ListJobs(server.db, "", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	assert.Len(jobs, 3)
 
@@ -303,7 +310,7 @@ func TestWebRepositoriesLocalBareOrigin(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.Body.Repositories, 2)
 	for _, row := range out.Body.Repositories {
-		assert.True(t, samePath(bare, row.ReviewOrigin), row.ReviewOrigin)
+		assert.True(t, workerpool.SamePath(bare, row.ReviewOrigin), row.ReviewOrigin)
 	}
 }
 
@@ -314,7 +321,7 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	first := repo.CommitFile("a.txt", "first\n", "first")
-	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: first})
+	enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: first})
 
 	marker := filepath.Join(t.TempDir(), "hook-calls")
 	binary := filepath.Join(t.TempDir(), "roborev")
@@ -403,7 +410,7 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				_, err := server.setWebRepositoryState(ctx, repo.RootPath, state)
 				stateDone <- err
 			}()
-			testutil.ReceiveWithTimeout(t, ready, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, ready, jobtest.WorkerStartTimeout)
 			if server.scheduledRepoMu.TryLock() {
 				server.scheduledRepoMu.Unlock()
 				t.Error("state update did not hold the repository lifecycle lock")
@@ -416,11 +423,11 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				_, err := server.humaMoveRepo(ctx, input)
 				moveDone <- err
 			}()
-			testutil.ReceiveWithTimeout(t, moveStarted, workerStartTimeout)
+			testutil.ReceiveWithTimeout(t, moveStarted, jobtest.WorkerStartTimeout)
 			close(release)
 			released = true
-			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, workerStartTimeout))
-			err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
+			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, jobtest.WorkerStartTimeout))
+			err = testutil.ReceiveWithTimeout(t, moveDone, jobtest.WorkerStartTimeout)
 			server.agentHealth.wait()
 			require.NoError(t, err)
 			oldState, err := server.db.RepoReviewState(ctx, repo.RootPath)
@@ -450,7 +457,7 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 			response := postCommitEnqueue(t, server, repo, sha)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), "paused")
-			jobs, err := server.db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
 		})
@@ -488,7 +495,7 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses shell script agent stubs")
 	}
-	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
+	register := func(t *testing.T, server *Server, path string) daemonapi.RegisterRepoResponse {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"repo_path": path})
 		require.NoError(t, err)
@@ -496,7 +503,7 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 		// The next registration can change the config this check reads.
 		server.agentHealth.wait()
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var out RegisterRepoResponse
+		var out daemonapi.RegisterRepoResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 		return out
 	}
@@ -559,7 +566,7 @@ done
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
 
-			pathWithOnlyGit(t)
+			jobtest.PathWithOnlyGit(t)
 			out := register(t, server, repo.Path())
 			assert.Empty(t, out.ReviewAgent)
 			assert.Contains(t, out.ReviewAgentProblem, "panel team")
@@ -612,17 +619,6 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 		})
 	}
-}
-
-// pathWithOnlyGit leaves only git on PATH, so no installed agent is found.
-// It needs symlinks, so callers skip Windows.
-func pathWithOnlyGit(t *testing.T) {
-	t.Helper()
-	gitPath, err := exec.LookPath("git")
-	require.NoError(t, err)
-	dir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
-	t.Setenv("PATH", dir)
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {
@@ -710,6 +706,21 @@ func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	repos, err := server.db.ListRepos()
 	require.NoError(t, err)
 	assert.Empty(t, repos)
+}
+
+func TestWebRepositoriesAddPathPastedInQuotes(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "init")
+	out, err := addWebRepository(ctx, server, `  "`+repo.Path()+`"  `)
+	if runtime.GOOS != "windows" {
+		// Quotes are legal in file names here, so the path stays as typed.
+		assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+		return
+	}
+	require.NoError(t, err)
+	_, ok := listedWebRepository(out, repo.Path())
+	assert.True(t, ok)
 }
 
 func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
@@ -806,8 +817,8 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	before := checkoutFiles(t, repo.Path())
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 	for _, request := range []struct {
 		path string
@@ -820,8 +831,8 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	} {
 		req := browserRequest(t.Context(), http.MethodPost, request.path, request.body)
 		req.AddCookie(sessions.Cookie(credentials.Ambient))
-		req.Header.Set(WebSessionHeader, credentials.Tab)
-		req.Header.Set(WebCSRFHeader, credentials.CSRF)
+		req.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+		req.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, req)
 		assert.Equal(t, http.StatusForbidden, recorder.Code, request.path)
@@ -832,7 +843,7 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	assert.Empty(t, states)
 	req := browserRequest(t.Context(), http.MethodGet, "/api/ui/repositories", nil)
 	req.AddCookie(sessions.Cookie(credentials.Ambient))
-	req.Header.Set(WebSessionHeader, credentials.Tab)
+	req.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 	assert.Equal(t, http.StatusOK, recorder.Code)
@@ -846,21 +857,19 @@ func reviewWebRepository(ctx context.Context, server *Server, path string) (*Web
 }
 
 func TestWebRepositoryReview(t *testing.T) {
-	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
+	for _, outcome := range []string{"queued", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
-			if outcome == "skipped" {
+			message := "change"
+			if outcome == "queued" {
+				message = "skipme: change"
 				repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 			}
 			if outcome == "enqueue error" {
 				server.agentHealth.wait()
 				server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
 				repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
-			}
-			message := "change"
-			if outcome == "skipped" {
-				message = "skipme: change"
 			}
 			sha := repo.CommitFile("a.txt", "a", message)
 			path := repo.Path()
@@ -898,16 +907,12 @@ func TestWebRepositoryReview(t *testing.T) {
 				require.ErrorContains(t, err, "no review agent available")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
-			case "queued":
+			default:
 				require.NoError(t, err)
 				assert.True(t, out.Body.Queued)
 				assert.Empty(t, out.Body.Reason)
-			default:
-				require.NoError(t, err)
-				assert.False(t, out.Body.Queued)
-				assert.NotEmpty(t, out.Body.Reason)
 			}
-			jobs, err := server.db.ListJobs("", "", 0, 0)
+			jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 			require.NoError(t, err)
 			if outcome == "queued" {
 				require.Len(t, jobs, 1)
@@ -927,7 +932,7 @@ func reviewWebRepositoryRequest(ctx context.Context, server *Server, path string
 
 func countJobs(t *testing.T, server *Server) int {
 	t.Helper()
-	jobs, err := server.db.ListJobs("", "", 0, 0)
+	jobs, err := listing.ListJobs(server.db, "", "", 0, 0)
 	require.NoError(t, err)
 	return len(jobs)
 }
@@ -1011,7 +1016,7 @@ func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
 	}
 	statuses := []int{}
 	for range paths {
-		err := testutil.ReceiveWithTimeout(t, errs, workerStartTimeout)
+		err := testutil.ReceiveWithTimeout(t, errs, jobtest.WorkerStartTimeout)
 		statuses = append(statuses, errorStatus(err))
 	}
 	assert.Equal(t, []int{0, 0}, statuses)
@@ -1051,8 +1056,14 @@ func TestWebRepositoriesPostCommitHook(t *testing.T) {
 
 	active := testutil.NewGitRepo(t)
 	active.CommitFile("a.txt", "a\n", "init")
-	_, err := addWebRepository(ctx, server, active.Path())
+	shim, err := os.Executable()
 	require.NoError(t, err)
+	active.WriteNamedHook("post-commit", githook.GeneratePostCommitWithBinary(shim))
+	_, err = addWebRepository(ctx, server, active.Path())
+	require.NoError(t, err)
+	body, err := os.ReadFile(filepath.Join(active.Path(), ".git", "hooks", "post-commit"))
+	require.NoError(t, err)
+	assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
 
 	removed := testutil.NewGitRepo(t)
 	removed.CommitFile("a.txt", "a\n", "init")
@@ -1296,10 +1307,10 @@ members = ["one"]
 			server, _ := repositoriesTestServer(t)
 			server.agentHealth.wait()
 			tc.setup(t, server)
-			_, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			_, err := server.humaGetStatus(t.Context(), &daemonapi.GetStatusInput{})
 			require.NoError(t, err)
 			server.agentHealth.wait()
-			status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			status, err := server.humaGetStatus(t.Context(), &daemonapi.GetStatusInput{})
 			server.agentHealth.wait()
 			require.NoError(t, err)
 			assert.Equal(t, tc.manual, status.Body.ReviewAgentsAvailable)
@@ -1321,12 +1332,12 @@ func BenchmarkIdleStatus(b *testing.B) {
 	}
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	b.Cleanup(func() { _ = server.Close() })
 	server.agentHealth.start(cfg)
 	server.agentHealth.wait()
 	for b.Loop() {
-		status, err := server.humaGetStatus(b.Context(), &GetStatusInput{})
+		status, err := server.humaGetStatus(b.Context(), &daemonapi.GetStatusInput{})
 		require.NoError(b, err)
 		require.True(b, status.Body.ReviewAgentsAvailable && status.Body.AutomaticReviewAgentsAvailable)
 		server.agentHealth.wait()

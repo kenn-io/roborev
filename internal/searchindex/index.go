@@ -9,12 +9,21 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"go.kenn.io/kit/vector/sqlitevec"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // Index owns the lexical and vector search sidecar.
 type Index struct {
+	path         string
+	attempted    chan struct{}
+	firstAttempt sync.Once
+	opened       atomic.Bool
+
 	db      *sql.DB
 	vectors *sqlitevec.Store[string, string]
 }
@@ -32,7 +41,12 @@ func (e *CapabilityError) Error() string {
 
 func (e *CapabilityError) Unwrap() error { return e.Err }
 
-type sidecarOpener func(context.Context, string) (*Index, error)
+type sidecarHandles struct {
+	db      *sql.DB
+	vectors *sqlitevec.Store[string, string]
+}
+
+type sidecarOpener func(context.Context, string) (*sidecarHandles, error)
 
 // PathFor derives the disposable search database path from the canonical
 // review database path.
@@ -43,20 +57,64 @@ func PathFor(canonicalPath string) string {
 	return canonicalPath + ".search.db"
 }
 
+// New leaves the sidecar unopened until the reconciler starts.
+func New(path string) *Index {
+	return &Index{path: path, attempted: make(chan struct{})}
+}
+
 // Open opens or creates a sidecar. Schema mismatches and confirmed SQLite
 // corruption are rebuilt; runtime capability failures preserve existing data.
 func Open(ctx context.Context, path string) (*Index, error) {
-	return openWithRecovery(ctx, path, openOnce)
+	index := New(path)
+	if err := index.open(ctx); err != nil {
+		return nil, err
+	}
+	return index, nil
 }
 
-func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*Index, error) {
+// Only the reconciler opens a deferred index. Publish both handles together
+// before waking searches, including when a retry succeeds.
+func (index *Index) open(ctx context.Context) error {
+	if index.opened.Load() {
+		return ctx.Err()
+	}
+	// Release waiting searches even if shutdown won the race with startup.
+	defer index.finishAttempt()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ready, err := openWithRecovery(ctx, index.path, openOnce)
+	if err == nil {
+		index.db, index.vectors = ready.db, ready.vectors
+		index.opened.Store(true)
+	}
+	return err
+}
+
+func (index *Index) finishAttempt() {
+	index.firstAttempt.Do(func() { close(index.attempted) })
+}
+
+func (index *Index) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-index.attempted:
+		if !index.opened.Load() {
+			return &ModeError{Status: 503, Reason: "search database is unavailable"}
+		}
+		return nil
+	}
+}
+
+func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*sidecarHandles, error) {
 	index, err := opener(ctx, path)
 	if err == nil {
 		return index, nil
 	}
 	var capabilityErr *CapabilityError
 	var mismatchErr *schemaMismatchError
-	if errors.As(err, &capabilityErr) || (!errors.As(err, &mismatchErr) && !isSQLiteCorruption(err)) {
+	if ctx.Err() != nil || errors.As(err, &capabilityErr) || (!errors.As(err, &mismatchErr) && !isSQLiteCorruption(err)) {
 		return nil, err
 	}
 	if err := removeSidecarFiles(path); err != nil {
@@ -69,7 +127,12 @@ func openWithRecovery(ctx context.Context, path string, opener sidecarOpener) (*
 	return index, nil
 }
 
-func openOnce(ctx context.Context, path string) (_ *Index, err error) {
+func openOnce(ctx context.Context, path string) (_ *sidecarHandles, err error) {
+	// The index stores and compares folded text, and this database can open
+	// without the main one.
+	if err := storage.RegisterSQLFunctions(); err != nil {
+		return nil, err
+	}
 	newFile, err := isNewSidecar(path)
 	if err != nil {
 		return nil, err
@@ -106,6 +169,8 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 		return nil, err
 	} else if err := upgradeSidecar(ctx, db); err != nil {
 		return nil, err
+	} else if _, err := db.ExecContext(ctx, refoldFTSRowsSQL); err != nil { // after a version 2 upgrade too
+		return nil, fmt.Errorf("refold search sidecar text: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS review_mirror_group_key ON review_mirror(group_key)`); err != nil {
 		return nil, fmt.Errorf("create search sidecar group index: %w", err)
@@ -129,7 +194,7 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 			return nil, err
 		}
 	}
-	return &Index{db: db, vectors: vectors}, nil
+	return &sidecarHandles{db: db, vectors: vectors}, nil
 }
 
 func isNewSidecar(path string) (bool, error) {
@@ -239,5 +304,8 @@ func removeSidecarFiles(path string) error {
 
 // Close closes the sidecar database.
 func (index *Index) Close() error {
+	if index.db == nil {
+		return nil
+	}
 	return index.db.Close()
 }

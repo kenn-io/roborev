@@ -111,7 +111,7 @@ type = "beads"
 | Event | When it fires |
 |-------|--------------|
 | `review.started` | A review job starts processing |
-| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for task jobs such as `roborev run`, `analyze`, and `insights`) |
+| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for background fixes and task jobs such as `roborev run`, `analyze`, and `insights`) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
 | `review.closed` | A review is marked closed, by you or by [`auto_close_passing_reviews`](/docs/configuration/#auto-close-passing-reviews) |
@@ -182,6 +182,9 @@ type = "kata"
 Reviews you start yourself, such as `roborev review`, have no source. A hook
 with a non-empty `sources` list never runs for them.
 
+Goal reviews don't match any of these sources either, so leave `sources` out of
+`goal_review.*` hooks or they never run.
+
 ## Template Variables
 
 Use `{var}` syntax in your `command` string to inject event data. Variables are
@@ -204,7 +207,7 @@ command = 'echo "{error}"'
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
 | `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
-| `{verdict}` | `P` (pass) or `F` (fail); empty for task jobs | `review.completed` only |
+| `{verdict}` | `P` (pass) or `F` (fail); empty for background fixes and task jobs | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
 
@@ -510,8 +513,11 @@ running moves to the new commit when it finishes. If you rebase and resolve
 conflicts that change a commit's diff, the review for that commit is not
 remapped (since the code it reviewed no longer matches).
 
-The hook runs silently. If `roborev` is not on `PATH` or the daemon is not
-running, the hook exits without error and does not block git operations.
+The hook runs silently and starts the daemon if it is not running. It does not
+start a daemon that a service manager runs. If that daemon is stopped during the
+rebase or amend, the reviews stay on the old commits. If `roborev` is not on
+`PATH` or the daemon can't start, the hook exits without error and git finishes
+normally.
 
 ## Debugging
 

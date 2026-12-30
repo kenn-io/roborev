@@ -17,13 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type fakeBackend struct {
 	Backend
 	statusFn       func(context.Context) (*storage.DaemonStatus, error)
-	listReposFn    func(context.Context, ReposQuery) ([]storage.RepoWithCount, error)
-	listBranchesFn func(context.Context, string) ([]storage.BranchWithCount, error)
+	listReposFn    func(context.Context, ReposQuery) ([]listing.RepoWithCount, error)
+	listBranchesFn func(context.Context, string) ([]listing.BranchWithCount, error)
 	listJobsFn     func(context.Context, JobsQuery) (JobsPage, error)
 	getReviewFn    func(context.Context, ReviewRef) (*storage.Review, error)
 	listCommentsFn func(context.Context, CommentRef) ([]storage.Response, error)
@@ -38,14 +39,18 @@ func (f *fakeBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 	return f.statusFn(ctx)
 }
 
-func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
+func (f *fakeBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
+	return &storage.Repo{RootPath: path}, nil
+}
+
+func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]listing.RepoWithCount, error) {
 	if f.listReposFn == nil {
 		return nil, nil
 	}
 	return f.listReposFn(ctx, q)
 }
 
-func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
+func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error) {
 	if f.listBranchesFn == nil {
 		return nil, nil
 	}
@@ -478,6 +483,17 @@ func TestListJobsAppliesLimitsAndTrimsRows(t *testing.T) {
 	assert.Equal(defaultJobLimit, got.Limit)
 }
 
+func TestListJobsRejectsInvalidPanelRun(t *testing.T) {
+	session := connectSession(t, &fakeBackend{})
+	for _, run := range []string{"invalid", "00000000-0000-0000-0000-000000000000"} {
+		result := callTool(t, session, "roborev_list_jobs", map[string]any{"panel_run": run})
+		require.True(t, result.IsError)
+		var failure toolErrorOutput
+		decodeText(t, result, &failure)
+		assert.Equal(t, ErrorCodeInvalidArgument, failure.Error.Code)
+	}
+}
+
 func TestListJobsReportsSkipReason(t *testing.T) {
 	const reason = "all changed files are excluded by exclude_patterns"
 	backend := &fakeBackend{listJobsFn: func(_ context.Context, _ JobsQuery) (JobsPage, error) {
@@ -505,13 +521,15 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		lookupErr error
 		state     string
 	}{
+		{"running analysis", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusRunning}}, nil, "pending"},
+		{"failed analysis", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusFailed, Error: "agent failed"}}, nil, "failed"},
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
 		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
 		{"no job by full SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
 		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
-		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
-		{"task by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, Status: storage.JobStatusQueued}}, nil, ""},
+		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "pending"},
+		{"task by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, Status: storage.JobStatusQueued}}, nil, "pending"},
 		{"failed", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed, Error: "agent failed"}}, nil, "failed"},
 		{"canceled", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusCanceled}}, nil, "canceled"},
 		{"skipped by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: "no matching files"}}, nil, "skipped"},
@@ -567,26 +585,33 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 }
 
 func TestGetReviewFinishesDuringLookup(t *testing.T) {
-	calls := 0
-	backend := &fakeBackend{
-		getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
-			calls++
-			if calls == 1 {
-				return nil, NewError(ErrorCodeNotFound, "review not found")
+	for _, job := range []storage.ReviewJob{
+		{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone},
+		{ID: 9, JobType: storage.JobTypeTask, AnalysisType: "refactor", Status: storage.JobStatusDone},
+	} {
+		t.Run(string(job.JobType), func(t *testing.T) {
+			calls := 0
+			backend := &fakeBackend{
+				getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
+					calls++
+					if calls == 1 {
+						return nil, NewError(ErrorCodeNotFound, "review not found")
+					}
+					return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
+				},
+				listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+					return JobsPage{Jobs: []storage.ReviewJob{job}}, nil
+				},
 			}
-			return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
-		},
-		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
-			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}}, nil
-		},
+			result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
+			require.False(t, result.IsError)
+			var out map[string]any
+			decodeText(t, result, &out)
+			assert.Equal(t, 2, calls)
+			assert.Equal(t, "done", out["output"])
+			assert.NotContains(t, out, "review_state")
+		})
 	}
-	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
-	require.False(t, result.IsError)
-	var out map[string]any
-	decodeText(t, result, &out)
-	assert.Equal(t, 2, calls)
-	assert.Equal(t, "done", out["output"])
-	assert.NotContains(t, out, "review_state")
 }
 
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
@@ -663,13 +688,13 @@ func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
 	decodeText(t, result, &out)
 	require.NotNil(t, out.Job)
 	assert.Nil(t, out.SynthesisJobID, "a synthesis parent does not point elsewhere")
-	assert.Len(t, queries, 1, "only member detail looks up its run")
+	assert.Equal(t, []JobsQuery{{PanelRun: run}, {PanelRun: run}}, queries)
 }
 
 func TestBackendErrorsCarryStableCodes(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]storage.RepoWithCount, error) {
+	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]listing.RepoWithCount, error) {
 		return nil, NewError(ErrorCodeUnavailable, "daemon is restarting")
 	}}
 	session := connectSession(t, backend)
@@ -773,6 +798,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				// An empty-type legacy task and panel member must not shadow
 				// the canonical review job.
 				return JobsPage{Jobs: []storage.ReviewJob{
+					{ID: 14, GitRef: "abc123", Source: storage.JobSourceAutoDesign, JobType: storage.JobTypeReview, Status: storage.JobStatusDone},
 					{ID: 12, GitRef: "abc123"},
 					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123", CommitID: &commitID},
 					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID},

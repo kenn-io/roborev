@@ -105,6 +105,14 @@ func TestFormatterTTYRendersPlainText(t *testing.T) {
 	fix.assertContains(t, "Summary: Updates docs.")
 }
 
+func TestFormatterFlushCleansTerminalOutput(t *testing.T) {
+	fix := newFixture(true, "plain")
+	_, err := io.WriteString(fix.f, "exe\u009b.\u202epng")
+	require.NoError(t, err)
+	fix.f.Flush()
+	fix.assertContains(t, "exe.png")
+}
+
 func TestRenderLogWithPreservesUnknownEventJSONForOtherAgents(t *testing.T) {
 	tests := []struct {
 		name, agent, line string
@@ -521,6 +529,12 @@ func TestFormatter_CodexRendering(t *testing.T) {
 			},
 		},
 		{
+			// The 80-byte limit falls inside a two-byte letter.
+			name:     "Codex Command Truncation Keeps Whole Letters",
+			events:   []string{fmt.Sprintf(`{"type":"item.started","item":{"type":"command_execution","command":"bash -lc echo %s"}}`, strings.Repeat("ж", 50))},
+			contains: []string{"bash -lc echo " + strings.Repeat("ж", 31) + "..."},
+		},
+		{
 			name:     "Codex Reasoning Displayed",
 			events:   []string{`{"type":"item.completed","item":{"type":"reasoning","text":"**Reviewing error handling changes**"}}`},
 			contains: []string{"Reviewing error handling changes"},
@@ -618,6 +632,7 @@ func TestSanitizeControlKeepNewlines(t *testing.T) {
 		input string
 		want  string
 	}{
+		{"C1 and bidi controls", "exe\u009b.\u202epng", "exe.png"},
 		{"plain", "hello", "hello"},
 		{"newlines preserved", "line1\nline2", "line1\nline2"},
 		{"crlf normalized", "line1\r\nline2\rline3", "line1\nline2\nline3"},
@@ -671,6 +686,13 @@ func TestResolveColorProfile(t *testing.T) {
 			assert.Equal(t, tc.want(), ResolveColorProfile())
 		})
 	}
+}
+
+func TestRenderMarkdownLineEndings(t *testing.T) {
+	render := func(text string) []string {
+		return RenderMarkdownLines(text, 80, 80, GlamourStyle(), 2, termenv.Ascii)
+	}
+	assert.Equal(t, render("first\n\nsecond"), render("first\r\n\rsecond"))
 }
 
 func TestRenderMarkdownLinesNoColor(t *testing.T) {
@@ -733,4 +755,30 @@ func TestLooksLikeJSON(t *testing.T) {
 	} {
 		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
 	}
+}
+
+func TestRenderMarkdownLinesTags(t *testing.T) {
+	const input = "Expected Array<User> here; remove the <div> wrapper."
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), input)
+}
+
+func TestRenderMarkdownLinesInlineEntities(t *testing.T) {
+	const input = "Replace `&` with `&amp;` and `<` with `&lt;`."
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	assert.Contains(t, got, "&amp;")
+	assert.Contains(t, got, "&lt;")
+}
+
+func TestRenderMarkdownLinesTableLinkCode(t *testing.T) {
+	const input = "| Command |\n| --- |\n| [Use `&amp;`](https://example.com) |"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Use &amp;")
+}
+
+func TestRenderMarkdownLinesImageCode(t *testing.T) {
+	const input = "![Run `a && b`](test.png)"
+	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
+	assert.Contains(t, strings.Join(lines, "\n"), "Run a && b")
 }

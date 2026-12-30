@@ -78,7 +78,10 @@ func (r subprocessEnqueueMetadataReader) CurrentBranch() string {
 }
 
 func (r subprocessEnqueueMetadataReader) Resolve(ref string) (string, error) {
-	return ResolveSHACtx(r.ctx, r.repoPath, ref)
+	if IsEmptyTree(ref) {
+		return ResolveSHACtx(r.ctx, r.repoPath, ref)
+	}
+	return ResolveCommitCtx(r.ctx, r.repoPath, ref)
 }
 
 func (r subprocessEnqueueMetadataReader) CommitInfo(ref string) (*CommitInfo, error) {

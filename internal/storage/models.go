@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"slices"
 	"strings"
@@ -89,13 +90,14 @@ const (
 
 // Job source values identify daemon-created automation rows.
 const (
-	JobSourceScheduled    = "scheduled"
-	JobSourceRebuttal     = "rebuttal"
-	JobSourceAutoDesign   = "auto_design"
-	JobSourceCI           = "ci"
-	JobSourceCIBranch     = "ci_branch"
-	JobSourceReviewPrompt = "review_prompt"
-	JobSourcePostCommit   = "post_commit"
+	JobSourceScheduled           = "scheduled"
+	JobSourceRebuttal            = "rebuttal"
+	JobSourceAutoDesign          = "auto_design"
+	JobSourceAutoDesignDuplicate = "auto_design_duplicate"
+	JobSourceCI                  = "ci"
+	JobSourceCIBranch            = "ci_branch"
+	JobSourceReviewPrompt        = "review_prompt"
+	JobSourcePostCommit          = "post_commit"
 )
 
 type ReviewJob struct {
@@ -323,12 +325,12 @@ const NonVotingBanner = "> **Non-voting reviewer.** This review is advisory only
 	"it was excluded from panel synthesis and did not affect the verdict.\n\n"
 
 // LegacyCommentLookupTarget returns the legacy commit-comment lookup key for
-// this job. Only single-commit review rows are eligible: dirty jobs may carry a
+// this job. Include single-commit panels. Dirty jobs may carry a
 // base HEAD commit_id for session reuse, but that base is not the reviewed
 // subject and must not pull commit-scoped comments into dirty-review prompts.
 func (j ReviewJob) LegacyCommentLookupTarget() (commitID int64, fallbackSHA string) {
 	if j.IsDirtyJob() || strings.Contains(j.GitRef, "..") ||
-		j.UsesStoredPrompt() || j.IsSynthesisJob() {
+		j.UsesStoredPrompt() || (j.IsSynthesisJob() && j.GitRef == "dirty") {
 		return 0, ""
 	}
 	if j.CommitID != nil {
@@ -611,4 +613,23 @@ func RubricID(reviewType string, digest *string) string {
 		return ""
 	}
 	return reviewType + "@" + (*digest)[:16]
+}
+
+// BatchReviewResult holds the output of a single review job within a panel run.
+type BatchReviewResult struct {
+	JobID                 int64          `json:"job_id"`
+	Agent                 string         `json:"agent"`
+	ReviewType            string         `json:"review_type"`
+	PanelMemberName       string         `json:"panel_member_name,omitempty"`
+	Output                string         `json:"output"`
+	VerdictBool           *int           `json:"verdict_bool,omitempty"`
+	StructuredOutput      jsontext.Value `json:"structured_output,omitempty"`
+	MinSeverity           string         `json:"min_severity,omitempty"`
+	Status                string         `json:"status"` // "done", "failed", "skipped", etc.
+	Error                 string         `json:"error"`
+	SkipReason            string         `json:"skip_reason,omitempty"`
+	PanelMemberConfigJSON string         `json:"panel_member_config_json,omitempty"`
+	StartedAt             string         `json:"started_at,omitempty"`
+	FinishedAt            string         `json:"finished_at,omitempty"`
+	TokenUsage            string         `json:"token_usage,omitempty"`
 }

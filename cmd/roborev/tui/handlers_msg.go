@@ -1973,10 +1973,7 @@ func (m model) handleCommentResultMsg(
 	if msg.err != nil {
 		m.err = msg.err
 	} else {
-		if m.commentJobID == msg.jobID {
-			m.commentText = ""
-			m.commentJobID = 0
-		}
+		m.clearPostedComment(msg.jobID, msg.comment)
 		// A synthesized failed-job review has no persisted review row
 		// (ID == 0): the refresh fetch below would 404 against
 		// /api/review and the just-created comment would never appear.
@@ -2422,6 +2419,7 @@ func (m model) handleFixTriggerResultMsg(
 ) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.err = msg.err
+		m.restoreFailedFixPrompt(msg.parentJobID, msg.prompt)
 		m.setFlash(fmt.Sprintf(
 			"Fix failed: %v", msg.err,
 		), 3*time.Second, viewTasks)
@@ -2463,9 +2461,11 @@ func (m model) handleApplyPatchResultMsg(
 	if msg.success && !msg.commitFailed {
 		actionCmd = m.reportAction(telemetry.EventFindingFixed, nil)
 	}
-	if msg.needWorktree {
+	if msg.confirmDir != "" {
 		m.worktreeConfirmJobID = msg.jobID
 		m.worktreeConfirmBranch = msg.branch
+		m.worktreeConfirmDir = msg.confirmDir
+		m.worktreeConfirmTemp = msg.needWorktree
 		m.currentView = viewKindWorktreeConfirm
 		return m, nil
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/configedit"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/secretref"
 
@@ -285,7 +286,7 @@ type Config struct {
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
 	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
-	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/."`
+	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/. Requires daemon restart."`
 	Remote                     RemoteConfig                    `toml:"remote"`
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
@@ -305,6 +306,7 @@ type Config struct {
 	DefaultBackupModel         string                          `toml:"default_backup_model"`
 	JobTimeoutMinutes          int                             `toml:"job_timeout_minutes"`
 	IsolateReviews             bool                            `toml:"isolate_reviews" comment:"Run committed reviews in daemon-owned detached checkouts."`
+	ReviewAvoidAuthorAgent     bool                            `toml:"review_avoid_author_agent" comment:"Use the backup agent for reviews when the review agent wrote the commits."`
 	PostCommitBatchSize        int                             `toml:"post_commit_batch_size" comment:"Enqueue an automatic post-commit review after this many commits. Values below 2 disable the count threshold."`
 	PostCommitQuietPeriod      string                          `toml:"post_commit_quiet_period" comment:"Enqueue pending post-commit reviews after this long without a new commit, such as 5m. Empty or 0 disables the timer."`
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
@@ -606,7 +608,14 @@ func validateACPAgentConfigs(configs ACPAgentConfigs) error {
 }
 
 func validateAgentReferences(cfg any) error {
-	return walkAgentReferences(reflect.ValueOf(cfg), "", func(path, name string) error {
+	return checkAgentReferences(cfg, false)
+}
+
+func checkAgentReferences(cfg any, reasoningOnly bool) error {
+	return walkAgentReferences(reflect.ValueOf(cfg), "", func(path, name string, reasoning bool) error {
+		if reasoning != reasoningOnly {
+			return nil
+		}
 		if err := agentname.ValidateReference(name); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -614,17 +623,10 @@ func validateAgentReferences(cfg any) error {
 	})
 }
 
-func isAgentKey(tag string) bool {
-	if tag == "agent" || strings.HasSuffix(tag, "_agent") {
-		return true
-	}
-	return strings.Contains(tag, "_agent_")
-}
-
 // walkAgentReferences calls visit for every agent name a config struct sets:
 // agent settings (including reasoning overrides), "agents" slices, and the keys of
 // "reviews" maps. The path is the dotted TOML key that holds the name.
-func walkAgentReferences(value reflect.Value, path string, visit func(path, name string) error) error {
+func walkAgentReferences(value reflect.Value, path string, visit func(path, name string, reasoning bool) error) error {
 	if !value.IsValid() {
 		return nil
 	}
@@ -651,15 +653,16 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 		}
 		field := value.Field(i)
 
-		if field.Kind() == reflect.String && isAgentKey(tag) {
-			if err := visit(fieldPath, field.String()); err != nil {
+		reasoning := strings.Contains(tag, "_agent_")
+		if field.Kind() == reflect.String && (tag == "agent" || strings.HasSuffix(tag, "_agent") || reasoning) {
+			if err := visit(fieldPath, field.String(), reasoning); err != nil {
 				return err
 			}
 			continue
 		}
 		if field.Kind() == reflect.Slice && tag == "agents" {
 			for j := range field.Len() {
-				if err := visit(fmt.Sprintf("%s[%d]", fieldPath, j), field.Index(j).String()); err != nil {
+				if err := visit(fmt.Sprintf("%s[%d]", fieldPath, j), field.Index(j).String(), false); err != nil {
 					return err
 				}
 			}
@@ -673,7 +676,7 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 			for _, key := range keys {
 				entryPath := fmt.Sprintf("%s.%v", fieldPath, key.Interface())
 				if tag == "reviews" {
-					if err := visit(entryPath, fmt.Sprint(key.Interface())); err != nil {
+					if err := visit(entryPath, fmt.Sprint(key.Interface()), false); err != nil {
 						return err
 					}
 				}
@@ -947,6 +950,7 @@ type RepoConfig struct {
 	ReviewGuidelinesSupersedeGlobal bool                            `toml:"review_guidelines_supersede_global" comment:"Use repo review_guidelines instead of appending global review_guidelines."`
 	JobTimeoutMinutes               int                             `toml:"job_timeout_minutes" comment:"Override the review job timeout in minutes for this repo."`
 	IsolateReviews                  *bool                           `toml:"isolate_reviews" comment:"Run committed reviews in daemon-owned detached checkouts for this repo."`
+	ReviewAvoidAuthorAgent          *bool                           `toml:"review_avoid_author_agent" comment:"Use the backup agent for reviews in this repo when the review agent wrote the commits."`
 	HookTimeoutSeconds              int                             `toml:"hook_timeout_seconds" comment:"Override the post-commit hook request timeout (in seconds) for this repo. Useful for large repos where the enqueue handler's git calls are slow. 0 or negative inherits the global / platform default."`
 	ExcludedBranches                []string                        `toml:"excluded_branches" comment:"Branches that should be skipped for automatic review in this repo."`
 	ExcludedBranchPatterns          []string                        `toml:"excluded_branch_patterns" comment:"Branch glob patterns that should be skipped for automatic post-commit review in this repo."`
@@ -1892,7 +1896,7 @@ func validateRepoConfigScope(md toml.MetaData) error {
 			"goal_review.kata_gate",
 		)
 	}
-	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning"} {
+	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning", "complete_merged_reviews", "sandbox_reviews"} {
 		if md.IsDefined("ci", key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",
@@ -2088,7 +2092,7 @@ func ResolveReuseReviewSessionLookbackFromConfig(
 // (nil, nil) if the file doesn't exist at that ref. Returns an error
 // for unexpected git failures (bad repo, corrupted objects, etc.).
 func LoadRepoConfigFromRef(repoPath, ref string) (*RepoConfig, error) {
-	cfg, _, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+	cfg, _, err := LoadRepoConfigFromRefWithRaw(context.Background(), repoPath, ref)
 	return cfg, err
 }
 
@@ -2115,8 +2119,8 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // LoadRepoConfigFromRefWithRaw loads typed and raw repository configuration
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
-func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
+func LoadRepoConfigFromRefWithRaw(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadPolicyFile(ctx, repoPath, ref, ".roborev.toml")
 	if err != nil {
 		if errors.Is(err, git.ErrUnresolvedLink) {
 			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
@@ -2171,7 +2175,7 @@ func LoadRepoConfigWithFallback(
 ) (RepoConfigSource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := LoadRepoConfigFromRefWithRaw(context.Background(), repoPath, ref)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}
@@ -2390,6 +2394,15 @@ func ResolveIsolateReviewsFromConfig(repoCfg *RepoConfig, globalCfg *Config) boo
 		return *repoCfg.IsolateReviews
 	}
 	return globalCfg != nil && globalCfg.IsolateReviews
+}
+
+// ResolveReviewAvoidAuthorAgentFromConfig returns whether a review should avoid
+// the agent that wrote the commits. It applies repo > global > default false.
+func ResolveReviewAvoidAuthorAgentFromConfig(repoCfg *RepoConfig, globalCfg *Config) bool {
+	if repoCfg != nil && repoCfg.ReviewAvoidAuthorAgent != nil {
+		return *repoCfg.ReviewAvoidAuthorAgent
+	}
+	return globalCfg != nil && globalCfg.ReviewAvoidAuthorAgent
 }
 
 // ResolveAutoClosePassingReviews returns whether passing reviews should
@@ -2787,9 +2800,23 @@ func cloneACPAgentConfig(cfg ACPAgentConfig) ACPAgentConfig {
 	return cfg
 }
 
-// SaveGlobal saves the global configuration
-func SaveGlobal(cfg *Config) error {
-	return SaveGlobalTo(GlobalConfigPath(), cfg)
+// EditGlobal applies change to the settings decoded from the global config
+// file and writes back only what it changed, so comments, unknown settings,
+// and untouched lines stay as written.
+func EditGlobal(change func(doc map[string]any)) error {
+	path := GlobalConfigPath()
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := configedit.Edit(data, configedit.Rules{}, func(doc map[string]any) error {
+		change(doc)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return writeGlobalFile(path, edited, false)
 }
 
 // SaveGlobalTo saves the global configuration to a specific path.

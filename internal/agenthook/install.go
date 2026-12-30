@@ -43,6 +43,7 @@ type InstallOptions struct {
 	Timeout           time.Duration
 	DryRun            bool
 	ReplaceForeign    bool
+	ReplaceMoved      bool
 	// StopForm registers ZCode's lifecycle-control hook form (Stop,
 	// PreToolUse, PostToolUse) instead of the scheduled-event form. ZCode
 	// does not dispatch those events on the versions tested; the switch
@@ -366,6 +367,7 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 	kitOpts := kitagenthook.InstallOptions{
 		ConfigPath:     opts.ConfigPath,
 		ReplaceForeign: opts.ReplaceForeign,
+		ReplaceMoved:   opts.ReplaceMoved,
 		Executable:     opts.Executable,
 		Command:        command,
 		Marker:         agentHookMarker,

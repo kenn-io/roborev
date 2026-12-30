@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 func TestGoalGateEmptyBodyReturnsGoalGateResponse(t *testing.T) {
@@ -18,7 +20,7 @@ func TestGoalGateEmptyBodyReturnsGoalGateResponse(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(response, request)
 
 	require.Equal(t, http.StatusBadRequest, response.Code)
-	var body GoalGateResponse
+	var body daemonapi.GoalGateResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal(t, 1, body.Version)
 	assert.Equal(t, "error", body.Status)
@@ -38,23 +40,4 @@ func TestGoalGateOpenAPIAdvertisesJSONOnly(t *testing.T) {
 	requestSchema := api.OpenAPI().Components.Schemas.Map()["GoalGateRequest"]
 	require.NotNil(t, requestSchema)
 	assert.NotContains(t, requestSchema.Properties, "$schema")
-}
-
-func TestGoalGateClientRetainsRejectionDetails(t *testing.T) {
-	for _, code := range []int{http.StatusBadRequest, http.StatusServiceUnavailable} {
-		t.Run(http.StatusText(code), func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(code)
-				_, _ = w.Write([]byte(`{"version":1,"status":"error","mode":"block","blocked":true,"findings":[],"error":"Synthetic gate rejection"}`))
-			}))
-			defer server.Close()
-			client := &HTTPClient{baseURL: server.URL, httpClient: server.Client()}
-			response, err := client.GoalReview(t.Context(), GoalGateRequest{RepoPath: "/workspace/project"})
-			require.ErrorContains(t, err, "Synthetic gate rejection")
-			require.NotNil(t, response)
-			assert.Equal(t, "error", response.Status)
-			assert.True(t, response.Blocked)
-		})
-	}
 }

@@ -29,6 +29,24 @@ func TestReviewFixPanelOpenFromReview(t *testing.T) {
 	assertView(t, got, viewReview)
 }
 
+func TestReviewFixPanelRejectsDirtyReview(t *testing.T) {
+	t.Parallel()
+	job := makeJob(42)
+	job.GitRef = "dirty"
+	m := initTestModel(
+		withCurrentView(viewReview),
+		withReview(&storage.Review{JobID: job.ID, Job: &job}),
+		withTasksEnabled(true),
+	)
+
+	got, cmd := pressKey(m, 'F')
+
+	assert.Nil(t, cmd)
+	assertFixPanelClosed(t, got)
+	assertView(t, got, viewReview)
+	assert.Contains(t, got.flashMessage, "roborev fix 42 in your checkout")
+}
+
 func TestReviewFixPanelTabTogglesReviewFocus(t *testing.T) {
 	t.Parallel()
 	job := makeJob(1)

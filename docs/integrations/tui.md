@@ -222,7 +222,8 @@ Outside a checkout, it shows every repo.
 - `filter_repo = false` in the `[tui]` section turns off the repository filter.
 - `filter_branch = false` in the `[tui]` section turns off the branch filter.
 - Auto-filters can be cleared with `Esc`.
-- CLI flags (`--repo`, `--branch`) take priority and lock the filter.
+- CLI flags (`--repo`, `--branch`) take priority and lock the filter. `Esc`
+    skips locked filters.
 
 To show all repositories and branches at startup, add this to
 `~/.roborev/config.toml`:
@@ -561,7 +562,7 @@ identity. External tools can read this file to discover running TUI instances.
 | Command | Description |
 |---------|-------------|
 | `set-filter` | Set repo and/or branch filter (resolves display names to paths) |
-| `clear-filter` | Clear active filters |
+| `clear-filter` | Set `repo` or `branch` to `true` in `params` to clear that filter. Omit `params` or send `{}` to clear both. If a filter it would clear was set with `--repo` or `--branch` at startup, the command returns an error and clears neither. |
 | `set-hide-closed` | Toggle hide-closed state |
 | `select-job` | Select a job by ID (rejects jobs hidden by filters) |
 | `set-view` | Switch between `queue` and `tasks` views |

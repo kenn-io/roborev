@@ -1,0 +1,688 @@
+package jobcost
+
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
+	"go.kenn.io/roborev/internal/testutil"
+)
+
+func TestTokenCostCandidateQueriesSeekStartedAtIndex(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name  string
+		build func(int64, int, time.Time, uuid.UUID) (string, []any)
+	}{
+		{"costs", listTokenCostCandidatesQuery},
+		{"logs", listTokenUsageLogCandidatesQuery},
+		{"due costs", func(afterJobID int64, limit int, startedAfter time.Time, machineID uuid.UUID) (string, []any) {
+			return listDueTokenCostCandidatesQuery(afterJobID, limit, startedAfter, time.Now(), machineID)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, args := tc.build(0, 20, cutoff, machineID)
+			plan := storagetest.QueryPlan(t, db, query, args...)
+			assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_source_started (source_machine_id=? AND <expr>>?)")
+		})
+	}
+}
+
+func TestMigrationMakesLegacyLocalJobEligibleForTokenReconciliation(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	_, jobs := storagetest.SeedJobs(t, db, filepath.Join(t.TempDir(), "repo"), 1)
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = datetime('now'),
+		    finished_at = datetime('now'), session_id = 'legacy-session',
+		    agent_invoked = 1, token_usage = '', source_machine_id = NULL
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	storagetest.ForgetSchemaVersion(t, db)
+	require.NoError(t, db.Close())
+
+	db, err = storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	var sourceMachineID uuid.UUID
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT source_machine_id FROM review_jobs WHERE id = ?`, jobs[0].ID,
+	).Scan(&sourceMachineID))
+	assert.Equal(t, machineID, sourceMachineID)
+	var historyCount int
+	require.NoError(t, db.QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM review_job_session_history
+		WHERE source_machine_id = ? AND session_id = 'legacy-session'`,
+		machineID,
+	).Scan(&historyCount))
+	assert.Equal(t, 1, historyCount)
+
+	candidates, err := ListTokenCostCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	assert.Equal(t, jobs[0].ID, candidates[0].JobID)
+}
+
+func TestListTokenCostCandidatesSelectsRecoverableTerminalJobs(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-candidates", 14)
+
+	seeds := []struct {
+		status       storage.JobStatus
+		sessionID    string
+		agentInvoked bool
+		tokenUsage   string
+	}{
+		{storage.JobStatusDone, "done-session", true, `{}`},
+		{storage.JobStatusFailed, "failed-session", true, `{}`},
+		{storage.JobStatusCanceled, "canceled-session", true, `{}`},
+		{storage.JobStatusSkipped, "skipped-session", true, `{}`},
+		{storage.JobStatusApplied, "applied-session", true, `{}`},
+		{storage.JobStatusRebased, "rebased-session", true, `{}`},
+		{storage.JobStatusDone, "usage-evidence-session", false, `{"total_output_tokens":42}`},
+		{storage.JobStatusDone, "priced-session", true, `{"has_cost":true,"cost_usd":0.25}`},
+		{storage.JobStatusDone, "no-agent-session", false, `{}`},
+		{storage.JobStatusRunning, "running-session", true, `{}`},
+		{storage.JobStatusDone, "", true, `{}`},
+		{storage.JobStatusDone, "reused-session", true, `{}`},
+		{storage.JobStatusFailed, "reused-session", true, `{}`},
+		{storage.JobStatusQueued, "queued-session", true, `{}`},
+	}
+	for i, seed := range seeds {
+		invoked := 0
+		if seed.agentInvoked {
+			invoked = 1
+		}
+		_, err := db.ExecContext(t.Context(), `
+			UPDATE review_jobs
+			SET status = ?, started_at = datetime('now'),
+			    finished_at = CASE WHEN ? IN ('queued', 'running') THEN NULL ELSE datetime('now') END,
+			    session_id = ?, agent_invoked = ?, token_usage = ?
+			WHERE id = ?`,
+			seed.status, seed.status, seed.sessionID, invoked, seed.tokenUsage, jobs[i].ID)
+		require.NoError(t, err)
+	}
+
+	got, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+
+	assert := assert.New(t)
+	require.Len(t, got, 7)
+	assert.Equal(jobs[0].ID, got[0].JobID)
+	assert.Equal(jobs[1].ID, got[1].JobID)
+	assert.Equal(jobs[2].ID, got[2].JobID)
+	assert.Equal(jobs[3].ID, got[3].JobID)
+	assert.Equal(jobs[4].ID, got[4].JobID)
+	assert.Equal(jobs[5].ID, got[5].JobID)
+	assert.Equal(jobs[6].ID, got[6].JobID)
+	assert.Equal("usage-evidence-session", got[6].SessionID)
+	assert.Equal(`{"total_output_tokens":42}`, got[6].TokenUsage)
+}
+
+func TestListTokenCostCandidatesPagesByExclusiveJobID(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-pages", 4)
+	for i, job := range jobs {
+		_, err := db.ExecContext(t.Context(), `
+			UPDATE review_jobs
+			SET status = 'done', started_at = datetime('now'), finished_at = datetime('now'),
+			    session_id = ?, agent_invoked = 1, token_usage = '{}'
+			WHERE id = ?`,
+			"page-session-"+string(rune('a'+i)), job.ID)
+		require.NoError(t, err)
+	}
+
+	first, err := ListTokenCostCandidates(db, 0, 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	assert.Equal(t, jobs[0].ID, first[0].JobID)
+	assert.Equal(t, jobs[1].ID, first[1].JobID)
+
+	second, err := ListTokenCostCandidates(db, first[1].JobID, 2, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, second, 2)
+	assert.Equal(t, jobs[2].ID, second[0].JobID)
+	assert.Equal(t, jobs[3].ID, second[1].JobID)
+
+	last, err := ListTokenCostCandidates(db, second[1].JobID, 2, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, last)
+
+	got, err := GetTokenCostCandidate(db, jobs[2].ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, jobs[2].ID, got.JobID)
+
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":0}' WHERE id = ?`,
+		jobs[2].ID)
+	require.NoError(t, err)
+	got, err = GetTokenCostCandidate(db, jobs[2].ID)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+// Both reconciliation listings skip attempts that started before the cutoff,
+// and a zero cutoff lists every candidate.
+func TestTokenCandidateListsExcludeAttemptsBeforeCutoff(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// sessionID and tokenUsage make a finished attempt a candidate for list.
+		sessionID  func(i int) string
+		tokenUsage string
+		list       func(db *storage.DB, cutoff time.Time) ([]int64, error)
+	}{
+		{
+			name:       "token cost",
+			sessionID:  func(i int) string { return fmt.Sprintf("cutoff-session-%d", i) },
+			tokenUsage: "{}",
+			list: func(db *storage.DB, cutoff time.Time) ([]int64, error) {
+				c, err := ListTokenCostCandidates(db, 0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
+		{
+			name:       "token usage log",
+			sessionID:  func(int) string { return "" },
+			tokenUsage: "",
+			list: func(db *storage.DB, cutoff time.Time) ([]int64, error) {
+				c, err := ListTokenUsageLogCandidates(db, 0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.OpenTestDB(t)
+			_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cutoff", 2)
+			for i, startedAt := range []string{
+				"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
+			} {
+				_, err := db.ExecContext(t.Context(), `
+					UPDATE review_jobs
+					SET status = 'done', started_at = `+startedAt+`,
+					    finished_at = datetime('now'), session_id = ?,
+					    agent_invoked = 1, token_usage = ?
+					WHERE id = ?`,
+					tt.sessionID(i), tt.tokenUsage, jobs[i].ID)
+				require.NoError(t, err)
+			}
+
+			bounded, err := tt.list(db, time.Now().Add(-7*24*time.Hour))
+			require.NoError(t, err)
+			assert.Equal(t, []int64{jobs[1].ID}, bounded)
+
+			unbounded, err := tt.list(db, time.Time{})
+			require.NoError(t, err)
+			assert.Len(t, unbounded, 2)
+		})
+	}
+}
+
+func TestListTokenCostCandidatesIncludesSerializedUnpricedUsage(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-unpriced-json", 1)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = datetime('now'),
+		    finished_at = datetime('now'), session_id = 'unpriced-session',
+		    agent_invoked = 1,
+		    token_usage = '{"total_output_tokens":42,"cost_usd":0}'
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+
+	got, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, jobs[0].ID, got[0].JobID)
+}
+
+func TestListTokenUsageLogCandidatesSelectsMissingSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-log-candidates", 3)
+	tokenUsage := []string{"", "", `{"has_cost":true,"cost_usd":0.25}`}
+	for i, sessionID := range []string{"", "stored-session", ""} {
+		_, err := db.ExecContext(t.Context(), `
+			UPDATE review_jobs
+			SET status = 'done', started_at = datetime('now'),
+			    finished_at = datetime('now'), session_id = ?,
+			    agent_invoked = 1, token_usage = ?
+			WHERE id = ?`,
+			sessionID,
+			tokenUsage[i],
+			jobs[i].ID,
+		)
+		require.NoError(t, err)
+	}
+
+	got, err := ListTokenUsageLogCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, jobs[0].ID, got[0].JobID)
+	assert.False(t, got[0].StartedAt.IsZero())
+}
+
+func TestTokenReconciliationWaitsForCanceledWorkerRelease(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-canceled-release", 2)
+
+	costJob, err := db.ClaimJob("cost-worker")
+	require.NoError(t, err)
+	require.Equal(t, jobs[0].ID, costJob.ID)
+	require.NoError(t, db.MarkJobAgentInvoked(
+		costJob.ID, "cost-worker", "codex review",
+	))
+	require.NoError(t, db.SaveJobSessionID(
+		costJob.ID, "cost-worker", "canceled-cost-session",
+	))
+	require.NoError(t, db.CancelJob(costJob.ID))
+
+	logJob, err := db.ClaimJob("log-worker")
+	require.NoError(t, err)
+	require.Equal(t, jobs[1].ID, logJob.ID)
+	require.NoError(t, db.MarkJobAgentInvoked(
+		logJob.ID, "log-worker", "codex review",
+	))
+	require.NoError(t, db.CancelJob(logJob.ID))
+
+	costCandidates, err := ListTokenCostCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, costCandidates)
+	logCandidates, err := ListTokenUsageLogCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, logCandidates)
+
+	released, err := db.ReleaseCanceledJob(costJob.ID, "cost-worker")
+	require.NoError(t, err)
+	require.True(t, released)
+	released, err = db.ReleaseCanceledJob(logJob.ID, "log-worker")
+	require.NoError(t, err)
+	require.True(t, released)
+
+	costCandidates, err = ListTokenCostCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, costCandidates, 1)
+	assert.Equal(t, costJob.ID, costCandidates[0].JobID)
+	logCandidates, err = ListTokenUsageLogCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, logCandidates, 1)
+	assert.Equal(t, logJob.ID, logCandidates[0].JobID)
+}
+
+func TestTokenUsageCandidatesExcludeImportedJobs(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-ownership", 4)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+
+	for i, seed := range []struct {
+		sessionID       string
+		sourceMachineID uuid.UUID
+	}{
+		{sessionID: "local-cost-session", sourceMachineID: machineID},
+		{sessionID: "remote-cost-session", sourceMachineID: storagetest.TestUUID("remote-machine")},
+		{sourceMachineID: machineID},
+		{sourceMachineID: storagetest.TestUUID("remote-machine")},
+	} {
+		_, err := db.ExecContext(t.Context(), `
+			UPDATE review_jobs
+			SET status = 'done', started_at = datetime('now'), finished_at = datetime('now'),
+			    session_id = ?, agent_invoked = 1, token_usage = '',
+			    source_machine_id = ?, synced_at = datetime('now')
+			WHERE id = ?`, seed.sessionID, seed.sourceMachineID, jobs[i].ID)
+		require.NoError(t, err)
+	}
+
+	costCandidates, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, costCandidates, 1)
+	assert.Equal(t, jobs[0].ID, costCandidates[0].JobID)
+
+	logCandidates, err := ListTokenUsageLogCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, logCandidates, 1)
+	assert.Equal(t, jobs[2].ID, logCandidates[0].JobID)
+}
+
+func TestTokenCostCandidateRejectsSessionReusedByPriorAttempt(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-attempt-history", 1)
+
+	first, err := db.ClaimJob("first-worker")
+	require.NoError(t, err)
+	require.Equal(t, jobs[0].ID, first.ID)
+	// Use a fixed prior-attempt time so session-history uniqueness does not
+	// depend on the host clock's resolution between two immediate claims.
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET started_at = ? WHERE id = ?`,
+		"2000-01-01T00:00:00.000000000Z", first.ID,
+	)
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(first.ID, "first-worker", "codex review"))
+	require.NoError(t, db.SaveJobSessionID(first.ID, "first-worker", "reused-session"))
+	retried, err := db.RetryJob(first.ID, "first-worker", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
+
+	second, err := db.ClaimJob("second-worker")
+	require.NoError(t, err)
+	require.Equal(t, jobs[0].ID, second.ID)
+	require.NoError(t, db.MarkJobAgentInvoked(second.ID, "second-worker", "codex review"))
+	require.NoError(t, db.SaveJobSessionID(second.ID, "second-worker", "reused-session"))
+	require.NoError(t, testutil.CompleteReviewFixture(db,
+		second.ID, "codex", "prompt", "No issues found.",
+	))
+
+	candidates, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, candidates)
+
+	updated, err := db.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{
+		JobID:                second.ID,
+		SessionID:            "reused-session",
+		TokenUsageJSON:       `{"has_cost":true,"cost_usd":0.25}`,
+		ExpectedStartedAt:    second.StartedAtRaw,
+		RequireUniqueSession: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, updated)
+}
+
+func TestTokenCostCandidateRejectsPrepopulatedSessionReusedByLaterAttempt(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/token-cost-prepopulated-session")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "prepopulated-session-sha")
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:    repo.ID,
+		CommitID:  commit.ID,
+		GitRef:    "prepopulated-session-sha",
+		Agent:     "codex",
+		SessionID: "reused-session",
+	})
+	require.NoError(t, err)
+
+	first, err := db.ClaimJob("first-worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, first.ID)
+	// Use a fixed prior-attempt time so session-history uniqueness does not
+	// depend on the host clock's resolution between two immediate claims.
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET started_at = ? WHERE id = ?`,
+		"2000-01-01T00:00:00.000000000Z", first.ID,
+	)
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(first.ID, "first-worker", "codex review"))
+	retried, err := db.RetryJob(first.ID, "first-worker", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
+
+	second, err := db.ClaimJob("second-worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, second.ID)
+	require.NoError(t, db.MarkJobAgentInvoked(second.ID, "second-worker", "codex review"))
+	require.NoError(t, db.SaveJobSessionID(second.ID, "second-worker", "reused-session"))
+	require.NoError(t, testutil.CompleteReviewFixture(db,
+		second.ID, "codex", "prompt", "No issues found.",
+	))
+
+	candidates, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, candidates)
+}
+
+func TestTokenCostCandidateRejectsSessionResumedFromImportedJob(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/token-cost-cross-machine-resume")
+	commit := storagetest.CreateCommit(t, db, repo.ID, "cross-machine-resume-sha")
+
+	imported, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:   repo.ID,
+		CommitID: commit.ID,
+		GitRef:   "imported-session-source",
+		Agent:    "codex",
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = datetime('now', '-2 minutes'),
+		    finished_at = datetime('now', '-1 minute'),
+		    session_id = 'cross-machine-session', agent_invoked = 1,
+		    source_machine_id = 'remote-machine'
+		WHERE id = ?`, imported.ID)
+	require.NoError(t, err)
+
+	resumed, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:    repo.ID,
+		CommitID:  commit.ID,
+		GitRef:    "cross-machine-resume-sha",
+		Agent:     "codex",
+		SessionID: "cross-machine-session",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("resumed-worker")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, resumed.ID, claimed.ID)
+	require.NoError(t, db.MarkJobAgentInvoked(
+		resumed.ID, "resumed-worker", "codex review",
+	))
+	require.NoError(t, testutil.CompleteReviewFixture(db,
+		resumed.ID, "codex", "prompt", "No issues found.",
+	))
+
+	var sessionResumed int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT session_resumed FROM review_jobs WHERE id = ?`, resumed.ID,
+	).Scan(&sessionResumed))
+	assert.Equal(t, 1, sessionResumed)
+
+	candidates, err := ListTokenCostCandidates(db, 0, 100, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, candidates)
+}
+
+func TestBackfillJobTokenUsageIfCurrentRejectsReenqueuedJob(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-attempt-race", 1)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = '2026-08-20T16:00:00.123456789Z',
+		    finished_at = '2026-08-20T16:00:01Z', agent_invoked = 1
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	candidates, err := ListTokenUsageLogCandidates(db, 0, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET started_at = '2026-08-20T16:00:00.987654321Z',
+		    finished_at = '2026-08-20T16:00:02Z'
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	updated, err := db.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{
+		JobID:              jobs[0].ID,
+		SessionID:          "prior-session",
+		ExpectedTokenUsage: candidates[0].TokenUsage,
+		TokenUsageJSON:     `{"total_output_tokens":32,"thread_id":"prior-session"}`,
+		ExpectedStartedAt:  candidates[0].StartedAtRaw,
+	})
+	require.NoError(t, err)
+	assert.False(t, updated)
+
+	job, err := db.GetJobByID(jobs[0].ID)
+	require.NoError(t, err)
+	assert.Empty(t, job.SessionID)
+	assert.Empty(t, job.TokenUsage)
+}
+
+func TestBackfillJobTokenUsageIfCurrentRejectsNewSessionReuse(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-reuse-race", 2)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = datetime('now'), finished_at = datetime('now'),
+		    session_id = 'shared-session', agent_invoked = 1,
+		    token_usage = '{"total_output_tokens":10}'
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	candidate, err := GetTokenCostCandidate(db, jobs[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, candidate)
+
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'running', started_at = datetime('now'),
+		    session_id = 'shared-session', agent_invoked = 1
+		WHERE id = ?`, jobs[1].ID)
+	require.NoError(t, err)
+
+	updated, err := db.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{
+		JobID:                jobs[0].ID,
+		SessionID:            candidate.SessionID,
+		ExpectedTokenUsage:   candidate.TokenUsage,
+		TokenUsageJSON:       `{"total_output_tokens":10,"has_cost":true,"cost_usd":0.25}`,
+		RequireUniqueSession: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, updated)
+
+	job, err := db.GetJobByID(jobs[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, `{"total_output_tokens":10}`, job.TokenUsage)
+}
+
+func TestBackfillJobTokenUsageIfCurrentRejectsStaleUsage(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	_, jobs := storagetest.SeedJobs(t, db, "/tmp/token-cost-stale-race", 1)
+	_, err := db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET status = 'done', started_at = datetime('now'), finished_at = datetime('now'),
+		    session_id = 'stale-session', agent_invoked = 1,
+		    token_usage = '{"total_output_tokens":10}'
+		WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	candidate, err := GetTokenCostCandidate(db, jobs[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, candidate)
+
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET token_usage = '{"total_output_tokens":20}' WHERE id = ?`,
+		jobs[0].ID,
+	)
+	require.NoError(t, err)
+	updated, err := db.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{
+		JobID:                jobs[0].ID,
+		SessionID:            candidate.SessionID,
+		ExpectedTokenUsage:   candidate.TokenUsage,
+		TokenUsageJSON:       `{"total_output_tokens":10,"has_cost":true,"cost_usd":0.25}`,
+		RequireUniqueSession: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, updated)
+}
+
+func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	_, jobs := storagetest.SeedJobs(t, db, filepath.Join(t.TempDir(), "repo"), 3)
+	now := time.Now()
+	startedAt := storage.FormatSQLiteTimestamp(now.Add(-time.Hour))
+	for i, job := range jobs {
+		_, err := db.ExecContext(t.Context(), `
+			UPDATE review_jobs
+			SET status = 'done', started_at = ?, finished_at = ?, session_id = ?,
+			    agent_invoked = 1, token_usage = '', source_machine_id = ?
+			WHERE id = ?`,
+			startedAt, startedAt, fmt.Sprintf("session-%d", i), machineID, job.ID)
+		require.NoError(t, err)
+	}
+	unpriced, priced, rerun := jobs[0], jobs[1], jobs[2]
+	for i, job := range jobs {
+		require.NoError(t, SaveTokenCostLookup(t.Context(), db, TokenCostLookup{
+			JobID: job.ID, StartedAt: startedAt, SessionID: fmt.Sprintf("session-%d", i),
+			Misses: 4, NextCheckAt: now.Add(time.Hour),
+		}))
+	}
+
+	// A lookup scheduled for later keeps its attempt out of the due scan.
+	due, err := ListDueTokenCostCandidates(t.Context(), db, 0, 10, now.Add(-24*time.Hour), now)
+	require.NoError(t, err)
+	assert.Empty(t, due)
+
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":0.1}' WHERE id = ?`,
+		priced.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(),
+		`UPDATE review_jobs SET started_at = ?, session_id = 'session-new' WHERE id = ?`,
+		storage.FormatSQLiteTimestamp(now), rerun.ID)
+	require.NoError(t, err)
+
+	// The rerun's new attempt has no lookup state yet, so it is due.
+	due, err = ListDueTokenCostCandidates(t.Context(), db, 0, 10, now.Add(-24*time.Hour), now)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, rerun.ID, due[0].JobID)
+	assert.Equal(t, 0, due[0].LookupMisses)
+
+	require.NoError(t, PruneTokenCostLookups(t.Context(), db, now.Add(-24*time.Hour)))
+	var remaining []int64
+	rows, err := db.QueryContext(t.Context(), `SELECT job_id FROM token_cost_lookups ORDER BY job_id`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var jobID int64
+		require.NoError(t, rows.Scan(&jobID))
+		remaining = append(remaining, jobID)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	assert.Equal(t, []int64{unpriced.ID}, remaining)
+
+	// Once the attempt leaves the scan window, its state goes too.
+	require.NoError(t, PruneTokenCostLookups(t.Context(), db, now))
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM token_cost_lookups`).Scan(&count))
+	assert.Equal(t, 0, count)
+}

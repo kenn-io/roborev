@@ -71,7 +71,7 @@ type limitRule struct {
 
 // defaultLimitRules is the production rule table. The nine quota
 // substrings are copied from the original isQuotaError set in
-// internal/daemon/worker.go so detection for Gemini and Codex is
+// internal/daemon/workerpool/worker.go so detection for Gemini and Codex is
 // byte-for-byte unchanged.
 //
 // The transient/outage substrings below were added from captured

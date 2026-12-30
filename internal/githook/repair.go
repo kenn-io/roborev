@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
@@ -57,12 +58,12 @@ func hooksPathCommand(goos, root, dir string) string {
 }
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
-// binaryPath. Only hook files containing roborev marker comments are
-// modified; unmanaged hooks are left alone. Returns whether any managed
-// hooks were found. A repoPath that is not a git repository is not an
-// error: it reports (false, nil) so callers can sweep registered repos
-// that may have been deleted.
-func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, error) {
+// binaryPath. With keepWorking, a hook keeps the path installedWorkingBinary returns.
+// Only hook files containing roborev marker comments are modified; unmanaged
+// hooks are left alone. Returns whether any managed hooks were found. A repoPath
+// that is not a git repository is not an error: it reports (false, nil) so
+// callers can sweep registered repos that may have been deleted.
+func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string, keepWorking bool) (bool, error) {
 	root, err := gitrepo.Root(ctx, repoPath)
 	if err != nil {
 		return false, nil
@@ -75,7 +76,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 	var found bool
 	var errs []error
 	for _, hookName := range HookNames {
-		managed, err := repairHook(hooksDir, hookName, binaryPath)
+		managed, err := repairHook(hooksDir, hookName, binaryPath, keepWorking)
 		found = found || managed
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s hook: %w", hookName, err))
@@ -85,7 +86,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 	return found, errors.Join(errs...)
 }
 
-func repairHook(dir, name, binary string) (bool, error) {
+func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 	path := filepath.Join(dir, name)
 	managed, err := hookFileHasRoborevMarker(path, name)
 	if err != nil {
@@ -102,7 +103,7 @@ func repairHook(dir, name, binary string) (bool, error) {
 	if !managed {
 		return false, err
 	}
-	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary}); err != nil {
+	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary, KeepWorking: keepWorking}); err != nil {
 		return true, err
 	}
 	if migrate {
@@ -111,8 +112,40 @@ func repairHook(dir, name, binary string) (bool, error) {
 	return true, nil
 }
 
+// installedWorkingBinary returns the installed executable to keep during automatic repair.
+// Versioned package directories should give way to a stable shim.
+func installedWorkingBinary(path string) string {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return workingBinary(string(content))
+}
+
+func workingBinary(content string) string {
+	managed := false
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		if !managed {
+			managed = isRoborevMarker(line)
+			continue
+		}
+		if line == roborevHookEndMarker {
+			break
+		}
+		if value, ok := strings.CutPrefix(line, "ROBOREV="); ok {
+			path, err := strconv.Unquote(value)
+			if err == nil && filepath.IsAbs(path) && versionedManagerInstall(path) == "" && isExecutableFile(path) {
+				return path
+			}
+			break
+		}
+	}
+	return ""
+}
+
 // HookBinaryStale reports whether the repo's named hook is roborev-managed
-// but bakes a binary path other than binaryPath. Read-only: callers that
+// but needs a replacement binary. Read-only: callers that
 // cannot rewrite the hook (e.g. the daemon when hooks live inside the
 // working tree) use this to detect and warn about stale hooks that
 // NeedsUpgrade misses because the version marker is current.
@@ -129,7 +162,7 @@ func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string)
 	if !strings.Contains(strings.ToLower(s), "# roborev "+hookName+" hook") {
 		return false
 	}
-	return !hookUsesBinary(s, binaryPath)
+	return !hookUsesBinary(s, binaryPath) && workingBinary(s) == ""
 }
 
 // HooksInsideGitDir reports whether the repo's effective hooks directory and

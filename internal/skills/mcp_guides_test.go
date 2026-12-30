@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,24 +58,6 @@ func TestMCPGuidesAreIndependent(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, expected, actual, "changing guide %d", index)
 	}
-}
-
-func TestMCPGuidesIgnoreInstalledContent(t *testing.T) {
-	root := t.TempDir()
-	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
-		t.Setenv(key, root)
-	}
-	installed := filepath.Join(root, "skills", "roborev-fix", "SKILL.md")
-	require.NoError(t, os.MkdirAll(filepath.Dir(installed), 0o755))
-	expected, err := MCPGuides()
-	require.NoError(t, err)
-	property := func(text string) bool {
-		require.NoError(t, os.WriteFile(installed, []byte(text), 0o600))
-		actual, err := MCPGuides()
-		require.NoError(t, err)
-		return assert.Equal(t, expected, actual)
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
 }
 
 func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {

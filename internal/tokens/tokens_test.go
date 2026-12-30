@@ -42,6 +42,11 @@ func TestFormatSummary(t *testing.T) {
 			"2.5M ctx · 15.0k out",
 		},
 		{
+			"rounds up to a million",
+			Usage{PeakContextTokens: 999_999, OutputTokens: 999_949},
+			"1.0M ctx · 999.9k out",
+		},
+		{
 			"output only",
 			Usage{OutputTokens: 800},
 			"0 ctx · 800 out",

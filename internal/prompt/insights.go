@@ -6,7 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
+
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 const InsightsGuidelinesTruncated = "... (guidelines truncated; the rest is not shown)"
@@ -95,15 +98,15 @@ type InsightsPrior struct {
 	CompletedAt    time.Time
 	Suggestion     string
 	BaselineSince  time.Time
-	Baseline       *storage.FindingStats
+	Baseline       *reports.FindingStats
 	PostPriorSince time.Time
-	PostPrior      *storage.FindingStats
+	PostPrior      *reports.FindingStats
 }
 
 // InsightsData holds the data needed to build an insights prompt.
 type InsightsData struct {
 	Scope              *InsightsScope
-	Measured           *storage.FindingStats
+	Measured           *reports.FindingStats
 	Prior              *InsightsPrior
 	Reviews            []InsightsReview
 	Guidelines         string
@@ -147,7 +150,7 @@ func BuildInsightsPrompt(data InsightsData) string {
 	guidelines := data.Guidelines
 	if guidelineCap := promptBudget / 10; len(guidelines) > guidelineCap {
 		sb.WriteString(InsightsGuidelinesTruncated + "\n\n")
-		guidelines = truncateUTF8(guidelines, guidelineCap)
+		guidelines = textcut.PrefixBytes(guidelines, guidelineCap)
 	} else if guidelines == "" {
 		guidelines = "(No review guidelines configured for this project)"
 	}
@@ -229,7 +232,7 @@ func BuildInsightsPrompt(data InsightsData) string {
 
 		output := r.Output
 		if len(output) > maxOutput {
-			output = output[:maxOutput] + "\n... (truncated)"
+			output = textcut.PrefixBytes(output, maxOutput) + "\n... (truncated)"
 		}
 		entry.WriteString(output)
 		if !strings.HasSuffix(output, "\n") {
@@ -305,7 +308,7 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 			m.Total.Superseded, m.Total.Unlabeled,
 			formatInsightsRate(m.Total, m.MinSamples),
 			m.EligibleFindings, m.Total.ClosedReviews, m.Total.FailingReviews)
-		if m.Rebuttals != (storage.RebuttalCoverage{}) {
+		if m.Rebuttals != (reports.RebuttalCoverage{}) {
 			fmt.Fprintf(&sb, "- **Rebuttals:** %d valid, %d unbound, %d stale, %d ambiguous, %d invalid, %d ineligible\n",
 				m.Rebuttals.Valid, m.Rebuttals.Unbound, m.Rebuttals.Stale,
 				m.Rebuttals.Ambiguous, m.Rebuttals.Invalid, m.Rebuttals.Ineligible)
@@ -338,7 +341,7 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 				sb.WriteString("\n")
 			}
 		}
-		var labeled, contested []storage.FindingEvidence
+		var labeled, contested []reports.FindingEvidence
 		for _, e := range m.Evidence {
 			switch {
 			case e.Outcome == "confirmed" || e.Outcome == "refuted":
@@ -424,7 +427,7 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 	return sb.String()
 }
 
-func writeInsightsFindingEvidence(sb *strings.Builder, e storage.FindingEvidence, outcomeLabel string) {
+func writeInsightsFindingEvidence(sb *strings.Builder, e reports.FindingEvidence, outcomeLabel string) {
 	loc := e.Finding.Location
 	if loc == "" {
 		loc = "(no location)"
@@ -455,7 +458,7 @@ func writeInsightsFindingEvidence(sb *strings.Builder, e storage.FindingEvidence
 	fmt.Fprintf(sb, "  Rebuttal (%s): %q\n", e.Outcome, e.Explanation)
 }
 
-func formatInsightsKataDetails(k *storage.FindingKataCoverage) (state, details string, ok bool) {
+func formatInsightsKataDetails(k *reports.FindingKataCoverage) (state, details string, ok bool) {
 	if k == nil || k.Eligible == 0 {
 		return "", "", false
 	}
@@ -474,7 +477,7 @@ func formatInsightsKataDetails(k *storage.FindingKataCoverage) (state, details s
 	return state, details, true
 }
 
-func formatInsightsRate(c storage.FindingOutcomeCounts, minSamples int) string {
+func formatInsightsRate(c reports.FindingOutcomeCounts, minSamples int) string {
 	switch c.RateState {
 	case "available":
 		if c.ConfirmedRate != nil {

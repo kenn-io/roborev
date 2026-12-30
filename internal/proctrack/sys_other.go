@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package proctrack
 
@@ -10,12 +10,16 @@ import (
 // errUnsupported reports a platform without process groups or a process table.
 var errUnsupported = errors.New("process tracking is not supported on this platform")
 
-const supported = false
+const (
+	supported         = false
+	samplingSupported = false
+)
 
-func setProcessGroup(*exec.Cmd)                          {}
+type platformRoot struct{}
+
+func (*platformRoot) start(*exec.Cmd) error              { return errUnsupported }
+func (*platformRoot) kill(int) error                     { return errUnsupported }
 func waitExit(int) error                                 { return errUnsupported }
 func killIdentity(ident) error                           { return errUnsupported }
 func readTable() (map[int]Proc, map[int]struct{}, error) { return nil, nil, errUnsupported }
 func readProc(int) (Proc, error)                         { return Proc{}, errUnsupported }
-
-var killGroup = func(int) error { return errUnsupported }

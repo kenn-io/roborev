@@ -534,6 +534,11 @@ A repo can turn these reviews off in its `.roborev.toml`:
 review_default_branch = false
 ```
 
+To fix what these reviews find, pull the reviewed commits and run `roborev fix`
+on the default branch. To fix and review again until the reviews pass, run
+`roborev refine --since <commit>^`, where `<commit>` is the oldest reviewed
+commit to fix. Pull request reviews still need `roborev fix <job-id>`.
+
 Expect this behavior:
 
 - **History is not reviewed.** The first poll after you turn the option on
@@ -687,7 +692,8 @@ exclude_branches = ["dependabot/*", "renovate/*"]
 
 Use the author filter on public repos so that PRs from outside contributors are
 not sent to an AI agent automatically. Their PR text and code could contain
-prompt injection.
+prompt injection. To limit what an agent can read when it does review such a PR,
+see [Sandboxing CI reviews](#sandboxing-ci-reviews).
 
 - When `allowed_authors` and `allowed_author_associations` are both empty and
     `allow_codeowners` is off, every author is reviewed.
@@ -997,6 +1003,50 @@ of the global setting:
 upsert_comments = false   # Disable upsert for this repo even if globally enabled
 ```
 
+## Sandboxing CI reviews
+
+A pull request's text and code can contain prompt injection. By default, Codex
+reviewers run read-only: they cannot change files, but their commands can read
+any file the daemon's account can, including login files, and a review is posted
+publicly on a public repo. Set `sandbox_reviews` to run reviewers and synthesis
+in the same sandbox as the [finding checker](#checking-findings-before-posting):
+
+```toml
+[ci]
+sandbox_reviews = true
+```
+
+The setting is off by default and global only, so a repository cannot turn it
+off. It covers pull request and default-branch reviews that the CI poller
+starts. Local reviews and the daemon-free `roborev ci review` command ignore it.
+
+Inside the sandbox, an agent:
+
+- reads a fresh clone of the PR head and its history, the host's system files,
+    and installed mise tools. It cannot read the rest of the host's files,
+    including the Codex login and roborev's own data.
+- writes only to a scratch directory that is deleted after the job.
+- reaches only the model. Web search is off, and the login is added to model
+    requests outside the sandbox.
+
+A review that cannot be sandboxed fails; it never runs outside the sandbox.
+Before you turn the setting on:
+
+- Install the host requirements for
+    [sandboxed Codex runs](/docs/agents/#sandboxed-codex-runs). Codex must be a
+    native binary or the npm package installed by mise, as for the checker.
+- Use Codex for every CI reviewer, for synthesis, and for their backups. A job
+    on another agent does not start it: the job moves to its Codex backup, still
+    in the sandbox, or fails without one.
+- Set `check_log_dir` to an absolute directory that AgentsView reads if you want
+    session logs and costs. Without it, each session is deleted with its job and
+    roborev records tokens but no cost.
+- Allow for memory. Each job can use up to 8 GiB in its own systemd scope,
+    outside any limit on the daemon's service. `agent_memory_max_mb` still
+    applies.
+
+The clone does not contain submodule contents or files stored in Git LFS.
+
 ## Checking findings before posting
 
 Enable the checker to try synthesized findings in a disposable copy of the PR
@@ -1256,13 +1306,39 @@ degraded raw-member fallback. Genuine synthesis failures still fall back to the
 available member output because retrying the same broken synthesis setup is
 unlikely to help.
 
-Deferred retries are rechecked before they run. roborev retries only if the PR
-is still open and still points at the same HEAD SHA. Closed PRs, stale heads,
-and repo identity mismatches are retired without posting comments. If a new push
-arrives while an older panel is active, the older active panel is canceled and
-superseded by the new HEAD. Retry runs preserve the PR's configured agents and
-review panel; daemon cooldown state can skip an agent during execution, but it
-does not rewrite the retry's configured review plan.
+Deferred retries are rechecked before they run. By default, roborev retries only
+if the PR is still open and still points at the same HEAD SHA. Closed PRs, stale
+heads, and repo identity mismatches are retired without posting comments. To
+keep retrying after a merge, see
+[Reviews of merged PRs](#reviews-of-merged-prs). If a new push arrives while an
+older panel is active, the older active panel is canceled and superseded by the
+new HEAD. Retry runs preserve the PR's configured agents and review panel;
+daemon cooldown state can skip an agent during execution, but it does not
+rewrite the retry's configured review plan.
+
+## Reviews of merged PRs
+
+By default, merging a PR cancels its unfinished reviews and drops its scheduled
+retries, so no comment is posted. To let them finish and comment on the merged
+PR, set this in `~/.roborev/config.toml`:
+
+```toml
+[ci]
+complete_merged_reviews = true   # default: false
+```
+
+With this set:
+
+- Reviews and retries left unfinished at the merge stay on the commit they
+    started with, even if a later push was merged too. While the PR is open, new
+    pushes supersede older reviews as usual.
+- If the PR changed target branch, newly queued reviews and retries leave out
+    changes already on the new target.
+
+Closing a PR without merging still cancels its reviews and retries. A push that
+roborev had not picked up when the PR merged, or that was waiting out
+`throttle_interval`, is not reviewed. A push that the poller saw while the PR
+was open can still be reviewed if the PR merges before queueing finishes.
 
 ## Per-Repo Overrides
 
@@ -1348,6 +1424,7 @@ set, it takes priority over the matrix fields for that repo.
 | `synthesis_agent` | string | | Agent for combining implicit matrix results |
 | `synthesis_backup_agent` | string | | Backup agent for implicit matrix synthesis when the primary fails |
 | `synthesis_model` | string | | Model override for implicit matrix synthesis |
+| `sandbox_reviews` | bool | `false` | Run Codex reviewers and synthesis in a sandbox that cannot read host files or logins. Global only. See [Sandboxing CI reviews](#sandboxing-ci-reviews). |
 | `check` | bool | `false` | Try synthesized findings before posting |
 | `label` | bool | `false` | Label checked findings to decide which ones fold; requires `check`. See [Labeling checked findings](#labeling-checked-findings). |
 | `rewrite` | bool | `false` | Rewrite checked findings in plain words; requires `check` |
@@ -1364,6 +1441,7 @@ set, it takes priority over the matrix fields for that repo.
 | `include_costs` | bool | `false` | Include token cost estimates in PR comment footers |
 | `discord_webhook_url` | string | | Discord webhook URL for best-effort CI job failure notifications |
 | `batch_timeout` | string | `"15m"` | Maximum time to wait for panel members before posting available results. Set `"0"` to disable. |
+| `complete_merged_reviews` | bool | `false` | Let queued and running reviews and scheduled retries finish and post after the PR merges. Global only. See [Reviews of merged PRs](#reviews-of-merged-prs). |
 
 Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
 uses `job-<id>` as the default label. Session logs are in the `sessions/`

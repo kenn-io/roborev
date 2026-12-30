@@ -7,7 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 type WebAnalyticsInput struct {
@@ -22,7 +22,7 @@ type WebAnalyticsInput struct {
 }
 
 type WebAnalyticsOutput struct {
-	Body *storage.AnalyticsSnapshot
+	Body *reports.AnalyticsSnapshot
 }
 
 func (s *Server) humaGetWebAnalytics(
@@ -51,15 +51,15 @@ func (s *Server) humaGetWebAnalytics(
 		return nil, huma.Error400BadRequest("since must be before until")
 	}
 
-	bucket := storage.AnalyticsBucket(input.Bucket)
+	bucket := reports.AnalyticsBucket(input.Bucket)
 	if bucket == "" {
 		bucket = automaticAnalyticsBucket(since, until)
 	} else if !isWebAnalyticsBucket(bucket) {
 		return nil, huma.Error400BadRequest("invalid analytics bucket")
 	}
-	opts := storage.AnalyticsOptions{
+	opts := reports.AnalyticsOptions{
 		Since: since, Until: until, Projects: input.Project, Sources: input.Source, Bucket: bucket,
-		Split: storage.AnalyticsSplit(input.Split),
+		Split: reports.AnalyticsSplit(input.Split),
 	}
 	if input.Agent != "" {
 		opts.Agents = []string{input.Agent}
@@ -67,17 +67,17 @@ func (s *Server) humaGetWebAnalytics(
 	if input.Model != "" {
 		opts.Models = []string{input.Model}
 	}
-	snapshot, err := s.db.GetAnalytics(opts)
+	snapshot, err := reports.GetAnalytics(s.db, opts)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("get analytics: %v", err))
 	}
 	return &WebAnalyticsOutput{Body: snapshot}, nil
 }
 
-func isWebAnalyticsBucket(bucket storage.AnalyticsBucket) bool {
+func isWebAnalyticsBucket(bucket reports.AnalyticsBucket) bool {
 	switch bucket {
-	case storage.AnalyticsBucketHour, storage.AnalyticsBucketDay,
-		storage.AnalyticsBucketWeek, storage.AnalyticsBucketMonth:
+	case reports.AnalyticsBucketHour, reports.AnalyticsBucketDay,
+		reports.AnalyticsBucketWeek, reports.AnalyticsBucketMonth:
 		return true
 	default:
 		return false
@@ -92,19 +92,19 @@ func parseAnalyticsTime(raw, name string) (time.Time, error) {
 	return value.UTC(), nil
 }
 
-func automaticAnalyticsBucket(since, until time.Time) storage.AnalyticsBucket {
+func automaticAnalyticsBucket(since, until time.Time) reports.AnalyticsBucket {
 	if since.IsZero() {
-		return storage.AnalyticsBucketMonth
+		return reports.AnalyticsBucketMonth
 	}
 	span := until.Sub(since)
 	switch {
 	case span <= 48*time.Hour:
-		return storage.AnalyticsBucketHour
+		return reports.AnalyticsBucketHour
 	case span <= 120*24*time.Hour:
-		return storage.AnalyticsBucketDay
+		return reports.AnalyticsBucketDay
 	case span <= 2*365*24*time.Hour:
-		return storage.AnalyticsBucketWeek
+		return reports.AnalyticsBucketWeek
 	default:
-		return storage.AnalyticsBucketMonth
+		return reports.AnalyticsBucketMonth
 	}
 }

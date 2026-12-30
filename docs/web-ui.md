@@ -110,6 +110,9 @@ you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
 as you type. Press Enter to submit the current text immediately, without waiting
 for the preview delay.
 
+This search and the repository filters, here and in **Settings > Repositories**,
+ignore case and most accents, so `muller` finds `Müller`.
+
 The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
@@ -188,7 +191,7 @@ The most common keyboard controls are:
 | `c` | Focus its comment field |
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
-| `Esc` | Close the detail drawer |
+| `Esc` | Close the open menu, then the detail drawer |
 | `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be
@@ -323,11 +326,17 @@ checkout and enable automatic reviews for the repository. Adding a checkout
 again reinstalls missing hooks. If setup fails, fix the reported problem and
 press **Add repository** again.
 
-- **Pause reviews** skips automatic reviews of new commits. If
-    `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
-    waiting in a batch when you resume are reviewed with that batch.
-    `roborev review` still works. The switch shows the saved choice; it doesn't
-    check that the hooks are installed.
+- **Pause reviews** stops automatic reviews of new commits. By default, commits
+    made during the pause are skipped. The exception is a branch with an earlier
+    commit still pending because its review couldn't be queued: the next commit
+    or push after you resume queues one review of that commit and those made
+    during the pause. If `post_commit_batch_size` or `post_commit_quiet_period`
+    is set, commits made during the pause stay pending with any commits already
+    waiting. Resuming doesn't queue them by itself. After you resume, roborev
+    reviews them together when a later commit fills the batch, when that
+    commit's quiet period ends, or when you push with the pre-push hook
+    installed. `roborev review` still works during a pause. The switch shows the
+    saved choice; it doesn't check that the hooks are installed.
 - **Remove** hides the repository and stops future automatic reviews of new
     commits, scheduled analysis, and goal reviews. Queued work may still finish.
     Manual reviews and CI polling remain available. Past reviews stay in

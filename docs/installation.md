@@ -33,6 +33,15 @@ The install script downloads the latest release binary for your platform:
     `~/.local/bin`. If the release download fails and Go is installed, the script
     falls back to [`go install`](#go-install). It prints the folder it used.
 
+    If that folder isn't in your PATH, the script adds it to your bash, zsh, or fish
+    startup files, so new terminals find `roborev`.
+
+    The script checks the download's SHA256 checksum and that the program runs. If
+    the checksum is missing or doesn't match, or the program won't run, it stops
+    without trying `go install` and keeps any version you already have. If
+    `sha256sum` and `shasum` are both missing, or the one it finds fails, it falls
+    back to `go install`, which can replace that version.
+
 === "Windows"
 
     ```powershell
@@ -42,13 +51,16 @@ The install script downloads the latest release binary for your platform:
     This installs to `%USERPROFILE%\.roborev\bin` and adds it to your PATH. Both x64
     and ARM64 are supported.
 
-    The installer verifies SHA256 checksums by default. To customize installation:
+    The installer verifies SHA256 checksums by default.
 
-    | Environment Variable | Description |
-    |---------------------|-------------|
-    | `ROBOREV_INSTALL_DIR` | Custom install directory (default: `%USERPROFILE%\.roborev\bin`) |
-    | `ROBOREV_NO_MODIFY_PATH` | Set to skip adding install dir to PATH |
-    | `ROBOREV_SKIP_CHECKSUM` | Set to skip checksum verification (not recommended) |
+To customize installation, set these environment variables before running the
+script. On macOS or Linux, use `export` so that `bash` receives them:
+
+| Environment Variable | Platforms | Description |
+| --- | --- | --- |
+| `ROBOREV_INSTALL_DIR` | All | Install to this folder instead of the default |
+| `ROBOREV_NO_MODIFY_PATH` | All | Set to `1`, `true`, or `yes` on macOS and Linux, or to any non-empty value on Windows, to leave PATH unchanged |
+| `ROBOREV_SKIP_CHECKSUM` | All | Set to `1` on macOS and Linux, or to any non-empty value on Windows, to skip checksum verification (not recommended) |
 
 ## Python (PyPI)
 
@@ -109,10 +121,31 @@ commands there:
 docker exec roborev roborev status
 ```
 
-The image includes Git but no review agents, so it rejects reviews until an
-agent can run. Build a derived image that installs the [agents](agents/index.md)
-you use. Repositories must be mounted at the paths the daemon records for them.
+Repositories must be mounted at the paths the daemon records for them.
 `roborev update` refuses to replace the binary; pull a newer image instead.
+
+The image includes Git but no review agents, so it rejects reviews until an
+agent can run. It is built on
+[distroless](https://github.com/GoogleContainerTools/distroless) Debian 13 and
+has no package manager, so a derived image cannot run `apt-get` or `npm`.
+Install the [agents](agents/index.md) you use in a Debian 13 image and copy
+them:
+
+```dockerfile
+FROM node:26-trixie-slim AS agents
+RUN npm install --global @openai/codex @anthropic-ai/claude-code
+
+FROM ghcr.io/kenn-io/roborev:<version>
+COPY --from=agents /usr/local/ /usr/local/
+```
+
+[Hooks](guides/hooks.md) and agents can use `sh`, Bash, and basic text and file
+tools such as `cat`, `grep`, `sed`, `awk`, and `find`. Other programs that they
+run, such as `curl`, `jq`, or `gh`, must be in the derived image. To add Debian
+packages, install them and `git` and `tini` in a Debian 13 image, copy
+`/usr/local/bin/roborev` into it, and keep the user, environment, and entrypoint
+from the
+[release Dockerfile](https://github.com/kenn-io/roborev/blob/main/docker/release/Dockerfile).
 
 ## Go Install
 
@@ -423,10 +456,15 @@ Check the rows that apply to your installation:
     | Homebrew | `brew uninstall roborev` |
     | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
     | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
-    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from your `ROBOREV_INSTALL_DIR`, or from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install` without `ROBOREV_INSTALL_DIR` set, delete it from [Go's install folder](#go-install) |
     | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
     | `make install` | Delete `~/.local/bin/roborev` |
     | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
+
+1. If you used the install script on macOS, Linux, or Git Bash and nothing else
+    uses the install folder, delete the line naming that folder from your bash,
+    zsh (`.zshenv`, `.zshrc`, and `.zlogin`), or fish (`config.fish`) startup
+    files.
 
 These steps leave:
 

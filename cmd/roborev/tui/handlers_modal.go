@@ -13,15 +13,62 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+// inputDrafts holds unsent text by job ID, for this session only. Copies of
+// the model share the map; Bubble Tea only ever continues from the latest one.
+type inputDrafts map[int64]string
+
+// save records the text for a job. Empty text removes the draft.
+func (d *inputDrafts) save(jobID int64, text string) {
+	if jobID == 0 {
+		return
+	}
+	if text == "" {
+		delete(*d, jobID)
+		return
+	}
+	if *d == nil {
+		*d = make(inputDrafts)
+	}
+	(*d)[jobID] = text
+}
+
+// openCommentDraft points the comment box at a job, saving the text of the
+// job it last held and restoring this job's own.
+func (m *model) openCommentDraft(jobID int64) {
+	if m.commentJobID == jobID {
+		return
+	}
+	m.commentDrafts.save(m.commentJobID, m.commentText)
+	m.commentJobID = jobID
+	m.commentText = m.commentDrafts[jobID]
+	// The box now owns this text; a second copy would go stale as it is edited.
+	delete(m.commentDrafts, jobID)
+}
+
+// clearPostedComment drops the text of a comment that was posted. Text that
+// changed while the comment was being sent is kept.
+func (m *model) clearPostedComment(jobID int64, posted string) {
+	if strings.TrimSpace(m.commentDrafts[jobID]) == posted {
+		m.commentDrafts.save(jobID, "")
+	}
+	if m.commentJobID != jobID || strings.TrimSpace(m.commentText) != posted {
+		return
+	}
+	m.commentText = ""
+	// A reopened box still needs its job for the next comment.
+	if m.currentView != viewKindComment {
+		m.commentJobID = 0
+	}
+}
+
 // handleCommentKey handles key input in the comment modal.
 func (m model) handleCommentKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
 	case "esc":
+		// The text stays as this job's draft (see openCommentDraft).
 		m.currentView = m.commentFromView
-		m.commentText = ""
-		m.commentJobID = 0
 		return m, nil
 	case "enter":
 		if strings.TrimSpace(m.commentText) != "" {
@@ -330,11 +377,14 @@ func (m model) handleWorktreeConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.worktreeConfirmBranch = ""
 		return m, nil
 	case "enter", "y":
-		jobID := m.worktreeConfirmJobID
+		jobID, dir := m.worktreeConfirmJobID, m.worktreeConfirmDir
 		m.currentView = viewTasks
 		m.worktreeConfirmJobID = 0
 		m.worktreeConfirmBranch = ""
-		return m, m.applyFixPatchInWorktree(jobID)
+		if m.worktreeConfirmTemp {
+			return m, m.applyFixPatchInWorktree(jobID, dir)
+		}
+		return m, m.applyFixPatch(jobID, dir)
 	}
 	return m, nil
 }
@@ -472,7 +522,7 @@ func (m model) handleTasksKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.fixJobs) > 0 && m.fixSelectedIdx < len(m.fixJobs) {
 			job := m.fixJobs[m.fixSelectedIdx]
 			if job.Status == storage.JobStatusDone {
-				return m, m.applyFixPatch(job.ID)
+				return m, m.applyFixPatch(job.ID, "")
 			}
 		}
 		return m, nil

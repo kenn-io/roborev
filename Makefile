@@ -21,7 +21,7 @@ CODEX_SKILL_EVAL_MODELS ?= gpt-5.6-sol
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.6
 # CI reads the version through `make print-fastgcl-version` for its cache key.
 
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
@@ -48,7 +48,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
+.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
 
 build: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
@@ -102,17 +102,6 @@ web-release-check: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
 		ROBOREV_RUN_WEB_RELEASE_CHECK=1 CGO_ENABLED=0 \
 		go test -v ./internal/web -run '^TestEmbeddedRelease' -count=1
-
-release-snapshot-check:
-	@set -e; trap 'cd web && bun run assets:restore' EXIT; \
-		goreleaser build --snapshot --clean --single-target; \
-		executables="$$(find dist -type f -name roborev)"; \
-		test "$$(printf '%s\n' "$$executables" | sed '/^$$/d' | wc -l | tr -d ' ')" = "1"; \
-		chmod u+x "$$executables"; \
-		"$$executables" verify-web-assets; \
-		goreleaser release --snapshot --clean; \
-		cd web && bun run assets:restore; \
-		cd .. && git diff --exit-code -- internal/web/dist
 
 install:
 	@set -e; $(MAKE) web-embed; trap '$(MAKE) web-restore' EXIT; \
@@ -201,7 +190,7 @@ test-readonly-prompt:
 	go test ./internal/agent -run '^(TestACPAgentReviewPrompt|TestGeminiAntigravityReviewPrompt)$$' -count=1
 
 test-agent-setup:
-	go test ./cmd/roborev ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupWindowsRetryPreservesExecutablePath|TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag|TestAgentSetupCodexExecutableAcceptsNormalizedAgent|TestAgentSetupCodexExecutableRequiresCodexAgent|TestAgentSetupCodexForeignHookRetryPreservesConsent|TestAgentSetupCodexConsentApprovesRewrittenHook|TestAgentSetupCodexWithoutConsent|TestAgentSetupCodexConsentOffPath|TestAgentSetupCodexConsentLeavesExistingHooks|TestAgentSetupCodexInstallsWhenHookListFails|TestAgentSetupCodexConsentRejectsReadOnlyFlags|TestAgentSetupCodexConsentSkipsHooksWhenMCPFails|TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'
+	go test ./cmd/roborev/setup ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupWindowsRetryPreservesExecutablePath|TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag|TestAgentSetupCodexExecutableAcceptsNormalizedAgent|TestAgentSetupCodexExecutableRequiresCodexAgent|TestAgentSetupCodexForeignHookRetryPreservesConsent|TestAgentSetupCodexConsentApprovesRewrittenHook|TestAgentSetupCodexWithoutConsent|TestAgentSetupCodexConsentOffPath|TestAgentSetupCodexConsentLeavesExistingHooks|TestAgentSetupCodexInstallsWhenHookListFails|TestAgentSetupCodexConsentRejectsReadOnlyFlags|TestAgentSetupCodexConsentSkipsHooksWhenMCPFails|TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'
 
 test-agentsview-cleanup:
 	go test ./internal/testenv -run '^Test(RunIsolatedMainStopsAgentsView|StopAgentsview)$$' -count=1
@@ -221,7 +210,7 @@ test-integration:
 
 test-sandbox-integration:
 	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/agent ./internal/sandbox -run Sandbox -count=1 -v
-	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/daemon -run 'CICheck.*SandboxIntegration' -count=1 -v
+	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/daemon/... -run 'CI(Check|Review).*SandboxIntegration' -count=1 -v
 
 # ACP adapter integration smoke test (opt-in external dependency)
 # Usage:
@@ -448,3 +437,10 @@ actions-lock-check: gh-actions-lock-install
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
 	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
+
+# The installer generator needs newer templates than the kit release in go.mod provides.
+KIT_VERSION := v0.72.1-0.20261225164001-19e5e43c1795
+
+.PHONY: install-scripts install-scripts-check
+install-scripts install-scripts-check:
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) install-scripts $(if $(filter install-scripts-check,$@),-check)

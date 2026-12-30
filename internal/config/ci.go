@@ -106,6 +106,11 @@ type CIConfig struct {
 	LabelReasoning string `toml:"label_reasoning"`
 	Rewrite        bool   `toml:"rewrite"`
 
+	// SandboxReviews runs CI reviewers and synthesis in the checker's sandbox,
+	// where they cannot read the host's files or logins. A review that cannot
+	// be sandboxed fails instead of running outside it.
+	SandboxReviews bool `toml:"sandbox_reviews"`
+
 	// Enabled enables the CI poller
 	Enabled bool `toml:"enabled"`
 
@@ -245,6 +250,11 @@ type CIConfig struct {
 	// posting results with available reviews. Jobs still running after this
 	// timeout are canceled. Default: "15m". Set to "0" to disable.
 	BatchTimeout string `toml:"batch_timeout"`
+
+	// CompleteMergedReviews allows in-flight CI panel runs and due review
+	// attempts to finish and post their review comment even after the PR
+	// merges. Closed unmerged PRs are still canceled. Default: false.
+	CompleteMergedReviews bool `toml:"complete_merged_reviews"`
 
 	// GitHub App authentication (optional — comments appear as bot instead of personal account)
 	GitHubAppConfig

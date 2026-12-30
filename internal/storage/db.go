@@ -237,7 +237,7 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	attempts      jobAttempts
+	Attempts      jobAttempts
 	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
@@ -261,7 +261,7 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("create db directory: %w", err)
 	}
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 
@@ -274,7 +274,7 @@ func Open(dbPath string) (*DB, error) {
 
 	wrapped := &DB{DB: db}
 
-	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
+	if err := wrapped.RunSchemaMigrations(context.Background(), SchemaMigrations); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -289,7 +289,7 @@ func Open(dbPath string) (*DB, error) {
 	}
 	if done != "done" {
 		log.Printf("Database migration: converting historical reviews")
-		if err := wrapped.migrateLegacyReviews(); err != nil {
+		if err := wrapped.MigrateLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
 		}
@@ -308,7 +308,7 @@ func Open(dbPath string) (*DB, error) {
 
 	if done != "done" {
 		log.Printf("Database migration: restoring archived reviews")
-		if err := wrapped.restoreLegacyReviews(); err != nil {
+		if err := wrapped.RestoreLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("restore legacy reviews: %w", err)
 		}
@@ -344,7 +344,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
 	dsn.RawQuery = query.Encode()
 
-	if err := registerContentFunctions(); err != nil {
+	if err := RegisterSQLFunctions(); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn.String())
@@ -1051,7 +1051,7 @@ func (db *DB) migrate() error {
 	// call (after all pre-agent gates) and it syncs across machines. Rows that
 	// predate the column keep the default 0 and are not backfilled — a historical
 	// run that recorded token usage is still counted via the token_usage fallback
-	// in costEligible, and command_line is too unreliable a signal to seed from
+	// in CostEligible, and command_line is too unreliable a signal to seed from
 	// (it is written before some pre-agent failures, so it would re-introduce the
 	// over-count this marker exists to avoid).
 	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'agent_invoked'`).Scan(&count)
@@ -1449,7 +1449,7 @@ func (db *DB) migrate() error {
 	// and ID as a stable tie-breaker. Keep that first page from sorting the
 	// entire job history. This is created after the legacy table rebuild so the
 	// rebuilt table cannot drop it during the same migration run.
-	jobListPositionExpr := sqliteNormalizedTimestampExpr("enqueued_at")
+	jobListPositionExpr := SqliteNormalizedTimestampExpr("enqueued_at")
 	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_review_jobs_enqueued_position
 		ON review_jobs (` + jobListPositionExpr + ` DESC, id DESC)`); err != nil {
 		return fmt.Errorf("create idx_review_jobs_enqueued_position: %w", err)
@@ -2334,7 +2334,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 
 	_, err := tx.Exec(`
 		UPDATE review_jobs AS sj
-		SET source = 'auto_design_duplicate'
+		SET source = ?
 		WHERE sj.repo_id = ?
 		  AND sj.source = 'auto_design'
 		  AND EXISTS (
@@ -2352,7 +2352,7 @@ func demoteConflictingAutoDesignJobs(tx *sql.Tx, sourceRepoID, targetRepoID int6
 				)
 			  )
 		  )
-	`, sourceRepoID, targetRepoID)
+	`, JobSourceAutoDesignDuplicate, sourceRepoID, targetRepoID)
 	if err != nil {
 		return fmt.Errorf("demote duplicate auto-design jobs: %w", err)
 	}
@@ -2683,6 +2683,57 @@ func (db *DB) migrateRepoNames() error {
 		}
 	}
 	if _, err := tx.Exec("INSERT INTO sync_state (key, value) VALUES (?, 'done')", stateKey); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateCIPanelHistory replaces the original all-history uniqueness constraint
+// with ownership of one active row. No tables reference ci_pr_panels, and it is
+// not sync-replicated, so this rebuild needs no foreign-key or PostgreSQL changes.
+func (db *DB) migrateCIPanelHistory() error {
+	var oldConstraint int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('ci_pr_panels') WHERE origin = 'u'`).Scan(&oldConstraint); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if oldConstraint > 0 {
+		if _, err := tx.Exec(`CREATE TABLE ci_pr_panels_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			github_repo TEXT NOT NULL,
+			pr_number INTEGER NOT NULL,
+			head_sha TEXT NOT NULL,
+			panel_run_uuid TEXT NOT NULL,
+			synthesis_job_id INTEGER,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			posting_claimed_at TIMESTAMP,
+			posted_at TIMESTAMP,
+			retired_at TIMESTAMP,
+			outcome TEXT,
+			first_attempt_at TEXT,
+			attempt_count INTEGER,
+			synthesis_agent TEXT,
+			synthesis_model TEXT,
+			allow_stale_post INTEGER NOT NULL DEFAULT 0
+		)`); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`INSERT INTO ci_pr_panels_history (` + CiPanelColumns + `) SELECT ` + CiPanelColumns + ` FROM ci_pr_panels`,
+			`DROP TABLE ci_pr_panels`,
+			`ALTER TABLE ci_pr_panels_history RENAME TO ci_pr_panels`,
+		} {
+			if _, err := tx.Exec(statement); err != nil {
+				return fmt.Errorf("migrate CI panel history: %w", err)
+			}
+		}
+	}
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ci_panels_active_head
+		ON ci_pr_panels(github_repo, pr_number, head_sha) WHERE retired_at IS NULL`); err != nil {
 		return err
 	}
 	return tx.Commit()

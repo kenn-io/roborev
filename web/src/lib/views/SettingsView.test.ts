@@ -861,7 +861,7 @@ describe("SettingsView repositories", () => {
         },
         {
           ...lib,
-          name: "Library",
+          name: "Müller",
           root_path: "/src/module",
           review_origin: "/src/module",
         },
@@ -875,8 +875,8 @@ describe("SettingsView repositories", () => {
     });
     await fireEvent.input(search, { target: { value: " TEAM/ " } });
     expect(screen.getByText("example.com/team/app")).toBeInTheDocument();
-    expect(screen.queryByText("Library")).toBeNull();
-    await fireEvent.input(search, { target: { value: "library" } });
+    expect(screen.queryByText("Müller")).toBeNull();
+    await fireEvent.input(search, { target: { value: "muller" } });
     expect(screen.getByText("/src/module")).toBeInTheDocument();
     expect(screen.queryByText("example.com/team/app")).toBeNull();
     await fireEvent.input(search, { target: { value: "/work/" } });

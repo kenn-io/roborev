@@ -57,6 +57,7 @@ type AddCommentRequest struct {
 	Commenter          string     `json:"commenter" validate:"required"`
 	ExpectedReviewUUID *uuid.UUID `json:"expected_review_uuid,omitempty"`
 	JobID              *int64     `json:"job_id,omitempty"`
+	RepoPath           *string    `json:"repo_path,omitempty"`
 	Sha                *string    `json:"sha,omitempty"`
 }
 
@@ -4417,6 +4418,7 @@ type ResolvedRepo struct {
 	AgentHookSnoozedUntil *time.Time `json:"agent_hook_snoozed_until,omitempty"`
 	Identity              string     `json:"identity" validate:"required"`
 	Name                  string     `json:"name" validate:"required"`
+	ReviewState           *string    `json:"review_state,omitempty"`
 	RootPath              string     `json:"root_path" validate:"required"`
 }
 
@@ -5399,7 +5401,10 @@ type StructuredReviewFinding struct {
 
 	// Location Where the problem is, or null when the finding has no location. Derived from file, start_line, and end_line when file is set; otherwise free text.
 	Location *string `json:"location" validate:"-"`
-	Problem  string  `json:"problem" validate:"required"`
+
+	// Nit True for a minor style or naming suggestion. Omitted when false.
+	Nit     *bool  `json:"nit,omitempty"`
+	Problem string `json:"problem" validate:"required"`
 
 	// Severity One of critical, high, medium, or low.
 	Severity string `json:"severity" validate:"required"`
@@ -5412,6 +5417,9 @@ type StructuredReviewFinding struct {
 
 	// Topic One of tests, documentation, security, performance, or design, or null when no topic applies. Present on version 3 documents.
 	Topic *string `json:"topic,omitempty"`
+
+	// Unlikely True when the reviewer considers the triggering conditions unlikely. Omitted when false.
+	Unlikely *bool `json:"unlikely,omitempty"`
 }
 
 func (s StructuredReviewFinding) Validate() error {

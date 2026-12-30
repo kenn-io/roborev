@@ -9,6 +9,11 @@ All notable changes to roborev, grouped by minor release.
 
 **Upgrade notes**
 
+- The container image is now built on distroless Debian 13 and no longer
+    includes `apt`, `tar`, or Perl. The user (UID 1000), `/data`, and the
+    entrypoint are unchanged. If you build a derived image, replace `apt-get`
+    and `npm` steps with files copied from a Debian 13 image before you upgrade.
+    See [Container Image](/docs/installation/#container-image).
 - `ROBOREV_AUTH_KEY` is now an active daemon authentication source alongside
     `auth_key_file` and `ROBOREV_AUTH_KEY_FILE`. Unset `ROBOREV_AUTH_KEY` if you
     export it only for `curl` and do not intend to enable daemon authentication,

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -30,7 +34,7 @@ func TestHandleBatchJobs(t *testing.T) {
 	// Job 1: with review
 	job1, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
 	require.NoError(t, err)
-	setJobStatus(t, db, job1.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, job1.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job1.ID, "test", "p1", "o1"))
 
 	// Job 2: no review
@@ -140,9 +144,9 @@ func TestHandleRemap(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("remap updates job", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "oldsha111",
 					NewSHA:    "newsha222",
@@ -165,9 +169,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with non-git path returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: "/nonexistent/repo",
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
@@ -185,9 +189,9 @@ func TestHandleRemap(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: unregistered,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
@@ -197,9 +201,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with invalid timestamp returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "oldsha111",
 					NewSHA:    "newsha333",
@@ -216,9 +220,9 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap with empty repo_path returns 400", func(t *testing.T) {
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: "",
-			Mappings: []RemapMapping{
+			Mappings: []daemonapi.RemapMapping{
 				{
 					OldSHA:    "a",
 					NewSHA:    "b",
@@ -235,15 +239,15 @@ func TestHandleRemap(t *testing.T) {
 	})
 
 	t.Run("remap rejects too many mappings", func(t *testing.T) {
-		mappings := make([]RemapMapping, 1001)
+		mappings := make([]daemonapi.RemapMapping, 1001)
 		for i := range mappings {
-			mappings[i] = RemapMapping{
+			mappings[i] = daemonapi.RemapMapping{
 				OldSHA: "a", NewSHA: "b", PatchID: "c",
 				Author: "x", Subject: "y",
 				Timestamp: time.Now().Format(time.RFC3339),
 			}
 		}
-		reqData := RemapRequest{
+		reqData := daemonapi.RemapRequest{
 			RepoPath: repoDir,
 			Mappings: mappings,
 		}
@@ -420,10 +424,53 @@ func TestFixWithoutLocalCheckoutDoesNotQueueJob(t *testing.T) {
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: id}))
 	assertHandlerStatus(t, w, http.StatusBadRequest)
 	assert.Contains(t, w.Body.String(), noLocalCheckout)
-	jobs, err := db.ListJobs("", "", 10, 0)
+	jobs, err := listing.ListJobs(db, "", "", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, id, jobs[0].ID)
+}
+
+func TestHandleFixJobDirtyReview(t *testing.T) {
+	fixture := setupFixJobFixture(t, "repo-dirty", "dirty")
+	fixture.server.configWatcher.Config().FixAgent = "missing-agent"
+	req := fixJobRequest{ParentJobID: fixture.reviewJob.ID, GitRef: " "}
+	w := serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	fixture.server.configWatcher.Config().FixAgent = "test"
+	req.GitRef = " dirty "
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = -1
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = 0
+	req.GitRef = "HEAD"
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusCreated)
+}
+
+func TestHandleFixJobIncompleteDirtyPanel(t *testing.T) {
+	t.Parallel()
+	server, db, tmpDir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(tmpDir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "dirty", Agent: "test", JobType: storage.JobTypeSynthesis})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{Verdict: storage.VerdictFail, StructuredOutput: jsontext.Value(
+		`{"schema_version":4,"source_labels":["test"],"summary":"Incomplete","verdict":"fail","findings":[]}`,
+	)}))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: job.ID}))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), "rerun the panel")
 }
 
 func TestHandleFixJobStaleValidation(t *testing.T) {
@@ -615,7 +662,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 
-		var resp ErrorResponse
+		var resp daemonapi.ErrorResponse
 		testutil.DecodeJSON(t, w, &resp)
 		assert.Contains(t, resp.Error, "parent job worktree path is stale or invalid")
 	})
@@ -778,7 +825,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			Label:   "compact-all-20240101-120000",
 		})
 		// Force to running so CompleteJob can transition it to done.
-		setJobStatus(t, db, compactJob.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, compactJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, compactJob.ID, "test", "consolidated findings", "FAIL: issues found")
 
 		w := serve(server, testutil.MakeJSONRequest(
@@ -803,7 +850,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			Branch: "feature/foo",
 			Agent:  "test",
 		})
-		setJobStatus(t, db, rangeJob.ID, storage.JobStatusRunning)
+		jobtest.SetJobStatus(t, db, rangeJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "FAIL: issues found")
 
 		w := serve(server, testutil.MakeJSONRequest(
@@ -1111,7 +1158,7 @@ func TestHandleFixJobRebaseTargetsBranchTip(t *testing.T) {
 		Agent:    "test",
 	})
 	require.NoError(t, err)
-	setJobStatus(t, db, reviewJob.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, reviewJob.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(
 		db, reviewJob.ID, "test", "prompt", "FAIL: issues found",
 	))
@@ -1126,7 +1173,7 @@ func TestHandleFixJobRebaseTargetsBranchTip(t *testing.T) {
 		ParentJobID: reviewJob.ID,
 	})
 	require.NoError(t, err)
-	setJobStatus(t, db, staleFix.ID, storage.JobStatusRunning)
+	jobtest.SetJobStatus(t, db, staleFix.ID, storage.JobStatusRunning)
 	require.NoError(t, db.CompleteFixJob(staleFix.ID, "test", "done",
 		"diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-test content\n+fixed\n",
 	))

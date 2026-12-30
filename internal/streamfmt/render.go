@@ -4,11 +4,12 @@ import (
 	"regexp"
 	"strings"
 
-	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
+	"github.com/rivo/uniseg"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 // ansiEscapePattern matches ANSI escape sequences (colors, cursor
@@ -24,53 +25,20 @@ func StripANSI(s string) string {
 	return ansiEscapePattern.ReplaceAllString(s, "")
 }
 
-// nonCSIEscRe matches non-CSI escape sequences: OSC, DCS, and bare ESC.
-var nonCSIEscRe = regexp.MustCompile(
-	// OSC: ESC ] ... (terminated by BEL or ST)
-	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?` +
-		`|` +
-		// DCS: ESC P ... ST
-		`\x1bP[^\x1b]*(?:\x1b\\)?` +
-		`|` +
-		// Bare ESC followed by single char (e.g. ESC c for RIS)
-		`\x1b[^[\]P]`,
-)
+// SanitizeBlock prepares untrusted multiline text for terminal display.
+func SanitizeBlock(s string) string {
+	return termtext.SanitizeBlock(s)
+}
 
-// csiRe matches all well-formed CSI sequences per ECMA-48:
-// ESC [ <parameter bytes 0x30-0x3F>* <intermediate bytes 0x20-0x2F>*
-// <final byte 0x40-0x7E>
-var csiRe = regexp.MustCompile(
-	`\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]`,
-)
+// SanitizeCell removes tabs and line breaks from terminal table cells.
+func SanitizeCell(s string) string {
+	s = strings.ReplaceAll(SanitizeBlock(s), "\n", "")
+	return strings.ReplaceAll(s, "\t", "")
+}
 
-// sgrRe matches SGR (Select Graphic Rendition) sequences:
-// ESC [ <digits and semicolons only> m
-var sgrRe = regexp.MustCompile(`^\x1b\[[0-9;]*m$`)
-
-// SanitizeEscapes strips non-SGR terminal escape sequences and
-// dangerous C0 control characters from a line, preventing untrusted
-// content from injecting OSC/CSI/DCS control codes or spoofing output
-// via \r/\b overwrites. SGR sequences (colors/styles), tabs, and
-// newlines are preserved.
+// SanitizeEscapes preserves colors and styles from the terminal renderer.
 func SanitizeEscapes(line string) string {
-	line = nonCSIEscRe.ReplaceAllString(line, "")
-	line = csiRe.ReplaceAllStringFunc(line, func(seq string) string {
-		if sgrRe.MatchString(seq) {
-			return seq
-		}
-		return ""
-	})
-	// Strip C0 control characters (0x00-0x1F) except tab (0x09),
-	// newline (0x0A), and ESC (0x1B, already handled above).
-	// Characters like \r and \b can overwrite displayed content.
-	var b strings.Builder
-	for _, r := range line {
-		if r < 0x20 && r != '\t' && r != '\n' && r != 0x1b {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return termtext.SanitizeStyledBlock(line)
 }
 
 // SanitizeLines applies SanitizeEscapes to every line in the slice.
@@ -125,22 +93,38 @@ func WrapText(text string, width int) []string {
 			runes := []rune(line)
 			breakPoint := 0
 			currentWidth := 0
+			firstGlyph := 0
 
-			for i, r := range runes {
-				rw := runewidth.RuneWidth(r)
-				if currentWidth+rw > width {
+			// Walk glyphs up to the width limit. A glyph is what a terminal
+			// draws as one character and may be several runes: a flag, an
+			// emoji carrying a skin tone, a family joined by zero-width
+			// joiners. The loop above asks StringWidth, which counts a family
+			// as the two columns it occupies; adding its runes up gives eight,
+			// and a break between them tears the glyph apart.
+			rest := line
+			state := -1
+			for len(rest) > 0 {
+				var cluster string
+				cluster, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+				n := len([]rune(cluster))
+				if firstGlyph == 0 {
+					firstGlyph = n
+				}
+				gw := runewidth.StringWidth(cluster)
+				if currentWidth+gw > width {
 					break
 				}
-				currentWidth += rw
-				breakPoint = i + 1
+				currentWidth += gw
+				breakPoint += n
 			}
 
-			// Ensure forward progress
+			// Ensure forward progress: if the first glyph is wider than width,
+			// take at least one glyph to avoid an infinite loop.
 			if breakPoint == 0 {
-				breakPoint = 1
+				breakPoint = firstGlyph
 			}
 
-			// Try to find a space to break at
+			// Try to find a space to break at (look back from breakPoint)
 			bestBreak := breakPoint
 			scanWidth := 0
 			for i := breakPoint - 1; i >= 0; i-- {
@@ -150,14 +134,12 @@ func WrapText(text string, width int) []string {
 				}
 				scanWidth += runewidth.RuneWidth(runes[i])
 				if scanWidth > width/2 {
-					break
+					break // Don't look back too far
 				}
 			}
 
 			result = append(result, string(runes[:bestBreak]))
-			line = strings.TrimLeft(
-				string(runes[bestBreak:]), " ",
-			)
+			line = strings.TrimLeft(string(runes[bestBreak:]), " ")
 		}
 		if len(line) > 0 {
 			result = append(result, line)
@@ -251,21 +233,15 @@ func RenderMarkdownLines(
 	glamourStyle gansi.StyleConfig, tabWidth int,
 	colorProfile termenv.Profile,
 ) []string {
+	text = SanitizeControlKeepNewlines(text)
 	text = TruncateLongLines(text, maxWidth, tabWidth)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(glamourStyle),
-		glamour.WithWordWrap(wrapWidth),
-		glamour.WithPreservedNewLines(),
-	)
-	if err != nil {
-		return SanitizeLines(WrapText(text, wrapWidth))
-	}
-	out, err := r.Render(text)
-	if err != nil {
+	md := newMarkdownRenderer(glamourStyle, wrapWidth)
+	var out strings.Builder
+	if err := md.Convert([]byte(text), &out); err != nil {
 		return SanitizeLines(WrapText(text, wrapWidth))
 	}
 	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	for i, line := range lines {
 		line = StripTrailingPadding(line, noColor)
 		line = SanitizeEscapes(line)

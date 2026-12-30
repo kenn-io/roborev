@@ -238,7 +238,7 @@ When a panel sets instructions:
 |----------|------------|----------|
 | `--panel <name>` | Manual daemon reviews | Runs the named panel. This takes priority over config defaults. |
 | `--panel none` | Manual daemon reviews | Forces single agent review. |
-| `[review] default_panel` | Foreground daemon reviews | Used when no `--panel` flag is set. |
+| `[review] default_panel` | Foreground daemon reviews | Used when neither `--panel` nor `--type` is set. |
 | `[review] hook_review_panel` | Automatic post commit reviews | Used for hook sourced reviews. `default_panel` is not consulted for hook reviews. |
 | `[ci] panel` | CI poller PR reviews | Runs the named panel instead of the implicit CI matrix. |
 
@@ -263,7 +263,7 @@ independently.
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `default_panel` | string | Named panel for manual daemon reviews when `--panel` is not set. |
+| `default_panel` | string | Named panel for manual daemon reviews when neither `--panel` nor `--type` is set. |
 | `hook_review_panel` | string | Named panel for automatic post commit reviews. |
 | `subagents` | table | Named reviewer specs referenced by panels. |
 | `panels` | table | Named panel specs. |
@@ -297,6 +297,7 @@ timeout = "3m"
 | `instructions` | string | Additional instructions appended only to this member prompt. |
 | `allow_failure` | bool | When true, a failed or canceled member does not make an otherwise successful panel fail. |
 | `non_voting` | bool | When true, the member runs and stores its review but is excluded from synthesis and the panel verdict. |
+| `fallbacks` | array of tables | Ordered targets to try after member failure, before the workflow backup. Each requires `agent` and accepts `model` and `provider`. |
 | `timeout` | duration string | Per-member job timeout such as `90s`, `3m`, or `1h`. Empty uses repo/global `job_timeout_minutes`. |
 
 The member workflow is chosen from `review_type`: `default` uses review workflow
@@ -365,6 +366,7 @@ synthesis_backup_model = "claude-opus-4-8"
 | `synthesis_agent` | string | Agent for synthesis. Empty means use fix workflow agent resolution. |
 | `synthesis_model` | string | Model for synthesis. Empty means use fix workflow model resolution. |
 | `synthesis_reasoning` | string | Reasoning level for synthesis. Empty means use `fix_reasoning` from the repository, then the global config, then `standard`. A project `synthesis_reasoning` overrides it. |
+| `synthesis_fallbacks` | array of tables | Ordered targets to try before the synthesis backup, with the same fields as member `fallbacks`. |
 | `synthesis_backup_agent` | string | Explicit backup agent for synthesis if the primary is unavailable or fails. |
 | `synthesis_backup_model` | string | Explicit backup model for synthesis backup. |
 | `synthesis_instructions` | string | Extra instructions for the synthesis agent. Empty means synthesis only merges member reviews. See [Synthesis Instructions](#synthesis-instructions). |

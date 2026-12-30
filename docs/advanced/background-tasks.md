@@ -21,7 +21,9 @@ description: Run fix jobs in isolated worktrees and manage patches from the TUI
 
 Press `F` on a completed review to open the inline fix panel at the bottom of
 the review view. You can optionally type custom instructions for the fix agent,
-or leave it blank for defaults. Press `Enter` to submit, `Esc` to cancel.
+or leave it blank for defaults. Press `Enter` to submit, `Esc` to close the
+panel. Your instructions are kept until you quit the TUI, so pressing `F` on the
+same review restores them.
 
 While the fix panel is open, `Tab` toggles focus between the review content (for
 scrolling) and the fix input. The panel border is magenta when focused and gray
@@ -63,6 +65,14 @@ double-click to view its output.
 Press `A` on a completed fix job to apply the generated patch and commit it to
 your working tree. The parent review is automatically closed when the patch is
 applied.
+
+If the review's branch is checked out in a folder other than the one the TUI
+runs in, such as another clone or worktree, the TUI names the folder and asks
+before committing there. If the branch isn't checked out anywhere in the
+reviewed clone, the TUI asks before creating a temporary worktree for the
+commit. Press `y` or `Enter` to continue, or `n` or `Esc` to cancel. To fix the
+code in your current folder instead, cancel and run
+`roborev fix <review-job-id>` there.
 
 If the patch conflicts with the current state of your working tree (e.g. because
 new commits landed after the review), `A` starts a new fix job by itself,

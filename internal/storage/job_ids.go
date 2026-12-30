@@ -66,7 +66,7 @@ func (db *DB) migrateJobIDs() error {
 	var after int64
 	copied := int64(0)
 	for {
-		result, err := tx.Exec(`INSERT INTO review_jobs_new SELECT * FROM review_jobs WHERE id > ? ORDER BY id LIMIT ?`, after, legacyReviewBatchSize)
+		result, err := tx.Exec(`INSERT INTO review_jobs_new SELECT * FROM review_jobs WHERE id > ? ORDER BY id LIMIT ?`, after, LegacyReviewBatchSize)
 		if err != nil {
 			return err
 		}

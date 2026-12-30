@@ -217,16 +217,26 @@ catalog. Budget increases require an explicit reviewed edit.
 | `roborev_skills` | List bundled how-to guides, or read one by its exact `name` |
 | `roborev_add_comment` | Add a comment with `job_id`, `commenter`, and `comment` |
 | `roborev_close_review` | Close an existing review by `job_id` |
-| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled |
+| `roborev_snooze` | Snooze or resume reminders using `repo_path`, `worktree_path`, `branch`, `enabled`, and an RFC3339 `snoozed_until` when enabled. `worktree_path` can be any directory in the checkout |
 | `roborev_complete_fix` | Complete the exact `fix_session_id` UUID supplied by Agent Hook |
 | `roborev_status` | Daemon version, queue counts, and worker usage |
 | `roborev_list_repos` | Tracked repositories with job counts; returns the `root_path` used by other tools |
 | `roborev_list_branches` | Branches with job counts for one repository |
 | `roborev_list_jobs` | Review jobs (metadata only) filtered by repository, branch, status, job type, or closed state, with cursor paging |
-| `roborev_get_review` | Full review output, verdict, and finding counts for a job id or commit SHA |
+| `roborev_get_review` | Full review or analysis output, verdict, and finding counts for a job id, or the latest review of a commit SHA |
 | `roborev_list_comments` | Developer responses attached to a review |
 | `roborev_get_job_output` | The last lines of the agent's streamed output for a job, at most 2,000, with the size of the daemon's retained snapshot |
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
+
+For `roborev_list_jobs`, `repo_path` can point anywhere inside a registered
+checkout or linked worktree; unknown paths return `not_found`. Relative paths
+return `invalid_argument`; omit `repo_path` to list every repository.
+
+By default, `roborev_list_jobs` shows each panel's synthesis job. Pass its
+`panel_run_uuid` as `panel_run` to list that run's synthesis job and members, or
+set `include_panel_members` to `true` to include members across runs. Member
+rows include `panel_member_name` and `non_voting`. Pass a member's `id` as
+`job_id` to `roborev_get_review` to read its individual review.
 
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
@@ -235,9 +245,14 @@ its run's synthesis parent; comment on and close the parent rather than the
 member. A skipped job has no review and no verdict; its job row carries
 `skip_reason`, such as every changed file being excluded.
 
+For a panel review, `roborev_get_review` also returns `panel_members`: each
+reviewer's `job_id`, name, agent, model, review type, status, verdict, finding
+counts, and `non_voting` flag. The list is present while synthesis is still
+pending, so you can read finished members early.
+
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
-`failed`, `canceled`, or `skipped` with a note while review fields are absent.
-`web_url` appears only when the daemon has a browser listener; an unknown
+`failed`, `canceled`, or `skipped` with a note when a job has no output.
+`web_url` appears only when the daemon has a browser listener. An unknown
 `job_id` returns `not_found`.
 
 Every tool declares its read-only, destructive, idempotent, and open-world

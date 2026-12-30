@@ -589,7 +589,8 @@ roborev agent hook snooze on --duration 2h
 roborev agent hook snooze off             # resume immediately
 ```
 
-The snooze is scoped to the current linked worktree and branch. Switching
+The snooze is scoped to the current linked worktree and branch, including
+requests from its subdirectories or through a symlink to the checkout. Switching
 branches or working in another checkout does not inherit it. Reviews continue to
 enqueue and failed reviews keep accumulating; only the coding-agent reminder is
 muted. Hook baselines advance while snoozed, avoiding a catch-up reminder for

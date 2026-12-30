@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net"
@@ -12,36 +13,40 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
-func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
+func listenUnixEndpoint(ctx context.Context, ep daemonapi.DaemonEndpoint) (net.Listener, error) {
 	socketDir := filepath.Dir(ep.Address)
 	if err := os.MkdirAll(socketDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create socket directory: %w", err)
 	}
-	if err := checkUnixSocketDirectory(ep); err != nil {
+	if err := daemonapi.CheckUnixSocketDirectory(ep); err != nil {
 		return nil, err
 	}
+	resolved, err := daemonapi.ResolveSocketDirectory(ep)
+	if err != nil {
+		return nil, fmt.Errorf("resolve socket directory: %w", err)
+	}
 
-	_ = os.Remove(ep.Address)
-	listener, err := ep.Listener()
+	// kit removes the path only when it is a socket nobody answers on.
+	listener, err := kitdaemon.Listen(ctx, resolved.KitEndpoint())
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", ep, err)
 	}
 	if err := os.Chmod(ep.Address, 0o600); err != nil {
 		_ = listener.Close()
-		_ = os.Remove(ep.Address)
 		return nil, fmt.Errorf("chmod socket: %w", err)
 	}
 	return listener, nil
 }
 
-func listenAuxiliaryEndpoint(primary DaemonEndpoint) (net.Listener, *DaemonEndpoint, error) {
+func listenAuxiliaryEndpoint(ctx context.Context, primary daemonapi.DaemonEndpoint) (net.Listener, *daemonapi.DaemonEndpoint, error) {
 	if primary.IsUnix() {
 		return nil, nil, nil
 	}
-	endpoint := DaemonEndpoint{Network: "unix", Address: auxiliarySocketPath()}
-	listener, err := listenUnixEndpoint(endpoint)
+	endpoint := daemonapi.DaemonEndpoint{Network: "unix", Address: auxiliarySocketPath()}
+	listener, err := listenUnixEndpoint(ctx, endpoint)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -54,6 +59,6 @@ func auxiliarySocketPath() string {
 		dataDir = absolute
 	}
 	sum := sha256.Sum256([]byte(dataDir))
-	service := fmt.Sprintf("%s-%x", daemonServiceName, sum[:8])
+	service := fmt.Sprintf("%s-%x", daemonapi.DaemonServiceName, sum[:8])
 	return kitdaemon.DefaultSocketPath(service)
 }

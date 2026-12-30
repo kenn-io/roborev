@@ -160,6 +160,94 @@ func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 	assert.LessOrEqual(t, utf8.RuneCountInString(excerpt), excerptRuneLimit)
 }
 
+func TestServiceLexicalExcerptKeepsTheReviewsSpelling(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "long",
+		strings.Repeat("filler ", 200)+"Müller and café超时 end "+strings.Repeat("after ", 100), queryDocOptions{})
+	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	model := testSpace("spelling", 2)
+	seedActiveGeneration(t, index, model, map[string][]vector.ChunkVector{
+		doc.DocKey: {{ChunkIndex: 0, Vector: vector.Vector{0, 1}}},
+	})
+	service := NewService(newServiceStore(doc), index,
+		&serviceEmbedder{space: model, query: vector.Vector{1, 0}}, activeServiceRuntime(model))
+
+	for _, mode := range []SearchMode{ModeLexical, ModeHybrid} {
+		for query, want := range map[string]string{"muller": "Müller", "cafe超时": "café超时"} {
+			result, err := service.Search(ctx, SearchParams{Query: query, Mode: mode, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1, "%s %s", mode, query)
+			excerpt := result.Hits[0].Excerpt
+			assert.Contains(t, excerpt, want, "%s %s", mode, query)
+			assert.Contains(t, excerpt, "… ", "%s %s", mode, query)
+		}
+	}
+}
+
+// Unspaced scripts are cut in SQL, which can end inside a two-part emoji.
+func TestServiceUnspacedExcerptKeepsFlagsWhole(t *testing.T) {
+	ctx := t.Context()
+	index := openGenerationTestIndex(t)
+	doc := queryTestDocument(1, "group", "検索x"+strings.Repeat("🇺🇸", excerptRuneLimit), queryDocOptions{})
+	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	service := NewService(newServiceStore(doc), index, nil,
+		&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+	result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, result.Hits, 1)
+	assert.True(t, strings.HasSuffix(result.Hits[0].Excerpt, "🇺🇸"), "excerpt: %q", result.Hits[0].Excerpt)
+}
+
+// Folding and control removal can shrink the SQL cut below the rune limit.
+func TestServiceUnspacedExcerptKeepsFlagsWholeWhenTextShrinks(t *testing.T) {
+	for name, padding := range map[string]string{
+		"folded": "x" + strings.Repeat("ß", 100), "carriage returns": strings.Repeat("a\r\n", 51),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "検索x"+padding+strings.Repeat("🇺🇸", excerptRuneLimit),
+				queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "検索", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt := result.Hits[0].Excerpt
+			assert.True(t, strings.HasSuffix(excerpt, "🇺🇸"), "excerpt: %q", excerpt)
+		})
+	}
+}
+
+// The index splits words at marks, so a snippet can end inside a character.
+func TestServiceWordExcerptKeepsLettersAndTheirMarksWhole(t *testing.T) {
+	for name, word := range map[string]string{"hindi": "क्ष", "thai": "น้ำ"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			index := openGenerationTestIndex(t)
+			doc := queryTestDocument(1, "group", "needle "+strings.Repeat(word+" ", 100), queryDocOptions{})
+			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+			require.NoError(t, err)
+			service := NewService(newServiceStore(doc), index, nil,
+				&serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}})
+
+			result, err := service.Search(ctx, SearchParams{Query: "needle", Mode: ModeLexical, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, result.Hits, 1)
+			excerpt, cut := strings.CutSuffix(result.Hits[0].Excerpt, " … ")
+			assert.True(t, cut, "excerpt: %q", excerpt)
+			assert.True(t, strings.HasSuffix(strings.TrimSpace(excerpt), word), "excerpt: %q", excerpt)
+		})
+	}
+}
+
 func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
 	want := strings.Repeat("界", excerptRuneLimit)
 	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))

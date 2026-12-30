@@ -216,7 +216,7 @@ func DurationBucket(elapsed time.Duration) string {
 // events carry no install age.
 func loadOrCreateInstall(database *storage.DB) (string, time.Time, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	id, err := database.GetOrCreateSyncStateValueWith(installIDMetadataKey, randomInstallID,
+	id, err := storage.GetOrCreateSyncStateValueWith(database, installIDMetadataKey, randomInstallID,
 		map[string]string{installedAtKey: now})
 	if err != nil {
 		return "", time.Time{}, err

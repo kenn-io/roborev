@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type goalWatchInput struct {
@@ -248,7 +250,7 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		if !cfg.Enabled || len(cfg.Watch) == 0 {
 			continue
 		}
-		cmd := HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
+		cmd := daemonapi.HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
 		out, err := cmd.Output()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -288,7 +290,7 @@ func goalJobMatches(job storage.ReviewJob, root string) bool {
 }
 
 func (s *Server) goalSucceeded(root, ref string) (bool, error) {
-	jobs, err := s.db.ListJobs("done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
+	jobs, err := listing.ListJobs(s.db, "done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 	if err != nil {
 		return false, err
 	}
@@ -303,7 +305,7 @@ func (s *Server) goalSucceeded(root, ref string) (bool, error) {
 func (s *Server) goalPending(root string, watch []string) ([]pendingGoal, error) {
 	pending := []pendingGoal{}
 	for _, status := range []string{"queued", "running"} {
-		jobs, err := s.db.ListJobs(status, "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
+		jobs, err := listing.ListJobs(s.db, status, "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 		if err != nil {
 			return nil, err
 		}
@@ -393,14 +395,14 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			if state == storage.RepoReviewsRemoved {
 				return pendingGoal{}, nil
 			}
-			output, err := s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
+			output, err := s.enqueueGoalReviewWithConfig(ctx, daemonapi.EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
 			if err != nil {
 				return pendingGoal{}, err
 			}
 			if output.Status != 201 {
 				return pendingGoal{}, fmt.Errorf("enqueue goal review: %v", output.Body)
 			}
-			created, ok := output.Body.(EnqueueCreatedResponse)
+			created, ok := output.Body.(daemonapi.EnqueueCreatedResponse)
 			if !ok || created.ReviewJob == nil {
 				return pendingGoal{}, fmt.Errorf("unexpected goal enqueue response")
 			}
@@ -431,5 +433,5 @@ func (s *Server) reportGoalWatchError(root string, err error) {
 	if s.errorLog != nil {
 		s.errorLog.LogError("goal_watcher", err.Error(), 0)
 	}
-	s.broadcaster.Broadcast(Event{Type: "goal_review.watch_error", TS: time.Now(), Repo: root, Error: err.Error()})
+	s.broadcaster.Broadcast(daemonapi.Event{Type: "goal_review.watch_error", TS: time.Now(), Repo: root, Error: err.Error()})
 }

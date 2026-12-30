@@ -9,5 +9,6 @@ export interface AddCommentRequest {
   commenter: string;
   expected_review_uuid?: string;
   job_id?: number;
+  repo_path?: string;
   sha?: string;
 }

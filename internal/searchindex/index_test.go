@@ -53,7 +53,7 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	index, err := Open(ctx, path)
 	require.NoError(t, err)
-	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term")}
+	docs := []searchdoc.Document{testDocument(1, "alpha search term"), testDocument(2, "beta search term ОТЧЁТ Straße")}
 	localSource := docs[0].Source
 	localSource.ReviewUUID = ""
 	local := searchdoc.Render(localSource)
@@ -68,10 +68,19 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
 	require.NoError(t, index.vectors.SaveVectors(ctx, "gen-1", docs[1].DocKey, docs[1].ContentHash,
 		[]vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
-	_, err = index.db.ExecContext(ctx, `
+	downgrade := `
 		UPDATE review_fts SET rowid = rowid + 100;
 		DROP INDEX review_mirror_job_id;
-		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`)
+		UPDATE search_meta SET value = '2' WHERE key = 'schema_version';`
+	_, err = index.db.ExecContext(ctx, downgrade)
+	require.NoError(t, err)
+	// The upgrade itself writes folded text, leaving Open nothing to rewrite.
+	require.NoError(t, upgradeSidecar(ctx, index.db))
+	var upgraded string
+	require.NoError(t, index.db.QueryRowContext(ctx,
+		`SELECT content FROM review_fts WHERE doc_key = ?`, docs[1].DocKey).Scan(&upgraded))
+	assert.Contains(t, upgraded, "отчет strasse")
+	_, err = index.db.ExecContext(ctx, downgrade)
 	require.NoError(t, err)
 	require.NoError(t, index.Close())
 
@@ -114,6 +123,30 @@ func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	pending, err := index.vectors.PendingForGeneration(ctx, "gen-1", nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+}
+
+// A row converted by an earlier release or rule matches again before the first
+// search, with no refresh.
+func TestSidecarOpenRefoldsFTSRows(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "reviews.search.db")
+	index, err := Open(ctx, path)
+	require.NoError(t, err)
+	doc := testDocument(1, "ОТЧЁТ")
+	_, err = index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
+	require.NoError(t, err)
+	_, err = index.db.ExecContext(ctx, `INSERT OR REPLACE INTO review_fts(rowid, doc_key, content, identifiers)
+		SELECT rowid, doc_key, content, identifiers FROM review_mirror`)
+	require.NoError(t, err)
+	require.NoError(t, index.Close())
+
+	index, err = Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	matches, err := flatten(index.SearchLexical(ctx, "ОТЧЁТ", SearchFilters{}, 10))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	assert.Equal(t, doc.DocKey, matches[0].DocKey)
 }
 
 func TestSidecarV3OpenAddsGroupIndex(t *testing.T) {
@@ -293,7 +326,7 @@ func TestRecoveryRecreatesCorruptSidecarWithoutTouchingCanonicalDatabase(t *test
 	assert.Equal(t, 1, mirrorTable)
 }
 
-func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
+func TestRecoveryPreservesFilesForMissingRuntimeModuleOrCanceledOpen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	original := map[string][]byte{
@@ -306,7 +339,7 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	}
 
 	calls := 0
-	index, err := openWithRecovery(ctx, path, func(context.Context, string) (*Index, error) {
+	index, err := openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
 		calls++
 		return nil, &CapabilityError{Module: "vec0", Err: errors.New("no such module: vec0")}
 	})
@@ -316,6 +349,17 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	var capabilityErr *CapabilityError
 	require.ErrorAs(t, err, &capabilityErr)
 	assert.Equal(t, "vec0", capabilityErr.Module)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	calls = 0
+	_, err = openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
+		calls++
+		cancel()
+		return nil, &schemaMismatchError{reason: ctx.Err().Error()}
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
 	for name, want := range original {
 		got, readErr := os.ReadFile(name)
 		require.NoError(t, readErr)
@@ -348,12 +392,12 @@ func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T)
 	require.ErrorIs(t, validationErr, context.Canceled)
 
 	calls := 0
-	index, err = openWithRecovery(t.Context(), path, func(context.Context, string) (*Index, error) {
+	handles, err := openWithRecovery(t.Context(), path, func(context.Context, string) (*sidecarHandles, error) {
 		calls++
 		return nil, validationErr
 	})
 	require.Error(t, err)
-	assert.Nil(t, index)
+	assert.Nil(t, handles)
 	assert.Equal(t, 1, calls)
 	for name, want := range original {
 		got, readErr := os.ReadFile(name)

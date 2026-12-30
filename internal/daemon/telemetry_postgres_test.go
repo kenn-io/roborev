@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/testutil/setupclaim"
 )
@@ -22,7 +24,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	if postgresURL == "" {
 		postgresURL = "postgres://roborev_test:roborev_test_password@localhost:5433/roborev_test"
 	}
-	pool, err := storage.NewPgPool(t.Context(), postgresURL, storage.DefaultPgPoolConfig())
+	pool, err := pgsync.NewPgPool(t.Context(), postgresURL, pgsync.DefaultPgPoolConfig())
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	_, err = pool.Pool().Exec(t.Context(), "DROP SCHEMA IF EXISTS roborev CASCADE")
@@ -35,13 +37,13 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	now := time.Now().UTC().Truncate(time.Second)
 	for range 500 {
 		jobID := uuid.New()
-		_, err := pool.BatchUpsertJobs(t.Context(), []storage.JobWithPgIDs{{Job: storage.SyncableJob{
+		_, err := pool.BatchUpsertJobs(t.Context(), []pgsync.JobWithPgIDs{{Job: pgsync.SyncableJob{
 			UUID: jobID, GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
 			ReviewType: "code", Status: "done", EnqueuedAt: now, FinishedAt: &now,
 			SourceMachineID: machineID,
 		}, PgRepoID: repoID}})
 		require.NoError(t, err)
-		_, err = pool.BatchUpsertReviews(t.Context(), []storage.SyncableReview{{
+		_, err = pool.BatchUpsertReviews(t.Context(), []pgsync.SyncableReview{{
 			UUID: uuid.New(), JobUUID: jobID, JobEnqueuedAt: now, JobSourceMachineID: machineID,
 			Agent: "test", StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
 			UpdatedByMachineID: machineID, CreatedAt: now, UpdatedAt: now,
@@ -64,7 +66,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	server.db = claimDB
 	client := &fakeTelemetryClient{enabled: true}
 	server.SetTelemetry(client)
-	worker := storage.NewSyncWorker(db, config.SyncConfig{
+	worker := pgsync.NewSyncWorker(db, config.SyncConfig{
 		Enabled: true, PostgresURL: postgresURL, MachineName: "setup-target", Interval: "1h",
 	})
 	server.SetSyncWorker(worker)
@@ -77,7 +79,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 		return healthy
 	}, 5*time.Second, time.Millisecond)
 	type result struct {
-		stats *storage.SyncStats
+		stats *pgsync.SyncStats
 		err   error
 	}
 	returned := make(chan result, 1)
@@ -109,7 +111,7 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	require.NoError(t, pending.Close())
 	waitSetupFinished(t, client)
 	assert.Equal(t, []string{"setup_finished"}, client.recordedEvents())
-	marker, err := db.GetSyncState(storage.SyncStateSetupFinished)
+	marker, err := db.GetSyncState(pgsync.SyncStateSetupFinished)
 	require.NoError(t, err)
 	assert.Equal(t, "1", marker)
 	_, err = worker.SyncNow()
@@ -121,15 +123,15 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	_, err = db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
-	server.workerPool.captureSetupFinished()
+	server.workerPool.CaptureSetupFinished()
 	require.NoError(t, server.Close())
-	restarted := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(db, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
 	restarted.SetTelemetry(client)
 	restarted.captureSetupFinishedTelemetry()
 	// Wall-clock wait: restart loads the marker from SQLite.
 	require.Eventually(t, restarted.setupFinishedClaimed.Load, time.Second, time.Millisecond)
-	restarted.workerPool.captureSetupFinished()
+	restarted.workerPool.CaptureSetupFinished()
 	assert.Equal(t, 1, claimAttempts())
 	assert.Equal(t, []string{"setup_finished"}, client.recordedEvents())
 }
@@ -139,7 +141,7 @@ func TestIntegration_SyncFailedTelemetry(t *testing.T) { //nolint:paralleltest /
 	if postgresURL == "" {
 		postgresURL = "postgres://roborev_test:roborev_test_password@localhost:5433/roborev_test"
 	}
-	pool, err := storage.NewPgPool(t.Context(), postgresURL, storage.DefaultPgPoolConfig())
+	pool, err := pgsync.NewPgPool(t.Context(), postgresURL, pgsync.DefaultPgPoolConfig())
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	_, err = pool.Pool().Exec(t.Context(), "DROP SCHEMA IF EXISTS roborev CASCADE")
@@ -147,7 +149,7 @@ func TestIntegration_SyncFailedTelemetry(t *testing.T) { //nolint:paralleltest /
 	server, db, tmpDir := newTestServer(t)
 	client := &fakeTelemetryClient{enabled: true}
 	server.SetTelemetry(client)
-	worker := storage.NewSyncWorker(db, config.SyncConfig{
+	worker := pgsync.NewSyncWorker(db, config.SyncConfig{
 		Enabled: true, PostgresURL: postgresURL, MachineName: "outage-target", Interval: "1h",
 	})
 	server.SetSyncWorker(worker)

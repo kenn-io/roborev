@@ -79,6 +79,19 @@ describe("RepoTreePicker", () => {
     repoApi.listRepos.mockReset();
   });
 
+  it("filters repositories however their letters are typed", async () => {
+    repoApi.listRepos.mockResolvedValue({
+      repos: [{ root_path: "/workspace/a", name: "Müller", count: 1 }],
+    });
+    render(RepoTreePicker);
+    await fireEvent.click(screen.getByRole("button", { name: /all repos/i }));
+    await screen.findByText("Müller");
+    const search = screen.getByPlaceholderText("Filter repos...");
+
+    await fireEvent.input(search, { target: { value: "muller" } });
+    expect(screen.getByText("Müller")).toBeTruthy();
+  });
+
   it("closes when pressing outside the picker", async () => {
     render(RepoTreePicker);
 

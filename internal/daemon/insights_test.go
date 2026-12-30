@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/rebuttal"
@@ -41,7 +42,7 @@ func TestInsightsFractionalCutoff(t *testing.T) {
 		}
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(time.Hour))
+	reviews, err := server.fetchInsightsReviews(&storage.CheckoutHistory{CheckoutID: repo.ID, RepoIDs: []int64{repo.ID}}, "main", since, since.Add(time.Hour))
 	require.NoError(t, err)
 	var gotIDs []int64
 	for _, review := range reviews {
@@ -62,7 +63,7 @@ func TestInsightsCapsReviewsNewestFirst(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(2*time.Hour))
+	reviews, err := server.fetchInsightsReviews(&storage.CheckoutHistory{CheckoutID: repo.ID, RepoIDs: []int64{repo.ID}}, "main", since, since.Add(2*time.Hour))
 	require.NoError(t, err)
 	require.Len(t, reviews, 100)
 }
@@ -112,7 +113,7 @@ func TestInsightsIncludesPanelParentOnce(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, time.Now().Add(time.Hour))
+	reviews, err := server.fetchInsightsReviews(&storage.CheckoutHistory{CheckoutID: repo.ID, RepoIDs: []int64{repo.ID}}, "main", since, time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	var jobIDs []int64
 	for _, review := range reviews {
@@ -134,6 +135,19 @@ func TestInsightsIncludesPanelParentOnce(t *testing.T) {
 	assert.Contains(text, `- user: "Intentional panel tradeoff"`)
 	assert.NotContains(text, "Member finding")
 	assert.NotContains(text, "Untrusted panel comment")
+}
+
+func TestInsightsSharedHistory(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	peer, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	enqueueCompletedInsightsReviewJob(t, db, peer.ID, "aaa111", "main", storage.JobTypeReview, failingInsightsOutput("Shared finding"))
+	text, count, err := server.buildInsightsPrompt(t.Context(), clone.RootPath, clone.RootPath, "main", time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	assert.Contains(t, text, "Shared finding")
 }
 
 func TestHandleEnqueueInsightsBuildsPromptServerSide(t *testing.T) {
@@ -172,7 +186,7 @@ func TestHandleEnqueueInsightsBuildsPromptServerSide(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Branch:   "main",
@@ -221,7 +235,7 @@ func TestHandleEnqueueInsightsIncludesGlobalAndRepoGuidelines(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
@@ -248,7 +262,7 @@ func TestHandleEnqueueInsightsSkipsWhenNoFailingReviewsMatch(t *testing.T) {
 	repoDir := filepath.Join(tmpDir, "repo")
 	testutil.InitTestGitRepo(t, repoDir)
 
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
@@ -292,7 +306,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 
 	since := time.Now().Add(-24 * time.Hour)
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
-		EnqueueRequest{
+		daemonapi.EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "insights",
 			Agent:    "test",
@@ -500,7 +514,7 @@ func TestWorkerStripsInsightsScopeHeaderBeforeAgentCall(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
-	server.workerPool.processJob("worker-1", claimed)
+	server.workerPool.ProcessJob("worker-1", claimed)
 
 	assert.Contains(t, seenPrompt, "Actual insights prompt body")
 	assert.NotContains(t, seenPrompt, "roborev-insights-scope-v1:")
@@ -574,7 +588,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 
 	// Should skip both the newer feature run and the newer empty-suggestion main run,
 	// recovering olderWithSuggestion plus a disjoint post-prior window.
-	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "main", now.Add(-30*24*time.Hour), now)
+	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, nil, mainRoot, "main", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, prior)
 	assert.Equal(olderWithSuggestion, prior.JobID)
@@ -586,7 +600,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 	// Legacy headerless run matches by Branch column and leaves Baseline nil.
 	legacyID := addPrior("release", nil, now.Add(-3*time.Hour),
 		"## 5. Suggested Guideline Additions\n\n```guideline\nLegacy release rule.\n```\n")
-	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "release", now.Add(-30*24*time.Hour), now)
+	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, nil, mainRoot, "release", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, legacyPrior)
 	assert.Equal(legacyID, legacyPrior.JobID)
@@ -606,7 +620,7 @@ func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
 	repo.RunGit("worktree", "add", "-b", "feature", linked)
 	repo.WriteFile(".roborev.toml", `review_guidelines = "Main disk rule"`)
 	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`review_guidelines = "Linked disk rule"`), 0o644))
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: linked, GitRef: "insights", Agent: "test", JobType: storage.JobTypeInsights,
 		Since: time.Now().Add(-time.Hour).Format(time.RFC3339),
 	})

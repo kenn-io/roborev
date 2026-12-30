@@ -34,6 +34,8 @@ export interface StructuredReviewFinding {
    * @nullable
    */
   location: string | null;
+  /** True for a minor style or naming suggestion. Omitted when false. */
+  nit?: boolean;
   problem: string;
   /** One of critical, high, medium, or low. */
   severity: string;
@@ -49,4 +51,6 @@ export interface StructuredReviewFinding {
    * @nullable
    */
   topic?: string | null;
+  /** True when the reviewer considers the triggering conditions unlikely. Omitted when false. */
+  unlikely?: boolean;
 }

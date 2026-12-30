@@ -115,11 +115,13 @@ job IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
-checkout, `list` also discovers repositories in immediate child directories.
-Without `--server`, commands discover the local daemon through its runtime file
-under `ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed.
-`doctor` diagnoses setup. MCP readiness checks may start the configured server
-and daemon, and Codex may create its own state and bundled skills.
+checkout, `list` also discovers repositories in immediate child directories. For
+`job list`, `report cost`, and `report summary`, `--repo` must point to a
+registered repository; `doctor --repo` also accepts a new Git checkout. Without
+`--server`, commands discover the local daemon through its runtime file under
+`ROBOREV_DATA_DIR` (default `~/.roborev`) and start it when needed. `doctor`
+diagnoses setup. MCP readiness checks may start the configured server and
+daemon, and Codex may create its own state and bundled skills.
 
 `--server` selects an existing loopback address, `unix://` socket, or remote
 HTTPS base URL. The CLI does not start or replace explicit targets. Remote HTTPS
@@ -153,12 +155,14 @@ selection. Remote history is read-only and omits this hint.
 jobs. Queued and running jobs keep their prompts. Read a stored prompt with
 `roborev job show --prompt --job <id>`, including failed and canceled jobs.
 
-A skipped job prints its skip reason and exits 0. When a job looked up by ID has
-no review for any other reason, `job show` exits 1 with an error that gives the
-job's state, unless `--prompt` finds a stored prompt to print. A queued or
-running job's hint points to `roborev job wait --job <id>`. A canceled job says
-so, and a failed job includes its failure reason. A job ID the daemon does not
-know reports `job <id> not found`.
+A skipped job prints its skip reason and exits 0. When a job has no review for
+any other reason, `job show` exits 1 with an error that gives the job's state,
+unless `--prompt` finds a stored prompt to print. A queued or running job's hint
+points to `roborev job wait --job <id>`. A canceled job says so, and a failed
+job includes its failure reason. For a commit or no argument (HEAD), `job show`
+reports the state of the commit's newest review job. Inside a repository,
+`no review found` means the commit has no review job. A job ID the daemon does
+not know reports `job <id> not found`.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
@@ -174,6 +178,10 @@ output.
 | 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
+A blank value that would widen what a command changes or uploads is refused,
+such as `--min-severity="$LEVEL"` with `LEVEL` unset. Leave the option off to
+get its default.
+
 ### Environment
 
 | Variable | Purpose |
@@ -184,7 +192,7 @@ output.
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
-| `EDITOR` | Editor opened by `comment` when no message is supplied. |
+| `VISUAL`, `EDITOR` | Editor opened by `comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands. |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands. |
 
@@ -288,6 +296,11 @@ roborev review --branch --panel branch_final  # Run a named review panel
 roborev review --branch --panel none          # Force single-agent review
 ```
 
+If every uncommitted file is excluded from review, `--dirty` stops with an error
+that says how many files were excluded, unless one is a dependency file such as
+`package-lock.json`. See
+[Exclude Patterns](/docs/configuration/#exclude-patterns).
+
 | Flag | Description |
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
@@ -297,7 +310,7 @@ roborev review --branch --panel none          # Force single-agent review
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--agent <name>` | Use a specific agent for review: a built-in (`codex`, `claude-code`, `gemini`, `copilot`, `opencode`, `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`, `omp`) or a configured ACP agent |
 | `-m, --model <model>` | Model to use (format varies by agent) |
-| `--type <type>` | Review type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`, `goal`); `goal` reviews Superpowers intent artifacts |
+| `--type <type>` | Review type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`, `goal`); `goal` reviews Superpowers intent artifacts. Runs a single-agent review even when `default_panel` is configured; with `--panel <name>`, the panel's members use their own types |
 | `--spec <path>` | Design spec for `--type goal`; omit for unambiguous discovery |
 | `--plan <path>` | Linked implementation plan for `--type goal` |
 | `--reasoning <level>` | Set a reasoning level; prefer exact `low`/`medium`/`high`/`xhigh`/`max`, while legacy presets remain supported. See [Reasoning Levels](/docs/configuration/#reasoning-levels) |
@@ -315,7 +328,8 @@ exceptions do not apply to `--type goal`.
 
 Daemon-backed `review --wait` folds low-severity and unlikely findings unless
 you pass `--all`. The verdict and exit code include the hidden findings.
-`review --local` streams the full review without folding.
+`review --local` streams the full review without folding. Both exit 1 when the
+verdict is fail or the review can't finish, and 0 when it passes or is skipped.
 
 A commit or range review is skipped when its diff is empty after
 [file exclusions](/docs/configuration/#exclude-patterns), for example an empty
@@ -325,9 +339,27 @@ job gets the `skipped` status with a reason, and `--wait` prints
 neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
 
-In a shallow clone, `roborev review <start> <end>` fails when the parent of
-`<start>` was not fetched. Fetch more history, or pass a `<start>` whose parent
-is present.
+To review a range, pass its oldest commit, then a later commit on the same line
+of history. The review includes both. Passing the same commit twice reviews that
+commit. `roborev review` exits with a usage error, without starting a review,
+when you pass:
+
+- more than two commits
+- an empty commit argument
+- a first commit that isn't an ancestor of the second, such as one on another
+    branch
+- a positional commit together with `--sha`
+- a commit together with `--dirty`, `--branch`, or `--since`
+- an empty `--since=` or `--branch=`, for example from an unset shell variable.
+    For the current branch, use `--branch` alone.
+- an empty `--base=` with `--branch`. To detect the base automatically, omit
+    `--base`.
+
+In a shallow clone, a review fails when the clone's history stops at the commit,
+or at `<start>` in `roborev review <start> <end>`, even if its parent was
+fetched separately. This includes `--local` and
+`roborev ci review --ref <commit>`. Fetch more history with
+`git fetch --deepen=<n>`, or review a later commit.
 
 For spec-only review, linked plan selection, automatic polling and the Kata
 candidate gate, see
@@ -364,6 +396,11 @@ completed reviews.
 status check temporarily fails or the daemon restarts on the same address. If
 the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
 job may still be running.
+
+If the local queue pauses while your job is queued, these commands show how to
+resume it and keep waiting. So do `run --wait`, `analyze --wait`,
+`analyze --fix`, `compact --wait`, and `report insights`. `--quiet` hides the
+message. `job wait` also omits it for multiple jobs or a remote daemon.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
@@ -405,10 +442,15 @@ reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
 
+If a commit has no review of its own, `job show` and `job wait` use the newest
+review of a range ending at that commit.
+
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
-[same repository](guides/repository-management.md#multiple-clones). Use `--job`
-to select a specific run.
+[same repository](guides/repository-management.md#multiple-clones), ignoring
+[automatic design reviews](/docs/configuration/#auto-design-review) and the
+decisions about whether to run them. Use `--job` to select a specific run,
+including either of those.
 
 `roborev job list` includes committed reviews from those checkouts. Pass
 `--repo <path>` to list only jobs from one checkout. The list filters to the
@@ -444,9 +486,8 @@ prints a note on stderr that names the commit and the job. With `--json`, a
 failed command leaves out the note so stderr holds only the JSON error. Use
 `--job` to skip the ref lookup.
 
-When the argument is a numeric job ID, `--prompt` can display the stored prompt
-while the job is queued or running; review output does not exist until the job
-completes.
+`--prompt` accepts a job ID, a commit, or no argument (HEAD). It also prints the
+stored prompt of a queued, running, failed, or canceled job that has no review.
 
 `roborev job show` displays review comments after the review output when
 comments exist, matching the layout in the TUI review detail view. For custom
@@ -616,6 +657,10 @@ finding has no location. Findings in a combined panel review also have
 `sources`, the 1-based positions in `source_labels` of the reviews that reported
 the finding.
 
+The reviewer can mark a minor style or naming suggestion with `nit: true` or a
+finding that requires unlikely conditions with `unlikely: true`. The export
+omits each flag when false.
+
 Findings also have these members. They are `null` when the review that produced
 the finding did not set them, as in goal reviews and converted historical
 reviews:
@@ -682,9 +727,9 @@ Finished review jobs with a verdict and historical legacy reviews are exported.
 Legacy reviews without a recorded verdict use `"unknown"`, including panel
 members. Their original Markdown remains available in the content profile. Task,
 fix, insights, compact, queued, running, failed, and canceled jobs are excluded.
-Panel reviews export as one top-level synthesis review with completed member
-reviews nested under `subagents`; member reviews do not appear as separate
-top-level rows.
+Goal reviews are exported with a `null` `commit_sha`. Panel reviews export as
+one top-level synthesis review with completed member reviews nested under
+`subagents`; member reviews do not appear as separate top-level rows.
 
 The export window filters on `completed_at`. Date-only bounds are interpreted as
 UTC days, so `--since 2026-06-01 --until 2026-06-30` includes reviews from the
@@ -705,11 +750,11 @@ existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
 subagents, and nested objects (including `document` and its findings). Export
 `schema_version: 2` emits structured `document` objects in document version `3`
-without `unlikely` or `nit` (and version `0` for historical unstructured
-Markdown reviews); any breaking wire change to the envelope, reviews, subagents,
-or nested `document` introduces a new export `schema_version` while prior
-supported versions remain selectable via `--schema-version` (CLI) or
-`schema_version` (HTTP `GET /api/export/reviews`).
+with optional `unlikely` and `nit` flags (and version `0` for historical
+unstructured Markdown reviews); any breaking wire change to the envelope,
+reviews, subagents, or nested `document` introduces a new export
+`schema_version` while prior supported versions remain selectable via
+`--schema-version` (CLI) or `schema_version` (HTTP `GET /api/export/reviews`).
 
 Omitting `--schema-version` or `schema_version` uses the connected daemon's
 current default version (`2`). Consumers that require wire stability across
@@ -772,9 +817,15 @@ by more than your sync delay so those changes are not missed.
 
 After upgrading, run one full export without `--cursor` or `--updated-since` to
 correct reviews exported by older releases: `source_machine_id` on any review,
-`repo`, which held the raw remote address, and `commit_sha`, which was `null` on
-panel reviews of a single commit. Reviews already stamped with the local machine
-remain indistinguishable from local reviews.
+`repo`, which held the raw remote address, `commit_sha`, which was `null` on
+panel reviews of a single commit, and `agent` and `model`, which named the
+unused synthesis agent and its model on panel reviews copied from a single
+reviewer. Reviews already stamped with the local machine remain
+indistinguishable from local reviews.
+
+That full export also adds goal reviews, which older releases left out. Resuming
+from a saved `next_cursor` skips any goal review that completed before the
+cursor's position.
 
 !!! warning "Review content may be sensitive"
 
@@ -914,6 +965,10 @@ the specified number of days (default: 7).
 
 ## Commenting on Reviews
 
+`roborev job comment HEAD "message"` comments on the review shown by
+`roborev job show HEAD`, even when another checkout ran the review. To choose a
+specific review, use `roborev job comment --job 42 "message"`.
+
 ```bash
 roborev job comment 42 "message"   # Add comment with message
 roborev job comment 42 "message" --close # Add comment and close review
@@ -938,6 +993,9 @@ roborev job close 42 --reopen      # Reopen a closed review
 See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
 ## Auto-Fix Agentic Loop
+
+`refine` and `refine --list` skip automatic design reviews. Design reviews you
+request yourself remain eligible.
 
 ```bash
 roborev refine                   # Fix failed reviews on branch
@@ -1033,8 +1091,11 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 ## Fixing Reviews
 
 `roborev fix` queues a review of the fix commit if it doesn't already have one.
-If your hook batches commits, waits for a quiet period, or reviews whole
-branches, the fix commit gets its own review in addition to the hook's review.
+A hook review of a range ending at the fix commit counts. If the hook batches
+commits or waits for a quiet period and hasn't queued that review yet, the fix
+commit also gets its own review.
+
+Without job IDs, `roborev fix` skips a review that you close before its turn.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1042,6 +1103,10 @@ report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
 as a change. Edits to existing untracked files count, too.
+
+The fix prompt tells an agent that changed nothing to end its report with
+`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
+HEAD moved or files changed during the run, and don't commit those edits.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
@@ -1095,6 +1160,13 @@ agent must support session resume. Availability and checkout requirements depend
 on the agent. If the adapter reports that the supplied session cannot resume,
 the fix exits with an error.
 
+`fix` refuses a job recorded for another repository. When a job fails or its
+review can't be closed, `fix` prints a warning, continues with the remaining
+jobs, and exits 1 at the end. With listed job IDs and no `--batch` or
+`--batch-size`, it stops at the first failed job instead. A failed goal stops
+the run. An invalid `--min-severity` or `--reasoning` exits 4 before any job
+runs.
+
 Planned fixes require a clean working tree. Each planning call uses a fresh
 session in a disposable worktree using the agent's planning or read-only
 controls. For example, Claude uses plan permission mode with only Read, Glob,
@@ -1132,6 +1204,9 @@ symlinks work. Discovery does not search nested namespace directories or
 user-level plugin installations. Superpowers is optional, and discovering it
 does not enable planning by itself.
 
+For reviews of uncommitted changes, run `roborev fix <job-id>` in your checkout.
+Background fixes need a Git revision to create a separate worktree.
+
 For background fixes, set `plan_first: true` on `POST /api/job/fix`. In the TUI,
 press `F` to open the fix panel and `Ctrl+P` to toggle **Plan first** before
 submitting. Completed fix results show separate Plan and Implementation sections
@@ -1147,6 +1222,11 @@ trailers. See [Fix Commit Metadata](/docs/configuration/#fix-commit-metadata).
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
 ## Consolidating Reviews
+
+`analyze --branch` checks the named branch against `excluded_branches`.
+`compact` skips excluded target branches, including in dry runs. By default it
+uses the current branch, with `--branch` it uses the named branch, and with
+`--all-branches` it uses each review’s branch.
 
 ```bash
 roborev job compact                              # Enqueue consolidation (background)
@@ -1169,11 +1249,11 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | How long `--wait` waits for each job (default: 10m). A job that takes longer keeps running in the background. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
-asks an agent to check each of their findings against the current codebase. This
+asks an agent to check each of their findings against their branch's code. This
 adds a quality layer between `review` and `fix` to reduce false positives. Each
 original finding gets one outcome:
 
@@ -1205,16 +1285,23 @@ agent's commentary and reasons, including those for dismissed findings. The
 prompt asks the agent not to repeat dismissed finding text there; roborev does
 not filter what it writes.
 
+Compact checks each branch's findings against that branch's code. If you run
+compact in a checkout of that branch, it uses the code there, including
+uncommitted changes; otherwise it uses the branch's last commit. A branchless
+compact job uses the checkout `roborev compact` ran in, including uncommitted
+changes. If a branch no longer exists locally, its compact job fails naming the
+branch, and its reviews stay open. Later `--all-branches` runs fail for that
+branch again until you close those reviews.
+
 A fixed or false-positive decision must cite a file, a line range and an exact
-quote. After the agent answers, roborev reads the file from the checkout
-`roborev compact` ran in, including uncommitted changes. A matching quote shows
-the agent read that code but does not prove its conclusion is right. The check
-ignores CRLF and LF line-ending differences, and evidence on any other decision
-is checked the same way. A decision with no reason, a missing or mismatched
-quote, an unknown outcome, a malformed entry, or more than one decision for the
-same finding leaves that finding unresolved; other decisions in the same
-response still apply. A rejected decision's evidence is discarded, so the
-summary and `check` never cite a reference that did not resolve.
+quote. After the agent answers, roborev reads the file from the same code. A
+matching quote shows the agent read that code but does not prove its conclusion
+is right. The check ignores CRLF and LF line-ending differences, and evidence on
+any other decision is checked the same way. A decision with no reason, a missing
+or mismatched quote, an unknown outcome, a malformed entry, or more than one
+decision for the same finding leaves that finding unresolved; other decisions in
+the same response still apply. A rejected decision's evidence is discarded, so
+the summary and `check` never cite a reference that did not resolve.
 
 A duplicate must name a valid or unresolved original as its survivor; a
 duplicate of itself, of another duplicate, or of a dismissed finding stays
@@ -1257,6 +1344,10 @@ from a linked worktree and that worktree is removed, or its path no longer holds
 a valid checkout, before the job starts, the job fails the same way instead of
 checking evidence against the main checkout. Run `roborev compact` again from a
 valid checkout.
+
+Your comments on the sources go to the agent that checks the findings. They are
+also copied to the compact review, so `roborev fix` still sees that you asked to
+keep something as it is.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
@@ -1312,7 +1403,10 @@ A review panel counts once, by its combined verdict, in **Verdicts** and in the
 pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
 each job's own verdict, so its passes and failures can differ from those totals.
 For example, a panel whose combined verdict is fail adds one failure to
-**Verdicts**, while a member that passed still adds a pass for its agent.
+**Verdicts**, while a member that passed still adds a pass for its agent. When
+only one voting member's review succeeds and the panel has no synthesis
+instructions, the combined review copies that review. **Agent breakdown** leaves
+out the copy because it already counts the member.
 
 ### CI run health
 
@@ -1953,6 +2047,15 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
+```
+
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
 ```
 
 | Flag | Description |
@@ -2204,7 +2307,7 @@ modified new hook.
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
-| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Mutually exclusive with `--command` |
+| `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Replaces the path in an existing hook, even if the old program still runs. Mutually exclusive with `--command` |
 
 If another manager owns a hook with roborev's marker, Kit leaves it alone and
 reports the conflict. Use `roborev agent setup --check` to inspect Claude Code
@@ -2305,7 +2408,7 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | Test only this agent |
+| `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary

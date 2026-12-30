@@ -65,7 +65,10 @@ modal:
 1. Navigate to the review you want to comment on
 1. Press `c` to open the comment modal
 1. Type your comment (multi-line supported)
-1. Press `Enter` to submit, or `Esc` to cancel
+1. Press `Enter` to submit, or `Esc` to close the modal
+
+`Esc` keeps your unsent text. Press `c` on the same review to continue. The text
+is lost when you quit the TUI.
 
 ### From the CLI
 
@@ -83,8 +86,11 @@ Or interactively:
 
 ```bash
 roborev job comment <review-id>
-# Opens your $EDITOR for multi-line input
+# Opens $VISUAL or $EDITOR for multi-line input
 ```
+
+A comment on a commit also shows with that commit's panel review, and
+`roborev fix` gives it to the agent.
 
 ## How Comments Are Used
 
@@ -152,10 +158,11 @@ finding. Omit it when other findings still need attention.
 
 Rebuttals require an open, completed local code review, a stored session ID and
 the original checkout. Only these agents can run a rebuttal: Codex, Claude Code,
-Pi, omp and Grok. Other agents, CI reviews and isolated review sessions are
-unsupported. An omp rebuttal also needs the review's omp session in omp's
-default session store, recorded in the same checkout; otherwise roborev refuses
-the rebuttal before saving it. See [omp](/docs/agents/#omp).
+Pi, omp, Grok, and Gemini on `agy` 1.6.5 or later. Other agents, CI reviews and
+isolated review sessions are unsupported. An omp rebuttal also needs the
+review's omp session in omp's default session store, recorded in the same
+checkout; otherwise roborev refuses the rebuttal before saving it. See
+[omp](/docs/agents/#omp).
 
 Assessments enforce read-only permissions even when `allow_unsafe_agents` is
 enabled. An adapter that cannot enforce this policy is rejected before launch.

@@ -160,14 +160,17 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | The whole branch each time | `post_commit_review = "branch"` |
 | Reviews on request | `[review] default_panel`, or `--type` and `--panel` |
 | Reviews on pull requests | `[ci] panel`; see <https://roborev.io/docs/advanced/subagent-review-panels/#ci-panels> |
+| Keep CI reviewers away from host files and logins | Global `[ci] sandbox_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Codex reviewers and synthesis run in the checker's sandbox; a review that cannot be sandboxed fails, and one on another agent moves to its Codex backup or fails. Needs Linux on amd64 with nono. See <https://roborev.io/docs/integrations/github/#sandboxing-ci-reviews> |
 | Verify CI findings before posting | `[ci] check = true`, off by default; Codex checks findings in a sandbox and keeps the original review if checking fails. Global `[ci] check_model` and `check_reasoning` select its model and effort. |
 | PR reviews only after a draft is marked ready | Ask whether draft PRs should be skipped. For the daemon poller, global `[ci] skip_drafts = true` in `~/.roborev/config.toml` (default `false`; no repo override). Ready PRs become eligible next poll without a push, under normal throttle, quiet-hours, and dedup rules. Active reviews are not canceled. |
+| Finish PR reviews after the PR merges | Global `[ci] complete_merged_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Unfinished reviews and retries finish on the commit they started with; pushes not picked up before the merge are not reviewed. Reviews of closed, unmerged PRs are still canceled. See <https://roborev.io/docs/integrations/github/#reviews-of-merged-prs> |
 | Review commits after they land on the default branch | Global `[ci] review_default_branch = true` in `~/.roborev/config.toml` (default `false`). Each new first-parent commit is reviewed against its parent with the CI panel; history before the first poll is not reviewed. A repo opts out with `[ci] review_default_branch = false` in `.roborev.toml`. Results are stored reviews plus an informational `roborev/default-branch` commit status; no PR comment. See <https://roborev.io/docs/integrations/github/#review-commits-on-the-default-branch> |
 | Fold checked CI findings that aren't worth acting on | `[ci] label = true` requires `check = true`; off by default, with a repo override. A separate Codex run labels each kept finding `real`, `nit`, `unlikely`, or `wrong`; all but `real` fold in the PR comment, except High, Critical, and security findings. Failure, or a finding without exactly one label, keeps the reviewers' marks. Global `[ci] label_model` and `label_reasoning` select its model and effort. Upgrade every roborev installation that reads these reviews first; older versions cannot read labeled ones. |
 | Rewrite checked CI findings | `[ci] rewrite = true` requires `check = true`. Two additional Codex calls use stored findings and escaped PR context, without checker output, in a fresh read-only clone; failure keeps the checked text. |
 | Shorter synthesized GitHub daemon comments | `[ci] comment_max_findings` caps structured findings; `0` (default) is unlimited. Stored reviews stay complete. |
 | Hide low-confidence findings in synthesized GitHub daemon comments | `[ci] comment_min_confidence` accepts a finite `0`–`1` floor for the confidence recorded by synthesis. Unset globally disables filtering. Unset in a repo inherits the global floor, and repo `0` disables it. Findings with no stored score stay visible. Synthesis is instructed to use `0.5` when no source scored a finding, so a higher floor can hide it. |
 | Silence on clean synthesized GitHub daemon reviews | `[ci] comment_when_clean = false`; default `true` posts clean comments. With `false`, filtering can suppress a new comment even when the stored review has findings. |
+| A different agent reviews each agent's commits | Set `review_avoid_author_agent = true` with distinct `review_agent` and `review_backup_agent` values (for example, `codex` and `claude-code`). Detects authors from `Co-authored-by` and `Agent-Session` commit trailers. Applies to single-agent daemon reviews for commits and ranges, excluding panels, CI, experiments, and `--local` runs. |
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
@@ -493,6 +496,8 @@ or another workflow setting, and can fall back to any installed agent.
 - Check `roborev config --from-skill list --show-origin` for `backup_agent`
     and `*_backup_agent`, and every panel for `synthesis_backup_agent`. Each
     backup must be an approved agent or be removed.
+- Check every subagent's `fallbacks` and every panel's `synthesis_fallbacks`.
+    Remove targets that use unapproved agents or providers.
 - Check `budget.enabled` and `budget.agent_costs`. Budget routing does not
     change panel members or synthesis, but can move any other review. While it
     is on, run every review through a panel, a one-member panel for a single
@@ -590,13 +595,12 @@ only that older commit. Verify each source at the chosen target with
 change and ends at a commit containing the sources, such as the setup commit.
 Hooks review only commits made after setup, so material committed earlier is
 reviewed only when someone asks.
-Offer one review of the commit or range that holds it. Use `--panel none` for
-a standalone custom type so a configured `default_panel` cannot replace the
-rubric with its members. When providers are restricted and budget routing is
+Offer one review of the commit or range that holds it. `--type` runs a
+standalone custom type even when `default_panel` is configured. When providers are restricted and budget routing is
 on, use a panel instead; see [Confidential material](#confidential-material).
 
 ```bash
-roborev review --from-skill --type facts --panel none --wait
+roborev review --from-skill --type facts --wait
 roborev review --from-skill --panel brief --wait
 ```
 
