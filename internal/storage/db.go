@@ -354,7 +354,7 @@ func createDatabase(dbPath string) error {
 		return err
 	}
 	defer func() { _ = f.Abort() }()
-	db, err := open(f.TempName(), "OFF")
+	db, err := open(databaseURI(f.TempName()).String(), "OFF")
 	if err != nil {
 		return err
 	}
@@ -381,6 +381,14 @@ func createDatabase(dbPath string) error {
 	return f.Commit()
 }
 
+func databaseURI(absPath string) *url.URL {
+	uriPath := filepath.ToSlash(absPath)
+	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return &url.URL{Scheme: "file", Path: uriPath}
+}
+
 // OpenReadOnly opens an existing database without creating directories,
 // changing journal settings, running migrations, or performing backfills.
 func OpenReadOnly(dbPath string) (*DB, error) {
@@ -388,11 +396,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	uriPath := filepath.ToSlash(absPath)
-	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	dsn := url.URL{Scheme: "file", Path: uriPath}
+	dsn := databaseURI(absPath)
 	query := dsn.Query()
 	query.Set("mode", "ro")
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))

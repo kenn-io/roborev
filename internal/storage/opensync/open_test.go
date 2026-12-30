@@ -4,6 +4,7 @@ package opensync_test
 import (
 	"database/sql/driver"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	interrupt := true
 	var setupLevels, levels []driver.Value
 	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
-		if !strings.HasPrefix(dsn, dir+string(filepath.Separator)) {
+		if !inTestDir(dsn, dir) {
 			return nil
 		}
 		if interrupt {
@@ -72,4 +73,18 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	for _, level := range levels {
 		assert.Equal(t, full, level)
 	}
+}
+
+func inTestDir(dsn, dir string) bool {
+	if !strings.HasPrefix(dsn, "file:") {
+		return strings.HasPrefix(dsn, dir+string(filepath.Separator))
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return false
+	}
+	if filepath.Separator == '\\' {
+		u.Path = strings.TrimPrefix(u.Path, "/")
+	}
+	return filepath.Dir(filepath.FromSlash(u.Path)) == dir
 }

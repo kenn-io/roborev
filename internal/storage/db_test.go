@@ -67,6 +67,23 @@ func TestOpenPreservesFilesBesideDanglingSymlink(t *testing.T) {
 	}
 }
 
+func TestOpenSymlinkTargetWithQuestionMark(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows disallows question marks in filenames")
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "archive?old")
+	require.NoError(t, os.Mkdir(archive, 0o700))
+	path := filepath.Join(dir, "reviews.db")
+	require.NoError(t, os.Symlink(filepath.Join(archive, "reviews.db"), path))
+
+	db, err := Open(path)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	assert.NoFileExists(t, filepath.Join(dir, "archive"))
+}
+
 func TestOpenKeepsModeOfEmptyFile(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
