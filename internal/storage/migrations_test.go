@@ -241,6 +241,9 @@ func TestIndexMigrations(t *testing.T) {
 		{"pending reviews", 14, "idx_reviews_sync_pending", "ON reviews(job_id) WHERE uuid IS NOT NULL"},
 		{"pending experiment assignments", 28, "idx_experiment_assignments_sync_pending", "WHERE synced_at IS NULL"},
 		{"dropped attempt cost", 30, "idx_review_jobs_cost", "attempt_dropped = 1"},
+		{"response job", 31, "idx_responses_job_id", "ON responses(job_id)"},
+		{"job patch", 31, "idx_review_jobs_patch_id", "ON review_jobs(patch_id)"},
+		{"review verdict", 31, "idx_reviews_verdict_bool", "ON reviews(verdict_bool)"},
 	}
 	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
 	db := openUnmigratedDB(t)
@@ -252,6 +255,13 @@ func TestIndexMigrations(t *testing.T) {
 		}
 		group := cases[:end]
 		cases = cases[end:]
+		if version == 31 {
+			// Simulate a completed baseline with missing indexes.
+			for _, tc := range group {
+				_, err := db.ExecContext(t.Context(), "DROP INDEX IF EXISTS "+tc.index)
+				require.NoError(t, err)
+			}
+		}
 		migrations := SchemaMigrations[:version]
 		var versions []int
 		for _, migration := range migrations {

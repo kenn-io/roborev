@@ -68,6 +68,15 @@ var SchemaMigrations = []schemaMigration{
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
+	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
+}
+
+func migrateMissingLookupIndexes(ctx context.Context, db *DB) error {
+	// Interrupted setup or a table rebuild could leave these columns unindexed.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_responses_job_id ON responses(job_id);
+		CREATE INDEX IF NOT EXISTS idx_review_jobs_patch_id ON review_jobs(patch_id);
+		CREATE INDEX IF NOT EXISTS idx_reviews_verdict_bool ON reviews(verdict_bool)`)
+	return err
 }
 
 func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
