@@ -32,20 +32,28 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 		if interrupt {
 			return interrupted
 		}
-		rows, err := conn.QueryContext(t.Context(), "PRAGMA synchronous", nil)
+		level, err := queryValue(t, conn, "PRAGMA synchronous")
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		var row [1]driver.Value
-		if err := rows.Next(row[:]); err != nil {
+		if name, _, _ := strings.Cut(dsn, "?"); name != path {
+			setupLevels = append(setupLevels, level)
+			return nil
+		}
+		info, err := os.Stat(path)
+		if err != nil {
 			return err
 		}
-		if name, _, _ := strings.Cut(dsn, "?"); name == path {
-			levels = append(levels, row[0])
-		} else {
-			setupLevels = append(setupLevels, row[0])
+		if info.Size() == 0 {
+			return nil // SQLite opens the empty file to discard stale logs.
 		}
+		levels = append(levels, level)
+		// Check before the final open can finish any missing migrations.
+		count, err := queryValue(t, conn, "SELECT COUNT(*) FROM schema_migrations")
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, int64(len(storage.SchemaMigrations)), count, "migrations recorded at publication")
 		return nil
 	})
 	// Register the process-wide SQLite hook before other parallel tests run.
@@ -68,6 +76,19 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	for _, level := range levels {
 		assert.Equal(t, full, level)
 	}
+}
+
+func queryValue(t *testing.T, conn sqlite.ExecQuerierContext, query string) (driver.Value, error) {
+	rows, err := conn.QueryContext(t.Context(), query, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var row [1]driver.Value
+	if err := rows.Next(row[:]); err != nil {
+		return nil, err
+	}
+	return row[0], nil
 }
 
 func inTestDir(dsn, dir string) bool {
