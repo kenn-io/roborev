@@ -14,6 +14,8 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/pathresolve"
 	"modernc.org/sqlite"
 
 	"go.kenn.io/roborev/internal/config"
@@ -267,12 +269,15 @@ func Open(dbPath string) (*DB, error) {
 
 	info, err := os.Stat(dbPath)
 	if errors.Is(err, os.ErrNotExist) || err == nil && info.Size() == 0 {
-		if err := createSchema(dbPath); err != nil {
-			return nil, fmt.Errorf("create schema: %w", err)
+		if err := createDatabase(dbPath); err != nil {
+			return nil, fmt.Errorf("create database: %w", err)
 		}
 	}
+	return open(dbPath, "FULL")
+}
 
-	db, err := openPool(dbPath, "FULL")
+func open(dbPath, synchronous string) (*DB, error) {
+	db, err := openPool(dbPath, synchronous)
 	if err != nil {
 		return nil, err
 	}
@@ -334,24 +339,54 @@ func Open(dbPath string) (*DB, error) {
 
 func openPool(dbPath, synchronous string) (*sql.DB, error) {
 	// Queue in-process writers fairly; busy_timeout covers other processes.
-	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)&_pragma=synchronous(%s)", dbPath, sqliteWriteWait.Milliseconds(), synchronous))
+	// The driver applies _journal_mode after the synchronous pragma.
+	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_journal_mode=WAL&_pragma=busy_timeout(%d)&_pragma=synchronous(%s)", dbPath, sqliteWriteWait.Milliseconds(), synchronous))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	return sql.OpenDB(newWriteGateConnector(connector)), nil
 }
 
-// In WAL mode, NORMAL avoids a disk sync per statement on a new database.
-// A power cut can lose recent migrations without corrupting the database.
-// Open reruns missing steps on restart. Close this pool before saving reviews.
-func createSchema(dbPath string) error {
-	db, err := openPool(dbPath, "NORMAL")
+// Build without syncing in a private directory so an interrupted first
+// start leaves no partial database for the next start to migrate.
+func createDatabase(dbPath string) error {
+	dir, err := os.MkdirTemp("", "roborev-db-*")
 	if err != nil {
 		return err
 	}
-	wrapped := &DB{DB: db}
-	err = wrapped.RunSchemaMigrations(context.Background(), SchemaMigrations)
-	return errors.Join(err, db.Close())
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "reviews.db")
+	db, err := open(path, "OFF")
+	if err != nil {
+		return err
+	}
+	// Close alone can silently leave committed pages in the WAL.
+	var busy, pages, copied int
+	err = db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &copied)
+	if err == nil && busy != 0 {
+		err = errors.New("database checkpoint busy")
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	// SQLite could replay a deleted database's log into the new file.
+	// Windows uses the supplied path and Unix uses the symlink target.
+	target, err := pathresolve.EvalSymlinksAllowMissing(dbPath)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{dbPath, target} {
+		for _, suffix := range []string{"-wal", "-journal"} {
+			if err := os.Remove(name + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return atomicfile.WriteFile(dbPath, data, atomicfile.WithCreatePerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
 }
 
 // OpenReadOnly opens an existing database without creating directories,

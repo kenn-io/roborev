@@ -1,11 +1,65 @@
 package storage
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOpenIgnoresLogOfDeletedDatabase(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"direct", "symlink"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "reviews.db")
+			path := target
+			if name == "symlink" {
+				if runtime.GOOS == "windows" {
+					t.Skip("Windows keeps the WAL beside the link")
+				}
+				path = filepath.Join(dir, "link.db")
+				require.NoError(t, os.Symlink(filepath.Base(target), path))
+			}
+
+			db, err := Open(path)
+			require.NoError(t, err)
+			createRepo(t, db, "/synthetic/deleted")
+			wal, err := os.ReadFile(target + "-wal")
+			require.NoError(t, err)
+			require.NotEmpty(t, wal)
+			require.NoError(t, db.Close())
+			require.NoError(t, os.Remove(target))
+			require.NoError(t, os.WriteFile(target+"-wal", wal, 0o600))
+
+			db, err = Open(path)
+			require.NoError(t, err)
+			defer db.Close()
+			require.FileExists(t, target)
+			repos, err := db.ListRepos()
+			require.NoError(t, err)
+			assert.Empty(t, repos)
+		})
+	}
+}
+
+func TestOpenKeepsModeOfEmptyFile(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions")
+	}
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	db, err := Open(path)
+	require.NoError(t, err)
+	defer db.Close()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
 
 func TestAutoDesignDedup_ConcurrentProducers(t *testing.T) {
 	t.Parallel()

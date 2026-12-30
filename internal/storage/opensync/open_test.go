@@ -3,8 +3,9 @@ package opensync_test
 
 import (
 	"database/sql/driver"
+	"errors"
+	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,12 +16,16 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestOpenRelaxesSyncingOnlyWhileCreatingSchema(t *testing.T) {
-	const normal, full int64 = 1, 2
+func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
+	const full int64 = 2
 	path := filepath.Join(t.TempDir(), "reviews.db")
-
+	interrupted := errors.New("interrupted")
+	interrupt := true
 	var levels []driver.Value
 	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
+		if interrupt {
+			return interrupted
+		}
 		if !strings.HasPrefix(dsn, path+"?") {
 			return nil
 		}
@@ -39,22 +44,22 @@ func TestOpenRelaxesSyncingOnlyWhileCreatingSchema(t *testing.T) {
 	// Register the process-wide SQLite hook before other parallel tests run.
 	t.Parallel()
 
-	check := func(want ...driver.Value) {
-		t.Helper()
-		levels = nil
-		db, err := storage.Open(path)
+	_, err := storage.Open(path)
+	require.ErrorIs(t, err, interrupted)
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, "an interrupted first start leaves no database")
+
+	interrupt = false
+	db, err := storage.Open(path)
+	require.NoError(t, err)
+	defer db.Close()
+	for range 2 {
+		conn, err := db.Conn(t.Context())
 		require.NoError(t, err)
-		defer db.Close()
-		for range 2 {
-			conn, err := db.Conn(t.Context())
-			require.NoError(t, err)
-			defer conn.Close()
-			var level int64
-			require.NoError(t, conn.QueryRowContext(t.Context(), "PRAGMA synchronous").Scan(&level))
-			assert.Equal(t, full, level)
-		}
-		assert.Equal(t, want, slices.Compact(levels))
+		defer conn.Close()
 	}
-	check(normal, full)
-	check(full)
+	require.GreaterOrEqual(t, len(levels), 2)
+	for _, level := range levels {
+		assert.Equal(t, full, level)
+	}
 }
