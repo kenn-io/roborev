@@ -830,6 +830,11 @@ test.describe.serial("native review workspace", () => {
 
     await picker.click();
     await expect(search).toBeFocused();
+    await search.fill("repo");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(drawer).toBeVisible();
+
     // Move off the search box: the page's own shortcuts ignore keys typed there.
     await page.keyboard.press("Tab");
     await expect(search).not.toBeFocused();
