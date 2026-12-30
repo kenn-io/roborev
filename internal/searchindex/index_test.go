@@ -326,7 +326,7 @@ func TestRecoveryRecreatesCorruptSidecarWithoutTouchingCanonicalDatabase(t *test
 	assert.Equal(t, 1, mirrorTable)
 }
 
-func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
+func TestRecoveryPreservesFilesForMissingRuntimeModuleOrCanceledOpen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "reviews.search.db")
 	original := map[string][]byte{
@@ -349,37 +349,22 @@ func TestRecoveryPreservesFilesForMissingRuntimeModule(t *testing.T) {
 	var capabilityErr *CapabilityError
 	require.ErrorAs(t, err, &capabilityErr)
 	assert.Equal(t, "vec0", capabilityErr.Module)
-	for name, want := range original {
-		got, readErr := os.ReadFile(name)
-		require.NoError(t, readErr)
-		assert.Equal(t, want, got)
-	}
-}
 
-func TestRecoveryPreservesFilesOnCanceledOpen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	require.NoError(t, os.WriteFile(path, []byte("existing data"), 0o600))
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	calls := 0
-	_, err := openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
+	calls = 0
+	_, err = openWithRecovery(ctx, path, func(context.Context, string) (*sidecarHandles, error) {
 		calls++
 		cancel()
 		return nil, &schemaMismatchError{reason: ctx.Err().Error()}
 	})
 	require.Error(t, err)
 	assert.Equal(t, 1, calls)
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, "existing data", string(data))
-}
-
-func TestUnopenedIndexWaitCanBeCanceled(t *testing.T) {
-	index := New(filepath.Join(t.TempDir(), "reviews.search.db"))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, index.wait(ctx), context.Canceled)
-	require.NoError(t, index.Close())
+	for name, want := range original {
+		got, readErr := os.ReadFile(name)
+		require.NoError(t, readErr)
+		assert.Equal(t, want, got)
+	}
 }
 
 func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T) {

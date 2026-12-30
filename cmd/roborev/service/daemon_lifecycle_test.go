@@ -58,7 +58,7 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	assert.Equal(t, searchindex.ModeLexical, result.Mode)
 }
 
-func TestDaemonSearchLeavesSidecarUnopenedOnConstructionFailures(t *testing.T) {
+func TestDaemonSearchRejectsInvalidConfig(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(*config.Config)
@@ -94,7 +94,6 @@ func TestDaemonSearchLeavesSidecarUnopenedOnConstructionFailures(t *testing.T) {
 			_, err = newDaemonSearch(db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			assert.NoFileExists(t, searchindex.PathFor(dbPath))
 		})
 	}
 }

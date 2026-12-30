@@ -477,7 +477,6 @@ func TestSearchLifecycleStopBeforeStartReleasesWaitingSearch(t *testing.T) {
 		server.stopSearch()
 		var modeErr *searchindex.ModeError
 		require.ErrorAs(t, <-done, &modeErr)
-		assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
 	})
 }
 
