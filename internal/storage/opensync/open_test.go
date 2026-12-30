@@ -18,11 +18,16 @@ import (
 
 func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	const off, full int64 = 0, 2
-	path := filepath.Join(t.TempDir(), "reviews.db")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "reviews.db")
 	interrupted := errors.New("interrupted")
 	interrupt := true
 	var setupLevels, levels []driver.Value
 	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, dsn string) error {
+		if !strings.HasPrefix(dsn, dir+string(filepath.Separator)) {
+			return nil
+		}
 		if interrupt {
 			return interrupted
 		}
@@ -45,7 +50,7 @@ func TestOpenPublishesOnlyACompleteDatabase(t *testing.T) {
 	// Register the process-wide SQLite hook before other parallel tests run.
 	t.Parallel()
 
-	_, err := storage.Open(path)
+	_, err = storage.Open(path)
 	require.ErrorIs(t, err, interrupted)
 	_, err = os.Stat(path)
 	require.ErrorIs(t, err, os.ErrNotExist, "an interrupted first start leaves no database")
