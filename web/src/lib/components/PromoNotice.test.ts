@@ -59,3 +59,20 @@ it.each([
   expect(document.querySelector(".promo-notice")).toBeNull();
   expect(mocks.report).not.toHaveBeenCalled();
 });
+
+it("waits for a background tab to become visible", async () => {
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("hidden");
+  mocks.fetch.mockImplementation(claimed);
+  component = mount(PromoNotice, { target: document.body });
+  flushSync();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(document.querySelector("a")).not.toBeNull());
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  visibility.mockRestore();
+});
