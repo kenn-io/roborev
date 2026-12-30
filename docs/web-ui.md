@@ -191,7 +191,7 @@ The most common keyboard controls are:
 | `c` | Focus its comment field |
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
-| `Esc` | Close the detail drawer |
+| `Esc` | Close the open menu, then the detail drawer |
 | `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be

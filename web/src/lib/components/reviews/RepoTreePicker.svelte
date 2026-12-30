@@ -2,6 +2,7 @@
   import {
     Button,
     SearchInput,
+    dismissable,
     foldText,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
@@ -31,6 +32,7 @@
   let loadingBranches = $state(false);
   let branchError = $state(false);
   let pickerRef = $state<HTMLDivElement>();
+  let triggerRef = $state<HTMLButtonElement>();
   let dropdownEl = $state<HTMLDivElement>();
   let branchGeneration = 0;
 
@@ -182,16 +184,14 @@
     if (open) loadRepos();
   }
 
-  function handleKeydown(e: KeyboardEvent): void {
-    if (e.key === "Escape") open = false;
-  }
-
-  function handleDocumentMousedown(e: MouseEvent): void {
+  $effect(() => {
     if (!open) return;
-    const target = e.target;
-    if (target instanceof Node && pickerRef?.contains(target)) return;
-    open = false;
-  }
+    return dismissable({
+      owners: () => [pickerRef],
+      dismiss: () => (open = false),
+      escapeFocus: () => triggerRef,
+    });
+  });
 
   // The closed label needs the catalog to tell repeated names apart.
   onMount(loadRepos);
@@ -202,11 +202,13 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-<svelte:document onmousedown={handleDocumentMousedown} />
-
 <div class="repo-picker" bind:this={pickerRef}>
-  <button class="picker-button" onclick={toggle} title="Filter by repository">
+  <button
+    class="picker-button"
+    bind:this={triggerRef}
+    onclick={toggle}
+    title="Filter by repository"
+  >
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
       <path
         d="M2 2.5A2.5 2.5 0 014.5 0h8.75a.75.75
