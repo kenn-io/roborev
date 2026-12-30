@@ -71,6 +71,18 @@ func TestTelemetryCaptureRouteOnCoreMux(t *testing.T) {
 			wantBody:   `{"status":"disabled"}`,
 		},
 		{
+			name:       "beta notice shown",
+			request:    newTelemetryCaptureRequest(t.Context(), http.MethodPost, []byte(`{"event":"beta_notice_shown","properties":{}}`)),
+			wantStatus: http.StatusAccepted,
+			wantBody:   `{"status":"disabled"}`,
+		},
+		{
+			name:       "beta notice clicked",
+			request:    newTelemetryCaptureRequest(t.Context(), http.MethodPost, []byte(`{"event":"beta_notice_clicked","properties":{}}`)),
+			wantStatus: http.StatusAccepted,
+			wantBody:   `{"status":"disabled"}`,
+		},
+		{
 			name:       "tui body with surface",
 			request:    newTelemetryCaptureRequest(t.Context(), http.MethodPost, []byte(`{"event":"app_opened","properties":{"surface":"tui"}}`)),
 			wantStatus: http.StatusAccepted,
