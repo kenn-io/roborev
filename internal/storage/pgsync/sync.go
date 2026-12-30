@@ -798,23 +798,25 @@ func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit in
 	return responses, rows.Err()
 }
 
-// MarkCommentsSynced updates the synced_at timestamp for multiple comments
-func MarkCommentsSynced(db *storage.DB, responseIDs []int64) error {
-	if len(responseIDs) == 0 {
+// MarkCommentsSynced acknowledges only the comments actually pushed. SQLite can
+// give a deleted comment's numeric ID to a new comment while an upload runs, so
+// the UUID must match too.
+func MarkCommentsSynced(db *storage.DB, comments []SyncableResponse) error {
+	if len(comments) == 0 {
 		return nil
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	placeholders := make([]string, len(responseIDs))
-	args := make([]any, len(responseIDs)+1)
-	args[0] = now
-	for i, id := range responseIDs {
-		placeholders[i] = "?"
-		args[i+1] = id
+	tx, err := db.Begin()
+	if err != nil {
+		return err
 	}
-	query := fmt.Sprintf(`UPDATE responses SET synced_at = ? WHERE id IN (%s)`,
-		strings.Join(placeholders, ","))
-	_, err := db.Exec(query, args...)
-	return err
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, c := range comments {
+		if _, err := tx.Exec(`UPDATE responses SET synced_at = ? WHERE id = ? AND uuid = ?`, now, c.ID, c.UUID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpsertPulledJob inserts or updates a job from PostgreSQL into SQLite.
