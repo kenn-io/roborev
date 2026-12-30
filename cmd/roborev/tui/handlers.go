@@ -930,18 +930,19 @@ func (m model) handleEscKey() (tea.Model, tea.Cmd) {
 	if left, cmd, ok := m.leaveSplitReview(); ok {
 		return left, cmd
 	}
-	if m.currentView == viewQueue && len(m.filterStack) > 0 {
-		popped := m.popFilter()
-		if popped == filterTypeRepo || popped == filterTypeBranch {
-			m.resetQueueForFilterChange()
-			return m, m.fetchJobs()
+	switch m.currentView {
+	case viewQueue:
+		// popFilter skips locked filters, so an empty result means Esc has no
+		// filter left to clear and moves on to hide-closed.
+		if m.popFilter() == "" {
+			if !m.hideClosed {
+				return m, nil
+			}
+			m.hideClosed = false
 		}
-		return m, nil
-	} else if m.currentView == viewQueue && m.hideClosed {
-		m.hideClosed = false
 		m.resetQueueForFilterChange()
 		return m, m.fetchJobs()
-	} else if m.currentView == viewReview {
+	case viewReview:
 		// If fix panel is open (unfocused), esc closes it rather than leaving the review
 		if m.reviewFixPanelOpen {
 			m.closeFixPanel()
@@ -963,7 +964,7 @@ func (m model) handleEscKey() (tea.Model, tea.Cmd) {
 				return m, m.fetchJobs()
 			}
 		}
-	} else {
+	default:
 		m, _ = m.exitSecondaryView()
 	}
 	return m, nil
