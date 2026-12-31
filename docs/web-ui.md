@@ -42,6 +42,9 @@ The application has three workspaces:
 - **Settings** chooses agents and review instructions for every repository, and
     adds, pauses, or removes the repositories roborev reviews.
 
+Hidden tabs release the live queue connection so other tabs can load.
+When you return, Roborev refreshes the queue and the open review.
+
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
 

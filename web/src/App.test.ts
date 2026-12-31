@@ -653,6 +653,47 @@ describe("App", () => {
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 
+  test("releases the hidden tab's stream and catches up the queue and open review", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const streams: AbortSignal[] = [];
+    let completed = false;
+    renderAuthenticatedApp("/reviews/17", (url, input, init) => {
+      if (url.pathname === "/api/stream/events") {
+        streams.push(input instanceof Request ? input.signal : init!.signal!);
+      }
+      if (url.pathname === "/api/jobs") {
+        const jobs = url.searchParams.has("id")
+          ? [job]
+          : completed
+            ? [{ ...job, id: 18, commit_subject: "New queued job" }]
+            : [];
+        return response(200, { jobs, has_more: false });
+      }
+      if (url.pathname === "/api/ui/review-projection")
+        return response(200, { responses: [] });
+      if (url.pathname === "/api/review" && completed)
+        return response(200, {
+          id: 7,
+          job_id: 17,
+          output: "Finished while hidden",
+          job: { ...job, status: "done" },
+        });
+    });
+
+    await screen.findByText(/review in progress/i);
+    expect(streams).toHaveLength(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(streams[0]?.aborted).toBe(true);
+
+    completed = true;
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("New queued job");
+    await screen.findByText("Finished while hidden");
+    expect(streams).toHaveLength(2);
+  });
+
   test("refreshes an off-page deep-linked review from matching events", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;
