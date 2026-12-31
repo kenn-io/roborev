@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "custom.regex", "docker-compose", "dockerfile", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "custom.regex", "docker-compose", "dockerfile", "github-actions", "gomod", "mise", "pep621"],
   "customManagers": [
     {
       "customType": "regex",
@@ -37,6 +37,18 @@
       "matchManagers": ["dockerfile"],
       "groupName": "Dockerfile dependencies",
       "groupSlug": "dockerfile-dependencies"
+    },
+    {
+      "matchManagers": ["mise"],
+      "groupName": "Developer tools",
+      "groupSlug": "dev-tools"
+    },
+    {
+      "description": ["CI fails until someone finishes the branch: replace the version and SHA-256 of nono in internal/sandbox/sandbox.go."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["nono"],
+      "groupName": "nono",
+      "groupSlug": "nono"
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
