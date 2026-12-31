@@ -55,7 +55,11 @@ func Install(opts Options) (Result, error) {
 		if opts.DryRun {
 			install = agentmcp.PlanInstall
 		}
-		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
+		server, err := Server(opts)
+		if err != nil {
+			return Result{}, err
+		}
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: server})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
 			if result.Foreign != nil && result.Foreign.ManagedBy != "" {
 				return Result{}, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))
@@ -94,9 +98,9 @@ func managedServerError(marker string) error {
 }
 
 // Server translates RoboRev's MCP options to Kit's server descriptor.
-func Server(opts Options) agentmcp.Server {
+func Server(opts Options) (agentmcp.Server, error) {
 	if opts.Transport == "http" {
-		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}
+		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}, nil
 	}
 	binary := opts.Executable
 	if binary == "" {
@@ -106,7 +110,18 @@ func Server(opts Options) agentmcp.Server {
 	if opts.Server != "" {
 		args = append([]string{"--server", opts.Server}, args...)
 	}
-	return agentmcp.Server{Command: binary, Args: args}
+	server := agentmcp.Server{Command: binary, Args: args}
+	if opts.Agent == skills.AgentCodex {
+		server.EnvVars = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
+		if dir := os.Getenv("ROBOREV_DATA_DIR"); dir != "" {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return agentmcp.Server{}, fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
+			}
+			server.Env = map[string]string{"ROBOREV_DATA_DIR": abs}
+		}
+	}
+	return server, nil
 }
 
 // ConfigPath resolves the destination without reading or parsing configuration.
@@ -198,8 +213,17 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 	}
 	entry := map[string]any{}
 	if opts.Transport == "stdio" {
-		server := Server(opts)
+		server, err := Server(opts)
+		if err != nil {
+			return nil, err
+		}
 		entry["command"], entry["args"] = server.Command, server.Args
+		if len(server.Env) > 0 {
+			entry["env"] = server.Env
+		}
+		if len(server.EnvVars) > 0 {
+			entry["env_vars"] = server.EnvVars
+		}
 	} else {
 		urlKey := "url"
 		if opts.Agent == skills.AgentGemini || opts.Agent == skills.AgentQwen {

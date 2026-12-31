@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-30
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -43,6 +43,16 @@ the global `--server` flag to target a specific daemon. HTTP installation
 requires `--transport http --url <daemon MCP URL>` and uses the existing daemon
 endpoint. Enable `[mcp]` in that daemon's config as described below.
 Installation does not start or restart the daemon.
+
+For Codex over stdio, setup saves the absolute path of `ROBOREV_DATA_DIR` if
+you've set it. Run setup again with the new path after moving your data.
+Codex forwards `ROBOREV_AUTH_KEY` or `ROBOREV_AUTH_KEY_FILE` by name. Setup
+never copies their values. If either is set, use `roborev agent setup --mcp`
+instead of `--print`, since `codex mcp add` can't forward variables by name.
+
+If you start Codex from a desktop icon, it won't inherit your shell variables.
+Set `auth_key_file` in your data directory's `config.toml` and use `--server`
+during setup to save a specific daemon address in the Codex configuration.
 
 When the daemon has an auth key source configured, use the default stdio
 transport. The HTTP installers (`mcp install --transport http` and

@@ -54,7 +54,11 @@ func AgentSetupCmd() *cobra.Command {
 			if cmd.Flags().Changed("server") {
 				address = lifecycle.ServerAddr
 			}
-			return []agentsetup.Item{agentsetup.MCP(name, "roborev", mcpconfig.Server(mcpconfig.Options{Executable: binary.Path, Server: address}))}, nil
+			item, err := setupMCP(name, binary.Path, address)
+			if err != nil {
+				return nil, err
+			}
+			return []agentsetup.Item{item}, nil
 		}
 		var selected *bool
 		if cmd.Flags().Changed("mcp") && !check {
@@ -210,6 +214,14 @@ func readinessSeverity(state agentsetup.State) int {
 	}
 }
 
+func setupMCP(name, executable, address string) (agentsetup.Item, error) {
+	server, err := mcpconfig.Server(mcpconfig.Options{Agent: skills.Agent(name), Executable: executable, Server: address})
+	if err != nil {
+		return agentsetup.Item{}, err
+	}
+	return agentsetup.MCP(name, "roborev", server), nil
+}
+
 func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve bool, errOut io.Writer) ([]agentsetup.Item, error) {
 	agent := kitagenthook.Agent(name)
 	binary, err := githook.ResolveRoborevPath("")
@@ -313,7 +325,10 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 		if server != nil {
 			address = *server
 		}
-		mcpItem := agentsetup.MCP(name, "roborev", mcpconfig.Server(mcpconfig.Options{Executable: binary.Path, Server: address}))
+		mcpItem, err := setupMCP(name, binary.Path, address)
+		if err != nil {
+			return nil, err
+		}
 		installMCP := mcpItem.Install
 		var mcpErr error
 		mcpItem.Install = func(ctx context.Context) error {

@@ -17,6 +17,10 @@ import (
 )
 
 func TestInstallMergesAndSwitchesTransports(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", "reviews")
+	t.Setenv("ROBOREV_AUTH_KEY", "synthetic-secret")
+	dirPath, err := filepath.Abs("reviews")
+	require.NoError(t, err)
 	for _, agent := range skills.Agents() {
 		t.Run(string(agent), func(t *testing.T) {
 			assert := assert.New(t)
@@ -64,6 +68,14 @@ func TestInstallMergesAndSwitchesTransports(t *testing.T) {
 				servers := serversAt(doc, key)
 				assert.Equal("other", servers["other"].(map[string]any)["command"])
 				entry := servers["roborev"].(map[string]any)
+				if agent == skills.AgentCodex && transport == "stdio" {
+					assert.Equal(map[string]any{"ROBOREV_DATA_DIR": dirPath}, entry["env"])
+					assert.ElementsMatch([]string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}, entry["env_vars"])
+					assert.NotContains(string(data), "synthetic-secret")
+				} else {
+					assert.NotContains(entry, "env")
+					assert.NotContains(entry, "env_vars")
+				}
 				if transport == "stdio" {
 					assert.Equal(opts.Executable, entry["command"])
 					assert.Equal([]any{"mcp", "serve"}, entry["args"])
