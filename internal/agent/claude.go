@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/agentcli"
+
 	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
@@ -333,6 +335,10 @@ func claudeSupportsBareFlag(ctx context.Context, command string) bool {
 	return err == nil && exitedZero && strings.Contains(out, "--bare")
 }
 
+func claudeStdin(prompt string) *strings.Reader {
+	return strings.NewReader(agentcli.EscapeClaudeMentions(prompt))
+}
+
 func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 	if a.strictPolicy != nil {
 		return a.strictReview(ctx, repoPath, prompt, nil, output)
@@ -378,7 +384,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 		Args:    args,
 		Dir:     repoPath,
 		Env:     env,
-		Stdin:   strings.NewReader(prompt),
+		Stdin:   claudeStdin(prompt),
 		Output:  output,
 		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
@@ -815,7 +821,7 @@ func (a *ClaudeAgent) runSchema(
 		Args:         args,
 		Dir:          repoPath,
 		Env:          env,
-		Stdin:        strings.NewReader(prompt),
+		Stdin:        claudeStdin(prompt),
 		Output:       out,
 		StreamStdout: true,
 	})
