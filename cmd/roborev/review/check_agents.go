@@ -15,6 +15,8 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
 )
 
 // smokeSchema is the strict-mode JSON Schema that check-agents sends to agents
@@ -30,6 +32,7 @@ func CheckAgentsCmd() *cobra.Command {
 		timeoutSecs int
 		agentFilter string
 		largePrompt bool
+		sandboxed   bool
 	)
 
 	cmd := &cobra.Command{
@@ -41,11 +44,16 @@ For each agent found on PATH, runs a short smoke-test prompt with a timeout
 to verify the agent is actually functional. Agents with structured output are
 checked through the JSON Schema mode their reviews use.
 
+With --sandbox, checks only Codex, inside the sandbox that the CI poller uses
+when ci.sandbox_reviews is on. Codex must run a command there and return its
+output. The check makes a real model call with the default model.
+
 Examples:
   roborev check-agents                  # Check all agents
   roborev check-agents --agent codex    # Check only codex
   roborev check-agents --timeout 30     # 30 second timeout per agent
-  roborev check-agents --large-prompt   # Test with 33KB+ prompt (Windows limit check)`,
+  roborev check-agents --large-prompt   # Test with 33KB+ prompt (Windows limit check)
+  roborev check-agents --sandbox        # Check Codex inside the CI review sandbox`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := cli.LoadConfig()
 			if err != nil {
@@ -58,6 +66,12 @@ Examples:
 			}
 
 			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
+			if sandboxed {
+				if agentFilter != "" && agent.CanonicalName(agentFilter) != "codex" {
+					return fmt.Errorf("--sandbox checks only codex, not %s", agentFilter)
+				}
+				agentFilter = "codex"
+			}
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
 			names = slices.DeleteFunc(names, func(name string) bool { return name == "test" })
 			if agentFilter != "" {
@@ -82,6 +96,9 @@ Examples:
 
 			for _, name := range names {
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
+				if err != nil && sandboxed {
+					return err
+				}
 				if err != nil {
 					fmt.Printf("  - %s %s\n", padName(name, width), err)
 					skipped++
@@ -100,7 +117,12 @@ Examples:
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
-				if sa, ok := agent.AsStructuredReviewAgent(a); ok {
+				if sandboxed {
+					if model := config.ResolveModelFromConfig("", repoCfg, cfg); model != "" {
+						a = a.WithModel(model)
+					}
+					result, err = workerpool.CheckCIReviewSandbox(ctx, a, cfg.CI.CheckLogDir)
+				} else if sa, ok := agent.AsStructuredReviewAgent(a); ok {
 					var doc jsontext.Value
 					doc, err = sa.ReviewWithSchema(
 						ctx, repoPath, "HEAD", schemaPrompt, smokeSchema, nil)
@@ -141,6 +163,9 @@ Examples:
 	cmd.Flags().StringVar(&agentFilter, "agent", "", "check only this agent")
 	cmd.Flags().BoolVar(&largePrompt, "large-prompt", false,
 		"use a 33KB+ prompt to test Windows command-line limits")
+	cmd.Flags().BoolVar(&sandboxed, "sandbox", false,
+		"check Codex inside the CI review sandbox (Linux only)")
+	cmd.MarkFlagsMutuallyExclusive("sandbox", "large-prompt")
 
 	return cmd
 }

@@ -2405,12 +2405,14 @@ With `--json`, the report has this shape. Check IDs are stable.
 roborev agent check                # Smoke-test all installed agents
 roborev agent check --agent codex  # Test a specific agent
 roborev agent check --timeout 30   # Set timeout per agent (seconds)
+roborev agent check --sandbox      # Test Codex inside the CI review sandbox
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--agent <name>` | Test one agent by name or alias (such as `claude` for `claude-code`). Unknown names return an error. |
 | `--timeout <secs>` | Timeout per agent (default: 60) |
+| `--sandbox` | Test only Codex, inside the [CI review sandbox](/docs/integrations/github/#sandboxing-ci-reviews). |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary
 or wrapper that roborev uses.
@@ -2418,6 +2420,13 @@ or wrapper that roborev uses.
 Agents with structured output (Codex, Claude Code, Pi, omp, Grok, Gemini on agy)
 are checked through the JSON Schema mode their reviews use. For those agents the
 check does not exercise the plain prompt path that fix and refine use.
+
+With `--sandbox`, Codex must read a random value from a scratch repository by
+running a command inside the sandbox. The check uses the host's Codex login and
+`default_model`, writes to `check_log_dir` when it is set, and removes the
+session it wrote. It exits nonzero if Codex is missing or the sandbox cannot
+run, so a host with `sandbox_reviews` on can run it before it starts using a new
+Codex, nono, or roborev version.
 
 ## Agent Skills
 

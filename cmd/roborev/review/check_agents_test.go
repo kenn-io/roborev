@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -248,4 +249,50 @@ func TestLocalReviewCodexSandboxDisabled(t *testing.T) {
 	args, err := os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Contains(t, strings.Fields(string(args)), "--dangerously-bypass-approvals-and-sandbox")
+}
+
+// A deployment gates on this command, so a sandbox or Codex that cannot be
+// checked must fail it, and Codex must never run outside the sandbox instead.
+func TestCheckAgentsSandboxFailsWithoutRunningCodexUnconfined(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+	for _, tt := range []struct {
+		name, wantOutput, wantErr string
+		codex                     bool
+		args                      []string
+	}{
+		{name: "unusable sandbox", codex: true, wantOutput: "sandbox nono checksum mismatch", wantErr: "1 agent(s) failed health check"},
+		{name: "missing Codex", wantErr: "codex"},
+		{name: "another agent", codex: true, args: []string{"--agent", "claude"}, wantErr: "--sandbox checks only codex, not claude"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clitest.SetupConfigEnv(t, "", "")
+			login := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(login, "auth.json"), []byte(`{"tokens":{"access_token":"token"}}`), 0o600))
+			t.Setenv("CODEX_HOME", login)
+			bin := t.TempDir()
+			ran := filepath.Join(bin, "codex-ran")
+			git, err := exec.LookPath("git")
+			require.NoError(t, err)
+			require.NoError(t, os.Symlink(git, filepath.Join(bin, "git")))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "nono"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			if tt.codex {
+				require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n: > '"+ran+"'\n"), 0o755))
+			}
+			t.Setenv("PATH", bin)
+
+			cmd := CheckAgentsCmd()
+			cmd.SetArgs(append([]string{"--sandbox"}, tt.args...))
+			var execErr error
+			output := clitest.CaptureOutput(t, func() error {
+				execErr = cmd.Execute()
+				return nil
+			})
+
+			require.ErrorContains(t, execErr, tt.wantErr)
+			assert.Contains(t, output, tt.wantOutput)
+			assert.NoFileExists(t, ran)
+		})
+	}
 }
