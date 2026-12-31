@@ -1,0 +1,5 @@
+# The image that .github/workflows/ci.yml starts with `docker run`. The job
+# reads it with `docker compose config --images`; do not start this file.
+services:
+  postgres:
+    image: postgres:18-alpine

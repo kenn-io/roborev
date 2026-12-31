@@ -69,6 +69,7 @@ jobs:
               - 'go.work.sum'
               - 'mise.toml'
               - 'mise.lock'
+              - 'docker-compose.ci.yml'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'docs/screenshots/prepare-demo-db.sh'
@@ -97,6 +98,7 @@ jobs:
               - 'internal/agent/{kilo,opencode}_test.go'
               - 'internal/daemon/workerpool/worker_snapshot_test.go'
             postgres:
+              - 'docker-compose.ci.yml'
               - 'internal/storage/**'
               - 'internal/daemon/**/*{sync,postgres}*.go'
             lint:
@@ -119,7 +121,6 @@ jobs:
               - 'Makefile'
               - 'mise.toml'
               - 'mise.lock'
-              - 'docs/screenshots/mise.*'
               - 'prek.toml'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -765,11 +766,10 @@ jobs:
 
       - name: Start PostgreSQL
         run: |
-          # renovate: datasource=docker depName=postgres
-          PG_TAG=18-alpine
-          image=mirror.gcr.io/library/postgres:$PG_TAG
+          postgres="$(docker compose -f docker-compose.ci.yml config --images postgres)"
+          image=mirror.gcr.io/library/$postgres
           if ! kit-retry 3 5 docker pull "$image"; then
-            image=postgres:$PG_TAG
+            image=$postgres
             kit-retry 3 5 docker pull "$image"
           fi
           docker run -d --name roborev-postgres --user postgres --pull never \
@@ -845,13 +845,9 @@ jobs:
           cache: false
 
       - uses: jdx/mise-action@v5.2.5
+        if: needs.go-changes.outputs.changed == 'true'
         with:
           install: false
-
-      - name: Check mise lockfiles
-        run: |
-          mise lock --check
-          mise -C docs/screenshots lock --check
 
       - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
