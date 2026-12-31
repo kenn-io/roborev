@@ -328,6 +328,7 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 	second := NewServer(db, cfg, "", withWebCompilationStub())
 	t.Cleanup(func() { require.NoError(t, second.Close()) })
 	secondErrCh, secondRuntime := startServerAndWaitForRuntime(t, second)
+	assert.Equal(t, firstRuntime.WebOrigin, secondRuntime.WebOrigin)
 	secondCredentials, secondCookie := bootstrapLocalBrowserSession(t, secondRuntime.WebOrigin)
 	assert.NotEqual(t, firstCookie.Name, secondCookie.Name)
 	assert.NotEqual(t, firstCredentials.Session, secondCredentials.Session)

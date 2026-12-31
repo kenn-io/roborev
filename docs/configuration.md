@@ -1693,7 +1693,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `auth_key_file` | string | empty | Owner-only file containing the shared key. See [Daemon authentication](#daemon-authentication) | No |
 | `daemon_tls.*` | table | empty | Mutual TLS files for the daemon's TCP listener; see [Transport security](#transport-security) | No |
 | `web.enabled` | bool | true | Serve the embedded browser application on a separate listener | No |
-| `web.listen` | string | 127.0.0.1:0 | Browser listener address. Port 0 selects an available port. A non-loopback address requires `web.allowed_origins` and a browser token or daemon auth key | No |
+| `web.listen` | string | 127.0.0.1:0 | Browser listener address. Port 0 reuses the last automatic port for this data directory when available, or picks a free one. A non-loopback address requires `web.allowed_origins` and a browser token or daemon auth key | No |
 | `web.public_origin` | string | - | Exact HTTPS origin exposed by a reverse proxy | No |
 | `web.allowed_origins` | array | `[]` | Exact HTTP or HTTPS origins for token or shared-key login | No |
 | `web.base_path` | string | - | Optional canonical routing prefix, without a trailing slash; not a same-origin security boundary | No |
