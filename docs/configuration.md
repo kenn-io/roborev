@@ -1688,6 +1688,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `analyze_reasoning` | string | agent default | Default reasoning level for analysis jobs | Yes |
 | `daemon_managed` | bool | false | A service manager (launchd, systemd) owns the daemon: commands never start a detached daemon, and `roborev update` skips the restart. `ROBOREV_NO_AUTOSTART=1` does the same | No |
 | `daemon_service_unit` | string | empty | Service started when a managed daemon is down: a launchd label (macOS) or systemd user unit (Linux) | No |
+| `disable_promo` | bool | false | Never show the one-time [Kenn app notice](#kenn-app-notice). `KENN_NO_PROMO=1` does the same | No |
 | `server_addr` | string | 127.0.0.1:7373 | Daemon listen address. Use `unix://` for Unix domain socket (see [Unix Domain Socket](#unix-domain-socket)) | No |
 | `auth_key` | string | empty | Inline shared key for native daemon APIs. Takes precedence over file and environment sources | No |
 | `auth_key_file` | string | empty | Owner-only file containing the shared key. See [Daemon authentication](#daemon-authentication) | No |
@@ -2624,6 +2625,7 @@ With managed mode enabled:
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. See [Usage Reporting](#telemetry) |
 | `TELEMETRY_ENABLED` | Set to `1` to turn on usage telemetry, or `0` to turn it off |
 | `DO_NOT_TRACK` | Set to `1` to turn off usage telemetry |
+| `KENN_NO_PROMO` | Set to `1` to never show the one-time Kenn app notice. See [Kenn App Notice](#kenn-app-notice) |
 | `VOYAGE_API_KEY` | Example credential source for Voyage when named by `search.embeddings.api_key = { env = "VOYAGE_API_KEY" }` |
 | `NO_COLOR` | Set to any value to disable all color output ([no-color.org](https://no-color.org)) |
 
@@ -2636,6 +2638,23 @@ off, even after you opted in: `ROBOREV_TELEMETRY_ENABLED=0`,
 reads these from its own environment when it starts, so set them where the
 daemon starts, such as its launchd or systemd service, and restart it.
 Development builds never send it.
+
+### Kenn App Notice
+
+roborev mentions the Kenn app private beta once per data directory. The notice
+appears as a line on stderr after `roborev init`, `roborev daemon start`, or
+`roborev daemon restart` succeeds in a terminal, or as a banner in the web UI,
+whichever comes first. People who already have the Kenn app never see it:
+roborev checks for the `Kenn` folder that the app creates in your user config
+directory. The file `kenn-app-notice-seen` in the data directory records that it
+was shown.
+
+If you turned on [usage reporting](#telemetry), roborev reports that the banner
+was shown and that its link was clicked, with no other details about the notice.
+Otherwise it reports nothing. The terminal line never reports anything.
+
+To never show it, set `disable_promo = true` in `~/.roborev/config.toml` or
+`KENN_NO_PROMO=1` in the environment of the daemon and your shell.
 
 ### Color Mode
 

@@ -47,6 +47,10 @@ description: Get up and running with roborev in minutes
     Prefer to have your coding agent handle setup? Give it the
     [Agent-Assisted Setup](/docs/agent-setup/) prompt.
 
+roborev works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and PR triage to your coding agents.
+[Join the private beta](https://kenn.io/#waitlist).
+
 ## Set Up Your Repo
 
 ```bash

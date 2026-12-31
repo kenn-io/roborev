@@ -192,6 +192,7 @@ get its default.
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
+| `KENN_NO_PROMO` | Set to `1` to never show the one-time Kenn app notice. |
 | `VISUAL`, `EDITOR` | Editor opened by `comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands. |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands. |

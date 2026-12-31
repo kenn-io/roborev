@@ -273,6 +273,7 @@ export function isolatedDaemonEnvironment(
     XDG_CONFIG_HOME: join(homeDir, ".config"),
     ROBOREV_DATA_DIR: dataDir,
     ROBOREV_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   delete environment.ROBOREV_WEB_DEV_BACKEND;
   delete environment.ROBOREV_E2E_ORIGIN;

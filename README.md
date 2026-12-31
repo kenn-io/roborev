@@ -235,6 +235,10 @@ The Go module source archive does not include generated browser assets. This
 installation path provides the CLI and terminal UI; install a release package
 or build with `make install` for the embedded browser application.
 
+roborev works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and PR triage to your coding agents.
+[Join the private beta](https://kenn.io/#waitlist).
+
 ## Developer Setup
 
 This repo uses [`prek`](https://prek.j178.dev/) for local Git hooks. Commits
@@ -439,6 +443,7 @@ for details.
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
 | `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see above) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
+| `KENN_NO_PROMO` | Set to `1` to never show the one-time Kenn app notice |
 | `VISUAL`, `EDITOR` | Editor used by `roborev job comment` when no message is supplied; `VISUAL` wins, and flags such as `code --wait` work |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |
 | `GITLAB_TOKEN`, `GL_TOKEN` | GitLab authentication for CI commands |
