@@ -656,6 +656,7 @@ describe("App", () => {
   test("releases the hidden tab's stream and catches up the queue and open review", async () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     const streams: AbortSignal[] = [];
+    const completedJob = { ...job, status: "done" };
     let completed = false;
     renderAuthenticatedApp("/reviews/17", (url, input, init) => {
       if (url.pathname === "/api/stream/events") {
@@ -663,7 +664,7 @@ describe("App", () => {
       }
       if (url.pathname === "/api/jobs") {
         const jobs = url.searchParams.has("id")
-          ? [job]
+          ? [completed ? completedJob : job]
           : completed
             ? [{ ...job, id: 18, commit_subject: "New queued job" }]
             : [];
@@ -676,7 +677,7 @@ describe("App", () => {
           id: 7,
           job_id: 17,
           output: "Finished while hidden",
-          job: { ...job, status: "done" },
+          job: completedJob,
         });
     });
 
