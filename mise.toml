@@ -4,7 +4,7 @@ min_version = "2026.11.16"
 [settings]
 locked = true
 lockfile = true
-lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64", "windows-arm64"]
 
 [tools]
 # The CI checker sandbox runs only on Linux x86_64 and accepts only this build;
@@ -45,7 +45,7 @@ run = ["go generate ./pkg/client/generated", "bun run --cwd web generate"]
 [tasks.api-check]
 description = "Check that the generated API files match the daemon routes"
 tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
-run = "scripts/api-check.sh"
+run = "bash scripts/api-check.sh"
 
 [tasks.demo-db-python]
 description = "Run the program that docs/screenshots/prepare-demo-db.sh sends on standard input"
@@ -56,6 +56,8 @@ run = "uv run --no-project --no-config --managed-python python -"
 [tasks.test-kata-connection]
 description = "Test the connection to a real Kata daemon. Pass extra go test flags."
 tools = { "github:kenn-io/kata" = "latest" }
+# Windows runs tasks in cmd, which cannot read this command.
+shell = "bash -c"
 run = """
 go tool gotestsum --format pkgname-and-test-fails --format-icons text \
   --jsonfile gotestsum/kata-connection.json \
