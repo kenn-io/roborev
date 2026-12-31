@@ -2,7 +2,7 @@
 type: Guide
 title: Background Tasks
 description: Run fix jobs in isolated worktrees and manage patches from the TUI.
-generated: {by: human:rodboev, at: '2026-12-24T15:21:15Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T03:24:15Z'}
 ---
 
 !!! warning "Advanced opt-in feature"
@@ -23,7 +23,9 @@ generated: {by: human:rodboev, at: '2026-12-24T15:21:15Z'}
 
 Press `F` on a completed review to open the inline fix panel at the bottom of
 the review view. You can optionally type custom instructions for the fix agent,
-or leave it blank for defaults. Press `Enter` to submit, `Esc` to cancel.
+or leave it blank for defaults. Press `Enter` to submit, `Esc` to close the
+panel. Your instructions are kept until you quit the TUI, so pressing `F` on the
+same review restores them.
 
 While the fix panel is open, `Tab` toggles focus between the review content (for
 scrolling) and the fix input. The panel border is magenta when focused and gray

@@ -27,9 +27,11 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -114,15 +116,15 @@ func sanitizeForDisplay(s string) string {
 }
 
 type model struct {
-	endpoint             daemon.DaemonEndpoint
+	endpoint             daemonapi.DaemonEndpoint
 	daemonVersion        string
 	client               *http.Client
 	api                  *roborevclient.Client
 	glamourStyle         gansi.StyleConfig // updated when the terminal reports its background
 	jobs                 []storage.ReviewJob
-	jobStats             storage.JobStats       // aggregate done/closed/open from server
+	jobStats             listing.JobStats       // aggregate done/closed/open from server
 	jobsErr              error                  // latest full jobs-list request failure
-	cost                 *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
+	cost                 *jobcost.CostAggregate // approx agent spend for the active filter scope; nil = hidden
 	costSeq              int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq
 	status               storage.DaemonStatus
 	selectedIdx          int
@@ -184,10 +186,11 @@ type model struct {
 	filterBranchMode  bool              // True when opened via 'b' key (auto-expand repo to branches)
 
 	// Comment modal state
-	commentText     string   // The response text being typed
-	commentJobID    int64    // Job ID we're responding to
-	commentCommit   string   // Short commit SHA for display
-	commentFromView viewKind // View to return to after comment modal closes
+	commentText     string      // The response text being typed
+	commentJobID    int64       // Job ID we're responding to
+	commentDrafts   inputDrafts // Unsent text of jobs other than commentJobID
+	commentCommit   string      // Short commit SHA for display
+	commentFromView viewKind    // View to return to after comment modal closes
 
 	// Active filter (applied to queue view)
 	activeRepoFilter   []string // Empty = show all, otherwise repo root_paths to filter by
@@ -304,6 +307,7 @@ type model struct {
 	fixPlanFirst         bool                // Plan before implementing an inline fix
 	fixPromptText        string              // Editable fix prompt text
 	fixPromptJobID       int64               // Parent job ID for fix prompt modal
+	fixPromptDrafts      inputDrafts         // Text of closed fix panels, by parent job ID
 	fixShowHelp          bool                // Show help overlay in tasks view
 	patchText            string              // Current patch text for patch viewer
 	patchScroll          int                 // Scroll offset in patch viewer
@@ -777,7 +781,7 @@ func detectCwdRepoContext(
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 
-func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
+func newModel(ep daemonapi.DaemonEndpoint, opts ...option) model {
 	var opt options
 	for _, o := range opts {
 		o(&opt)
@@ -804,7 +808,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 
 	if !opt.disableExternalIO {
 		// Read daemon version from runtime file
-		if info, err := daemon.GetAnyRunningDaemon(); err == nil && info.Version != "" {
+		if info, err := daemonapi.GetAnyRunningDaemon(); err == nil && info.Version != "" {
 			daemonVersion = info.Version
 		}
 
@@ -1446,7 +1450,7 @@ func (m model) View() tea.View {
 
 // Config holds resolved parameters for running the TUI.
 type Config struct {
-	Endpoint      daemon.DaemonEndpoint
+	Endpoint      daemonapi.DaemonEndpoint
 	RepoFilter    string
 	BranchFilter  string
 	ControlSocket string // Unix socket path for external control (default: auto)

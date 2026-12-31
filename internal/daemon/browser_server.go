@@ -12,19 +12,21 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemonapi"
 	webassets "go.kenn.io/roborev/internal/web"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
 var browserCapabilities = []string{"web-ui-v1", "web-session-v1", "analytics-v1"}
 
-func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (*BrowserRuntimeInfo, error) {
+func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (*daemonapi.BrowserRuntimeInfo, error) {
 	if !web.Enabled {
-		return &BrowserRuntimeInfo{DisabledReason: WebDisabledReasonConfig}, nil
+		return &daemonapi.BrowserRuntimeInfo{DisabledReason: daemonapi.WebDisabledReasonConfig}, nil
 	}
 	if s.webDevOrigin == "" && !s.allowWebCompilationStub && !webassets.EmbeddedReleaseAvailable() {
 		log.Printf("Browser application disabled: this binary does not contain production web assets (reinstall from an official release, or build with 'make build')")
-		return &BrowserRuntimeInfo{DisabledReason: WebDisabledReasonMissingAssets}, nil
+		return &daemonapi.BrowserRuntimeInfo{DisabledReason: daemonapi.WebDisabledReasonMissingAssets}, nil
 	}
 	authToken, err := web.ResolveAuthToken()
 	if err != nil {
@@ -36,7 +38,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if authToken == "" && web.AuthMode != config.WebAuthModeProxy {
 		sharedKey = s.authKey
 	}
-	endpoint, err := ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
+	endpoint, err := browser.ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
 	if err != nil {
 		return nil, err
 	}
@@ -46,11 +48,11 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 		// publish a made-up disabled reason if that ever changes.
 		return nil, fmt.Errorf("browser endpoint disabled for an unknown reason")
 	}
-	fail := func(err error) (*BrowserRuntimeInfo, error) {
+	fail := func(err error) (*daemonapi.BrowserRuntimeInfo, error) {
 		_ = endpoint.Listener.Close()
 		return nil, err
 	}
-	policy, err := NewBrowserPolicy(endpoint, s.webDevOrigin)
+	policy, err := browser.NewBrowserPolicy(endpoint, s.webDevOrigin)
 	if err != nil {
 		return fail(err)
 	}
@@ -58,12 +60,12 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if s.webDevOrigin != "" {
 		sessionOrigin = s.webDevOrigin
 	}
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
+	sessions, err := browser.NewBrowserSessionManager(browser.BrowserSessionConfig{
 		Origin:     sessionOrigin,
 		AuthToken:  authToken,
 		AuthKey:    sharedKey,
-		AllowLocal: endpoint.authentication == "local",
-		AllowProxy: endpoint.authentication == "proxy",
+		AllowLocal: endpoint.Authentication == "local",
+		AllowProxy: endpoint.Authentication == "proxy",
 		CookiePath: joinBrowserPath(web.BasePath, "/"),
 		Entropy:    rand.Reader,
 		Clock:      time.Now,
@@ -118,7 +120,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if s.webDevOrigin != "" {
 		origin = s.webDevOrigin
 	}
-	return &BrowserRuntimeInfo{
+	return &daemonapi.BrowserRuntimeInfo{
 		Address:      endpoint.DialAddress,
 		Origin:       origin,
 		WebBasePath:  web.BasePath,
@@ -126,9 +128,9 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	}, nil
 }
 
-func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
+func waitForBrowserReady(endpoint browser.BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
 	host := endpoint.Address
-	if endpoint.nonLoopback {
+	if endpoint.NonLoopback {
 		// The bind address isn't implicitly trusted as a browser Host.
 		origin, err := url.Parse(endpoint.Origin)
 		if err != nil {

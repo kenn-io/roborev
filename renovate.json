@@ -39,12 +39,6 @@
       "groupSlug": "dockerfile-dependencies"
     },
     {
-      "description": ["Stay on Debian 12 (bookworm) until the golang build stage moves off bookworm."],
-      "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["debian"],
-      "allowedVersions": "<13"
-    },
-    {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",

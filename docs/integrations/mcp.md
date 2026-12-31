@@ -2,7 +2,7 @@
 type: Guide
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP.
-generated: {by: human:rodboev, at: '2026-12-25T02:36:51Z'}
+generated: {by: human:rodboev, at: '2026-12-31T00:51:21Z'}
 ---
 
 roborev ships an optional
@@ -44,6 +44,16 @@ the global `--server` flag to target a specific daemon. HTTP installation
 requires `--transport http --url <daemon MCP URL>` and uses the existing daemon
 endpoint. Enable `[mcp]` in that daemon's config as described below.
 Installation does not start or restart the daemon.
+
+For Codex over stdio, setup saves the absolute path of `ROBOREV_DATA_DIR` if
+you've set it. Run setup again with the new path after moving your data. If you
+move back to the default folder, remove `ROBOREV_DATA_DIR` from
+`[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with the
+variable unset keeps the saved path.
+
+If you start Codex from a desktop icon, it won't inherit your shell variables.
+Set `auth_key_file` in your data directory's `config.toml` and use `--server`
+during setup to save a specific daemon address in the Codex configuration.
 
 When the daemon has an auth key source configured, use the default stdio
 transport. The HTTP installers (`mcp install --transport http` and
@@ -233,12 +243,23 @@ For `roborev_list_jobs`, `repo_path` can point anywhere inside a registered
 checkout or linked worktree; unknown paths return `not_found`. Relative paths
 return `invalid_argument`; omit `repo_path` to list every repository.
 
+By default, `roborev_list_jobs` shows each panel's synthesis job. Pass its
+`panel_run_uuid` as `panel_run` to list that run's synthesis job and members, or
+set `include_panel_members` to `true` to include members across runs. Member
+rows include `panel_member_name` and `non_voting`. Pass a member's `id` as
+`job_id` to `roborev_get_review` to read its individual review.
+
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
 member, `roborev_get_review` also returns a top-level `synthesis_job_id` naming
 its run's synthesis parent; comment on and close the parent rather than the
 member. A skipped job has no review and no verdict; its job row carries
 `skip_reason`, such as every changed file being excluded.
+
+For a panel review, `roborev_get_review` also returns `panel_members`: each
+reviewer's `job_id`, name, agent, model, review type, status, verdict, finding
+counts, and `non_voting` flag. The list is present while synthesis is still
+pending, so you can read finished members early.
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
 `failed`, `canceled`, or `skipped` with a note when a job has no output.

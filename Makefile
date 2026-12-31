@@ -21,7 +21,7 @@ CODEX_SKILL_EVAL_MODELS ?= gpt-5.6-sol
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.4
+FASTGCL_VERSION := v0.0.6
 # CI reads the version through `make print-fastgcl-version` for its cache key.
 
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
@@ -190,7 +190,7 @@ test-readonly-prompt:
 	go test ./internal/agent -run '^(TestACPAgentReviewPrompt|TestGeminiAntigravityReviewPrompt)$$' -count=1
 
 test-agent-setup:
-	go test ./cmd/roborev ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupWindowsRetryPreservesExecutablePath|TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag|TestAgentSetupCodexExecutableAcceptsNormalizedAgent|TestAgentSetupCodexExecutableRequiresCodexAgent|TestAgentSetupCodexForeignHookRetryPreservesConsent|TestAgentSetupCodexConsentApprovesRewrittenHook|TestAgentSetupCodexWithoutConsent|TestAgentSetupCodexConsentOffPath|TestAgentSetupCodexConsentLeavesExistingHooks|TestAgentSetupCodexInstallsWhenHookListFails|TestAgentSetupCodexConsentRejectsReadOnlyFlags|TestAgentSetupCodexConsentSkipsHooksWhenMCPFails|TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'
+	go test ./cmd/roborev/setup ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupWindowsRetryPreservesExecutablePath|TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag|TestAgentSetupCodexExecutableAcceptsNormalizedAgent|TestAgentSetupCodexExecutableRequiresCodexAgent|TestAgentSetupCodexForeignHookRetryPreservesConsent|TestAgentSetupCodexConsentApprovesRewrittenHook|TestAgentSetupCodexWithoutConsent|TestAgentSetupCodexConsentOffPath|TestAgentSetupCodexConsentLeavesExistingHooks|TestAgentSetupCodexInstallsWhenHookListFails|TestAgentSetupCodexConsentRejectsReadOnlyFlags|TestAgentSetupCodexConsentSkipsHooksWhenMCPFails|TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'
 
 test-agentsview-cleanup:
 	go test ./internal/testenv -run '^Test(RunIsolatedMainStopsAgentsView|StopAgentsview)$$' -count=1
@@ -210,7 +210,7 @@ test-integration:
 
 test-sandbox-integration:
 	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/agent ./internal/sandbox -run Sandbox -count=1 -v
-	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/daemon -run 'CICheck.*SandboxIntegration' -count=1 -v
+	ROBOREV_RUN_SANDBOX_INTEGRATION=1 go test -tags=integration ./internal/daemon/... -run 'CI(Check|Review).*SandboxIntegration' -count=1 -v
 
 # ACP adapter integration smoke test (opt-in external dependency)
 # Usage:

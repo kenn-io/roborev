@@ -18,6 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -31,7 +34,7 @@ func agentInstallFixture(t *testing.T) (*Server, string) {
 	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
 	return server, repoDir
 }
@@ -52,7 +55,7 @@ func agentInstallStatus(t *testing.T, server *Server) bool {
 func agentInstallEnqueue(t *testing.T, server *Server, repoDir string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD"}))
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD"}))
 	return w
 }
 
@@ -99,25 +102,25 @@ func TestAgentInLoginPATH(t *testing.T) {
 			t.Setenv("PATH", tools)
 			profile := filepath.Join(home, ".profile")
 			if conditional {
-				require.NoError(t, os.WriteFile(profile, []byte("[ -d \"$HOME/tools/bin\" ] && export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0600))
+				require.NoError(t, os.WriteFile(profile, []byte("[ -d \"$HOME/tools/bin\" ] && export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
 			}
 			server, repoDir := agentInstallFixture(t)
-			recheck := func() RecheckAgentsOutput {
+			recheck := func() daemonapi.RecheckAgentsOutput {
 				request := httptest.NewRequest(http.MethodPost, "/api/ui/agents/recheck", nil)
-				request = request.WithContext(context.WithValue(request.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true}))
+				request = request.WithContext(context.WithValue(request.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: true}))
 				response := httptest.NewRecorder()
 				server.httpServer.Handler.ServeHTTP(response, request)
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-				var result RecheckAgentsOutput
+				var result daemonapi.RecheckAgentsOutput
 				testutil.DecodeJSON(t, response, &result.Body)
 				return result
 			}
 			require.False(t, recheck().Body.ReviewAgentsAvailable)
 			bin := filepath.Join(home, "tools", "bin")
-			require.NoError(t, os.MkdirAll(bin, 0755))
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0755))
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0o755))
 			if !conditional {
-				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0600))
+				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
 			}
 			require.False(t, agentInstallStatus(t, server))
 			refused := agentInstallEnqueue(t, server, repoDir)

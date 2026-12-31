@@ -10,7 +10,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 type experimentPanelMemberKey struct {
@@ -26,7 +31,7 @@ func restoreExperimentPanelPlan(
 	if assignment == nil {
 		return nil
 	}
-	var plan experimentReviewPlan
+	var plan reviewplan.ExperimentReviewPlan
 	if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan); err != nil {
 		return fmt.Errorf("decode frozen experiment panel plan: %w", err)
 	}
@@ -42,7 +47,7 @@ func restoreExperimentPanelPlan(
 			len(plan.Members), len(members))
 	}
 
-	plansByMember := make(map[experimentPanelMemberKey]experimentJobPlan, len(plan.Members))
+	plansByMember := make(map[experimentPanelMemberKey]reviewplan.ExperimentJobPlan, len(plan.Members))
 	for _, memberPlan := range plan.Members {
 		key := experimentPanelMemberKey{
 			name: memberPlan.PanelMemberName, index: memberPlan.PanelMemberIndex,
@@ -82,7 +87,7 @@ func restoreExperimentPanelPlan(
 	return applyExperimentJobPlan(synthesis, plan.Synthesis)
 }
 
-func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan experimentJobPlan) error {
+func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan reviewplan.ExperimentJobPlan) error {
 	snapshot := plan.PanelMemberConfigJSON
 	if storage.JobTypeForEnqueue(*opts) == storage.JobTypeSynthesis {
 		var err error
@@ -103,28 +108,15 @@ func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan experimentJobPlan) e
 	return nil
 }
 
-// isRerunnableStatus reports whether a job in this status may be rerun. It
-// mirrors ReenqueueJob's terminal-state guard so panel synthesis reruns reject
-// queued/running jobs the same way single-job reruns do.
-func isRerunnableStatus(status storage.JobStatus) bool {
-	switch status {
-	case storage.JobStatusDone, storage.JobStatusFailed,
-		storage.JobStatusCanceled, storage.JobStatusSkipped:
-		return true
-	default:
-		return false
-	}
-}
-
 // rerunPanelRun rebuilds a panel run as a brand-new run. Rerunning the synthesis
 // parent clones every member's frozen target + resolved agent/panel config and
 // the synthesis row into fresh queued jobs under a new panel_run_uuid, leaving
 // the original run intact as history. EnqueuePanelRun re-blocks the new
 // synthesis until the new members finish.
-func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*RerunJobOutput, error) {
+func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*daemonapi.RerunJobOutput, error) {
 	// Require the same terminal states as ReenqueueJob so a queued/running
 	// synthesis cannot be rerun into a second active run alongside the original.
-	if !isRerunnableStatus(job.Status) {
+	if !cipoll.IsRerunnableStatus(job.Status) {
 		return nil, huma.Error404NotFound("job not found or not rerunnable")
 	}
 	if panelRerunWorktreeIsInvalid(job) {
@@ -144,7 +136,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 		return nil, huma.Error400BadRequest("panel run has no members to rerun")
 	}
 	for i := range members {
-		if !isRerunnableStatus(members[i].Status) {
+		if !cipoll.IsRerunnableStatus(members[i].Status) {
 			return nil, huma.Error409Conflict("panel member is not rerunnable")
 		}
 		// Successful and failed terminal jobs retain their historical worker ID.
@@ -215,9 +207,9 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 			fmt.Sprintf("restore panel experiment plan: %v", err))
 	}
 
-	_, synthJob, replayed, err := s.db.EnqueuePanelRerun(memberOpts, synthOpts, requestID, job.ID)
+	_, synthJob, replayed, err := cistore.EnqueuePanelRerun(s.db, memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
-		if errors.Is(err, storage.ErrCIPanelActive) || errors.Is(err, storage.ErrCIPanelTargetMissing) {
+		if errors.Is(err, cistore.ErrCIPanelActive) || errors.Is(err, cistore.ErrCIPanelTargetMissing) {
 			return nil, huma.Error409Conflict(err.Error())
 		}
 		return nil, huma.Error500InternalServerError(
@@ -227,7 +219,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 		s.broadcastRerunEnqueued(synthJob.ID, synthJob.UUID, job)
 	}
 
-	resp := &RerunJobOutput{}
+	resp := &daemonapi.RerunJobOutput{}
 	resp.Body.Success = true
 	resp.Body.JobID = synthJob.ID
 	resp.Body.RequestID = requestID
@@ -237,7 +229,7 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 
 func panelRerunWorktreeIsInvalid(job *storage.ReviewJob) bool {
 	return job.WorktreePath != "" &&
-		validatedWorktreePath(job.WorktreePath, job.RepoPath) == ""
+		daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath) == ""
 }
 
 func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
@@ -247,7 +239,7 @@ func (s *Server) panelRerunSource(job *storage.ReviewJob) (string, error) {
 	if job.PanelRunUUID == nil {
 		return "", nil
 	}
-	if _, err := s.db.GetCIPanelByRunUUID(*job.PanelRunUUID); err != nil {
+	if _, err := cistore.GetCIPanelByRunUUID(s.db, *job.PanelRunUUID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
@@ -302,7 +294,7 @@ func panelRerunMemberOpts(m storage.ReviewJob, runUUID uuid.UUID, diff string, d
 		PanelMemberConfigJSON: m.PanelMemberConfigJSON,
 		NonVoting:             m.NonVoting,
 	}
-	restoreFallbackPrimary(&opts, jobFallbacks(&m))
+	restoreFallbackPrimary(&opts, workerpool.JobFallbacks(&m))
 	return opts
 }
 
@@ -341,15 +333,15 @@ func panelRerunSynthesisOpts(job *storage.ReviewJob, runUUID uuid.UUID, diff str
 		CheckLogLabel:         job.CheckLogLabel,
 		ClaimBlocked:          true,
 	}
-	restoreFallbackPrimary(&opts, jobFallbacks(job))
+	restoreFallbackPrimary(&opts, workerpool.JobFallbacks(job))
 	return opts
 }
 
-func restoreFallbackPrimary(opts *storage.EnqueueOpts, s fallbackSnapshot) {
+func restoreFallbackPrimary(opts *storage.EnqueueOpts, s workerpool.FallbackSnapshot) {
 	if s.Progress == nil {
 		return
 	}
 	primary := s.Progress.Primary
 	opts.Agent, opts.Model, opts.Provider = primary.Agent, primary.Model, primary.Provider
-	opts.PanelMemberConfigJSON = s.raw
+	opts.PanelMemberConfigJSON = s.Raw
 }

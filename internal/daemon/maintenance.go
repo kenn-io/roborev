@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
 	"errors"
 	"log"
 	"os"
@@ -13,7 +12,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/backfill"
+	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -80,17 +84,17 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 	if err != nil {
 		return nil, huma.Error500InternalServerError("configure usage provider", err)
 	}
-	jobs, err := s.db.ListJobs("", "", 0, 0, storage.WithoutPrompt())
+	jobs, err := listing.ListJobs(s.db, "", "", 0, 0, storage.WithoutPrompt())
 	if err != nil {
 		return nil, huma.Error500InternalServerError("list jobs", err)
 	}
-	agentsviewCandidates := make(map[int64]storage.TokenCostCandidate)
+	agentsviewCandidates := make(map[int64]jobcost.TokenCostCandidate)
 	var cursor int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		page, err := s.db.ListTokenCostCandidates(cursor, 1000, time.Time{})
+		page, err := jobcost.ListTokenCostCandidates(s.db, cursor, 1000, time.Time{})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list cost candidates", err)
 		}
@@ -110,9 +114,9 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 		}
 		report.Total++
 		var logUsage *tokens.Usage
-		currentLog, logErr := JobLogIsCurrentAttempt(job.ID, job.StartedAt)
+		currentLog, logErr := joblog.JobLogIsCurrentAttempt(job.ID, job.StartedAt)
 		if logErr == nil && currentLog {
-			logUsage, logErr = parseJobLogUsage(job.ID, job.Agent)
+			logUsage, logErr = joblog.ParseJobLogUsage(job.ID, job.Agent)
 		}
 		if logErr != nil {
 			log.Printf("job %d: parse job log: %v", job.ID, logErr)
@@ -129,7 +133,7 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 		// row's sessions would replace that sum with their share, so this pass
 		// stores the log alone. A priced log is then complete; an unpriced one
 		// is priced once the row names every session.
-		logIsFuller := logUsageCoversSeveralSessions(logUsage) &&
+		logIsFuller := joblog.LogUsageCoversSeveralSessions(logUsage) &&
 			(logUsage.HasCost || logUsage.ExpectedProviderSessions > expectedProviderSessions)
 		if logIsFuller {
 			providerSessionIDs, expectedProviderSessions = nil, 0
@@ -279,14 +283,7 @@ func logUsageCoversProviderSessions(
 	return len(loggedSessions) >= expected
 }
 
-// LegacyMaintenanceTarget selects the daemon database or a PostgreSQL archive.
-// DB only verifies the daemon's database identity; it never opens another file.
-type LegacyMaintenanceTarget struct {
-	DB          string `json:"db,omitempty"`
-	PostgresURL string `json:"postgres_url,omitempty"`
-}
-
-func (s *Server) validateLegacyTarget(ctx context.Context, target LegacyMaintenanceTarget) error {
+func (s *Server) validateLegacyTarget(ctx context.Context, target daemonapi.LegacyMaintenanceTarget) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -314,25 +311,18 @@ func (s *Server) validateLegacyTarget(ctx context.Context, target LegacyMaintena
 	return nil
 }
 
-type ConvertLegacyReviewsInput struct {
-	Body struct {
-		LegacyMaintenanceTarget
-		DryRun bool `json:"dry_run"`
-	}
-}
-
 type ConvertLegacyReviewsOutput struct {
 	Body storage.LegacyConversionReport
 }
 
-func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *ConvertLegacyReviewsInput) (*ConvertLegacyReviewsOutput, error) {
+func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *daemonapi.ConvertLegacyReviewsInput) (*ConvertLegacyReviewsOutput, error) {
 	if err := s.validateLegacyTarget(ctx, input.Body.LegacyMaintenanceTarget); err != nil {
 		return nil, err
 	}
 	var report storage.LegacyConversionReport
 	var err error
 	if input.Body.PostgresURL != "" {
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}
@@ -347,12 +337,14 @@ func (s *Server) humaConvertLegacyReviews(ctx context.Context, input *ConvertLeg
 	return &ConvertLegacyReviewsOutput{Body: report}, nil
 }
 
-type ExportLegacyReviewsInput struct{ Body LegacyMaintenanceTarget }
+type ExportLegacyReviewsInput struct {
+	Body daemonapi.LegacyMaintenanceTarget
+}
 
 type ExportLegacyReviewsOutput struct {
 	Body struct {
-		SQLiteRecords   []storage.LegacyReview         `json:"sqlite_records"`
-		PostgresRecords []storage.PostgresLegacyReview `json:"postgres_records"`
+		SQLiteRecords   []storage.LegacyReview        `json:"sqlite_records"`
+		PostgresRecords []pgsync.PostgresLegacyReview `json:"postgres_records"`
 	}
 }
 
@@ -363,7 +355,7 @@ func (s *Server) humaExportLegacyReviews(ctx context.Context, input *ExportLegac
 	out := &ExportLegacyReviewsOutput{}
 	var err error
 	if input.Body.PostgresURL != "" {
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}
@@ -378,16 +370,7 @@ func (s *Server) humaExportLegacyReviews(ctx context.Context, input *ExportLegac
 	return out, nil
 }
 
-type ImportLegacyReviewInput struct {
-	Body struct {
-		LegacyMaintenanceTarget
-		ID       int64          `json:"id,omitempty"`
-		UUID     uuid.UUID      `json:"uuid,omitzero"`
-		Document jsontext.Value `json:"document"`
-	}
-}
-
-func (s *Server) humaImportLegacyReview(ctx context.Context, input *ImportLegacyReviewInput) (*struct{}, error) {
+func (s *Server) humaImportLegacyReview(ctx context.Context, input *daemonapi.ImportLegacyReviewInput) (*struct{}, error) {
 	if err := s.validateLegacyTarget(ctx, input.Body.LegacyMaintenanceTarget); err != nil {
 		return nil, err
 	}
@@ -399,7 +382,7 @@ func (s *Server) humaImportLegacyReview(ctx context.Context, input *ImportLegacy
 		if input.Body.UUID == uuid.Nil() {
 			return nil, huma.Error400BadRequest("a legacy review UUID is required")
 		}
-		pool, openErr := storage.NewPgPool(ctx, input.Body.PostgresURL, storage.DefaultPgPoolConfig())
+		pool, openErr := pgsync.NewPgPool(ctx, input.Body.PostgresURL, pgsync.DefaultPgPoolConfig())
 		if openErr != nil {
 			return nil, huma.Error500InternalServerError("connect PostgreSQL archive", openErr)
 		}
@@ -442,6 +425,6 @@ func (s *Server) humaCleanJobLogs(ctx context.Context, input *CleanJobLogsInput)
 		return nil, err
 	}
 	out := &CleanJobLogsOutput{}
-	out.Body.Removed = CleanJobLogs(time.Duration(input.Body.Days) * 24 * time.Hour)
+	out.Body.Removed = joblog.CleanJobLogs(time.Duration(input.Body.Days) * 24 * time.Hour)
 	return out, nil
 }

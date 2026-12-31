@@ -25,11 +25,20 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/cicheck"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/hookrun"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -48,10 +57,10 @@ type branchReviewHarness struct {
 	clone  string
 	db     *storage.DB
 	cfg    *config.Config
-	poller *CIPoller
-	pool   *WorkerPool
+	poller *cipoll.CIPoller
+	pool   *workerpool.WorkerPool
 	// broadcaster carries the worker's review events, as hooks receive them.
-	broadcaster Broadcaster
+	broadcaster events.Broadcaster
 	mu          sync.Mutex
 	statuses    []branchStatus
 	findings    bool
@@ -86,8 +95,8 @@ func newBranchReviewHarness(t *testing.T) *branchReviewHarness {
 	}
 
 	h := startBranchReviewHarness(t, origin, clone.Path())
-	h.poller.gitFetchFn = func(context.Context, string, []string) error { return nil }
-	h.poller.defaultBranchFn = func(context.Context, string, string) (string, error) {
+	h.poller.GitFetchFn = func(context.Context, string, []string) error { return nil }
+	h.poller.DefaultBranchFn = func(context.Context, string, string) (string, error) {
 		head, err := os.ReadFile(filepath.Join(origin.GitDir, "HEAD"))
 		if err != nil {
 			return "", err
@@ -136,46 +145,46 @@ func startBranchReviewHarness(t *testing.T, origin *testutil.TestRepo, clone str
 	h.cfg.CI.Agents = []string{"branch-reviewer"}
 	h.cfg.CI.ReviewTypes = []string{"default"}
 	h.cfg.CI.SynthesisAgent = "branch-reviewer"
-	h.poller = NewCIPoller(h.db, NewStaticConfig(h.cfg), nil)
+	h.poller = cipoll.NewCIPoller(h.db, daemontest.NewStaticConfig(h.cfg), nil)
 	stubCIPollerGitHubSideEffects(h.poller)
-	h.poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
-	h.poller.agentResolverFn = func(name string) (string, error) { return name, nil }
-	h.poller.buildReviewPromptFn = func(_ context.Context, _, gitRef string, _ int64, _ int, _, _, _, _ string, _ prompt.PullRequest, _ *config.RepoConfig, _ string, _ *config.Config) (string, error) {
+	h.poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
+	h.poller.AgentResolverFn = func(name string) (string, error) { return name, nil }
+	h.poller.BuildReviewPromptFn = func(_ context.Context, _, gitRef string, _ int64, _ int, _, _, _, _ string, _ prompt.PullRequest, _ *config.RepoConfig, _ string, _ *config.Config) (string, error) {
 		return "Review " + gitRef, nil
 	}
-	h.poller.setBranchStatusFn = func(_, sha, state, description string) error {
+	h.poller.SetBranchStatusFn = func(_, sha, state, description string) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.statuses = append(h.statuses, branchStatus{SHA: sha, State: state, Description: description})
 		return nil
 	}
-	h.broadcaster = NewBroadcaster()
-	h.pool = NewWorkerPool(h.db, NewStaticConfig(h.cfg), 1, h.broadcaster, nil, nil)
-	h.pool.retryBackoff = 0
+	h.broadcaster = events.NewBroadcaster()
+	h.pool = workerpool.NewWorkerPool(h.db, daemontest.NewStaticConfig(h.cfg), 1, h.broadcaster, nil, nil)
+	h.pool.RetryBackoff = 0
 	return h
 }
 
 func (h *branchReviewHarness) poll(t *testing.T) {
 	t.Helper()
-	require.NoError(t, h.poller.pollRepo(t.Context(), branchReviewRepo, h.cfg))
+	require.NoError(t, h.poller.PollRepo(t.Context(), branchReviewRepo, h.cfg))
 }
 
 // runJobs executes queued reviews, members before the synthesis they release.
 func (h *branchReviewHarness) runJobs(t *testing.T) {
 	t.Helper()
 	for {
-		job, err := h.db.ClaimJob(testWorkerID)
+		job, err := h.db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		if job == nil {
 			return
 		}
-		h.pool.processJob(testWorkerID, job)
+		h.pool.ProcessJob(jobtest.TestWorkerID, job)
 	}
 }
 
 func (h *branchReviewHarness) synthesisJobs(t *testing.T) []storage.ReviewJob {
 	t.Helper()
-	jobs, err := h.db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 	require.NoError(t, err)
 	var synth []storage.ReviewJob
 	for _, job := range jobs {
@@ -192,18 +201,6 @@ func (h *branchReviewHarness) takeStatuses() []branchStatus {
 	statuses := h.statuses
 	h.statuses = nil
 	return statuses
-}
-
-func TestLandedCommitsWithShowSignature(t *testing.T) {
-	repo := testutil.NewRepoWithShowSignature(t)
-	cursor := repo.HeadSHA()
-	repo.Run("commit", "--allow-empty", "-S", "-m", "signed")
-	head := repo.HeadSHA()
-
-	commits, onBranch, err := landedCommits(t.Context(), repo.Root, cursor, head)
-	require.NoError(t, err)
-	require.True(t, onBranch)
-	assert.Equal(t, []landedCommit{{sha: head, parent: cursor}}, commits)
 }
 
 func TestCIDefaultBranchReviewsEachLandedCommitOnce(t *testing.T) {
@@ -271,7 +268,7 @@ func TestCIDefaultBranchReviewStatusReportsFindings(t *testing.T) {
 
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1)
-	h.poller.handleReviewCompleted(Event{Type: "review.completed", JobID: runs[0].ID})
+	h.poller.HandleReviewCompleted(daemonapi.Event{Type: "review.completed", JobID: runs[0].ID})
 	assert.Equal(t, []branchStatus{{SHA: landed, State: "success", Description: "Issues found"}}, h.takeStatuses())
 }
 
@@ -284,7 +281,7 @@ func TestCIDefaultBranchReviewsSkipRewrittenHistory(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after a rewrite cannot be told apart from reviewed ones")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, rewritten, cursor.HeadSHA)
@@ -327,7 +324,7 @@ func TestCIDefaultBranchReviewsRecordInvalidConfiguration(t *testing.T) {
 				SHA: landed, State: "error",
 				Description: "Review could not be queued; run roborev config validate",
 			}}, h.takeStatuses())
-			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			assert.Equal(t, landed, cursor.HeadSHA, "a commit that cannot be reviewed does not block later commits")
 
@@ -347,7 +344,7 @@ func TestCIDefaultBranchReviewsSkipCommitsWithNothingToReview(t *testing.T) {
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "an agent shown an empty diff would report a clean review")
 	assert.Equal(t, []branchStatus{{
-		SHA: empty, State: "success", Description: ciNothingToReviewSkipReason,
+		SHA: empty, State: "success", Description: cipoll.CiNothingToReviewSkipReason,
 	}}, h.takeStatuses())
 
 	landed := h.origin.CommitFile("app.txt", "changed\n", "change")
@@ -361,7 +358,7 @@ func TestCIDefaultBranchReviewPublishesWhenExclusionsChangeBeforeItRuns(t *testi
 	h := newBranchReviewHarness(t)
 	// Without a prompt built at enqueue, each reviewer builds its own when it
 	// runs.
-	h.poller.buildReviewPromptFn = func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error) {
+	h.poller.BuildReviewPromptFn = func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error) {
 		return "", errors.New("prompt unavailable")
 	}
 	h.poll(t)
@@ -402,12 +399,12 @@ func TestCIDefaultBranchReviewsWaitForQuietHoursToEnd(t *testing.T) {
 	start := h.origin.HeadSHA()
 	landed := h.origin.CommitFile("app.txt", "changed\n", "change")
 	now := time.Now()
-	h.poller.nowFn = func() time.Time { return now }
-	h.poller.quietHours = quietWindow(t, now, "1h", true)
+	h.poller.NowFn = func() time.Time { return now }
+	h.poller.QuietHours = jobtest.QuietWindow(t, now, "1h", true)
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t))
 
-	h.poller.quietHours = nil
+	h.poller.QuietHours = nil
 	h.poll(t)
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1, "commits that landed during quiet hours are reviewed afterward")
@@ -442,22 +439,22 @@ func TestCIDefaultBranchReviewEventsIdentifyLandedCommitResult(t *testing.T) {
 func TestCIDefaultBranchReviewsRestartAfterBeingTurnedOff(t *testing.T) {
 	h := newBranchReviewHarness(t)
 	h.cfg.CI.Repos = []string{branchReviewRepo}
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	h.cfg.CI.ReviewDefaultBranch = false
 	h.origin.CommitFile("app.txt", "while off\n", "landed while off")
 	// GitHub is unreachable for as long as the reviews are off.
-	h.poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+	h.poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) {
 		return nil, errors.New("connection refused")
 	}
-	h.poller.poll(t.Context())
-	h.poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, nil }
+	h.poller.Poll(t.Context())
+	h.poller.ListOpenPRsFn = func(context.Context, string) ([]cipoll.GhPR, error) { return nil, nil }
 	h.cfg.CI.ReviewDefaultBranch = true
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	assert.Empty(t, h.synthesisJobs(t), "turning reviews back on does not review what landed while off")
 
 	start := h.origin.HeadSHA()
 	landed := h.origin.CommitFile("app.txt", "after\n", "landed after")
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1)
 	assert.Equal(t, start+".."+landed, runs[0].GitRef)
@@ -479,7 +476,7 @@ func TestCIDefaultBranchReviewsResetWhenLastReviewIsOnlyMerged(t *testing.T) {
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "a merge's second parent is not a review base")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, merged, cursor.HeadSHA)
 }
@@ -491,19 +488,19 @@ func TestCIDefaultBranchCursorSurvivesCanceledHistoryCheck(t *testing.T) {
 	h.origin.CommitFile("app.txt", "landed\n", "landed")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := landedCommits(canceled, h.origin.Path(), reviewed, h.origin.HeadSHA())
+	_, _, err := cipoll.LandedCommits(canceled, h.origin.Path(), reviewed, h.origin.HeadSHA())
 	require.Error(t, err, "a canceled check is not evidence that history was rewritten")
 
 	// Cancel after the poll has fetched and resolved the new head, so the
 	// poll stops before it decides what the landed commit needs.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h.poller.loadRepoConfigFn = func(repoPath string) (ciRepoConfigSource, error) {
+	h.poller.LoadRepoConfigFn = func(repoPath string) (reviewplan.CiRepoConfigSource, error) {
 		cancel()
 		return loadCIRepoConfig(repoPath)
 	}
-	require.Error(t, h.poller.pollRepo(ctx, branchReviewRepo, h.cfg))
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	require.Error(t, h.poller.PollRepo(ctx, branchReviewRepo, h.cfg))
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, reviewed, cursor.HeadSHA, "the landed commit is still waiting for review")
 	assert.Empty(t, h.synthesisJobs(t))
@@ -518,7 +515,7 @@ func TestCIDefaultBranchReviewsHonorUncommittedOptOut(t *testing.T) {
 	h.poll(t)
 
 	assert.Empty(t, h.synthesisJobs(t), "the poller checkout's configuration opts the repository out")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	assert.Equal(t, landed, cursor.HeadSHA, "the skipped commit is accounted for")
 }
@@ -553,9 +550,9 @@ func TestCIDefaultBranchPendingStatusPrecedesReviewJobs(t *testing.T) {
 	h := newBranchReviewHarness(t)
 	h.poll(t)
 	var jobsAtPending []int
-	h.poller.setBranchStatusFn = func(_, _, state, _ string) error {
+	h.poller.SetBranchStatusFn = func(_, _, state, _ string) error {
 		if state == "pending" {
-			jobs, err := h.db.ListJobs("", "", 100, 0)
+			jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 			require.NoError(t, err)
 			jobsAtPending = append(jobsAtPending, len(jobs))
 		}
@@ -606,10 +603,10 @@ func TestCIDefaultBranchReviewFilesOneKataIssueWhenEveryReviewerFails(t *testing
 	h.cfg.Hooks = []config.HookConfig{{
 		Event: "review.*", Type: "kata", Project: "p", Sources: []string{storage.JobSourceCIBranch},
 	}}
-	hooks := NewHookRunner(NewStaticConfig(h.cfg), h.broadcaster, nil)
+	hooks := hookrun.NewHookRunner(daemontest.NewStaticConfig(h.cfg), h.broadcaster, nil)
 	t.Cleanup(hooks.Stop)
 	fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
-	hooks.newKataClient = func(string) kata.Client { return fake }
+	hooks.NewKataClient = func(string) kata.Client { return fake }
 
 	h.poll(t)
 	h.origin.CommitFile("app.txt", "changed\n", "change")
@@ -626,13 +623,13 @@ func TestCIDefaultBranchReviewsRestartWhenLastReviewedCommitIsMissing(t *testing
 	h.poll(t)
 	// A clone that was replaced no longer has the commit the poller reviewed
 	// last. No repository contains this one.
-	require.NoError(t, h.db.SetCIBranchCursor(t.Context(), branchReviewRepo, "main",
+	require.NoError(t, cistore.SetCIBranchCursor(t.Context(), h.db, branchReviewRepo, "main",
 		"0123456789012345678901234567890123456789"))
 	head := h.origin.CommitFile("app.txt", "changed\n", "change")
 
 	h.poll(t)
 	assert.Empty(t, h.synthesisJobs(t), "commits after an unknown position cannot be told apart from reviewed ones")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
 	assert.Equal(t, head, cursor.HeadSHA)
@@ -651,10 +648,10 @@ func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
 	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
 
 	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
+	assert.Equal(t, cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
 
 	next := h.origin.CommitFile("app.txt", "next\n", "next")
 	h.poll(t)
@@ -674,10 +671,10 @@ func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testin
 
 	h.poll(t)
 	assert.Empty(h.synthesisJobs(t), "a new default branch starts from its head")
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+	cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 	require.NoError(t, err)
 	require.NotNil(t, cursor)
-	assert.Equal(storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
+	assert.Equal(cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
 
 	h.origin.CheckoutBranch("main")
 	h.origin.CommitFile("old.txt", "old\n", "commit on the former default")
@@ -710,10 +707,10 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 			moved := h.origin.CommitFile("app.txt", "moved\n", "first commit on the new default")
 
 			h.poll(t)
-			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			cursor, err := cistore.GetCIBranchCursor(t.Context(), h.db, branchReviewRepo)
 			require.NoError(t, err)
 			require.NotNil(t, cursor)
-			assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
+			assert.Equal(t, cistore.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
 
 			landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
 			h.poll(t)
@@ -727,30 +724,30 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 func TestCIDefaultBranchReviewsReportFetchFailures(t *testing.T) {
 	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
-	h.poller.gitFetchFn = func(context.Context, string, []string) error {
+	h.poller.GitFetchFn = func(context.Context, string, []string) error {
 		return errors.New("connection refused")
 	}
 	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "remote", "set-url",
 		"origin", filepath.Join(t.TempDir(), "missing")).CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	err = h.poller.pollRepo(t.Context(), branchReviewRepo, h.cfg)
+	err = h.poller.PollRepo(t.Context(), branchReviewRepo, h.cfg)
 	require.ErrorContains(t, err, "connection refused", "an unreachable remote still reports the fetch failure")
 }
 
 func TestCIDefaultBranchReviewsRestartAfterRepoLeavesThePoller(t *testing.T) {
 	h := newBranchReviewHarness(t)
 	h.cfg.CI.Repos = []string{branchReviewRepo}
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	h.cfg.CI.Repos = nil
 	h.origin.CommitFile("app.txt", "while away\n", "landed while not polled")
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	h.cfg.CI.Repos = []string{branchReviewRepo}
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	assert.Empty(t, h.synthesisJobs(t), "a returning repo does not review what landed while it was not polled")
 
 	start := h.origin.HeadSHA()
 	landed := h.origin.CommitFile("app.txt", "after\n", "landed after")
-	h.poller.poll(t.Context())
+	h.poller.Poll(t.Context())
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1)
 	assert.Equal(t, start+".."+landed, runs[0].GitRef)
@@ -779,14 +776,6 @@ func TestCIDefaultBranchReviewsAssignExperimentsPerCommit(t *testing.T) {
 		"landed commits share a branch name, so each commit is assigned on its own")
 }
 
-func githubError(status int, message string) error {
-	return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: status}, Message: message}
-}
-
-func githubIntegrationDenied() error {
-	return githubError(http.StatusForbidden, "Resource not accessible by integration")
-}
-
 func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -794,9 +783,9 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 		retried bool
 	}{
 		{name: "a failed request is retried", err: errors.New("connection reset"), retried: true},
-		{name: "a token that cannot write statuses", err: githubIntegrationDenied(), retried: true},
-		{name: "a commit GitHub no longer has", err: githubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
-		{name: "no GitHub credentials", err: errBranchStatusNoToken, retried: true},
+		{name: "a token that cannot write statuses", err: jobtest.GitHubIntegrationDenied(), retried: true},
+		{name: "a commit GitHub no longer has", err: jobtest.GitHubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
+		{name: "no GitHub credentials", err: cipoll.ErrBranchStatusNoToken, retried: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -805,7 +794,7 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 			h.poll(t)
 			failing := true
 			var failed, published int
-			h.poller.setBranchStatusFn = func(_, _, state, _ string) error {
+			h.poller.SetBranchStatusFn = func(_, _, state, _ string) error {
 				switch {
 				case state == "pending":
 					return nil
@@ -845,7 +834,7 @@ func TestCIDefaultBranchStatusGivesUpAfterRetryLimit(t *testing.T) {
 	second := h.origin.CommitFile("app.txt", "second\n", "second change")
 	attempts := map[string]int{}
 	recovered := false
-	h.poller.setBranchStatusFn = func(_, sha, state, _ string) error {
+	h.poller.SetBranchStatusFn = func(_, sha, state, _ string) error {
 		if state == "pending" {
 			return nil
 		}
@@ -859,7 +848,7 @@ func TestCIDefaultBranchStatusGivesUpAfterRetryLimit(t *testing.T) {
 	h.runJobs(t)
 	h.poll(t)
 	recovered = true
-	h.poller.nowFn = func() time.Time { return time.Now().Add(73 * time.Hour) }
+	h.poller.NowFn = func() time.Time { return time.Now().Add(73 * time.Hour) }
 	var output bytes.Buffer
 	original := log.Writer()
 	log.SetOutput(&output)
@@ -888,7 +877,7 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 			h.poll(t)
 			t.Setenv("GH_TOKEN", tt.fallback)
 			t.Setenv("GITHUB_TOKEN", "")
-			installFakeGHAuthToken(t, "")
+			jobtest.InstallFakeGHAuthToken(t, "")
 			var mu sync.Mutex
 			tokenFails := true
 			attempts := 0
@@ -929,10 +918,10 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 			provider, err := cicheck.NewGitHubAppTokenProvider(daemontest.AppID, pemData)
 			require.NoError(t, err)
 			provider.BaseURL = api.URL
-			h.poller.tokenProvider = provider
-			h.poller.githubAPIURL = api.URL
+			h.poller.TokenProvider = provider
+			h.poller.GithubAPIURL = api.URL
 			h.cfg.CI.GitHubAppInstallationID = daemontest.InstallationID
-			h.poller.setBranchStatusFn = nil
+			h.poller.SetBranchStatusFn = nil
 
 			h.origin.CommitFile("app.txt", "changed\n", "change")
 			h.poll(t)
@@ -956,7 +945,7 @@ func TestCIDefaultBranchStatusFailureIsTriedOncePerResultEachPoll(t *testing.T) 
 	h := newBranchReviewHarness(t)
 	h.poll(t)
 	attempts := map[string]int{}
-	h.poller.setBranchStatusFn = func(_, sha, state, _ string) error {
+	h.poller.SetBranchStatusFn = func(_, sha, state, _ string) error {
 		if state == "pending" {
 			return nil
 		}
@@ -986,7 +975,7 @@ func TestCIDefaultBranchReviewsIgnoreLocalBranchNamedLikeOrigin(t *testing.T) {
 	runs := h.synthesisJobs(t)
 	require.Len(t, runs, 1, "a local branch named origin/main does not hide the fetched branch")
 	assert.Equal(t, start+".."+landed, runs[0].GitRef)
-	jobs, err := h.db.ListJobs("", "", 100, 0)
+	jobs, err := listing.ListJobs(h.db, "", "", 100, 0)
 	require.NoError(t, err)
 	var reviewTypes []string
 	for _, job := range jobs {
@@ -998,38 +987,11 @@ func TestCIDefaultBranchReviewsIgnoreLocalBranchNamedLikeOrigin(t *testing.T) {
 		"reviewers come from the fetched branch's configuration, not the local branch")
 }
 
-func TestGitFetchUpdatesOriginWhenCheckoutTracksAnotherRemote(t *testing.T) {
-	origin := testutil.NewGitRepo(t)
-	origin.CommitFile("app.txt", "start\n", "initial")
-	clone := filepath.Join(t.TempDir(), "clone")
-	// The registered checkout's current branch follows a contributor's fork,
-	// so a fetch that names no remote would update the fork, not origin.
-	fork := testutil.NewGitRepo(t)
-	forkHead := fork.CommitFile("fork.txt", "fork\n", "fork commit")
-	for _, args := range [][]string{
-		{"clone", "--quiet", origin.Path(), clone},
-		{"-C", clone, "remote", "add", "fork", fork.Path()},
-		{"-C", clone, "config", "branch.main.remote", "fork"},
-		{"-C", clone, "config", "branch.main.merge", "refs/heads/main"},
-	} {
-		out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput()
-		require.NoError(t, err, "%s", out)
-	}
-	landed := origin.CommitFile("app.txt", "changed\n", "change")
-
-	require.NoError(t, gitFetchCtx(t.Context(), clone, nil))
-	got, err := gitText(t.Context(), clone, "rev-parse", "refs/remotes/origin/main")
-	require.NoError(t, err)
-	assert.Equal(t, landed, got, "the fetch updates origin")
-	_, err = gitText(t.Context(), clone, "rev-parse", "--verify", "--quiet", "refs/remotes/fork/main")
-	require.Error(t, err, "the fork %s is not fetched", forkHead)
-}
-
 func TestCIDefaultBranchCompletionPublishesOnlyItsOwnStatus(t *testing.T) {
 	h := newBranchReviewHarness(t)
 	h.poll(t)
 	attempts := map[string]int{}
-	h.poller.setBranchStatusFn = func(_, sha, state, _ string) error {
+	h.poller.SetBranchStatusFn = func(_, sha, state, _ string) error {
 		if state == "pending" {
 			return nil
 		}
@@ -1047,7 +1009,7 @@ func TestCIDefaultBranchCompletionPublishesOnlyItsOwnStatus(t *testing.T) {
 	clear(attempts)
 	for _, run := range h.synthesisJobs(t) {
 		if strings.HasSuffix(run.GitRef, second) {
-			h.poller.handleReviewCompleted(Event{Type: "review.completed", JobID: run.ID})
+			h.poller.HandleReviewCompleted(daemonapi.Event{Type: "review.completed", JobID: run.ID})
 		}
 	}
 	assert.Equal(t, map[string]int{second: 1}, attempts,

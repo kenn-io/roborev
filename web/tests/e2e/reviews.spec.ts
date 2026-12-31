@@ -819,4 +819,50 @@ test.describe.serial("native review workspace", () => {
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(/\/reviews$/);
   });
+
+  test("Escape closes the repository picker before the review drawer", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const picker = page.getByTitle("Filter by repository");
+    const search = page.getByRole("searchbox", { name: "Filter repos" });
+
+    await picker.click();
+    await expect(search).toBeFocused();
+    await search.fill("repo");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(drawer).toBeVisible();
+
+    // Move off the search box: the page's own shortcuts ignore keys typed there.
+    await page.keyboard.press("Tab");
+    await expect(search).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+    await expect(picker).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  });
+
+  test("Escape closes the filter dropdown before the review drawer", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const panel = page.locator(".kit-filter-dropdown__panel");
+
+    await page
+      .locator(".kit-filter-dropdown__btn", { hasText: "Filter" })
+      .click();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  });
 });

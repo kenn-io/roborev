@@ -538,7 +538,8 @@ If you are reviewing untrusted code (e.g., open-source contributions
 from unknown authors), run roborev inside a sandboxed environment
 (container, VM, or similar) to limit the blast radius of any
 prompt-injection attack that could cause an agent to execute
-unintended commands.
+unintended commands. For reviews that the CI poller starts, roborev can
+[sandbox Codex itself](https://roborev.io/docs/integrations/github/#sandboxing-ci-reviews).
 
 ## Documentation
 
@@ -557,6 +558,13 @@ Full documentation available at **[roborev.io](https://roborev.io)**:
 
 For local development in this repo, install hooks with `prek install` or run
 `make install-hooks` as a thin wrapper around `prek install`.
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 

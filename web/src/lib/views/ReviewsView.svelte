@@ -99,6 +99,8 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
+    // An open menu or dialog already used this key.
+    if (e.defaultPrevented) return;
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;

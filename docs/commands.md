@@ -2,7 +2,7 @@
 type: Reference
 title: Command Cheat Sheet
 description: Find roborev commands and flags in this quick reference.
-generated: {by: claude-code/claude-opus-5-6, at: '2026-12-28T07:39:57Z'}
+generated: {by: codex/gpt-6.3-astra, at: '2026-12-28T15:58:52Z'}
 ---
 
 <figure class="screenshot" data-lightbox>
@@ -658,6 +658,10 @@ finding has no location. Findings in a combined panel review also have
 `sources`, the 1-based positions in `source_labels` of the reviews that reported
 the finding.
 
+The reviewer can mark a minor style or naming suggestion with `nit: true` or a
+finding that requires unlikely conditions with `unlikely: true`. The export
+omits each flag when false.
+
 Findings also have these members. They are `null` when the review that produced
 the finding did not set them, as in goal reviews and converted historical
 reviews:
@@ -747,11 +751,11 @@ existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
 subagents, and nested objects (including `document` and its findings). Export
 `schema_version: 2` emits structured `document` objects in document version `3`
-without `unlikely` or `nit` (and version `0` for historical unstructured
-Markdown reviews); any breaking wire change to the envelope, reviews, subagents,
-or nested `document` introduces a new export `schema_version` while prior
-supported versions remain selectable via `--schema-version` (CLI) or
-`schema_version` (HTTP `GET /api/export/reviews`).
+with optional `unlikely` and `nit` flags (and version `0` for historical
+unstructured Markdown reviews); any breaking wire change to the envelope,
+reviews, subagents, or nested `document` introduces a new export
+`schema_version` while prior supported versions remain selectable via
+`--schema-version` (CLI) or `schema_version` (HTTP `GET /api/export/reviews`).
 
 Omitting `--schema-version` or `schema_version` uses the connected daemon's
 current default version (`2`). Consumers that require wire stability across

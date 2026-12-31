@@ -19,10 +19,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/proctrack"
 )
 
-// etxtbsyGuard keeps writeTempCommand's startup probe from running the script.
+// etxtbsyGuard keeps WriteTempCommand's startup probe from running the script.
 const etxtbsyGuard = "case \"$1\" in *etxtbsy*) exit 0;; esac\n"
 
 func readPIDFile(t *testing.T, path string) int {
@@ -58,7 +59,7 @@ sleep 60 &
 echo $! > %q
 echo '{"type":"result","result":"{\"findings\":[]}"}'
 `, pidFile)
-	a := NewClaudeAgent(writeTempCommand(t, script))
+	a := NewClaudeAgent(agenttest.WriteTempCommand(t, script))
 	reviewCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	ctx, scope := proctrack.New(reviewCtx, 0)
@@ -72,7 +73,7 @@ echo '{"type":"result","result":"{\"findings\":[]}"}'
 
 func TestACPTerminalExitStopsItsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	cmdPath := writeTempCommand(t, fmt.Sprintf("#!/bin/sh\n"+etxtbsyGuard+"sleep 60 &\necho $! > %q\n", pidFile))
+	cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf("#!/bin/sh\n"+etxtbsyGuard+"sleep 60 &\necho $! > %q\n", pidFile))
 	client := newTerminalTestClient(t, t.TempDir())
 	_, scope := proctrack.New(t.Context(), 0)
 	defer scope.Close()
@@ -91,7 +92,7 @@ func TestACPTerminalExitStopsItsGroup(t *testing.T) {
 
 func TestACPTerminalRefusedAfterAttemptCleanup(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
-	cmdPath := writeTempCommand(t, fmt.Sprintf("#!/bin/sh\n"+etxtbsyGuard+"touch %q\n", marker))
+	cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf("#!/bin/sh\n"+etxtbsyGuard+"touch %q\n", marker))
 	client := newTerminalTestClient(t, t.TempDir())
 	_, scope := proctrack.New(t.Context(), 0)
 	require.NoError(t, scope.Close())
@@ -112,7 +113,7 @@ func TestACPTerminalExitWithDetachedOutputHolder(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	// perl leaves the group, then records its pid; the script exits only after
 	// that, so the group stop cannot catch it first.
-	cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 `+etxtbsyGuard+`perl -e 'setpgrp(0, 0); open(my $f, ">", $ARGV[0]) or die; print $f "$$\n"; close $f; exec "sleep", "60"' %[1]q &
 while [ ! -s %[1]q ]; do sleep 0.01; done
 echo finished

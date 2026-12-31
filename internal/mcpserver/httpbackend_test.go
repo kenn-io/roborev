@@ -63,7 +63,7 @@ func TestHTTPBackendListJobsSendsFiltersAndOmitsPrompts(t *testing.T) {
 
 	page, err := backend.ListJobs(t.Context(), JobsQuery{
 		RepoPath: "/repo", Branch: "main", Status: "done", JobType: "review",
-		Closed: &closed, Limit: 25, Cursor: "c1",
+		Closed: &closed, Limit: 25, Cursor: "c1", IncludePanelMembers: true,
 	})
 	require.NoError(err)
 	require.Len(page.Jobs, 1)
@@ -82,6 +82,7 @@ func TestHTTPBackendListJobsSendsFiltersAndOmitsPrompts(t *testing.T) {
 	assert.Equal("c1", q.Get("cursor"))
 	assert.Equal("true", q.Get("omit_prompt"))
 	assert.Equal("true", q.Get("include_findings"))
+	assert.Equal("true", q.Get("include_panel_members"))
 }
 
 func TestHTTPBackendReviewRefPrefersJobID(t *testing.T) {

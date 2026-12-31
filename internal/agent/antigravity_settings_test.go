@@ -234,3 +234,42 @@ func countStrings(items []string, want string) int {
 	}
 	return n
 }
+
+func TestAntigravitySessionSettings(t *testing.T) {
+	const fresh = `{"permissions":{"allow":["read_file(*)"],"deny":["command(*)","write_file(*)","execute_url(*)","mcp(*)"]}}`
+	tests := []struct {
+		name      string
+		saved     string
+		want      string
+		wantError string
+	}{
+		{name: "no saved file", want: fresh},
+		{name: "byte order mark", saved: "\ufeff{}", want: fresh},
+		{
+			name: "keeps the user's own rules and sends no other setting",
+			saved: `{"model":"m","permissions":{
+				"allow":["command(git)"],"ask":["read_url(*)"],"deny":["read_file(/secrets)","mcp(*)"]}}`,
+			want: `{"permissions":{
+				"allow":["command(git)","read_file(*)"],
+				"ask":["read_url(*)"],
+				"deny":["read_file(/secrets)","mcp(*)","command(*)","write_file(*)","execute_url(*)"]}}`,
+		},
+		{name: "unreadable rules", saved: `{"permissions":`, wantError: "parse"},
+		{name: "malformed deny list", saved: `{"permissions":{"deny":"command(rm)"}}`, wantError: "permissions.deny"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if tc.saved != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.saved), 0o600))
+			}
+			got, err := antigravitySessionSettings(path)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, got)
+		})
+	}
+}

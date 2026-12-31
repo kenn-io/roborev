@@ -18,7 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -49,7 +53,7 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 
-	writeCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
+	jobtest.WriteCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
 
 	dryResponse := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": true})
 	require.Equal(t, http.StatusOK, dryResponse.Code, dryResponse.Body.String())
@@ -91,9 +95,9 @@ func TestBackfillTokensUsesCodexJobLogsWithoutAgentsviewEligibleSession(t *testi
 	sharedSessionA := enqueueCompleteJob(t, db, repo.ID, commit.ID, "shared-session")
 	sharedSessionB := enqueueCompleteJob(t, db, repo.ID, commit.ID, "shared-session")
 
-	writeCodexUsageLog(t, missingSession, "missing-session-thread", 1000, 100, 200)
-	writeCodexUsageLog(t, sharedSessionA, "shared-session", 2000, 200, 300)
-	writeCodexUsageLog(t, sharedSessionB, "shared-session", 3000, 300, 400)
+	jobtest.WriteCodexUsageLog(t, missingSession, "missing-session-thread", 1000, 100, 200)
+	jobtest.WriteCodexUsageLog(t, sharedSessionA, "shared-session", 2000, 200, 300)
+	jobtest.WriteCodexUsageLog(t, sharedSessionB, "shared-session", 3000, 300, 400)
 
 	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -132,7 +136,7 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	)
 	require.NoError(t, err)
 	job := enqueueCompleteJob(t, db, repo.ID, commit.ID, "prior-session")
-	writeCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
+	jobtest.WriteCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
 
 	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
 	claimed, err := db.ClaimJob("worker-2")
@@ -142,7 +146,7 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	require.NotNil(t, claimed.StartedAt)
 	require.NoError(t, db.CancelJob(job.ID))
 
-	logPath := JobLogPath(job.ID)
+	logPath := joblog.JobLogPath(job.ID)
 	staleTime := claimed.StartedAt.Add(-time.Minute)
 	require.NoError(t, os.Chtimes(logPath, staleTime, staleTime))
 
@@ -195,7 +199,7 @@ func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
 		{
 			name: "ignores partial plan log counts when fetching cost", planner: plannerCostOnly, updated: 1,
 			seed: func(t *testing.T, _ *storage.DB, job *storage.ReviewJob) {
-				writeCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
+				jobtest.WriteCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
 			},
 			wantCost: 0.42, wantInput: 900, wantOutput: 70,
 		},
@@ -295,9 +299,9 @@ func configurePlanUsageEndpoint(
 	}))
 	cfg := config.DefaultConfig()
 	cfg.Cost.Endpoint = usageServer.URL + "/usage/{session_id}"
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
 	return &requested, usageServer
 }
 
@@ -319,26 +323,6 @@ func enqueueCompleteJob(
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 	return claimed
-}
-
-func writeCodexUsageLog(
-	t *testing.T, job *storage.ReviewJob, threadID string, input, cached, output int64,
-) {
-	t.Helper()
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"`+threadID+`"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":`+
-			fmt.Sprintf("%d", input)+`,"cached_input_tokens":`+
-			fmt.Sprintf("%d", cached)+`,"output_tokens":`+
-			fmt.Sprintf("%d", output)+`}}`+"\n",
-	), 0o600))
-	// Filesystem write timestamps can lag the nanosecond-precision job start,
-	// so give the current-attempt log an explicit, whole-second timestamp.
-	require.NotNil(t, job.StartedAt)
-	logTime := job.StartedAt.Add(time.Second).Truncate(time.Second)
-	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
 }
 
 func maintenanceRequest(t *testing.T, server *Server, path string, body any) *httptest.ResponseRecorder {
@@ -472,7 +456,7 @@ func TestMaintenanceBackfillVerdicts(t *testing.T) {
 func TestMaintenanceCleanJobLogs(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	server, _, _ := newTestServer(t)
-	logPath := JobLogPath(7)
+	logPath := joblog.JobLogPath(7)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 	require.NoError(t, os.WriteFile(logPath, []byte("old log"), 0o600))
 	oldTime := time.Now().Add(-8 * 24 * time.Hour)
@@ -492,10 +476,10 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	cfg.Sync.Enabled = true
 	cfg.Sync.Interval = "7m"
 	cfg.Sync.MachineName = "test-machine"
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg = cfg
-	server.configWatcher.cfgMu.Unlock()
-	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+	server.configWatcher.CfgMu.Lock()
+	server.configWatcher.Cfg = cfg
+	server.configWatcher.CfgMu.Unlock()
+	server.syncWorker = pgsync.NewSyncWorker(db, cfg.Sync)
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
 	require.NoError(t, err)
@@ -512,7 +496,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 
 	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var result SyncStatusOutput
+	var result daemonapi.SyncStatusOutput
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))
 	assert := assert.New(t)
 	assert.True(result.Body.Enabled)
@@ -522,7 +506,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	assert.Equal("test-machine", result.Body.MachineName)
 	require.NotNil(t, result.Body.MachineID)
 	assert.Equal(machineID, *result.Body.MachineID)
-	assert.Equal(SyncPendingCounts{Jobs: 1, Reviews: 1, Comments: 2}, result.Body.PendingPush)
+	assert.Equal(daemonapi.SyncPendingCounts{Jobs: 1, Reviews: 1, Comments: 2}, result.Body.PendingPush)
 	assert.Equal(1000, result.Body.PendingLimit)
 	assert.False(result.Body.PendingIncomplete)
 	assert.Equal([]string{"sync.enabled is true but sync.postgres_url is not set"}, result.Body.Warnings)

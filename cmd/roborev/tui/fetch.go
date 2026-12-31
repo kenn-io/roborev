@@ -24,9 +24,11 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/update"
@@ -55,7 +57,7 @@ func (m model) tickInterval() time.Duration {
 type jobsPageResult struct {
 	Jobs    []storage.ReviewJob `json:"jobs"`
 	HasMore bool                `json:"has_more"`
-	Stats   storage.JobStats    `json:"stats"`
+	Stats   listing.JobStats    `json:"stats"`
 }
 
 type repoListResult struct {
@@ -330,7 +332,7 @@ func (m model) fetchCost() tea.Cmd {
 		if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
 			return costMsg{cost: nil, seq: seq}
 		}
-		var c storage.CostAggregate
+		var c jobcost.CostAggregate
 		if err := decodeAPIBody(resp.Body, &c); err != nil {
 			return costMsg{cost: nil, seq: seq}
 		}
@@ -402,7 +404,7 @@ func (m model) reportAppOpened() tea.Cmd {
 	if !m.telemetryEnabled {
 		return nil
 	}
-	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	client, url := m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath
 	return func() tea.Msg {
 		m.telemetryGate.PostAppOpened(m.apiContext(), client, url, telemetry.SurfaceTUI)
 		return nil
@@ -422,7 +424,7 @@ func (m model) reportSessionEnded(elapsed time.Duration) {
 	var sends telemetry.SendGroup
 	sends.Go(func() {
 		defer cancel()
-		m.telemetryGate.PostSessionEnded(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceTUI, elapsed)
+		m.telemetryGate.PostSessionEnded(ctx, m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath, telemetry.SurfaceTUI, elapsed)
 	})
 	sends.Wait(telemetry.ExitWaitLimit)
 }
@@ -446,7 +448,7 @@ func (m model) postScreen(screen string) tea.Cmd {
 	if !m.telemetryEnabled {
 		return nil
 	}
-	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	client, url := m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath
 	day := time.Now().UTC().Format(time.DateOnly)
 	return func() tea.Msg {
 		err := m.telemetryGate.PostScreenViewed(m.apiContext(), client, url, screen, telemetry.SurfaceTUI)
@@ -471,7 +473,7 @@ func (m model) fetchReleaseNotes() tea.Cmd {
 				"fetch release notes: %s", readErrorBody(resp.Body, resp.Status),
 			)}
 		}
-		var result daemon.ReleaseNotesResponse
+		var result daemonapi.ReleaseNotesResponse
 		if err := json.UnmarshalRead(io.LimitReader(resp.Body, 2<<20), &result); err != nil {
 			return releaseNotesErrMsg{err: fmt.Errorf("decode release notes: %w", err)}
 		}
@@ -483,7 +485,7 @@ func (m model) fetchReleaseNotes() tea.Cmd {
 // This is called after consecutive connection failures to handle daemon restarts.
 func (m model) tryReconnect() tea.Cmd {
 	return func() tea.Msg {
-		info, err := daemon.GetAnyRunningDaemon()
+		info, err := daemonapi.GetAnyRunningDaemon()
 		if err != nil {
 			return reconnectMsg{err: err}
 		}
@@ -1097,7 +1099,7 @@ func (m model) fetchReviewForPrompt(jobID int64, promptSeq uint64) tea.Cmd {
 
 // fetchPanelMembers loads a panel run's member rows via GET /api/jobs?panel_run.
 // The generated client has no panel_run param, so this issues a raw request like
-// fetchJobLog (and show.go's fetchPanelRun). The endpoint returns the full
+// fetchJobLog (and jobs/show.go's fetchPanelRun). The endpoint returns the full
 // run (members + synthesis); keep only members, sorted by member index. On error
 // the msg carries err and the handler leaves the panel uncached so a later
 // expand retries.
@@ -1560,7 +1562,7 @@ func (m model) reportAction(event string, props map[string]any) tea.Cmd {
 			props = make(map[string]any)
 		}
 		props[telemetry.PropertySurface] = telemetry.SurfaceTUI
-		_, err := m.telemetryGate.PostEvent(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, event, props)
+		_, err := m.telemetryGate.PostEvent(ctx, m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath, event, props)
 		if event == telemetry.EventReviewViewed {
 			return screenDeliveryMsg{day: day, err: err}
 		}

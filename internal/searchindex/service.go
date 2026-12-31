@@ -210,6 +210,9 @@ type semanticQuery struct {
 // Search runs the effective retrieval mode and loads the returned page from
 // the canonical store.
 func (service *Service) Search(ctx context.Context, params SearchParams) (SearchResult, error) {
+	if err := service.index.wait(ctx); err != nil {
+		return SearchResult{}, err
+	}
 	params = normalizeSearchParams(params)
 	health := service.health()
 	result := SearchResult{

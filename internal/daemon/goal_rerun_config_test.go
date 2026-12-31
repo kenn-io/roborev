@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -62,7 +63,7 @@ func TestGoalReviewRerunConfigPolicy(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.CancelJob(job.ID))
 
-			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
+			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 			rerun, err := db.GetJobByID(job.ID)

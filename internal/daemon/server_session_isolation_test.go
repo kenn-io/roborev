@@ -12,6 +12,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/checkouts"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -48,18 +51,18 @@ func TestHandleEnqueueNeverReusesIsolatedSource(t *testing.T) {
 				WorktreePath: caller,
 			})
 			require.NoError(t, err)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			completed, err := db.GetJobByID(source.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, completed.Status)
 			require.NotEmpty(t, completed.SessionID)
-			dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+			dirs, err := checkouts.StaleCIWorktreeDirs(checkouts.CIWorktreeParentDir())
 			require.NoError(t, err)
 			assert.Empty(dirs, "the isolated source checkout has been removed")
 
-			input := EnqueueRequest{RepoPath: caller, GitRef: "HEAD", Branch: "feature/session", Agent: "test", Panel: "none"}
+			input := daemonapi.EnqueueRequest{RepoPath: caller, GitRef: "HEAD", Branch: "feature/session", Agent: "test", Panel: "none"}
 			if dirty {
 				input.GitRef = "dirty"
 				input.DiffContent = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-base\n+changed\n"
@@ -79,10 +82,10 @@ func TestHandleEnqueueNeverReusesIsolatedSource(t *testing.T) {
 			fresh := enqueue()
 			assert.Empty(fresh.SessionID, "never inherit a session whose cwd was deleted")
 			assert.Nil(fresh.ResumeSourceJobUUID)
-			claimed, err = db.ClaimJob(testWorkerID)
+			claimed, err = db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.Equal(t, fresh.ID, claimed.ID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			calls := testAgent.Calls()[priorCalls:]
 			require.Len(t, calls, 2)
 			assert.Empty(calls[1].SessionID, "the follow-on agent must start fresh")

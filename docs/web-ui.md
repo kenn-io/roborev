@@ -2,7 +2,7 @@
 type: Guide
 title: Browser UI
 description: Browse reviews and analyze project review health in the native Roborev web application.
-generated: {by: unknown/claude-sonnet-5-6, at: '2026-12-25T03:57:16Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T01:19:24Z'}
 ---
 
 Browse reviews, follow the live queue, and compare review performance in your
@@ -193,7 +193,7 @@ The most common keyboard controls are:
 | `c` | Focus its comment field |
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
-| `Esc` | Close the detail drawer |
+| `Esc` | Close the open menu, then the detail drawer |
 | `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be

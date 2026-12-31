@@ -16,7 +16,30 @@ import (
 	"go.kenn.io/roborev/internal/skills"
 )
 
+func TestInstallCodexRejectsUnresolvableDataDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows locks the working directory")
+	}
+	config := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("ROBOREV_DATA_DIR", "reviews")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.Remove(dir))
+
+	_, err := Install(Options{Agent: skills.AgentCodex, ConfigPath: config})
+	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
+	assert.NoFileExists(t, config)
+}
+
+func TestCodexServerWithoutDataDir(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", "")
+	assert.Nil(t, Server(Options{Agent: skills.AgentCodex}).Env)
+}
+
 func TestInstallMergesAndSwitchesTransports(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", "reviews")
+	dirPath, err := filepath.Abs("reviews")
+	require.NoError(t, err)
 	for _, agent := range skills.Agents() {
 		t.Run(string(agent), func(t *testing.T) {
 			assert := assert.New(t)
@@ -64,6 +87,13 @@ func TestInstallMergesAndSwitchesTransports(t *testing.T) {
 				servers := serversAt(doc, key)
 				assert.Equal("other", servers["other"].(map[string]any)["command"])
 				entry := servers["roborev"].(map[string]any)
+				if agent == skills.AgentCodex && transport == "stdio" {
+					assert.Equal(map[string]any{"ROBOREV_DATA_DIR": dirPath}, entry["env"])
+					assert.ElementsMatch([]string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}, entry["env_vars"])
+				} else {
+					assert.NotContains(entry, "env")
+					assert.NotContains(entry, "env_vars")
+				}
 				if transport == "stdio" {
 					assert.Equal(opts.Executable, entry["command"])
 					assert.Equal([]any{"mcp", "serve"}, entry["args"])

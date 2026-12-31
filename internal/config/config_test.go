@@ -256,6 +256,7 @@ func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
 		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
 		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
+		"ci.sandbox_reviews":         "[ci]\nsandbox_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -4003,6 +4004,26 @@ func TestResolveIsolateReviews(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newTempRepo(t, tc.repo)
 			assert.Equal(t, tc.want, ResolveIsolateReviews(dir, tc.global))
+		})
+	}
+}
+
+func TestResolveReviewAvoidAuthorAgent(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name   string
+		global *Config
+		repo   *RepoConfig
+		want   bool
+	}{
+		{name: "nil defaults"},
+		{name: "defaults", global: DefaultConfig(), repo: &RepoConfig{}},
+		{name: "global true", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{}, want: true},
+		{name: "repo true", global: &Config{}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &on}, want: true},
+		{name: "repo false wins", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &off}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ResolveReviewAvoidAuthorAgentFromConfig(tc.repo, tc.global))
 		})
 	}
 }

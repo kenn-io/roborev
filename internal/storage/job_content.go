@@ -53,7 +53,7 @@ func newContentEncoder() (*zstd.Encoder, error) {
 var RegisterSQLFunctions = sync.OnceValue(func() error {
 	for name, scalar := range map[string]func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error){
 		"zstd_compress":                 sqlZstdCompress,
-		"zstd_decompress":               sqlZstdDecompress,
+		"zstd_decompress":               SqlZstdDecompress,
 		"roborev_parse_verdict":         sqlParseVerdict,
 		"roborev_v26_normalize_finding": sqlV26NormalizeFinding,
 		"roborev_fold":                  sqlFold,
@@ -101,7 +101,7 @@ func sqlZstdCompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Val
 	return contentEncoder.EncodeAll(text, nil), nil
 }
 
-func sqlZstdDecompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+func SqlZstdDecompress(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	var compressed []byte
 	switch v := args[0].(type) {
 	case nil:
@@ -129,13 +129,13 @@ type jobContentColumn string
 
 const (
 	jobContentPrompt jobContentColumn = "prompt"
-	jobContentDiff   jobContentColumn = "diff_content"
+	JobContentDiff   jobContentColumn = "diff_content"
 	jobContentPatch  jobContentColumn = "patch"
 )
 
-// setJobContent stores one payload for a job, compressing it. An empty value
+// SetJobContent stores one payload for a job, compressing it. An empty value
 // clears the payload.
-func setJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn, value string) error {
+func SetJobContent(ctx context.Context, exec Execer, jobID int64, column jobContentColumn, value string) error {
 	query := fmt.Sprintf(`INSERT INTO job_content (job_id, %[1]s) VALUES (?, zstd_compress(?))
 		ON CONFLICT(job_id) DO UPDATE SET %[1]s = excluded.%[1]s`, column)
 	if _, err := exec.ExecContext(ctx, query, jobID, value); err != nil {
@@ -146,7 +146,7 @@ func setJobContent(ctx context.Context, exec execer, jobID int64, column jobCont
 
 // clearJobContent removes one payload from a job. Jobs without a payload row
 // are left alone.
-func clearJobContent(ctx context.Context, exec execer, jobID int64, column jobContentColumn) error {
+func clearJobContent(ctx context.Context, exec Execer, jobID int64, column jobContentColumn) error {
 	query := fmt.Sprintf(`UPDATE job_content SET %s = NULL WHERE job_id = ?`, column)
 	if _, err := exec.ExecContext(ctx, query, jobID); err != nil {
 		return fmt.Errorf("clear job %d %s: %w", jobID, column, err)
@@ -166,7 +166,7 @@ func (db *DB) PruneJobPrompts(ctx context.Context, cutoff time.Time, keepUnpushe
 	pushedFilter := ""
 	if keepUnpushed {
 		pushedFilter = `AND synced_at IS NOT NULL
-			  AND ` + sqliteNormalizedTimestampExpr("updated_at") + ` <= ` + sqliteNormalizedTimestampExpr("synced_at")
+			  AND ` + SqliteNormalizedTimestampExpr("updated_at") + ` <= ` + SqliteNormalizedTimestampExpr("synced_at")
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE job_content SET prompt = NULL
@@ -209,7 +209,7 @@ func migrateJobContent(ctx context.Context, db *DB) error {
 	if _, err := db.ExecContext(ctx, `UPDATE reviews SET synced_at = NULL
 		WHERE synced_at IS NOT NULL
 		AND lower(updated_by_machine_id) = (SELECT lower(value) FROM sync_state WHERE key = 'machine_id')
-		AND `+sqliteNormalizedTimestampExpr("updated_at")+` > `+sqliteNormalizedTimestampExpr("synced_at")); err != nil {
+		AND `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")); err != nil {
 		return fmt.Errorf("mark pending review edits for sync: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS job_content (
@@ -320,7 +320,7 @@ func legacyJobPromptExpr(archiveExpr string) string {
 	// placeholders a retry needs, but without the member's reviewer
 	// instructions. The worker appended those to the prompt it sent and to the
 	// review's copy only. Restore them, in the format memberInstructionSuffix
-	// in internal/daemon/worker.go used when this migration was written.
+	// in internal/daemon/workerpool/worker.go used when this migration was written.
 	memberInstructions := `json_extract(j.panel_member_config_json, '$.instructions')`
 	memberSuffix := `CASE WHEN j.prompt_prebuilt != 0 AND j.panel_role = 'member'
 		AND json_valid(j.panel_member_config_json)
@@ -339,12 +339,12 @@ func legacyJobPromptExpr(archiveExpr string) string {
 	// agent preamble. A copy that only points to a prompt file is skipped in
 	// favor of the job's complete prompt.
 	remoteReviewPrompt := `CASE WHEN j.status = 'done'
-		AND COALESCE(j.job_type, 'review') NOT IN ` + storedPromptJobTypesSQL + `
+		AND COALESCE(j.job_type, 'review') NOT IN ` + StoredPromptJobTypesSQL + `
 		AND j.source_machine_id IS NOT NULL
 		AND lower(j.source_machine_id) != (SELECT lower(value) FROM sync_state WHERE key = 'machine_id')
 		THEN CASE WHEN EXISTS (SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)
-			THEN ` + withoutPromptFileHandoff(reviewPrompt) + `
-			ELSE ` + withoutPromptFileHandoff(archiveExpr) + ` END END`
+			THEN ` + WithoutPromptFileHandoff(reviewPrompt) + `
+			ELSE ` + WithoutPromptFileHandoff(archiveExpr) + ` END END`
 	// Only a completed attempt's review or archived review holds the job's
 	// prompt. A rerun deletes the review but not its archived copy, so a rerun
 	// that stopped before saving its prompt must not take the earlier one.
@@ -353,9 +353,9 @@ func legacyJobPromptExpr(archiveExpr string) string {
 		CASE WHEN j.status IN ('done', 'applied', 'rebased') THEN COALESCE(` + reviewPrompt + `, ` + archiveExpr + `) END)`
 }
 
-// storedPromptJobTypesSQL lists, as an SQL list, the job types whose stored
+// StoredPromptJobTypesSQL lists, as an SQL list, the job types whose stored
 // prompt is the input a rerun reuses rather than rebuilds.
-const storedPromptJobTypesSQL = `('task', 'compact', 'fix', 'insights', 'goal_review')`
+const StoredPromptJobTypesSQL = `('task', 'compact', 'fix', 'insights', 'goal_review')`
 
 // promptFileHandoffPattern is a LIKE pattern for the one-line prompt that
 // prompt.Builder.Prepare sends in place of an oversized prompt since v0.68.0.
@@ -365,9 +365,9 @@ const storedPromptJobTypesSQL = `('task', 'compact', 'fix', 'insights', 'goal_re
 const promptFileHandoffPattern = `Read the complete task prompt from "%" and carry out its instructions. ` +
 	`Read the file in full before starting.%`
 
-// withoutPromptFileHandoff returns SQL that yields expr, or NULL when expr is
+// WithoutPromptFileHandoff returns SQL that yields expr, or NULL when expr is
 // a prompt file handoff line. It works in SQLite and PostgreSQL.
-func withoutPromptFileHandoff(expr string) string {
+func WithoutPromptFileHandoff(expr string) string {
 	return `CASE WHEN ` + expr + ` LIKE '` + promptFileHandoffPattern + `' THEN NULL ELSE ` + expr + ` END`
 }
 

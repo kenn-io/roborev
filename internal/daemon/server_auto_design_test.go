@@ -15,17 +15,19 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/workerpool"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
 // resetAutoDesignMetrics zeroes the package-global counters.
 func resetAutoDesignMetrics() {
-	autoDesignMetrics.triggeredHeuristic.Store(0)
-	autoDesignMetrics.skippedHeuristic.Store(0)
-	autoDesignMetrics.triggeredClassifier.Store(0)
-	autoDesignMetrics.skippedClassifier.Store(0)
-	autoDesignMetrics.classifierFailed.Store(0)
+	workerpool.DesignMetrics.TriggeredHeuristic.Store(0)
+	workerpool.DesignMetrics.SkippedHeuristic.Store(0)
+	workerpool.DesignMetrics.TriggeredClassifier.Store(0)
+	workerpool.DesignMetrics.SkippedClassifier.Store(0)
+	workerpool.DesignMetrics.ClassifierFailed.Store(0)
 }
 
 func newAutoDesignTestServer(t *testing.T) (*Server, *storage.Repo) {
@@ -224,7 +226,7 @@ trigger_paths = ["migrations/**"]
 	repo.CommitFile("base.txt", "base", "base")
 	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);\n", "feat: add migration")
 
-	job := enqueueViaHTTP(t, srv, EnqueueRequest{
+	job := enqueueViaHTTP(t, srv, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
 		Agent:    "test",
@@ -236,7 +238,7 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should use the daemon's active config, not the default global path")
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
+	assert.EqualValues(1, workerpool.DesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {
@@ -526,7 +528,7 @@ trigger_paths = ["migrations/**"]
 skip_paths = ["README.md"]
 `), 0o644))
 
-			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+			job := enqueueViaHTTP(t, srv, daemonapi.EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
 			require.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
 			var id int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
@@ -541,30 +543,4 @@ skip_paths = ["README.md"]
 			}
 		})
 	}
-}
-
-func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
-design_backup_model = "linked-backup"
-`), 0o644))
-	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
-	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
-	assert.Equal(t, "test", pool.resolveBackupAgent(job))
-	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
-}
-
-func TestAutoDesignLinkedWorktreeACPAgent(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", linked)
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[acp.reviewer]
-command = "git"
-`), 0o644))
-	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "acp.reviewer"}
-	configured, err := resolveReviewJobAgent(job, config.DefaultConfig())
-	require.NoError(t, err)
-	assert.Equal(t, "acp.reviewer", configured.Name())
 }

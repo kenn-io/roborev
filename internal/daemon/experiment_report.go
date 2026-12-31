@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 // GetExperimentReportInput selects assignment cohorts, not historical results.
@@ -19,7 +19,7 @@ type GetExperimentReportInput struct {
 	Since       string `query:"since" doc:"Inclusive assignment-time lower bound (RFC3339); default all time"`
 	Until       string `query:"until" doc:"Exclusive assignment-time upper bound (RFC3339); default all time"`
 	MinSubjects string `query:"min_subjects" doc:"Positive minimum contributing subjects per arm; default 4"`
-	options     storage.ExperimentReportOptions
+	options     reports.ExperimentReportOptions
 }
 
 // Resolve also distinguishes omitted parameters from explicitly empty values.
@@ -49,13 +49,13 @@ func (input *GetExperimentReportInput) Resolve(ctx huma.Context) []error {
 }
 
 type GetExperimentReportOutput struct {
-	Body *storage.ExperimentReport
+	Body *reports.ExperimentReport
 }
 
 func (s *Server) humaGetExperimentReport(ctx context.Context, input *GetExperimentReportInput) (*GetExperimentReportOutput, error) {
-	report, err := s.db.GetExperimentReport(ctx, input.ID, input.options)
+	report, err := reports.GetExperimentReport(ctx, s.db, input.ID, input.options)
 	switch {
-	case errors.Is(err, storage.ErrInvalidExperimentReportOptions):
+	case errors.Is(err, reports.ErrInvalidExperimentReportOptions):
 		return nil, huma.Error400BadRequest("since must not be after until")
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, huma.Error404NotFound("experiment not found")

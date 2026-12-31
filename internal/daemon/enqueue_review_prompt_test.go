@@ -15,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -26,7 +29,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			assert := assert.New(t)
 			server, db, _ := newTestServer(t)
-			server.workerPool.retryBackoff = 0
+			server.workerPool.RetryBackoff = 0
 			repo := testutil.NewGitRepo(t)
 			base := repo.CommitFile("file.txt", "base\n", "base")
 			head := repo.CommitFile("file.txt", "review target\n", "target")
@@ -63,7 +66,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 					return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 				},
 			})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: ref, Agent: name, ReviewPrompt: supplied,
 			})
 			jobID = job.ID
@@ -78,7 +81,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 				if kind == "imported rerun" && run == 1 {
 					machineID, err := db.GetMachineID()
 					require.NoError(t, err)
-					jobs, err := db.GetJobsToSync(machineID, 10)
+					jobs, err := pgsync.GetJobsToSync(db, machineID, 10)
 					require.NoError(t, err)
 					require.Len(t, jobs, 1)
 					exported := jobs[0]
@@ -89,7 +92,7 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 						exported.CommitAuthor, exported.CommitSubject, exported.CommitTimestamp)
 					require.NoError(t, err)
 					// Sync carries the source and prompt, but no prompt_prebuilt field.
-					require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+					require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 						UUID: exported.UUID, GitRef: exported.GitRef, Agent: exported.Agent,
 						Source: exported.Source, Prompt: exported.Prompt, JobType: exported.JobType,
 						Status: exported.Status, EnqueuedAt: exported.EnqueuedAt,
@@ -100,14 +103,14 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 						`SELECT id FROM review_jobs WHERE uuid = ?`, exported.UUID).Scan(&job.ID))
 				}
 				if (kind == "rerun" || kind == "imported rerun") && run == 1 {
-					_, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+					_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 					require.NoError(t, err)
 				}
-				claimed, err := db.ClaimJob(testWorkerID)
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
 				require.Equal(t, job.ID, claimed.ID)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			}
 			require.Len(t, paths, runs)
 			for _, root := range paths {
@@ -159,10 +162,10 @@ func TestEnqueueReviewPromptSurvivesCommitRemapping(t *testing.T) {
 					return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 				},
 			})
-			frozen := enqueueViaHTTP(t, server, EnqueueRequest{
+			frozen := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: supplied,
 			})
-			ordinary := enqueueViaHTTP(t, server, EnqueueRequest{
+			ordinary := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: head, Agent: "test",
 			})
 			repo.Run("checkout", "main")
@@ -175,8 +178,8 @@ func TestEnqueueReviewPromptSurvivesCommitRemapping(t *testing.T) {
 			require.NotEmpty(t, patchID)
 			require.Equal(t, gitpkg.GetPatchID(repo.Path(), head), patchID)
 			if method == "api" {
-				result, err := server.humaRemap(t.Context(), &RemapInput{Body: RemapRequest{
-					RepoPath: repo.Path(), Mappings: []RemapMapping{{
+				result, err := server.humaRemap(t.Context(), &daemonapi.RemapInput{Body: daemonapi.RemapRequest{
+					RepoPath: repo.Path(), Mappings: []daemonapi.RemapMapping{{
 						OldSHA: head, NewSHA: rebased, PatchID: patchID,
 						Author: "Author", Subject: "feature", Timestamp: time.Now().Format(time.RFC3339),
 					}},
@@ -193,12 +196,12 @@ func TestEnqueueReviewPromptSurvivesCommitRemapping(t *testing.T) {
 			moved, err := db.GetJobByID(ordinary.ID)
 			require.NoError(t, err)
 			assert.Equal(rebased, moved.GitRef)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
 			require.Equal(t, frozen.ID, claimed.ID)
 			assert.Equal(frozen.CommitID, claimed.CommitID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			assert.True(called)
 			stored, err := db.GetJobByID(frozen.ID)
 			require.NoError(t, err)
@@ -233,15 +236,15 @@ func TestEnqueueReviewPromptAppliesSeverityThreshold(t *testing.T) {
 					return lowOnly, nil
 				},
 			})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 				RepoPath: repo.Path(), GitRef: head, Agent: name,
 				ReviewPrompt: "Review this change.", MinSeverity: tt.minSeverity,
 			})
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
 			require.Equal(t, job.ID, claimed.ID)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -269,16 +272,16 @@ func TestEnqueueReviewPromptMissingPromptFailsWithoutExecution(t *testing.T) {
 			return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 		},
 	})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: head, Agent: "missing-prompt-primary", ReviewPrompt: "Review the change.",
 	})
 	// Model lost stored content without changing the supplied-prompt job's identity.
 	require.NoError(t, db.SaveJobPrompt(job.ID, ""))
-	claimed, err := db.ClaimJob(testWorkerID)
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	require.Equal(t, "test", server.workerPool.resolveBackupAgent(claimed))
-	server.workerPool.processJob(testWorkerID, claimed)
+	require.Equal(t, "test", server.workerPool.ResolveBackupAgent(claimed))
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Zero(calls)
@@ -296,19 +299,19 @@ func TestEnqueueReviewPromptRejectsConflictingInputs(t *testing.T) {
 	head := repo.CommitFile("file.txt", "source\n", "initial")
 	for _, tt := range []struct {
 		name string
-		edit func(*EnqueueRequest)
+		edit func(*daemonapi.EnqueueRequest)
 	}{
-		{"blank", func(r *EnqueueRequest) { r.ReviewPrompt = " \n" }},
-		{"task prompt", func(r *EnqueueRequest) { r.CustomPrompt = "another prompt" }},
-		{"dirty", func(r *EnqueueRequest) { r.GitRef = "dirty"; r.DiffContent = "diff" }},
-		{"agentic", func(r *EnqueueRequest) { r.Agentic = true }},
-		{"panel", func(r *EnqueueRequest) { r.Panel = "team" }},
-		{"job type", func(r *EnqueueRequest) { r.JobType = storage.JobTypeTask }},
-		{"source", func(r *EnqueueRequest) { r.Source = storage.JobSourcePostCommit }},
-		{"goal", func(r *EnqueueRequest) { r.ReviewType = "goal" }},
+		{"blank", func(r *daemonapi.EnqueueRequest) { r.ReviewPrompt = " \n" }},
+		{"task prompt", func(r *daemonapi.EnqueueRequest) { r.CustomPrompt = "another prompt" }},
+		{"dirty", func(r *daemonapi.EnqueueRequest) { r.GitRef = "dirty"; r.DiffContent = "diff" }},
+		{"agentic", func(r *daemonapi.EnqueueRequest) { r.Agentic = true }},
+		{"panel", func(r *daemonapi.EnqueueRequest) { r.Panel = "team" }},
+		{"job type", func(r *daemonapi.EnqueueRequest) { r.JobType = storage.JobTypeTask }},
+		{"source", func(r *daemonapi.EnqueueRequest) { r.Source = storage.JobSourcePostCommit }},
+		{"goal", func(r *daemonapi.EnqueueRequest) { r.ReviewType = "goal" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "test", ReviewPrompt: "Review the change."}
+			req := daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "test", ReviewPrompt: "Review the change."}
 			tt.edit(&req)
 			w := enqueueRaw(t, server, req)
 			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())

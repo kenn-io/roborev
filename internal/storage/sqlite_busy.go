@@ -19,7 +19,7 @@ const (
 	sqliteLocked = 6 // SQLITE_LOCKED
 )
 
-var errSQLiteBusyAttemptTimeout = errors.New("sqlite busy attempt timed out")
+var ErrSQLiteBusyAttemptTimeout = errors.New("sqlite busy attempt timed out")
 
 // IsSQLiteBusy reports whether err is lock contention (SQLITE_BUSY /
 // SQLITE_LOCKED), including the "database is locked (5) (SQLITE_BUSY)"
@@ -28,7 +28,7 @@ func IsSQLiteBusy(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, errSQLiteBusyAttemptTimeout) || errors.Is(err, errWriteGateTimeout) {
+	if errors.Is(err, ErrSQLiteBusyAttemptTimeout) || errors.Is(err, errWriteGateTimeout) {
 		return true
 	}
 	if se, ok := errors.AsType[*sqlite.Error](err); ok {
@@ -73,7 +73,7 @@ func retryOnSQLiteBusy[T any](
 			return v, nil
 		}
 		if attemptTimedOut && !IsSQLiteBusy(err) {
-			err = errors.Join(errSQLiteBusyAttemptTimeout, err)
+			err = errors.Join(ErrSQLiteBusyAttemptTimeout, err)
 		}
 		if !IsSQLiteBusy(err) && !attemptTimedOut {
 			return v, backoff.Permanent(err)
@@ -97,16 +97,16 @@ func retryOnSQLiteBusy[T any](
 	return zero, retryErr.LastErr
 }
 
-// limitSQLiteBusyTimeout caps a connection's busy wait at the context deadline.
+// LimitSQLiteBusyTimeout caps a connection's busy wait at the context deadline.
 // SQLite can keep waiting for a writer after the context expires.
-func limitSQLiteBusyTimeout(ctx context.Context, conn *sql.Conn) (func(), error) {
+func LimitSQLiteBusyTimeout(ctx context.Context, conn *sql.Conn) (func(), error) {
 	var busyTimeout int
 	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
 		return nil, err
 	}
 	restore := func() {
 		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeout)); err != nil {
-			discardConn(conn)
+			DiscardConn(conn)
 		}
 	}
 	if deadline, ok := ctx.Deadline(); ok {

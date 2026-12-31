@@ -17,8 +17,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-// Official agy settings path. There is no documented --settings flag or env
-// override that headless print-mode honors; permissions are read from
+// Official agy settings path. agy reads saved permissions from
 // ~/.gemini/antigravity-cli/settings.json.
 // See https://antigravity.google/docs/cli/permissions/
 func defaultAntigravitySettingsPath() string {
@@ -40,6 +39,52 @@ func antigravitySettingsPath() string {
 	return defaultAntigravitySettingsPath()
 }
 
+// antigravitySessionDenyPermissions blocks every tool that can change state in
+// a non-agentic run. agy ranks deny over ask over allow, so these also override
+// allow rules the user saved. All shell commands are denied because command()
+// rules match by prefix: allowing command(cat) also allows "cat a > b".
+var antigravitySessionDenyPermissions = []string{
+	"command(*)",
+	"write_file(*)",
+	"execute_url(*)",
+	"mcp(*)",
+}
+
+// antigravitySessionSettings returns the --settings value for one non-agentic
+// run: the permissions saved at settingsPath plus the review rules. agy uses
+// the given permissions object in place of the saved one, so the user's own
+// deny and ask rules must be carried over. The saved file is never written.
+func antigravitySessionSettings(settingsPath string) (string, error) {
+	doc := map[string]any{}
+	if settingsPath != "" {
+		var err error
+		if doc, err = readAntigravitySettings(settingsPath); err != nil {
+			return "", err
+		}
+	}
+	permissions, err := settingsObject(doc, "permissions")
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", settingsPath, err)
+	}
+	for key, rules := range map[string][]string{
+		"allow": {"read_file(*)"},
+		"deny":  antigravitySessionDenyPermissions,
+	} {
+		merged, _, err := mergePermissionList(permissions[key], rules)
+		if err != nil {
+			return "", fmt.Errorf("%s permissions.%s: %w", settingsPath, key, err)
+		}
+		permissions[key] = merged
+	}
+	data, err := json.Marshal(map[string]any{"permissions": permissions}, json.Deterministic(true))
+	if err != nil {
+		return "", fmt.Errorf("encode agy session settings: %w", err)
+	}
+	return string(data), nil
+}
+
+// antigravityReviewAllowPermissions are merged into the saved settings file for
+// agy versions without session settings.
 // Inspect commands reviews run (pwd/wc/ls/...) must be allowlisted. In
 // headless print mode, unconfigured command() actions default to Ask and
 // are soft-denied or hard-fail with "permission check failed for command".
@@ -98,8 +143,39 @@ func ensureAntigravityReviewPermissions(ctx context.Context, settingsPath string
 		}
 	}()
 
+	doc, err := readAntigravitySettings(settingsPath)
+	if err != nil {
+		return err
+	}
+
+	permissions, err := settingsObject(doc, "permissions")
+	if err != nil {
+		return fmt.Errorf("%s: %w", settingsPath, err)
+	}
+	doc["permissions"] = permissions
+
+	allow, changed, err := mergePermissionList(permissions["allow"], antigravityReviewAllowPermissions)
+	if err != nil {
+		return fmt.Errorf("%s permissions.allow: %w", settingsPath, err)
+	}
+	if !changed && fileExists(settingsPath) {
+		return nil
+	}
+	permissions["allow"] = allow
+
+	if err := writeSettingsJSON(settingsPath, doc); err != nil {
+		return fmt.Errorf("write %s: %w", settingsPath, err)
+	}
+	return nil
+}
+
+// readAntigravitySettings decodes the settings file, keeping numbers verbatim.
+// A missing or empty file is an empty object.
+func readAntigravitySettings(settingsPath string) (map[string]any, error) {
 	doc := map[string]any{}
 	raw, err := os.ReadFile(settingsPath)
+	// agy accepts the byte order mark that some Windows editors add.
+	raw = bytes.TrimPrefix(raw, []byte("\ufeff"))
 	switch {
 	case err == nil:
 		// Trim only JSON whitespace so other space characters fail validation.
@@ -113,43 +189,24 @@ func ensureAntigravityReviewPermissions(ctx context.Context, settingsPath string
 				*value = raw.Clone()
 				return err
 			}))); err != nil {
-				return fmt.Errorf("parse %s: %w", settingsPath, err)
+				return nil, fmt.Errorf("parse %s: %w", settingsPath, err)
 			}
 			if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
 				if err == nil {
 					err = errors.New("multiple JSON values")
 				}
-				return fmt.Errorf("parse %s: %w", settingsPath, err)
+				return nil, fmt.Errorf("parse %s: %w", settingsPath, err)
 			}
 			if doc == nil {
 				doc = map[string]any{}
 			}
 		}
 	case os.IsNotExist(err):
-		// create below
+		return doc, nil
 	default:
-		return fmt.Errorf("read %s: %w", settingsPath, err)
+		return nil, fmt.Errorf("read %s: %w", settingsPath, err)
 	}
-
-	permissions, err := settingsObject(doc, "permissions")
-	if err != nil {
-		return fmt.Errorf("%s: %w", settingsPath, err)
-	}
-	doc["permissions"] = permissions
-
-	allow, changed, err := mergeAllowList(permissions["allow"], antigravityReviewAllowPermissions)
-	if err != nil {
-		return fmt.Errorf("%s permissions.allow: %w", settingsPath, err)
-	}
-	if !changed && fileExists(settingsPath) {
-		return nil
-	}
-	permissions["allow"] = allow
-
-	if err := writeSettingsJSON(settingsPath, doc); err != nil {
-		return fmt.Errorf("write %s: %w", settingsPath, err)
-	}
-	return nil
+	return doc, nil
 }
 
 func ensureAntigravityReviewSettings(ctx context.Context) error {
@@ -177,18 +234,18 @@ func settingsObject(doc map[string]any, key string) (map[string]any, error) {
 	return obj, nil
 }
 
-func mergeAllowList(existing any, needed []string) (allow []any, changed bool, err error) {
+func mergePermissionList(existing any, needed []string) (merged []any, changed bool, err error) {
 	switch v := existing.(type) {
 	case nil:
-		allow = nil
+		merged = nil
 	case []any:
-		allow = append([]any(nil), v...)
+		merged = append([]any(nil), v...)
 	default:
 		return nil, false, fmt.Errorf("not a JSON array")
 	}
 
-	have := make(map[string]struct{}, len(allow))
-	for _, item := range allow {
+	have := make(map[string]struct{}, len(merged))
+	for _, item := range merged {
 		s, ok := item.(string)
 		if !ok {
 			continue
@@ -199,14 +256,14 @@ func mergeAllowList(existing any, needed []string) (allow []any, changed bool, e
 		if _, ok := have[rule]; ok {
 			continue
 		}
-		allow = append(allow, rule)
+		merged = append(merged, rule)
 		have[rule] = struct{}{}
 		changed = true
 	}
 	if existing == nil {
 		changed = true
 	}
-	return allow, changed, nil
+	return merged, changed, nil
 }
 
 func writeSettingsJSON(path string, doc map[string]any) error {

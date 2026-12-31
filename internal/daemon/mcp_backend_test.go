@@ -21,9 +21,13 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -32,7 +36,7 @@ func newMCPTestServer(t *testing.T, enabled bool) (*Server, *storage.DB) {
 	db := testutil.OpenTestDB(t)
 	cfg := config.DefaultConfig()
 	cfg.MCP.Enabled = enabled
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
 	return server, db
 }
@@ -109,7 +113,7 @@ func TestMCPEndpointServesInProcessBackend(t *testing.T) {
 	}
 	telemetryClient := &fakeTelemetryClient{enabled: true}
 	server.SetTelemetry(telemetryClient)
-	server.browserRuntime = &BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}
+	server.browserRuntime = &daemonapi.BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}
 	repoPath := filepath.ToSlash(t.TempDir())
 	job := seedCompletedReview(t, db, repoPath)
 
@@ -194,44 +198,27 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 	server, db := newMCPTestServer(t, true)
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
-	type panelRun struct {
-		run               uuid.UUID
-		member, synthesis int64
-	}
-	var runs []panelRun
-	for _, spec := range []struct {
-		name string
-		run  uuid.UUID
-	}{
-		{"older", uuid.MustParse("00000000-0000-4000-8000-000000000001")},
-		{"newer", uuid.MustParse("00000000-0000-4000-8000-000000000002")},
-	} {
-		name, runUUID := spec.name, spec.run
-		members, synthesis, err := db.EnqueuePanelRun([]storage.EnqueueOpts{{
+	for _, name := range []string{"older", "newer"} {
+		runUUID := uuid.New()
+		voter := storage.EnqueueOpts{
 			RepoID: repo.ID, GitRef: "base..head-" + name, Agent: "test", JobType: storage.JobTypeRange,
 			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember, PanelMemberName: "alpha",
-		}}, storage.EnqueueOpts{
-			RepoID: repo.ID, GitRef: "base..head-" + name, Agent: "test", JobType: storage.JobTypeSynthesis,
+		}
+		trial := voter
+		trial.PanelMemberName, trial.PanelMemberIndex, trial.NonVoting = "trial", 1, true
+		members, _, err := db.EnqueuePanelRun([]storage.EnqueueOpts{voter, trial}, storage.EnqueueOpts{
+			RepoID: repo.ID, GitRef: voter.GitRef, Agent: "test", JobType: storage.JobTypeSynthesis,
 			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: name,
 		})
 		require.NoError(t, err)
-		require.Len(t, members, 1)
-		claimed, err := db.ClaimJob("mcp-worker")
-		require.NoError(t, err)
-		require.Equal(t, members[0].ID, claimed.ID)
-		require.NoError(t, testutil.CompleteReviewFixture(db, members[0].ID, "test", "prompt", "- High - Finding"))
-		runs = append(runs, panelRun{run: runUUID, member: members[0].ID, synthesis: synthesis.ID})
+		require.Len(t, members, 2)
+		for _, member := range members {
+			claimed, err := db.ClaimJob("mcp-worker")
+			require.NoError(t, err)
+			require.Equal(t, member.ID, claimed.ID)
+			require.NoError(t, testutil.CompleteReviewFixture(db, member.ID, "test", "prompt", "- High - Finding"))
+		}
 	}
-
-	// The in-process backend must apply the run filter, not return the
-	// parent-only listing.
-	page, err := server.mcpBackend().ListJobs(t.Context(), mcpserver.JobsQuery{PanelRun: runs[0].run})
-	require.NoError(t, err)
-	var ids []int64
-	for _, job := range page.Jobs {
-		ids = append(ids, job.ID)
-	}
-	assert.ElementsMatch(t, []int64{runs[0].member, runs[0].synthesis}, ids)
 
 	httpSrv := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(httpSrv.Close)
@@ -242,21 +229,82 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 
-	for _, run := range runs {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
-			Name: "roborev_get_review", Arguments: map[string]any{"job_id": run.member},
-		})
+	type job struct {
+		ID        int64     `json:"id"`
+		Run       uuid.UUID `json:"panel_run_uuid"`
+		Role      string    `json:"panel_role"`
+		Name      string    `json:"panel_member_name"`
+		NonVoting *bool     `json:"non_voting"`
+	}
+	list := func(args map[string]any) []job {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_list_jobs", Arguments: args})
 		require.NoError(t, err)
 		require.False(t, result.IsError, "%v", result.Content)
 		var out struct {
-			Job struct {
-				PanelRole string `json:"panel_role"`
-			} `json:"job"`
-			SynthesisJobID int64 `json:"synthesis_job_id"`
+			Jobs []job `json:"jobs"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
-		assert.Equal(t, storage.PanelRoleMember, out.Job.PanelRole)
-		assert.Equal(t, run.synthesis, out.SynthesisJobID, "member %d", run.member)
+		return out.Jobs
+	}
+	type reviewer struct {
+		JobID     int64  `json:"job_id"`
+		Name      string `json:"name"`
+		Status    string `json:"status"`
+		Verdict   string `json:"verdict"`
+		NonVoting *bool  `json:"non_voting"`
+	}
+	type review struct {
+		State          string     `json:"review_state"`
+		Job            job        `json:"job"`
+		SynthesisJobID int64      `json:"synthesis_job_id"`
+		Members        []reviewer `json:"panel_members"`
+	}
+	get := func(id int64) review {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "roborev_get_review", Arguments: map[string]any{"job_id": id},
+		})
+		require.NoError(t, err)
+		require.False(t, result.IsError, "%v", result.Content)
+		var out review
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+		return out
+	}
+	parents := list(map[string]any{})
+	require.Len(t, parents, 2)
+	assert.Len(t, list(map[string]any{"include_panel_members": true}), 6)
+	for _, parent := range parents {
+		require.Equal(t, storage.PanelRoleSynthesis, parent.Role)
+		jobs := list(map[string]any{"panel_run": parent.Run})
+		require.Len(t, jobs, 3)
+		ids := map[string]int64{}
+		for _, member := range jobs {
+			ids[member.Name] = member.ID
+		}
+		reviewers := []reviewer{
+			{JobID: ids["alpha"], Name: "alpha", Status: "done", Verdict: "fail", NonVoting: new(false)},
+			{JobID: ids["trial"], Name: "trial", Status: "done", Verdict: "fail", NonVoting: new(true)},
+		}
+		synthesis := get(parent.ID)
+		assert.Equal(t, "pending", synthesis.State, "members are readable before synthesis finishes")
+		assert.Equal(t, reviewers, synthesis.Members)
+		assert.Zero(t, synthesis.SynthesisJobID)
+		var names []string
+		for _, member := range jobs {
+			require.Equal(t, parent.Run, member.Run)
+			if member.ID == parent.ID {
+				continue
+			}
+			names = append(names, member.Name)
+			assert.Equal(t, new(member.Name == "trial"), member.NonVoting)
+			out := get(member.ID)
+			assert.Equal(t, reviewers, out.Members)
+			assert.Equal(t, storage.PanelRoleMember, member.Role)
+			assert.Equal(t, member, out.Job)
+			assert.Equal(t, parent.ID, out.SynthesisJobID)
+		}
+		assert.ElementsMatch(t, []string{"alpha", "trial"}, names)
 	}
 }
 
@@ -280,13 +328,13 @@ func TestMCPBackendListJobsMatchesHTTPDefaults(t *testing.T) {
 func TestPingAdvertisesMCPURLOnlyForEnabledTCPListeners(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	tcp := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
-	unix := DaemonEndpoint{Network: "unix", Address: "/tmp/roborev.sock"}
+	tcp := daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
+	unix := daemonapi.DaemonEndpoint{Network: "unix", Address: "/tmp/roborev.sock"}
 	assert.Equal("http://127.0.0.1:7373/mcp", mcpURLForEndpoint(true, tcp, false))
 	assert.Equal("https://127.0.0.1:7373/mcp", mcpURLForEndpoint(true, tcp, true))
 	assert.Empty(mcpURLForEndpoint(false, tcp, false))
 	assert.Empty(mcpURLForEndpoint(true, unix, false))
-	assert.Empty(mcpURLForEndpoint(true, DaemonEndpoint{}, false))
+	assert.Empty(mcpURLForEndpoint(true, daemonapi.DaemonEndpoint{}, false))
 
 	server, _ := newMCPTestServer(t, true)
 	server.endpointMu.Lock()
@@ -296,7 +344,7 @@ func TestPingAdvertisesMCPURLOnlyForEnabledTCPListeners(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, req)
 	require.Equal(http.StatusOK, w.Code)
-	var ping PingInfo
+	var ping daemonapi.PingInfo
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &ping))
 	assert.Equal("http://127.0.0.1:7373/mcp", ping.MCPURL)
 
@@ -316,19 +364,19 @@ func TestProbeDaemonPingKeepsMCPURL(t *testing.T) {
 	server, _ := newMCPTestServer(t, true)
 	httpSrv := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(httpSrv.Close)
-	ep, err := ParseEndpoint(strings.TrimPrefix(httpSrv.URL, "http://"))
+	ep, err := daemonapi.ParseEndpoint(strings.TrimPrefix(httpSrv.URL, "http://"))
 	require.NoError(err)
 	server.endpointMu.Lock()
 	server.endpoint = ep
 	server.endpointMu.Unlock()
 
-	ping, err := ProbeDaemonPing(ep, 2*time.Second)
+	ping, err := daemonapi.ProbeDaemonPing(ep, 2*time.Second)
 	require.NoError(err)
-	assert.Equal(daemonServiceName, ping.Service)
+	assert.Equal(daemonapi.DaemonServiceName, ping.Service)
 	assert.Equal(os.Getpid(), ping.PID)
 	assert.Equal(httpSrv.URL+mcpserver.HTTPPath, ping.MCPURL)
 
-	_, err = ProbeDaemonPing(DaemonEndpoint{Network: "tcp", Address: "10.0.0.1:7373"}, time.Second)
+	_, err = daemonapi.ProbeDaemonPing(daemonapi.DaemonEndpoint{Network: "tcp", Address: "10.0.0.1:7373"}, time.Second)
 	assert.Error(err, "non-loopback addresses are refused")
 }
 
@@ -526,12 +574,12 @@ func TestReviewBrowserURLsInAPIResponses(t *testing.T) {
 	require.EqualValues(t, 1, job.ID)
 	for _, tc := range []struct {
 		name    string
-		runtime *BrowserRuntimeInfo
+		runtime *daemonapi.BrowserRuntimeInfo
 		want    string
 	}{
 		{name: "disabled"},
-		{name: "local", runtime: &BrowserRuntimeInfo{Origin: "http://127.0.0.1:7400"}, want: "http://127.0.0.1:7400/reviews/1"},
-		{name: "mounted", runtime: &BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}, want: "https://reviews.example/team/reviews/1"},
+		{name: "local", runtime: &daemonapi.BrowserRuntimeInfo{Origin: "http://127.0.0.1:7400"}, want: "http://127.0.0.1:7400/reviews/1"},
+		{name: "mounted", runtime: &daemonapi.BrowserRuntimeInfo{Origin: "https://reviews.example", WebBasePath: "/team"}, want: "https://reviews.example/team/reviews/1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server.browserRuntime = tc.runtime
@@ -702,7 +750,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 			job := seedCompletedReview(t, db, registeredRoot)
 			_, err := db.GetOrCreateRepo(nested)
 			require.NoError(t, err)
-			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
+			syncedID, err := pgsync.GetOrCreateRepoByIdentity(db, synced, "")
 			require.NoError(t, err)
 			seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: syncedID, GitRef: "HEAD", Branch: "stored", Agent: "test"})
 			require.NoError(t, err)
@@ -773,10 +821,10 @@ func TestMCPJobRepoPaths(t *testing.T) {
 					branch = "stored"
 				}
 				var got struct {
-					Branches []storage.BranchWithCount `json:"branches"`
+					Branches []listing.BranchWithCount `json:"branches"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(branches.Content[0].(*mcp.TextContent).Text), &got))
-				assert.Equal(t, []storage.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
+				assert.Equal(t, []listing.BranchWithCount{{Name: branch, Count: 1}}, got.Branches)
 				result := list("roborev_list_jobs", path)
 				require.False(t, result.IsError, result.Content)
 				var out struct {

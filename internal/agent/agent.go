@@ -376,30 +376,6 @@ func applyResolvedCommand(a Agent) Agent {
 	return cloner.WithCommand(command)
 }
 
-// syncWriter wraps an io.Writer with mutex protection for concurrent writes.
-// This is needed because io.MultiWriter sends both stdout and stderr to the
-// same output concurrently, which could race if the underlying writer isn't
-// thread-safe.
-type syncWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-// newSyncWriter creates a thread-safe wrapper around an io.Writer.
-// Returns nil if w is nil.
-func newSyncWriter(w io.Writer) *syncWriter {
-	if w == nil {
-		return nil
-	}
-	return &syncWriter{w: w}
-}
-
-func (sw *syncWriter) Write(p []byte) (n int, err error) {
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-	return sw.w.Write(p)
-}
-
 // Unregister removes an agent from the registry (useful for testing)
 func Unregister(name string) {
 	registryMu.Lock()

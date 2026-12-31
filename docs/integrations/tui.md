@@ -2,7 +2,7 @@
 type: Guide
 title: Terminal UI (TUI)
 description: View and manage reviews in the interactive terminal interface.
-generated: {by: human:rodboev, at: '2026-12-25T02:04:55Z'}
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T00:58:00Z'}
 ---
 
 The interactive terminal UI (`roborev tui`) is the primary interface for working
@@ -224,7 +224,8 @@ Outside a checkout, it shows every repo.
 - `filter_repo = false` in the `[tui]` section turns off the repository filter.
 - `filter_branch = false` in the `[tui]` section turns off the branch filter.
 - Auto-filters can be cleared with `Esc`.
-- CLI flags (`--repo`, `--branch`) take priority and lock the filter.
+- CLI flags (`--repo`, `--branch`) take priority and lock the filter. `Esc`
+    skips locked filters.
 
 To show all repositories and branches at startup, add this to
 `~/.roborev/config.toml`:

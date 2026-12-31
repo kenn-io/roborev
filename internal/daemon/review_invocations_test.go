@@ -18,6 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemon/reviewplan"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -29,8 +33,8 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	testenv.SetDataDir(t)
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	server.workerPool.retryBackoff = 0
-	server.workerPool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) { return nil, tokens.ErrUsageProviderUnavailable }
+	server.workerPool.RetryBackoff = 0
+	server.workerPool.TokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) { return nil, tokens.ErrUsageProviderUnavailable }
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target\n", "target")
 	calls := 0
@@ -48,12 +52,12 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "invocation-backup", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", Model: "primary-model", ReviewPrompt: "Review the change.", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "invocation-backup", BackupModel: "backup-model"}})
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", Model: "primary-model", ReviewPrompt: "Review the change.", ReviewSettings: &daemonapi.SuppliedReviewSettings{BackupAgent: "invocation-backup", BackupModel: "backup-model"}})
 	for range 3 {
-		claimed, err := db.ClaimJob(testWorkerID)
+		claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
-		server.workerPool.processJob(testWorkerID, claimed)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	}
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
@@ -114,12 +118,12 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	require.NotNil(t, decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(int64(10), *decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(2, calls)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
-	claimed, err := db.ClaimJob(testWorkerID)
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/invocations?job_id=%d", job.ID), nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -145,17 +149,17 @@ func TestSuppliedReviewInvocationPersistenceFailureDoesNotRetryAgent(t *testing.
 				calls++
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			statement := `CREATE TRIGGER fail_invocation_write BEFORE INSERT ON review_invocations BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`
 			if stage == "completion" {
 				statement = `CREATE TRIGGER fail_invocation_write BEFORE UPDATE ON review_invocations BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END`
 			}
 			_, err := db.ExecContext(t.Context(), statement)
 			require.NoError(t, err)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			assert.Equal(t, storage.JobStatusFailed, stored.Status)
@@ -187,12 +191,12 @@ func TestSuppliedReviewInvocationCancellationKeepsPartialOutput(t *testing.T) {
 		<-ctx.Done()
 		return "partial canceled response", ctx.Err()
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "invocation-cancel", ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
-	claimed, err := db.ClaimJob(testWorkerID)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "invocation-cancel", ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	done := make(chan struct{})
-	go func() { defer close(done); server.workerPool.processJob(testWorkerID, claimed) }()
+	go func() { defer close(done); server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed) }()
 	t.Cleanup(func() { server.workerPool.CancelJob(job.ID); <-done })
 	<-entered
 	running, err := db.ListReviewInvocations(t.Context(), job.ID)
@@ -200,7 +204,7 @@ func TestSuppliedReviewInvocationCancellationKeepsPartialOutput(t *testing.T) {
 	require.Len(t, running, 1)
 	assert.Equal(t, "unfinished", running[0].Status)
 	assert.Nil(t, running[0].FinishedAt)
-	_, err = server.humaCancelJob(t.Context(), &CancelJobInput{Body: CancelJobRequest{JobID: job.ID}})
+	_, err = server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{Body: daemonapi.CancelJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
 	<-done
 	reports, err := db.ListReviewInvocations(t.Context(), job.ID)
@@ -231,11 +235,11 @@ func TestSuppliedReviewInvocationCapturesNativeAdapterFailures(t *testing.T) {
 			server, db, _ := newTestServer(t)
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
-			claimed, err := db.ClaimJob(testWorkerID)
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			reports, err := db.ListReviewInvocations(t.Context(), job.ID)
 			require.NoError(t, err)
 			require.Len(t, reports, 1)
@@ -254,12 +258,12 @@ func TestSuppliedReviewInvocationUsageDoesNotDependOnJobLog(t *testing.T) {
 	for _, recoverLog := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recover=%t", recoverLog), func(t *testing.T) {
 			testenv.SetDataDir(t)
-			previousInterval := jobLogOpenRetryInterval
-			jobLogOpenRetryInterval = time.Hour
-			t.Cleanup(func() { jobLogOpenRetryInterval = previousInterval })
+			previousInterval := joblog.JobLogOpenRetryInterval
+			joblog.JobLogOpenRetryInterval = time.Hour
+			t.Cleanup(func() { joblog.JobLogOpenRetryInterval = previousInterval })
 			server, db, _ := newTestServer(t)
-			server.workerPool.retryBackoff = 0
-			server.workerPool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) { return nil, tokens.ErrUsageProviderUnavailable }
+			server.workerPool.RetryBackoff = 0
+			server.workerPool.TokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) { return nil, tokens.ErrUsageProviderUnavailable }
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
 			calls := 0
@@ -278,13 +282,13 @@ func TestSuppliedReviewInvocationUsageDoesNotDependOnJobLog(t *testing.T) {
 				}
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
-			logPath = JobLogPath(job.ID)
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "codex", ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
+			logPath = joblog.JobLogPath(job.ID)
 			for attempt := range 2 {
-				claimed, err := db.ClaimJob(testWorkerID)
+				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)
 				require.NotNil(t, claimed)
-				server.workerPool.processJob(testWorkerID, claimed)
+				server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 				if attempt == 0 {
 					require.NoError(t, os.Chmod(logPath, 0o400))
 				}
@@ -344,17 +348,17 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 			t.Cleanup(testutil.MockBinaryInPath(t, tc.command, script))
 			server, db, _ := newTestServer(t)
 			var usageSessions []string
-			server.workerPool.tokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
+			server.workerPool.TokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
 				usageSessions = append(usageSessions, sessionID)
 				return &tokens.Usage{InputTokens: 10, OutputTokens: 3}, nil
 			}
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &SuppliedReviewSettings{}})
-			claimed, err := db.ClaimJob(testWorkerID)
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: tc.name, ReviewPrompt: "Review this.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -374,7 +378,7 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 			} else {
 				assert.Nil(t, reports[0].Usage, "session lookups and quoted examples are not invocation stream usage")
 			}
-			log, err := os.ReadFile(JobLogPath(job.ID))
+			log, err := os.ReadFile(joblog.JobLogPath(job.ID))
 			require.NoError(t, err)
 			assert.Contains(t, string(log), quoted, "the rendered review remains available in the job log")
 		})
@@ -389,7 +393,7 @@ func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
 		t.Skip("fixture uses a POSIX executable")
 	}
 	for _, tc := range []struct{ name, cli string }{
-		{"reported CLI", sessionCLIForAgent(agent.NewOmpAgent("omp"))},
+		{"reported CLI", reviewplan.SessionCLIForAgent(agent.NewOmpAgent("omp"))},
 		{"legacy job without a CLI", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -403,20 +407,20 @@ func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
 			t.Cleanup(testutil.MockBinaryInPath(t, "omp", script))
 			server, db, _ := newTestServer(t)
 			var usageSessions []string
-			server.workerPool.tokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
+			server.workerPool.TokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
 				usageSessions = append(usageSessions, sessionID)
 				return &tokens.Usage{InputTokens: 10, OutputTokens: 3}, nil
 			}
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='missing-session', session_cli=NULLIF(?, '') WHERE id=?`,
 				tc.cli, job.ID)
 			require.NoError(t, err)
-			claimed, err := db.ClaimJob(testWorkerID)
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)

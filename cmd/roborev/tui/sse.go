@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/cenkalti/backoff/v7"
 
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 )
 
 // sseEventMsg signals that the daemon broadcast an event.
@@ -23,7 +23,7 @@ type sseEventMsg struct{}
 // a non-blocking signal to sseCh. The goroutine reconnects with
 // exponential backoff on errors and exits when stopCh is closed.
 func startSSESubscription(
-	endpoint daemon.DaemonEndpoint,
+	endpoint daemonapi.DaemonEndpoint,
 	sseCh chan<- struct{},
 	stopCh <-chan struct{},
 ) {
@@ -56,7 +56,7 @@ func startSSESubscription(
 }
 
 func permanentSSEError(err error) error {
-	if daemon.IsDaemonAccessError(err) {
+	if daemonapi.IsDaemonAccessError(err) {
 		return backoff.Permanent(err)
 	}
 	return err
@@ -68,7 +68,7 @@ func permanentSSEError(err error) error {
 // true if at least one event was successfully read.
 func sseReadLoop(
 	ctx context.Context,
-	endpoint daemon.DaemonEndpoint,
+	endpoint daemonapi.DaemonEndpoint,
 	sseCh chan<- struct{},
 ) (connected bool, err error) {
 	resp, err := endpoint.APIClient(0).StreamEventsRaw(ctx, nil)
@@ -78,7 +78,7 @@ func sseReadLoop(
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
+		return false, fmt.Errorf("%w: server error (%d)", daemonapi.ErrDaemonAccessDenied, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("stream events: %s", resp.Status)
@@ -86,7 +86,7 @@ func sseReadLoop(
 
 	decoder := jsontext.NewDecoder(resp.Body)
 	for {
-		var event daemon.Event
+		var event daemonapi.Event
 		if err := json.UnmarshalDecode(decoder, &event); err != nil {
 			select {
 			case <-ctx.Done():

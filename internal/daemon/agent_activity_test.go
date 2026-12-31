@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 )
 
@@ -90,7 +91,7 @@ func TestAgentActivityRoutesRejectBrowserCapture(t *testing.T) {
 		{"application/json", "null", http.StatusForbidden},
 		{"application/json; charset=utf-8", "", http.StatusAccepted},
 	} {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TelemetryAgentCallPath, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)
 		req.Header.Set("Content-Type", tc.contentType)
 		req.Header.Set("Origin", tc.origin)
 		assert.Equal(t, tc.status, serveTelemetryCapture(server.httpServer.Handler, req).Code)
@@ -105,7 +106,7 @@ func TestAgentActivityRouteReceipts(t *testing.T) {
 	client := &fakeTelemetryClient{}
 	server.SetTelemetry(client)
 	t.Run("opted out", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TelemetryAgentCallPath, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)
 		req.Header.Set("Content-Type", "application/json")
 		recorder := serveTelemetryCapture(server.httpServer.Handler, req)
 		assert.Equal(t, http.StatusAccepted, recorder.Code)
@@ -115,7 +116,7 @@ func TestAgentActivityRouteReceipts(t *testing.T) {
 	t.Run("queued then skipped", func(t *testing.T) {
 		client.enabled = true
 		for _, status := range []string{"queued", "skipped"} {
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TelemetryAgentCallPath, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)
 			req.Header.Set("Content-Type", "application/json")
 			recorder := serveTelemetryCapture(server.httpServer.Handler, req)
 			assert.Equal(t, http.StatusAccepted, recorder.Code)
@@ -131,7 +132,7 @@ func TestAgentActivityRouteReceipts(t *testing.T) {
 			if failure == "storage" {
 				require.NoError(t, db.Close())
 			}
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, TelemetryAgentCallPath, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)
 			req.Header.Set("Content-Type", "application/json")
 			recorder := serveTelemetryCapture(server.httpServer.Handler, req)
 			assert.Equal(t, http.StatusInternalServerError, recorder.Code)
@@ -164,7 +165,7 @@ func TestAgentActivityRouteCountsAfterClientDisconnect(t *testing.T) {
 	// CLI clients stop waiting shortly after exit, so the call arrives with the connection already closed.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, TelemetryAgentCallPath, nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, daemonapi.TelemetryAgentCallPath, nil)
 	req.Header.Set("Content-Type", "application/json")
 	assert.Equal(t, http.StatusAccepted, serveTelemetryCapture(server.httpServer.Handler, req).Code)
 	assert.Equal(t, []string{telemetry.EventAgentActive}, client.events)

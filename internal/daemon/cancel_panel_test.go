@@ -11,7 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/cistore"
 )
 
 // panelRunOpts returns enqueue options for one panel run: memberCount members
@@ -54,7 +57,7 @@ func enqueueServerPanelRun(
 
 func enqueueServerCIPanelRun(
 	t *testing.T, db *storage.DB, memberCount int,
-) (*storage.CIPanel, []*storage.ReviewJob, *storage.ReviewJob) {
+) (*cistore.CIPanel, []*storage.ReviewJob, *storage.ReviewJob) {
 	t.Helper()
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
@@ -77,10 +80,10 @@ func enqueueServerCIPanelRun(
 		Agent:   "test",
 		JobType: storage.JobTypeSynthesis,
 	}
-	created, members, synth, err := db.CreateCIPanelRun("acme/api", 17, "headsha", opts, synthesis)
+	created, members, synth, err := cistore.CreateCIPanelRun(db, "acme/api", 17, "headsha", opts, synthesis)
 	require.NoError(t, err)
 	require.True(t, created, "CI panel should be created")
-	panel, err := db.GetCIPanelByPRSHA("acme/api", 17, "headsha")
+	panel, err := cistore.GetCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	return panel, members, synth
 }
@@ -91,8 +94,8 @@ func TestCancelSynthesisCascades(t *testing.T) {
 
 	runUUID, members, synth := enqueueServerPanelRun(t, db, 2)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -115,8 +118,8 @@ func TestCancelSynthesisCascadesAfterRequestEnds(t *testing.T) {
 	// context before the handler loads the job.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := server.humaCancelJob(ctx, &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(ctx, &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -132,8 +135,8 @@ func TestCancelSynthesisBroadcastsEveryCanceledJob(t *testing.T) {
 	_, members, synth := enqueueServerPanelRun(t, db, 2)
 	_, eventCh := server.broadcaster.Subscribe("")
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -164,8 +167,8 @@ func TestCancelCISynthesisRetiresPanelMapping(t *testing.T) {
 
 	panel, members, synth := enqueueServerCIPanelRun(t, db, 1)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: synth.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: synth.ID},
 	})
 	require.NoError(t, err)
 
@@ -176,15 +179,15 @@ func TestCancelCISynthesisRetiresPanelMapping(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(storage.JobStatusCanceled, gotMember.Status, "member should be canceled")
 
-	_, err = db.GetActiveCIPanelByPRSHA("acme/api", 17, "headsha")
+	_, err = cistore.GetActiveCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.ErrorIs(t, err, sql.ErrNoRows, "canceled synthesis must not leave an active CI panel")
-	gotPanel, err := db.GetCIPanelByPRSHA("acme/api", 17, "headsha")
+	gotPanel, err := cistore.GetCIPanelByPRSHA(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	assert.Equal(panel.ID, gotPanel.ID)
 	assert.Nil(gotPanel.PostedAt, "canceled panel is not marked posted")
 	assert.NotNil(gotPanel.RetiredAt, "canceled panel is retired for throttle memory")
-	assertPanelRetireReason(t, db, panel.ID, "canceled")
-	attempt, err := db.GetReviewAttempt("acme/api", 17, "headsha")
+	jobtest.AssertPanelRetireReason(t, db, panel.ID, "canceled")
+	attempt, err := cistore.GetReviewAttempt(db, "acme/api", 17, "headsha")
 	require.NoError(t, err)
 	assert.Nil(attempt, "canceled CI panel deletes the reserved retry attempt")
 }
@@ -194,8 +197,8 @@ func TestCancelQueuedMemberReleasesSynthesis(t *testing.T) {
 
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 1)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: members[0].ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: members[0].ID},
 	})
 	require.NoError(t, err)
 
@@ -215,8 +218,8 @@ func TestCancelMemberDoesNotCascade(t *testing.T) {
 
 	runUUID, members, _ := enqueueServerPanelRun(t, db, 2)
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: members[0].ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: members[0].ID},
 	})
 	require.NoError(t, err)
 
@@ -239,12 +242,12 @@ func TestCancelGoalReviewBroadcastsGoalEvent(t *testing.T) {
 	job := createTestGoalReviewJob(t, db, t.TempDir())
 	_, events := server.broadcaster.Subscribe("")
 
-	_, err := server.humaCancelJob(t.Context(), &CancelJobInput{
-		Body: CancelJobRequest{JobID: job.ID},
+	_, err := server.humaCancelJob(t.Context(), &daemonapi.CancelJobInput{
+		Body: daemonapi.CancelJobRequest{JobID: job.ID},
 	})
 	require.NoError(t, err)
 
-	var event Event
+	var event daemonapi.Event
 	select {
 	case event = <-events:
 	default:
@@ -266,7 +269,7 @@ func TestListPanelRunReturnsFullRun(t *testing.T) {
 	runUUID, _, _ := enqueueServerPanelRun(t, db, memberCount)
 
 	// Mirror huma's query defaults for a request that omits id/limit/offset.
-	out, err := server.humaListJobs(t.Context(), &ListJobsInput{
+	out, err := server.humaListJobs(t.Context(), &daemonapi.ListJobsInput{
 		ID:       -1,
 		PanelRun: runUUID,
 		Limit:    limitNotProvided,

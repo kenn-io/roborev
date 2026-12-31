@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,7 +48,7 @@ func TestRestoreLegacyHistoryAndImport(t *testing.T) {
 			c, err := db.GetReviewByJobID(convertible.jobID)
 			require.NoError(t, err)
 			assert.NotContains(t, c.Output, "Unstructured historical review")
-			require.NoError(t, db.restoreLegacyReviews())
+			require.NoError(t, db.RestoreLegacyReviews())
 			records, err := db.UnresolvedLegacyReviews()
 			require.NoError(t, err)
 			var archiveID int64
@@ -77,41 +76,14 @@ func TestRestoreLegacyHistoryAndImport(t *testing.T) {
 	}
 }
 
-func TestLegacySyncCannotReplaceConvertedReview(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, t.TempDir(), "sync-head")
-	setStatus(t, env.db, env.job.ID, JobStatusDone)
-	incoming := PulledReview{
-		JobEnqueuedAt: storedJobEnqueuedAt(t, env.db, env.job.ID), JobSourceMachineID: storedJobSourceMachineID(t, env.db, env.job.ID),
-		UUID: testUUID("legacy-sync-document"), JobUUID: *env.job.UUID, Agent: "test", CreatedAt: time.Now(), UpdatedAt: time.Now(),
-		StructuredOutput: jsontext.Value(`{"schema_version":0,"legacy":{"markdown":"The write loses data.","recorded_verdict":null}}`),
-	}
-	require.NoError(t, env.db.UpsertPulledReview(incoming))
-	review, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, VerdictUnknown, review.Verdict())
-	records, err := env.db.UnresolvedLegacyReviews()
-	require.NoError(t, err)
-	require.Len(t, records, 1)
-	raw := jsontext.Value(`{"schema_version":1,"summary":"Converted.","findings":[]}`)
-	require.NoError(t, env.db.ResolveLegacyReview(records[0].ID, raw))
-	markReviewSynced(t, env.db, review.ID)
-	incoming.UpdatedAt = incoming.UpdatedAt.Add(time.Hour)
-	require.NoError(t, env.db.UpsertPulledReview(incoming))
-	converted, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Converted.", converted.StructuredOutput["summary"])
-	assert.Equal(t, review.ID, converted.ID)
-}
-
 func TestMigrateLegacySynthesisValidatesSources(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, t.TempDir(), "synthesis-head")
 	jobID := seedLegacyPanel(t, env, "legacy-source-check")
 	_, err := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, verdict_bool, uuid) VALUES (?, 'test', ?, 0, ?)`, jobID, legacyFindingsMarkdown, testUUID("legacy-source-check"))
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
-	require.NoError(t, env.db.restoreLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
+	require.NoError(t, env.db.RestoreLegacyReviews())
 	review, err := env.db.GetReviewByJobID(jobID)
 	require.NoError(t, err)
 	invalid := jsontext.Value(`{"schema_version":1,"summary":"Converted.","findings":[{"severity":"high","problem":"The write loses data.","fix":"Keep the old file.","location":null,"sources":[3]}]}`)
@@ -133,8 +105,8 @@ func TestRestoreSynthesisKeepsExistingFindings(t *testing.T) {
 	raw := `{"schema_version":2,"summary":"Existing assessment.","verdict":"fail","findings":[{"severity":"high","problem":"The write loses data.","fix":"Keep the old file.","location":null,"sources":[2]}]}`
 	_, err := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid) VALUES (?, 'test', 'Older rendered text without machine-readable attribution.', ?, 0, ?)`, jobID, raw, testUUID("existing-json-review"))
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
-	require.NoError(t, env.db.restoreLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
+	require.NoError(t, env.db.RestoreLegacyReviews())
 	review, err := env.db.GetReviewByJobID(jobID)
 	require.NoError(t, err)
 	assert.NotContains(t, review.Output, "Unstructured historical review")
@@ -154,16 +126,16 @@ func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
 	env := setupJobEnv(t, t.TempDir(), "restore-rollback")
 	first := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "first", "Historical prose.", nil, false)
 	second := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "second", "Other historical prose.", nil, false)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	require.NoError(t, env.db.MigrateLegacyReviews())
 	_, err := env.db.ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE INSERT ON reviews WHEN NEW.job_id = `+fmt.Sprint(second.jobID)+` BEGIN SELECT RAISE(ABORT, 'restore failed'); END`)
 	require.NoError(t, err)
-	require.ErrorContains(t, env.db.restoreLegacyReviews(), "restore failed")
+	require.ErrorContains(t, env.db.RestoreLegacyReviews(), "restore failed")
 	var count int
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews WHERE job_id IN (?, ?)`, first.jobID, second.jobID).Scan(&count))
 	assert.Zero(t, count)
 	_, err = env.db.ExecContext(t.Context(), `DROP TRIGGER fail_restore`)
 	require.NoError(t, err)
-	require.NoError(t, env.db.restoreLegacyReviews())
+	require.NoError(t, env.db.RestoreLegacyReviews())
 	for _, jobID := range []int64{first.jobID, second.jobID} {
 		_, err := env.db.GetReviewByJobID(jobID)
 		require.NoError(t, err)

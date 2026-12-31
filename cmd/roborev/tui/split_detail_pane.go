@@ -164,7 +164,7 @@ func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
 		for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
 			out = append(out, trunc(line))
 		}
-		out = append(out, trunc(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: cancel")))
+		out = append(out, trunc(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: close")))
 	} else {
 		out = append(out, trunc(statusStyle.Render("Fix (Tab to focus) | Plan first: "+planState)))
 

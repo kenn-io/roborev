@@ -10,13 +10,14 @@ import (
 	"io"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
 // RunFixGoal runs a foreground fix through the Codex App Server Goal API.
 func (a *CodexAgent) RunFixGoal(ctx context.Context, repoPath, objective, prompt string, output io.Writer) (string, error) {
-	if !effectiveAgentic(ctx, a.Agentic) || a.sandbox != nil || a.IgnoreUserConfig || untrustedCheckout(ctx) || isCIReview(ctx) {
+	if !effectiveAgentic(ctx, a.Agentic) || a.sandbox != nil || a.IgnoreUserConfig || launch.UntrustedCheckout(ctx) || launch.IsCIReview(ctx) {
 		return "", fmt.Errorf("goal mode requires a foreground agentic fix using the local Codex configuration")
 	}
 	if output == nil {
@@ -36,9 +37,9 @@ func (a *CodexAgent) RunFixGoal(ctx context.Context, repoPath, objective, prompt
 
 	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-	cmd.WaitDelay = streamingCLIWaitDelay
-	stdout := newStreamingBuffer()
+	tracker := launch.ConfigureSubprocess(ctx, cmd)
+	cmd.WaitDelay = launch.StreamingCLIWaitDelay
+	stdout := launch.NewStreamingBuffer()
 	defer stdout.Close()
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = stdout, &stderr
@@ -57,7 +58,7 @@ func (a *CodexAgent) RunFixGoal(ctx context.Context, repoPath, objective, prompt
 		_ = stdout.Close()
 		close(wait)
 	}()
-	stopClosingPipe := closeOnContextDone(ctx, stdout, tracker)
+	stopClosingPipe := launch.CloseOnContextDone(ctx, stdout, tracker)
 	defer stopClosingPipe()
 
 	client := codexGoalClient{in: stdin, out: bufio.NewReader(stdout), stream: output}

@@ -18,6 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 )
@@ -28,14 +31,14 @@ func TestStopReturnsWithHungShellHook(t *testing.T) {
 	}
 	server := setupTestServer(t)
 	var logs bytes.Buffer
-	server.hookRunner.logger = log.New(&logs, "", 0)
-	server.hookRunner.shutdownGrace = 200 * time.Millisecond
+	server.hookRunner.Logger = log.New(&logs, "", 0)
+	server.hookRunner.ShutdownGrace = 200 * time.Millisecond
 	marker := filepath.Join(t.TempDir(), "started")
-	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", ShellEscape(marker))
-	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
+	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", daemonapi.ShellEscape(marker))
+	server.hookRunner.CfgGetter = daemontest.NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
 		Event: "review.completed", Command: command,
 	}}})
-	server.broadcaster.Broadcast(Event{Type: "review.completed"})
+	server.broadcaster.Broadcast(daemonapi.Event{Type: "review.completed"})
 	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 3*time.Second, 10*time.Millisecond)
 	done := make(chan error, 1)
 	go func() { done <- server.Stop() }()
@@ -163,24 +166,24 @@ func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testenv.SetDataDir(t)
 		server := setupTestServer(t)
-		require.NoError(t, WriteRuntime(
-			DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
+		require.NoError(t, daemonapi.WriteRuntime(
+			daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
 			nil,
 			"test",
 			nil,
 		))
 
-		originalTimeout := shutdownCleanupTimeout
-		originalRetryInterval := shutdownCleanupRetryInterval
-		shutdownCleanupTimeout = 30 * time.Millisecond
-		shutdownCleanupRetryInterval = time.Millisecond
+		originalTimeout := daemonapi.ShutdownCleanupTimeout
+		originalRetryInterval := daemonapi.ShutdownCleanupRetryInterval
+		daemonapi.ShutdownCleanupTimeout = 30 * time.Millisecond
+		daemonapi.ShutdownCleanupRetryInterval = time.Millisecond
 		t.Cleanup(func() {
-			shutdownCleanupTimeout = originalTimeout
-			shutdownCleanupRetryInterval = originalRetryInterval
+			daemonapi.ShutdownCleanupTimeout = originalTimeout
+			daemonapi.ShutdownCleanupRetryInterval = originalRetryInterval
 		})
 
-		server.workerPool.wg.Add(1)
-		close(server.workerPool.readyCh)
+		server.workerPool.Wg.Add(1)
+		close(server.workerPool.ReadyCh)
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- server.Stop() }()
 		synctest.Wait()
@@ -190,11 +193,11 @@ func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
 
 		_, err = server.db.ExecContext(t.Context(), `DROP TABLE daemon_state`)
 		require.NoError(t, err)
-		server.workerPool.wg.Done()
+		server.workerPool.Wg.Done()
 
 		stopErr := <-stopDone
 		require.ErrorContains(t, stopErr, "clear shutdown drain state")
-		assert.NoFileExists(t, RuntimePath())
+		assert.NoFileExists(t, daemonapi.RuntimePath())
 	})
 }
 
@@ -207,7 +210,7 @@ func TestServerStartClearsInterruptedShutdownDrain(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
-	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	errCh, _ := startServerAndWaitForRuntime(t, server)
 
 	draining, err := db.IsShutdownDraining()
@@ -220,15 +223,15 @@ func TestStopKeepsRuntimePublishedUntilWorkersFinish(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		testenv.SetDataDir(t)
 		server := setupTestServer(t)
-		require.NoError(t, WriteRuntime(
-			DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
+		require.NoError(t, daemonapi.WriteRuntime(
+			daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"},
 			nil,
 			"test",
 			nil,
 		))
 
-		server.workerPool.wg.Add(1)
-		close(server.workerPool.readyCh)
+		server.workerPool.Wg.Add(1)
+		close(server.workerPool.ReadyCh)
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- server.Stop() }()
 
@@ -236,13 +239,13 @@ func TestStopKeepsRuntimePublishedUntilWorkersFinish(t *testing.T) {
 		draining, err := server.db.IsShutdownDraining()
 		require.NoError(t, err)
 		assert.True(t, draining)
-		assert.FileExists(t, RuntimePath())
+		assert.FileExists(t, daemonapi.RuntimePath())
 		assert.Empty(t, stopDone)
 
-		server.workerPool.wg.Done()
+		server.workerPool.Wg.Done()
 		stopErr := <-stopDone
 		require.NoError(t, stopErr)
-		assert.NoFileExists(t, RuntimePath())
+		assert.NoFileExists(t, daemonapi.RuntimePath())
 	})
 }
 
@@ -255,8 +258,8 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, runtime)
 
-	server.workerPool.wg.Add(1)
-	close(server.workerPool.readyCh)
+	server.workerPool.Wg.Add(1)
+	close(server.workerPool.ReadyCh)
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- server.Stop() }()
 
@@ -272,7 +275,7 @@ func TestStopKeepsBrowserAvailableUntilWorkersFinish(t *testing.T) {
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusOK, response.StatusCode)
 
-	server.workerPool.wg.Done()
+	server.workerPool.Wg.Done()
 	// Wait for graceful HTTP teardown too. net/http may wait for connections
 	// that have been accepted but have not sent request headers yet.
 	stopErr := <-stopDone

@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
     Button,
-    Modal,
+    ConfirmDialog,
     Notice,
     SearchInput,
     SettingsSection,
@@ -345,7 +345,13 @@
 
 {#if removing}
   {@const repo = removing}
-  <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
+  <ConfirmDialog
+    open
+    title={`Remove ${repo.name}?`}
+    confirmLabel="Remove"
+    onconfirm={() => remove(repo)}
+    oncancel={() => (removing = null)}
+  >
     <p class="path">{repo.review_origin}</p>
     <p class="confirm">
       This stops future automatic reviews of new commits, scheduled analysis,
@@ -353,16 +359,7 @@
       still finish. Manual reviews and CI polling remain available. Past reviews
       stay in Reviews. Your files and commits don't change.
     </p>
-    {#snippet footer()}
-      <Button label="Cancel" onclick={() => (removing = null)} />
-      <Button
-        label="Remove"
-        tone="danger"
-        surface="solid"
-        onclick={() => remove(repo)}
-      />
-    {/snippet}
-  </Modal>
+  </ConfirmDialog>
 {/if}
 
 <style>
