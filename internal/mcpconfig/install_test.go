@@ -26,14 +26,19 @@ func TestInstallCodexRejectsUnresolvableDataDir(t *testing.T) {
 	t.Chdir(dir)
 	require.NoError(t, os.Remove(dir))
 
-	_, err := Install(Options{Agent: skills.AgentCodex, ConfigPath: config})
+	opts := Options{Agent: skills.AgentCodex, ConfigPath: config}
+	_, err := Server(opts)
+	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
+	_, err = Install(opts)
 	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
 	assert.NoFileExists(t, config)
 }
 
 func TestCodexServerWithoutDataDir(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", "")
-	assert.Nil(t, Server(Options{Agent: skills.AgentCodex}).Env)
+	server, err := Server(Options{Agent: skills.AgentCodex})
+	require.NoError(t, err)
+	assert.Nil(t, server.Env)
 }
 
 func TestInstallMergesAndSwitchesTransports(t *testing.T) {
