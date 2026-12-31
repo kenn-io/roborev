@@ -107,13 +107,16 @@ export function createLogStore(opts: LogStoreOptions) {
         if (activeLogOwner !== logOwner || signal.aborted) return;
         const nextLine = logLineFromPayload(payload);
         if (!draft) {
-          const replayed = lines[replayIndex];
-          if (
-            replayed !== undefined &&
-            replayed.ts === nextLine.ts &&
-            replayed.text === nextLine.text &&
-            replayed.lineType === nextLine.lineType
-          ) {
+          const matches = (line: LogLine) =>
+            line.ts === nextLine.ts &&
+            line.text === nextLine.text &&
+            line.lineType === nextLine.lineType;
+          // The daemon replays only the tail still in its output buffer.
+          if (replayIndex === 0) {
+            const start = lines.findIndex(matches);
+            replayIndex = start < 0 ? lines.length : start;
+          }
+          if (replayIndex < lines.length && matches(lines[replayIndex]!)) {
             replayIndex += 1;
             continue;
           }
@@ -188,7 +191,6 @@ export function createLogStore(opts: LogStoreOptions) {
     activeLogOwner = logOwner;
     connectedJobId = jobId;
     streaming = true;
-    lines = [];
     if (previousOwner !== undefined) workflow.stopLog(previousOwner);
     void runStream(jobId, logOwner);
     return logOwner;

@@ -8,6 +8,8 @@
   }
   let { jobId, jobStatus }: Props = $props();
 
+  const id = $derived(jobId);
+  const status = $derived(jobStatus);
   const stores = getReviewStores();
   const logStore = stores.roborevLog;
   let viewer = $state<HTMLDivElement>();
@@ -23,15 +25,14 @@
   $effect(() => {
     if (!logStore) return;
     logStore.clear();
-    const id = jobId;
-    const status = jobStatus;
+    const currentId = id;
     if (status === "running" || status === "queued") {
       return whileVisible(() => {
-        const logOwner = logStore.startStreaming(id);
+        const logOwner = logStore.startStreaming(currentId);
         return () => logStore.stopStreaming(logOwner);
       });
     }
-    const logOwner = logStore.loadSnapshot(id);
+    const logOwner = logStore.loadSnapshot(currentId);
     return () => logStore.stopStreaming(logOwner);
   });
 

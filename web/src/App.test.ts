@@ -699,7 +699,7 @@ describe("App", () => {
     const streams: AbortSignal[] = [];
     let status = "running";
     const activeStreams = () => streams.filter((signal) => !signal.aborted);
-    const lines = ["Started"];
+    const lines = ["Started", "Recent"];
     renderAuthenticatedApp("/reviews/17", (url, input, init) => {
       if (url.pathname === "/api/jobs")
         return response(200, {
@@ -731,11 +731,15 @@ describe("App", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     expect(activeStreams()).toHaveLength(0);
 
+    // Only the tail is still in the daemon's buffer.
+    lines.shift();
     lines.push("Reviewing");
     hidden.mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
     await screen.findByText("Reviewing");
     expect(screen.getAllByText("Started")).toHaveLength(1);
+    expect(screen.getAllByText("Recent")).toHaveLength(1);
+    expect(streams).toHaveLength(2);
     expect(activeStreams()).toHaveLength(1);
 
     hidden.mockReturnValue(true);
