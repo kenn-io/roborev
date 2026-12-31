@@ -46,6 +46,10 @@ Installation does not start or restart the daemon.
 
 For Codex over stdio, setup saves the absolute path of `ROBOREV_DATA_DIR` if
 you've set it. Run setup again with the new path after moving your data.
+If you move back to the default folder, remove `ROBOREV_DATA_DIR` from
+`[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with
+the variable unset keeps the saved path.
+
 Codex forwards `ROBOREV_AUTH_KEY` or `ROBOREV_AUTH_KEY_FILE` by name. Setup
 never copies their values. If either is set, use `roborev agent setup --mcp`
 instead of `--print`, since `codex mcp add` can't forward variables by name.

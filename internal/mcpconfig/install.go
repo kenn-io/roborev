@@ -218,12 +218,6 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 			return nil, err
 		}
 		entry["command"], entry["args"] = server.Command, server.Args
-		if len(server.Env) > 0 {
-			entry["env"] = server.Env
-		}
-		if len(server.EnvVars) > 0 {
-			entry["env_vars"] = server.EnvVars
-		}
 	} else {
 		urlKey := "url"
 		if opts.Agent == skills.AgentGemini || opts.Agent == skills.AgentQwen {
