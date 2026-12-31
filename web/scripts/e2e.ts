@@ -179,15 +179,8 @@ export async function runBrowserTests(): Promise<number> {
     const controlOrigin = await listenLoopback(controlServer);
     assertRunning();
     const remoteResult = await run(
-      "bunx",
-      [
-        "playwright",
-        "test",
-        "--config",
-        "playwright.config.ts",
-        "--grep-invert",
-        "@local-session",
-      ],
+      "bun",
+      ["run", "test:e2e:web"],
       webRoot,
       {
         ROBOREV_E2E_CONTROL_ORIGIN: controlOrigin,
@@ -214,15 +207,8 @@ export async function runBrowserTests(): Promise<number> {
     }
 
     return await run(
-      "bunx",
-      [
-        "playwright",
-        "test",
-        "--config",
-        "playwright.config.ts",
-        "--grep",
-        "@local-session",
-      ],
+      "bun",
+      ["run", "test:e2e:local-session"],
       webRoot,
       {
         ROBOREV_E2E_CONTROL_ORIGIN: controlOrigin,

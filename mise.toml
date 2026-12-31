@@ -49,6 +49,12 @@ description = "Check that the generated API files match the daemon routes"
 tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
 run = "scripts/api-check.sh"
 
+[tasks.demo-db-python]
+description = "Run the program that docs/screenshots/prepare-demo-db.sh sends on standard input"
+raw = true
+quiet = true
+run = "uv run --no-project --no-config --managed-python python -"
+
 [tasks.test-kata-connection]
 description = "Test the connection to a real Kata daemon. Pass extra go test flags."
 tools = { "github:kenn-io/kata" = "latest" }

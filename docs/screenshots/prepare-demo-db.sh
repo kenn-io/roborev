@@ -30,15 +30,12 @@ echo "Destination: $DEST_DB"
 echo ""
 
 export SOURCE_DB DEST_DB
-# Run the sanitizer with the uv pinned in the repo's mise.lock and a uv-managed
-# Python, not whatever python3 is first on PATH. mise exec does not install
-# missing tools, so install first. mise -C changes the working directory, so
-# uv --directory restores it for relative paths in the environment.
-mise -C "$REPO_ROOT" install --quiet uv
-mise -C "$REPO_ROOT" exec -- uv run \
-  --directory "$PWD" --no-project --no-config \
-  --managed-python --python "$DEMO_PYTHON" \
-  python - <<'PY'
+# The task runs the sanitizer with the uv in the repo's mise.lock and a
+# uv-managed Python, not whatever python3 is first on PATH. mise -C changes the
+# working directory, so UV_WORKING_DIR restores it for relative paths in the
+# environment.
+export UV_WORKING_DIR="$PWD" UV_PYTHON="$DEMO_PYTHON"
+mise -C "$REPO_ROOT" run demo-db-python <<'PY'
 import json
 import os
 import pathlib
