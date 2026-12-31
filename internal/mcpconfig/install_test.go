@@ -16,6 +16,11 @@ import (
 	"go.kenn.io/roborev/internal/skills"
 )
 
+func TestCodexServerWithoutDataDir(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", "")
+	assert.Nil(t, Server(Options{Agent: skills.AgentCodex}).Env)
+}
+
 func TestInstallMergesAndSwitchesTransports(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", "reviews")
 	dirPath, err := filepath.Abs("reviews")
