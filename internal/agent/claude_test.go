@@ -512,20 +512,25 @@ func TestClaudeReviewPassesArgs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := mockAgentCLI(t, MockCLIOpts{
-				CaptureArgs: true,
-				StdoutLines: []string{`{"type":"result","result":"{\"findings\":[]}"}`},
+				CaptureArgs:  true,
+				CaptureStdin: true,
+				StdoutLines:  []string{`{"type":"result","result":"{\"findings\":[]}"}`},
 			})
 			a := NewClaudeAgent(mock.CmdPath)
 			if tt.resume {
 				a = a.WithSessionID("session-123").(*ClaudeAgent)
 			}
 			if tt.schema {
-				_, err := a.ReviewWithSchema(t.Context(), t.TempDir(), "deadbeef", "prompt", jsontext.Value(`{"type":"object"}`), nil)
+				_, err := a.ReviewWithSchema(t.Context(), t.TempDir(), "deadbeef", "Compare @file and @../file", jsontext.Value(`{"type":"object"}`), nil)
 				require.NoError(t, err)
 			} else {
-				_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+				_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "Compare @file and @../file", nil)
 				require.NoError(t, err)
 			}
+
+			stdin, err := os.ReadFile(mock.StdinFile)
+			require.NoError(t, err)
+			assert.Equal(t, `Compare @file and \@../file`, string(stdin))
 
 			args := readMockArgs(t, mock.ArgsFile)
 			if tt.resume {
