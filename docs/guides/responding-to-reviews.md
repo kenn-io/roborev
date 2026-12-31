@@ -28,8 +28,12 @@ roborev fix --batch                # Batch all open into one agent prompt
 ```
 
 The agent reads the review, applies changes, commits, and closes the review.
-This is a one-shot fix. For an iterative loop with re-review, see
-[Auto-Fix with Refine](/docs/guides/auto-fixing/).
+This is a one-shot fix of each review. For an iterative loop that waits for
+re-review, see [Auto-Fix with Refine](/docs/guides/auto-fixing/).
+
+Run without job IDs, `fix` also picks up new open reviews, including reviews of
+its own fix commits, and keeps going until none are left. There is no limit on
+the number of rounds. With job IDs, it fixes only those jobs.
 
 When a finding asks to restore prior behavior, the fix prompt directs the agent
 to inspect relevant repository history before editing. The reviewed git ref is
