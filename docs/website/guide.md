@@ -67,9 +67,7 @@ Each review stays open until you or an agent closes it.
 Press `y` in the TUI to copy a review and paste it into your coding session.
 Inside Claude Code or Codex, `/roborev-fix` pulls every open failing review on
 the branch, fixes valid findings, explains invalid ones, runs your tests, and
-closes each review. Without an open chat session, `roborev fix` hands the
-findings to an agent that applies changes and commits them; that new commit gets
-reviewed automatically.
+closes each review. The commit that fixes them gets reviewed automatically.
 
 → [Agent skills](https://roborev.io/docs/guides/agent-skills/),
 [Responding to reviews](https://roborev.io/docs/guides/responding-to-reviews/)
@@ -80,9 +78,8 @@ Run `roborev agent setup` to wire Claude Code and Codex with hooks, skills, and
 optional `--mcp` support. For Copilot CLI, Cursor, Factory Droid, Gemini CLI,
 Grok Build, Hermes, omp, Pi, Qwen, or ZCode, run `roborev agent hook install`. The daemon
 counts turns, commits, and failed reviews per session; once a threshold is
-reached, it tells the active agent which open review IDs to fix. Reminders never
-run `roborev fix` on their own, and `roborev agent hook snooze` pauses reminders
-when you need quiet.
+reached, it tells the active agent which open review IDs to fix.
+`roborev agent hook snooze` pauses reminders when you need quiet.
 
 ```toml
 # ~/.roborev/config.toml
@@ -95,19 +92,16 @@ failed_review_threshold = 1
 
 ## 06 / Refine the branch before opening a pull request
 
-`roborev refine` picks the oldest failed review on your branch, fixes it in an
-isolated worktree, commits the fix, waits for re-review, and repeats. Once every
-commit passes, it runs a whole-branch review and loops until everything passes
-or `--max-iterations` is reached. You can run the same cycle inside an agent
-session with `/roborev-refine`.
+Run `/roborev-refine` in your agent session. It reviews the whole branch, fixes
+the findings, commits, and re-reviews until everything passes or
+`--max-iterations` is reached.
 
-```sh
-roborev refine --max-iterations 5 --min-severity high
-roborev refine --list                # preview, change nothing
-roborev refine --since HEAD~3        # only the last three commits
+```text
+/roborev-refine --max-iterations 5
+/roborev-refine --since HEAD~3       # only the last three commits
 ```
 
-→ [Auto-fix with refine](https://roborev.io/docs/guides/auto-fixing/)
+→ [Agent skills](https://roborev.io/docs/guides/agent-skills/#refine-a-branch)
 
 ## 07 / Pick the reviewer per repo and per workflow
 

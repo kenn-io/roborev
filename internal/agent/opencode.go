@@ -15,12 +15,8 @@ import (
 var openCodeDriver = &cliDriver{
 	name:           "opencode",
 	defaultCommand: "opencode",
-	commandLine: func(a *cliAgent, _, planning bool) string {
-		args := openCodeBuildArgs(a)
-		if planning {
-			args = append(args, "--agent", "plan")
-		}
-		return a.Command + " " + strings.Join(args, " ")
+	commandLine: func(a *cliAgent, _ bool) string {
+		return a.Command + " " + strings.Join(openCodeBuildArgs(a), " ")
 	},
 	review: openCodeReview,
 }

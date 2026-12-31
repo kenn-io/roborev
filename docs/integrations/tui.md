@@ -56,9 +56,7 @@ branch.
 | `x` | Cancel running/queued job |
 | `r` | Rerun completed/failed/canceled job with its stored agent |
 | `R` | Choose another available agent, then rerun an ordinary terminal job |
-| `F` | Launch fix job (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
-| `T` | Switch to Tasks view (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
-| `o` | Column options (reorder, toggle visibility) and the Tasks workflow switch |
+| `o` | Column options (reorder, toggle visibility) |
 | `f` | Open filter (repo/branch tree) |
 | `b` | Open filter with branches expanded |
 | `h` | Toggle hide closed/failed/canceled |
@@ -351,34 +349,14 @@ Press `Enter` on a job to view its review.
 | `e` | Expand or collapse hidden findings |
 | `x` | Cancel running/queued job |
 | `r` | Rerun completed/failed/canceled job with its stored agent |
-| `F` | Open inline fix panel (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
 | `l` | View job log |
 | `p` | Switch between review/prompt |
 | `m` | View commit message |
 | `?` | Show all commands |
 | `Esc`, `q` | Back to queue |
 
-In the inline fix panel, press `Ctrl+P` to toggle **Plan first**, then `Enter`
-to submit. Planning runs in a separate disposable worktree and stores its text
-before implementation starts. Completed results show Plan and Implementation
-sections. The toggle resets when you submit or close the panel.
-
-## Background Tasks
-
-The TUI includes an optional workflow for running fix jobs, applying patches,
-and rebasing directly from the terminal. This is disabled by default. To enable
-it, set `tasks_enabled = true` under the `[advanced]` section in
-`~/.roborev/config.toml`, or turn on Tasks workflow in the options menu (`o`),
-which changes the same setting.
-
-See [Background Tasks](/docs/advanced/background-tasks/) for the full reference.
-
-!!! note
-
-    Most users should address review findings from their coding agent session using
-    [`/roborev-fix`](/docs/guides/agent-skills/) or
-    [`roborev fix`](/docs/commands/#fixing-reviews). The background tasks workflow
-    is intended for users who prefer to manage fixes entirely within the TUI.
+To fix findings, run [`/roborev-fix`](/docs/guides/agent-skills/) in your coding
+agent, or press `y` to copy the review and paste it there.
 
 ## Prompt View
 
@@ -530,8 +508,8 @@ The TUI is designed around a review, address, close cycle:
 1. Run `roborev tui` to open the interface
 1. Navigate to open reviews needing attention
 1. Press `Enter` to read the full review
-1. Address the findings: copy the review (`y`) into your agent, use
-    `/roborev-fix`, or run `roborev fix`
+1. Address the findings: copy the review (`y`) into your agent or use
+    `/roborev-fix`
 1. Press `a` to mark the review as closed
 1. Use `h` to hide closed items and focus on what remains
 

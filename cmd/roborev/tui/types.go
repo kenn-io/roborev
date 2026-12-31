@@ -29,12 +29,9 @@ const (
 	viewCommitMsg
 	viewHelp
 	viewLog
-	viewTasks               // Background fix tasks view
-	viewKindWorktreeConfirm // Confirm where to apply a patch
-	viewPatch               // Patch viewer for fix jobs
-	viewColumnOptions       // Column toggle modal
-	viewReleaseNotes        // Recent Roborev release notes
-	viewRerunAgent          // Agent picker for an ordinary job rerun
+	viewColumnOptions // Column toggle modal
+	viewReleaseNotes  // Recent Roborev release notes
+	viewRerunAgent    // Agent picker for an ordinary job rerun
 )
 
 // queuePrefetchBuffer is the number of extra rows to fetch beyond what's visible,
@@ -106,9 +103,8 @@ type colWidthCache struct {
 
 // Sentinel IDs for non-column toggles in the column options modal.
 const (
-	colOptionBorders       = -1
-	colOptionMouse         = -2
-	colOptionTasksWorkflow = -3
+	colOptionBorders = -1
+	colOptionMouse   = -2
 )
 
 // columnOption represents an item in the column options modal.
@@ -225,11 +221,7 @@ type reviewMsg struct {
 	// this command -- the fetch's true ORIGIN. handleReviewMsg's
 	// view-switch guard compares it against the view the user is on when
 	// the response lands, so a fetch can only pull the user into the
-	// review view from the view it was dispatched from. m.reviewFromView
-	// cannot serve that role: it is the RETURN target (where Esc goes back
-	// to), so a fetch dispatched from inside viewReview by arrow-key nav
-	// carries reviewFromView == viewQueue and would re-open the review
-	// after the user had already escaped back to the queue.
+	// review view from the view it was dispatched from.
 	dispatchedFrom viewKind
 	// fetchSeq is m.reviewFetchSeq captured at dispatch time by EVERY
 	// review-content fetch, follow or not (both dispatch entry points,
@@ -482,40 +474,6 @@ type reconnectMsg struct {
 	err      error
 }
 
-type fixJobsMsg struct {
-	jobs []storage.ReviewJob
-	err  error
-	gen  uint64 // fetch generation — discard if < model.fetchGen
-}
-
-type fixTriggerResultMsg struct {
-	// parentJobID and prompt echo a failed request so its text can be restored.
-	parentJobID int64
-	prompt      string
-	job         *storage.ReviewJob
-	err         error
-	warning     string // non-fatal issue (e.g. failed to mark stale job)
-}
-
-type applyPatchResultMsg struct {
-	jobID        int64
-	parentJobID  int64 // Parent review job (to mark closed on success)
-	success      bool
-	commitFailed bool // True only when patch applied but git commit failed (working tree is dirty)
-	err          error
-	rebase       bool   // True if patch didn't apply and needs rebase
-	needWorktree bool   // True if branch is not checked out and needs a worktree
-	confirmDir   string // Folder awaiting the user's confirmation
-	branch       string // Branch name (for worktree creation prompt)
-	worktreeDir  string // Non-empty if a temp worktree was kept for recovery
-}
-
-type patchMsg struct {
-	jobID int64
-	patch string
-	err   error
-}
-
 // panelMembersMsg delivers the side-fetched member rows for a panel run, or an
 // error. On error the handler leaves the panel uncached so a later expand
 // retries.
@@ -523,11 +481,6 @@ type panelMembersMsg struct {
 	runUUID uuid.UUID
 	members []storage.ReviewJob
 	err     error
-}
-
-type savePatchResultMsg struct {
-	path string
-	err  error
 }
 
 // ClipboardWriter is an interface for clipboard operations (allows mocking in tests)

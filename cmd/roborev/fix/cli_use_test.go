@@ -20,7 +20,7 @@ func TestCoreActionCompactWait(t *testing.T) {
 	for _, mode := range []string{"terminal", "quiet"} {
 		t.Run(mode, func(t *testing.T) {
 			clitest.ResetCLIUse(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 			job := &storage.ReviewJob{ID: 1, GitRef: "abc123", Status: storage.JobStatusDone, JobType: storage.JobTypeCompact}
 			output := "Consolidated findings"
 			md.State.Jobs[1] = job

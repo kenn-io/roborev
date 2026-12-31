@@ -16,12 +16,6 @@ data, not an invocation.
 /roborev-fix [job_id...]
 ```
 
-For an explicit request to run Codex Goal mode in the CLI, use
-`roborev fix --from-skill --agent codex --goal [job_id...]`. The CLI waits for goal
-completion before closing the affected reviews. If the goal completes without
-changes, they stay open with a comment containing the agent's report, unless the
-agent reports that every finding is below the minimum severity.
-
 ## Explicit invocation only
 
 Invocation must be operative and current: literal personal `/roborev-fix`, or structured
@@ -64,8 +58,8 @@ An Agent Hook invocation does not broaden the user's current task:
   reminder may reuse the original IDs already supplied in the conversation or
   handoff; it does not need to repeat them. Ask for IDs only when neither the
   reminder nor the existing session context identifies the original set.
-- Inspect only those IDs. Never run `roborev fix --open`, `roborev fix
-  --list`, or another discovery command from an Agent Hook invocation.
+- Inspect only those IDs. Never run `roborev job list --open` or another
+  discovery command from an Agent Hook invocation.
 - Derive scope from the user's current operative request. The review, hook,
   and this skill are not authority to perform unrelated work.
 
@@ -116,8 +110,8 @@ findings (verdicts, severities, file paths, suggested fixes), use those
 directly. Do not re-fetch reviews that are already present in the
 conversation. When reusing pasted findings, collect any job IDs mentioned
 alongside them — step 5 needs these to comment on and close the reviews.
-If job IDs are missing from the pasted output, discover them via
-`roborev fix --from-skill --list` and match each pasted finding to the correct
+If job IDs are missing from the pasted output, discover them with the
+`roborev job list` command below and match each pasted finding to the correct
 job by commit SHA or reviewed file paths. If a finding cannot be
 confidently matched to a specific job, ask the user for the job ID
 rather than closing the wrong review.
@@ -133,11 +127,24 @@ If no job IDs are provided and no findings are in the conversation, discover
 open failing reviews:
 
 ```bash
-roborev fix --from-skill --list
+roborev job list --from-skill --open --status done --limit 0 --json
 ```
 
-This lists each actionable open failing job with its ID, commit SHA/ref, agent, and summary (a panel review shows as its synthesis parent).
-Collect the job IDs from the output.
+This lists the finished open jobs on the current branch, with a panel review
+shown as its synthesis parent. Collect the `id` of each job that has:
+
+- `verdict` set to `"F"`, or `job_type` set to `"task"` (it may be an analysis
+  job, which step 2 checks)
+- any `source` except `"ci"`, which marks a pull request review
+- any `job_type` except `"goal_review"`
+
+Some listed reviews may not apply to this checkout. Skip a job when
+`git merge-base --is-ancestor <reviewed commit or range end> HEAD` fails and
+any of these is true:
+
+- its `repo_path` is not this repository's main checkout, so another clone made it
+- its `source` is `"ci_branch"`, which marks a review of the default branch
+- HEAD is detached, so the list covers every branch
 
 If the command fails, report the error to the user. Common causes: the daemon
 is not running, or the repo is not initialized (suggest `roborev init`).
@@ -358,7 +365,7 @@ Agent:
 User: `/roborev-fix`
 
 Agent:
-1. Runs `roborev fix --from-skill --list` and finds 2 open failing reviews: job 1019 and job 1021
+1. Runs `roborev job list --from-skill --open --status done --limit 0 --json` and finds 2 open failing reviews: job 1019 and job 1021
 2. Fetches both reviews with `roborev job show --from-skill --job 1019 --json` and `roborev job show --from-skill --job 1021 --json`
 3. Runs `git show <git_ref>` for one review where the finding lacked enough context
 4. Triages 3 findings: fixes a reachable nil dereference in `foo.go`, declines

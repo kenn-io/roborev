@@ -293,12 +293,10 @@ excluded_branch_patterns = ["worktree-agent-*", "release/*"]  # Branch globs to 
 # Legacy levels: fast, standard, thorough, maximum
 # Exact agent efforts: low, medium, high, xhigh, max
 review_reasoning = "thorough"  # For code reviews (default: thorough)
-refine_reasoning = "standard"  # For refine command (default: standard)
+fix_reasoning = "standard"     # For compact, panel synthesis, and analyze --fix (default: standard)
 
 # Severity filtering
 review_min_severity = "medium"  # Low findings are reported but do not fail reviews
-fix_min_severity = "medium"     # Skip low-severity findings in fix
-refine_min_severity = "medium"  # Skip low-severity findings in refine
 
 # Session reuse (experimental)
 reuse_review_session = true     # Resume prior agent sessions on same branch
@@ -338,25 +336,21 @@ max_chars = 50000
 | `hook_timeout_seconds` | int | Override the post-commit hook request timeout for this repo, in seconds. Useful for large repos where the daemon's enqueue git calls are slow. Read filesystem-only from this checkout's `.roborev.toml` (a linked worktree without its own file does not inherit the main checkout's value). Zero or negative values inherit the global / platform default |
 | `auto_close_passing_reviews` | bool | Automatically close reviews that pass, including reviews whose findings all fall below `review_min_severity` |
 | `review_reasoning` | string | Reasoning level for reviews. See [Reasoning Levels](#reasoning-levels) |
-| `refine_reasoning` | string | Reasoning level for refine. See [Reasoning Levels](#reasoning-levels) |
+| `fix_reasoning` | string | Reasoning level for compact, panel synthesis, and `analyze --fix`. See [Reasoning Levels](#reasoning-levels) |
 | `analyze_agent` | string | Default agent for analysis jobs |
 | `analyze_model` | string | Default model for analysis jobs |
 | `analyze_reasoning` | string | Default reasoning level for analysis jobs. See [Reasoning Levels](#reasoning-levels) |
 | `review_min_severity` | string | Lowest severity that fails a review: `critical`, `high`, `medium`, or `low`. Lower findings are still reported. Cascades: CLI flag > repo config > global config |
-| `fix_min_severity` | string | Minimum severity for `fix`: `critical`, `high`, `medium`, or `low` |
-| `refine_min_severity` | string | Minimum severity for `refine`: `critical`, `high`, `medium`, or `low` |
 | `reuse_review_session` | bool | (Experimental) Resume prior agent sessions on the same branch. See [Session Reuse](/docs/guides/reviewing-code/#session-reuse) |
 | `reuse_review_session_lookback` | int | Max recent session candidates to consider (default: unlimited). See [Session Reuse](/docs/guides/reviewing-code/#session-reuse) |
 | `review_agent_<level>` | string | Agent to use for reviews at specific reasoning level |
 | `review_model_<level>` | string | Model to use for reviews at specific reasoning level |
-| `refine_agent_<level>` | string | Agent to use for refine at specific reasoning level |
-| `refine_model_<level>` | string | Model to use for refine at specific reasoning level |
-| `fix_agent` | string | Agent to use for fix / analyze --fix |
-| `fix_agent_<level>` | string | Agent to use for fix at specific reasoning level |
-| `fix_model` | string | Model to use for fix / analyze --fix |
-| `fix_model_<level>` | string | Model to use for fix at specific reasoning level |
-| `fix_commit_author` | string | Author for fix-like commits, formatted as `Name <email>`. Applied directly to roborev-owned commits; prompt-only for foreground agent commits |
-| `fix_commit_co_authored_by` | array | `Co-authored-by` trailers for fix-like commits, each formatted as `Name <email>`. Applied directly to roborev-owned commits; prompt-only for foreground agent commits |
+| `fix_agent` | string | Agent for compact, panel synthesis, and `analyze --fix` |
+| `fix_agent_<level>` | string | Agent for those jobs at specific reasoning level |
+| `fix_model` | string | Model for compact, panel synthesis, and `analyze --fix` |
+| `fix_model_<level>` | string | Model for those jobs at specific reasoning level |
+| `fix_commit_author` | string | Author to request for `analyze --fix` commits, formatted as `Name <email>` |
+| `fix_commit_co_authored_by` | array | `Co-authored-by` trailers to request for `analyze --fix` commits, each formatted as `Name <email>` |
 | `security_agent` | string | Agent to use for `--type security` reviews |
 | `security_agent_<level>` | string | Agent for security reviews at specific reasoning level |
 | `security_model` | string | Model for security reviews |
@@ -367,8 +361,7 @@ max_chars = 50000
 | `design_model_<level>` | string | Model for design reviews at specific reasoning level |
 | `backup_agent` | string | Fallback agent if primary is unavailable or fails |
 | `review_backup_agent` | string | Fallback agent for reviews, including custom, lookahead, and test-value reviews |
-| `refine_backup_agent` | string | Fallback agent for refine |
-| `fix_backup_agent` | string | Fallback agent for fix and compact |
+| `fix_backup_agent` | string | Fallback agent for compact and `analyze --fix` |
 | `security_backup_agent` | string | Fallback agent for security reviews |
 | `design_backup_agent` | string | Fallback agent for design reviews |
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
@@ -406,34 +399,19 @@ and still inherit global co-authors. Set `fix_commit_author = ""` or
 `fix_commit_co_authored_by = []` in `.roborev.toml` to suppress a global value
 for that repo.
 
-The identity format must be `Name <email>`. roborev validates this before
-invoking Git so bare names fail with a config error instead of Git interpreting
-them as commit search patterns.
+The identity format must be `Name <email>`. Bare names fail with a config error.
 
-roborev applies these values directly when it owns the commit:
-
-- `roborev refine` commits
-- background fix patches applied from the TUI
-
-For foreground `roborev fix`, `roborev analyze --fix`, and batch fix flows, the
-agent creates the commit. roborev adds the configured author and trailer request
-to the agent prompt, but this is best-effort. It cannot remove trailers that the
-agent adds from its own Git configuration, so duplicate or unexpected
-`Co-authored-by` lines can still appear in agent-authored commits. Use `refine`
-or TUI-applied background fixes when deterministic trailers matter.
-
-Only the commit author is overridden. The committer remains the user and
-environment running `roborev`.
-
-`fix_commit_co_authored_by` uses `git commit --trailer`, which requires Git 2.32
-or newer. `fix_commit_author` uses Git's long-standing `--author` option and is
-not gated on trailer support.
+These settings apply to `roborev analyze --fix`, where the agent creates the
+commit. roborev adds the configured author and trailer request to the agent
+prompt, but this is best-effort. It cannot remove trailers that the agent adds
+from its own Git configuration, so duplicate or unexpected `Co-authored-by`
+lines can still appear.
 
 ### Fix Guidelines
 
-Use the global-only `fix_guidelines` setting to tell Agent Hook and foreground
-`roborev fix` and `roborev refine` agents how to evaluate review findings
-instead of blindly applying every suggestion:
+Use the global-only `fix_guidelines` setting to tell agents that receive an
+[Agent Hook](/docs/agent-hook/) reminder how to evaluate review findings instead
+of blindly applying every suggestion:
 
 ```toml
 # ~/.roborev/config.toml
@@ -443,16 +421,8 @@ project requirements. Explain findings that are intentionally not applied.
 """
 ```
 
-The value applies to direct fixes, batch fixes, fix commit retries, and refine
-agents addressing findings. Fix and refine planning also receive it with
-`--plan` or `--plan-only`. It appears at the end of triggered reminders for
-every Agent Hook profile. Missing or empty guidance preserves the existing
-automatic behavior. With guidance configured, direct `roborev fix` runs record
-whether changes were applied and preserve the agent's final explanation. Batch
-runs that make changes record a neutral batch outcome, while the agent report
-gives every job ID a fixed or skipped disposition. Runs that change nothing
-record "No changes applied" and the agent's report with or without guidance. See
-[Fixing Reviews](/docs/commands/#fixing-reviews) for when a review stays open.
+The value appears at the end of triggered reminders for every Agent Hook
+profile. Missing or empty guidance leaves the reminders unchanged.
 
 This key is not accepted in `.roborev.toml` and has no CLI or environment
 override. Agent Hook's `--config` option still controls profile thresholds and
@@ -782,20 +752,20 @@ review_model = "claude"
 review_model_fast = "claude-sonnet-4-5-20250929"
 review_model_thorough = "claude-opus-4-5-20251101"
 
-# Use different agents and models for refine
-refine_agent_fast = "gemini"
-refine_model_fast = "gemini-3-flash"
-refine_agent_thorough = "codex"
-refine_model_thorough = "gpt-5.5"
+# Use different agents and models for compact and panel synthesis
+fix_agent_fast = "gemini"
+fix_model_fast = "gemini-3-flash"
+fix_agent_thorough = "codex"
+fix_model_thorough = "gpt-5.5"
 ```
 
 Base keys use the pattern `{workflow}_agent` and `{workflow}_model` (e.g.
-`review_model`, `refine_agent`, `fix_agent`, `security_agent`, `design_model`)
-to set the default for each workflow. Level-specific keys override for a given
-reasoning level:
+`review_model`, `fix_agent`, `security_agent`, `design_model`) to set the
+default for each workflow. Level-specific keys override for a given reasoning
+level:
 
 - `{workflow}_model_{level}` or `{workflow}_agent_{level}`
-- `workflow` is `review`, `refine`, `fix`, `security`, or `design`
+- `workflow` is `review`, `fix`, `security`, or `design`
 - `level` is a legacy or exact value from [Reasoning Levels](#reasoning-levels)
 
 For compatibility, exact `low`, `high`, `xhigh`, and `max` routing falls back to
@@ -850,7 +820,7 @@ For such a review type the fallback hierarchy is:
     \> `codex` for agent selection, or the agent's own default model
 
 This block is consulted **only** for review types that lack dedicated fields.
-Types that have them — `review`, `refine`, `fix`, `security`, `design` — ignore
+Types that have them — `review`, `fix`, `security`, `design` — ignore
 `[analyze.<type>]` when running reviews and use their `{type}_agent` /
 `{type}_model` keys instead. So an `[analyze.security]` table written for
 `roborev analyze security` never changes `roborev review --type security`.
@@ -1222,13 +1192,6 @@ roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
-If the primary agent fails while planning or making changes, `fix` and `refine`
-retry the step with the backup and use it for the rest of the run. With `fix`,
-the backup continues from any edits the primary left in your checkout. `refine`
-retries implementation in a clean worktree and repairs failed hooks in your
-checkout. `fix --resume-session` and `fix --goal` don't switch agents mid-run.
-After a switch, `--model` doesn't apply to the backup.
-
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
 
@@ -1253,8 +1216,7 @@ You can also set backup agents per workflow:
 ```toml
 # ~/.roborev/config.toml
 review_backup_agent = "claude-code"   # Fallback for reviews
-refine_backup_agent = "codex"         # Fallback for refine
-fix_backup_agent = "claude-code"      # Fallback for fix and compact
+fix_backup_agent = "claude-code"      # Fallback for compact and analyze --fix
 ```
 
 Per-repo overrides work the same way in `.roborev.toml`:
@@ -1406,9 +1368,6 @@ excluded_commit_patterns = ["[skip review]", "wip:", "fixup!"]
 
 When reviewing a range, the range is skipped only if every commit in the range
 matches. Manually triggered reviews with `roborev review` are not affected.
-
-Like `roborev review`, `roborev refine` reviews excluded branches and commits
-because you asked for it.
 
 ### Exclude Patterns
 
@@ -1633,18 +1592,18 @@ and setup time, because the daemon initializes submodules and pulls Git LFS
 files in it. Checkout failures follow the normal job retry policy without
 falling back to running the agent in the source worktree.
 
-Checkout setup uses your normal Git configuration, as
-[refine's worktree](guides/auto-fixing.md#requirements) does. Credential
-helpers, `url.insteadOf` rewrites, and proxy settings from your global and
-system config apply, so private submodules clone the same way they do for you.
-Terminal prompts and askpass stay disabled, so the credential source has to be
-non-interactive, and Git hooks do not run during setup. CI review checkouts keep
-an isolated Git configuration, because they can check out pull requests from
-forks.
+Checkout setup uses your normal Git configuration. Credential helpers,
+`url.insteadOf` rewrites, and proxy settings from your global and system config
+apply, so private submodules clone the same way they do for you. Terminal
+prompts and askpass stay disabled, so the credential source has to be
+non-interactive; test it with
+`git -c core.askPass= ls-remote <submodule-url> HEAD`. Git hooks do not run
+during setup. CI review checkouts keep an isolated Git configuration, because
+they can check out pull requests from forks.
 
 Dirty reviews and their synthesis jobs continue to use the source checkout.
-Tasks, compact jobs, and background fixes keep their existing behavior. CI
-reviews already use detached checkouts and do not depend on this setting.
+Tasks and compact jobs keep their existing behavior. CI reviews already use
+detached checkouts and do not depend on this setting.
 
 ## Global Configuration
 
@@ -1656,7 +1615,7 @@ default_model = "gpt-5.5"  # Default LLM
 default_backup_model = "claude-sonnet-4-20250514"  # Model paired with default_backup_agent
 server_addr = "127.0.0.1:7373"
 max_workers = 4
-job_timeout_minutes = 30          # Per-job timeout in minutes; plan-first background fixes add an equal planning budget
+job_timeout_minutes = 30          # Per-job timeout in minutes
 hook_timeout_seconds = 30         # Post-commit hook request timeout (0 = platform default: 3, 30 on Windows)
 agent_quota_cooldown = "30m"      # Maximum quota cooldown after agent limits
 review_guidelines = "Global review instructions for every repo."
@@ -1703,7 +1662,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `web.auth_token_file` | string | - | Host-local file containing the browser token; mutually exclusive with `web.auth_token` | No |
 | `max_workers` | int | 4 | Number of parallel review workers. On reload, the daemon starts new workers right away; when the number drops, busy workers finish their current job before stopping. Starting the daemon with `--workers` fixes the count until restart | Yes |
 | `agent_memory_max_mb` | int | 0 | Fail a job when the resident memory (RSS) of its processes, added together, exceeds this many MiB. The daemon samples every 2 seconds, stops the job's processes, and fails the job without retry or backup agent; a breach in the CI checker keeps the finished review and marks its check failed. Shared pages count once per process, so the sum can read well above actual use. A job can overshoot between samples; wrap the daemon in a cgroup limit for a hard cap. A change applies to the next job. 0 disables the limit. Linux and macOS only | Yes |
-| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget. A job that times out moves to its backup agent without rerunning, and the backup gets a full timeout of its own; a timeout on the backup, or with no backup, fails the job | Yes |
+| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. A job that times out moves to its backup agent without rerunning, and the backup gets a full timeout of its own; a timeout on the backup, or with no backup, fails the job | Yes |
 | `isolate_reviews` | bool | false | Run committed reviews in daemon-owned detached checkouts; see [Isolated Review Checkouts](#isolated-review-checkouts) | Yes |
 | `review_avoid_author_agent` | bool | false | Use the backup agent when the review agent wrote the commits. See [Avoid the Author's Agent](#avoid-the-authors-agent) | Yes |
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
@@ -1728,8 +1687,6 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `integrations.kata.*` | table | disabled | Global-only explicit connection settings; see [Explicit Kata Connection](#explicit-kata-connection) | N/A |
 | `goal_review.kata_gate.default` | string | `block` | Global candidate-gate policy: `block`, `warn`, or `off`; see [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) | Yes |
 | `review_min_severity` | string | - | Default lowest severity that fails a review: `critical`, `high`, `medium`, or `low`. Lower findings are still reported | Yes |
-| `fix_min_severity` | string | - | Default minimum severity for `fix`: `critical`, `high`, `medium`, or `low` | Yes |
-| `refine_min_severity` | string | - | Default minimum severity for `refine`: `critical`, `high`, `medium`, or `low` | Yes |
 | `disable_codex_sandbox` | bool | false | Disable Codex `bwrap` sandboxing for systems where it is unavailable | Yes |
 | `hide_closed_by_default` | bool | false | Start TUI with closed/failed/canceled reviews hidden | N/A |
 | `tui.filter_repo` | bool | true | Auto-filter TUI to the current repo on startup | N/A |
@@ -2024,15 +1981,14 @@ conversion is unsupported.
 
 How roborev stores it:
 
-- Each job's prompt, a dirty review's frozen diff, and a fix job's patch live in
-    the `job_content` table, compressed with zstd. Prompts typically shrink to a
-    quarter of their size or less.
+- Each job's prompt and a dirty review's frozen diff live in the `job_content`
+    table, compressed with zstd. Prompts typically shrink to a quarter of their
+    size or less.
 - Listing and counting jobs reads only job metadata. The TUI and web job lists
     do not load prompts of finished jobs; other API callers get them only when
     they request them.
 - Each prompt is stored once, on its job. The prompt view of a review shows the
-    job's stored prompt. For a plan-first fix job, the generated plan appears in
-    the review output rather than in the prompt.
+    job's stored prompt.
 - Agent output logs are separate files under `logs/jobs/`.
 
 The first daemon start after upgrading from a release that stored prompts inline
@@ -2679,7 +2635,7 @@ ROBOREV_COLOR_MODE=dark roborev tui
 `NO_COLOR` is set, all ANSI color sequences are stripped regardless of
 `ROBOREV_COLOR_MODE`.
 
-In Windows Terminal, standalone commands such as `log`, `fix`, and `refine`
+In Windows Terminal, standalone commands such as `log` and `analyze --fix`
 attempt background detection once, provided standard input and output are
 console handles and no input is queued. They wait up to five seconds, matching
 termenv's Unix query timeout, then keep the dark palette if detection fails. The
@@ -2923,19 +2879,19 @@ its previous attempt telemetry and can reduce measured spend. This is an
 approximate routing budget, not an accounting ledger. Agent prices remain static
 estimates; they are not learned from historical costs.
 
-Fresh review, range, dirty, task/analysis, insights, compact and background fix
-jobs can be routed, including jobs with an explicit `--agent`. Explicit
-model/provider requests, nonempty sessions (including automatic session reuse),
-panel/CI execution choices, requests using the offline `test` agent, frozen
-experiment assignments, retries, quota failover, classification and synthesis
-preserve their selected execution contract. Their recorded costs still
-contribute to spend. Substitutions use the new adapter's default model and
-provider, or a model explicitly paired with the configured backup. When routing
-selects that backup, the original agent becomes the failover target for this
-attempt. A manual rerun on this daemon restores the pre-budget agent and backup
-settings, resolves its model again, and applies the current budget. Selecting an
-agent explicitly for the rerun replaces that original choice. The routing lock
-and original choices are local scheduling state and are not synced to other
+Fresh review, range, dirty, task/analysis, insights, and compact jobs can be
+routed, including jobs with an explicit `--agent`. Explicit model/provider
+requests, nonempty sessions (including automatic session reuse), panel/CI
+execution choices, requests using the offline `test` agent, frozen experiment
+assignments, retries, quota failover, classification and synthesis preserve
+their selected execution contract. Their recorded costs still contribute to
+spend. Substitutions use the new adapter's default model and provider, or a
+model explicitly paired with the configured backup. When routing selects that
+backup, the original agent becomes the failover target for this attempt. A
+manual rerun on this daemon restores the pre-budget agent and backup settings,
+resolves its model again, and applies the current budget. Selecting an agent
+explicitly for the rerun replaces that original choice. The routing lock and
+original choices are local scheduling state and are not synced to other
 machines.
 
 The daemon applies config reloads to subsequent job decisions. Spend is cached
@@ -2966,32 +2922,13 @@ allow_unsafe_agents = true
     This makes all review operations potentially write to your codebase. Use with
     caution. It's generally safer to enable agentic mode per-job with `--agentic`.
 
-### Advanced Section
-
-The `[advanced]` section controls opt-in features that are not part of the
-default workflow.
-
-```toml
-# ~/.roborev/config.toml
-[advanced]
-tasks_enabled = true   # Enable background tasks in the TUI
-```
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `tasks_enabled` | bool | false | Enable the TUI background tasks workflow (fix jobs, patch application, rebasing) |
-
-When enabled, the TUI exposes the `F` (fix) and `T` (tasks) shortcuts for
-launching fix jobs and managing patches. See
-[Background Tasks](/docs/advanced/background-tasks/) for the full reference.
-
 ### Codex Review Options
 
 The `[agent.codex]` section controls Codex-specific behavior for review jobs.
 Both options default to `true` so Codex reviews start from a clean state without
 skill instructions or user-level Codex config. User-config isolation also
 applies to non-agentic stored-prompt jobs, including `analyze`, `run`, and
-insights. Agentic stored-prompt jobs and fix jobs keep loading user config.
+insights. Agentic stored-prompt jobs keep loading user config.
 
 ```toml
 # ~/.roborev/config.toml
@@ -3019,8 +2956,8 @@ loading your `~/.codex/config.toml`, which also means a custom `model_provider`
 and its `[model_providers.*]` block defined there are not applied. To inject
 specific Codex options without loading your full user config, define an
 `[agent.codex.config]` table. Every key under it is passed to Codex as a
-`-c key=value` override on **every** Codex job (review, fix, refine, analyze),
-and these overrides apply even when `--ignore-user-config` is in effect.
+`-c key=value` override on **every** Codex job (review, compact, analyze), and
+these overrides apply even when `--ignore-user-config` is in effect.
 
 The table mirrors Codex's own `config.toml`, so you can declare a custom
 provider and select it:
@@ -3422,7 +3359,7 @@ Set per-command with `--reasoning`, or per-repo in `.roborev.toml`:
 
 ```bash
 roborev review --reasoning low    # Exact native low effort
-roborev refine --reasoning high   # Exact native high effort
+roborev run --reasoning high "..."  # Exact native high effort
 roborev review --reasoning xhigh  # Exact native xhigh effort
 ```
 

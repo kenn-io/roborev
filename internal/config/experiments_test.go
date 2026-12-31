@@ -509,6 +509,16 @@ func TestValidateExperimentConfigs(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("ignores unknown repo settings", func(t *testing.T) {
+		raw := map[string]any{"refine_agent": "codex"}
+		global := &Config{Experiments: map[string]ExperimentDefinition{
+			"clean-v1": testExpDef(true, 0.5, map[string]any{"review_reasoning": "high"}),
+		}}
+		require.NoError(t, ValidateExperimentConfigs(global, &RepoConfig{}, raw, nil))
+		_, err := WorkflowExperimentArms(ExperimentWorkflowReview, global, &RepoConfig{}, raw)
+		require.NoError(t, err)
+	})
+
 	t.Run("allows repo enablement-only override", func(t *testing.T) {
 		err := ValidateRepoExperimentConfigs(
 			&RepoConfig{Experiments: map[string]ExperimentDefinition{"global-v1": {Enabled: new(false)}}},

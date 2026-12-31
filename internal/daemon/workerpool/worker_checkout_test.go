@@ -317,7 +317,6 @@ func TestPrepareLocalReviewCheckout(t *testing.T) {
 		{name: "dirty", kind: storage.JobTypeDirty, ref: "dirty", global: true},
 		{name: "task", kind: storage.JobTypeTask, ref: "analysis", global: true},
 		{name: "compact", kind: storage.JobTypeCompact, ref: "compact", global: true},
-		{name: "fix", kind: storage.JobTypeFix, ref: head, global: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(caller, ".roborev.toml")

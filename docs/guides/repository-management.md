@@ -201,14 +201,12 @@ roborev repo delete old-project   # Remove one you no longer need
 
 Two clones with the same repository identity share commit and range reviews. For
 example, after a review in one clone, `roborev job show HEAD` in another clone
-at the same commit shows that review. `job wait` and `refine` use the same
-history. A new review can use earlier findings and comments from either clone.
-Each run keeps its own job ID, comments, and open or closed state.
+at the same commit shows that review. `job wait` uses the same history. A new
+review can use earlier findings and comments from either clone. Each run keeps
+its own job ID, comments, and open or closed state.
 
-Without job IDs, `roborev fix` also finds open reviews from other clones. If a
-review names a branch, this clone's local branch of that name must contain the
-reviewed commit or range endpoint. Otherwise, this clone only needs to have that
-commit.
+Without job IDs, the `roborev-fix` skill also finds open reviews from other
+clones when your branch contains the reviewed commit or range endpoint.
 
 A valid `.roborev-id` takes precedence and matches exactly. Otherwise roborev
 uses the Git remote, preferring `origin`. HTTPS, `ssh://`, and
@@ -219,9 +217,8 @@ ID, each independent clone keeps its own history. Linked worktrees use the main
 checkout.
 
 Each checkout still owns its hooks, working files, and uncommitted reviews.
-Shared history includes compacted reviews, but `roborev fix` skips those from
-other clones. Use `job list --repo <path>` or `job search --repo <path>` to
-narrow results to that checkout.
+Shared history includes compacted reviews. Use `job list --repo <path>` or
+`job search --repo <path>` to narrow results to that checkout.
 
 When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
 checkout with the same remote, including SSH and HTTPS addresses for the same
@@ -280,7 +277,6 @@ cd ~/projects/myapp-feature
 
 # Reviews work normally, stored under the main repo
 roborev review --branch
-roborev refine
 roborev tui
 ```
 
@@ -293,12 +289,9 @@ When running commands from a worktree:
     you're in
 - The TUI review screen displays the branch stored with the review, not the
     active worktree branch
-- `roborev fix --open` filters to reviews reachable from the current worktree's
-    HEAD
 - `roborev review --branch` resolves the repository root, branch, and commit
     range from the linked worktree that invoked it, even if shared Git
     configuration points at a sibling checkout
-- `refine` correctly finds and addresses reviews for commits in any worktree
 - Review timeouts (`job_timeout_minutes`), auto-close of passing reviews,
     automatic design review, and `roborev report insights` use that worktree's
     `.roborev.toml`.

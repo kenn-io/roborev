@@ -194,18 +194,15 @@ func SetupFastPolling(t *testing.T) {
 
 	origPollStart := lifecycle.PollStartInterval
 	origPollMax := lifecycle.PollMaxInterval
-	origDaemonPoll := daemonapi.DefaultPollInterval
 	origProbeRetry := lifecycle.EnsureProbeRetryDelay
 
 	lifecycle.PollStartInterval = 1 * time.Millisecond
 	lifecycle.PollMaxInterval = 1 * time.Millisecond
-	daemonapi.DefaultPollInterval = 1 * time.Millisecond
 	lifecycle.EnsureProbeRetryDelay = 1 * time.Millisecond
 
 	t.Cleanup(func() {
 		lifecycle.PollStartInterval = origPollStart
 		lifecycle.PollMaxInterval = origPollMax
-		daemonapi.DefaultPollInterval = origDaemonPoll
 		lifecycle.EnsureProbeRetryDelay = origProbeRetry
 	})
 }

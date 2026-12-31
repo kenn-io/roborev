@@ -9,36 +9,23 @@ addressed, giving you a clear picture of what still needs attention across all
 your branches.
 
 Reviews are designed to be fed back into your AI coding agent sessions to
-address findings. The quickest way is `roborev fix`, which runs an agent to
-apply changes automatically. You can also copy reviews into an agent session
-manually, or add comments for context. Once a finding is resolved, close the
-review in the TUI (`a`) or via `roborev job close` to remove it from your
-backlog.
+address findings. The quickest way is the `/roborev-fix` skill. You can also
+copy reviews into an agent session manually, or add comments for context. Once a
+finding is resolved, close the review in the TUI (`a`) or via
+`roborev job close` to remove it from your backlog.
 
-## Auto-Fix with `roborev fix`
+## Fixing from Your Coding Agent
 
-Let an agent address findings automatically. `roborev fix` runs **synchronously
-in the foreground**: it blocks until the agent finishes and applies changes
-directly to your working tree.
+Run the `/roborev-fix` skill (Codex: `$roborev-fix`) to have your agent check
+each finding, fix the valid ones, commit, and close the reviews:
 
-```bash
-roborev fix                        # Fix all open reviews on this branch
-roborev fix 123                    # Fix a specific review by job ID
-roborev fix --batch                # Batch all open into one agent prompt
+```
+/roborev-fix          # All open reviews on this branch
+/roborev-fix 123      # A specific review by job ID
 ```
 
-The agent reads the review, applies changes, commits, and closes the review.
-This is a one-shot fix of each review. For an iterative loop that waits for
-re-review, see [Auto-Fix with Refine](/docs/guides/auto-fixing/).
-
-Run without job IDs, `fix` also picks up new open reviews, including reviews of
-its own fix commits, and keeps going until none are left. There is no limit on
-the number of rounds. With job IDs, it fixes only those jobs.
-
-When a finding asks to restore prior behavior, the fix prompt directs the agent
-to inspect relevant repository history before editing. The reviewed git ref is
-included when available so established identifiers, schema object names, public
-APIs, paths, and migration semantics can be preserved when still compatible.
+To re-review and fix the whole branch until it passes, use `/roborev-refine`.
+See [Agent Skills](/docs/guides/agent-skills/) for both.
 
 ## Copying Reviews
 
@@ -93,8 +80,8 @@ roborev job comment <review-id>
 # Opens $VISUAL or $EDITOR for multi-line input
 ```
 
-A comment on a commit also shows with that commit's panel review, and
-`roborev fix` gives it to the agent.
+A comment on a commit also shows with that commit's panel review, and the
+`roborev-fix` skill gives it to the agent.
 
 ## How Comments Are Used
 

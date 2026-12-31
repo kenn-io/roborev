@@ -719,50 +719,6 @@ func (o *GoalReviewRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
-// MarkJobAppliedRequestOptions is the options needed to make a request to MarkJobApplied.
-type MarkJobAppliedRequestOptions struct {
-	Body *MarkJobAppliedBody
-}
-
-// Validate validates all the fields in the options.
-// Use it if fields validation was not run.
-func (o *MarkJobAppliedRequestOptions) Validate() error {
-	var errors runtime.ValidationErrors
-
-	if o.Body != nil {
-		if v, ok := any(o.Body).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("Body", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-
-	return errors
-}
-
-// GetPathParams returns the path params as a map.
-func (o *MarkJobAppliedRequestOptions) GetPathParams() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetQuery returns the query params as a map.
-func (o *MarkJobAppliedRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetBody returns the payload in any type that can be marshalled to JSON by the client.
-func (o *MarkJobAppliedRequestOptions) GetBody() any {
-	return o.Body
-}
-
-// GetHeader returns the headers as a map.
-func (o *MarkJobAppliedRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
-}
-
 // CancelJobRequestOptions is the options needed to make a request to CancelJob.
 type CancelJobRequestOptions struct {
 	Body *CancelJobBody
@@ -804,50 +760,6 @@ func (o *CancelJobRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *CancelJobRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
-}
-
-// CreateFixJobRequestOptions is the options needed to make a request to CreateFixJob.
-type CreateFixJobRequestOptions struct {
-	Body *CreateFixJobBody
-}
-
-// Validate validates all the fields in the options.
-// Use it if fields validation was not run.
-func (o *CreateFixJobRequestOptions) Validate() error {
-	var errors runtime.ValidationErrors
-
-	if o.Body != nil {
-		if v, ok := any(o.Body).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("Body", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-
-	return errors
-}
-
-// GetPathParams returns the path params as a map.
-func (o *CreateFixJobRequestOptions) GetPathParams() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetQuery returns the query params as a map.
-func (o *CreateFixJobRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetBody returns the payload in any type that can be marshalled to JSON by the client.
-func (o *CreateFixJobRequestOptions) GetBody() any {
-	return o.Body
-}
-
-// GetHeader returns the headers as a map.
-func (o *CreateFixJobRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -989,94 +901,6 @@ func (o *GetJobOutputRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *GetJobOutputRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
-}
-
-// GetJobPatchRequestOptions is the options needed to make a request to GetJobPatch.
-type GetJobPatchRequestOptions struct {
-	Query *GetJobPatchQuery
-}
-
-// Validate validates all the fields in the options.
-// Use it if fields validation was not run.
-func (o *GetJobPatchRequestOptions) Validate() error {
-	var errors runtime.ValidationErrors
-
-	if o.Query != nil {
-		if v, ok := any(o.Query).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("Query", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-
-	return errors
-}
-
-// GetPathParams returns the path params as a map.
-func (o *GetJobPatchRequestOptions) GetPathParams() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetQuery returns the query params as a map.
-func (o *GetJobPatchRequestOptions) GetQuery() (map[string]any, error) {
-	return runtime.AsMap[any](o.Query)
-}
-
-// GetBody returns the payload in any type that can be marshalled to JSON by the client.
-func (o *GetJobPatchRequestOptions) GetBody() any {
-	return nil
-}
-
-// GetHeader returns the headers as a map.
-func (o *GetJobPatchRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
-}
-
-// MarkJobRebasedRequestOptions is the options needed to make a request to MarkJobRebased.
-type MarkJobRebasedRequestOptions struct {
-	Body *MarkJobRebasedBody
-}
-
-// Validate validates all the fields in the options.
-// Use it if fields validation was not run.
-func (o *MarkJobRebasedRequestOptions) Validate() error {
-	var errors runtime.ValidationErrors
-
-	if o.Body != nil {
-		if v, ok := any(o.Body).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("Body", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-
-	return errors
-}
-
-// GetPathParams returns the path params as a map.
-func (o *MarkJobRebasedRequestOptions) GetPathParams() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetQuery returns the query params as a map.
-func (o *MarkJobRebasedRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetBody returns the payload in any type that can be marshalled to JSON by the client.
-func (o *MarkJobRebasedRequestOptions) GetBody() any {
-	return o.Body
-}
-
-// GetHeader returns the headers as a map.
-func (o *MarkJobRebasedRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 

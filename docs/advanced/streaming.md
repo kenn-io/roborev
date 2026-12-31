@@ -235,7 +235,6 @@ streaming or raw-byte endpoints, use the hand-written helpers:
 |--------|----------|
 | `GetJobLogRaw` | `/api/job/log` |
 | `GetJobOutputRaw` | `/api/job/output` |
-| `GetJobPatchRaw` | `/api/job/patch` |
 | `StreamEventsRaw` | `/api/stream/events` |
 | `SyncNowRaw` | `/api/sync/now` |
 

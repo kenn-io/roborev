@@ -1013,7 +1013,10 @@ func TestIntegration_SyncLookbackDoesNotRevertAppliedFixJob(t *testing.T) {
 	localFixJob := requireLocalJobByUUID(t, nodeA.DB, fixJob.UUID)
 	assert.Equal(t, storage.JobStatusDone, localFixJob.Status)
 
-	require.NoError(t, nodeA.DB.MarkJobApplied(localFixJob.ID))
+	// A machine on an older release can still mark a fix job applied.
+	_, err = nodeA.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'applied', updated_at = ? WHERE id = ?`,
+		time.Now().Format(time.RFC3339), localFixJob.ID)
+	require.NoError(t, err)
 
 	_, err = nodeA.Worker.SyncNow()
 	require.NoError(t, err)

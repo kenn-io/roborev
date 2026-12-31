@@ -63,7 +63,7 @@ func TestKataCreateRequestFindings(t *testing.T) {
 	assert.Equal(t, 4, *req.Priority) // configured priority wins
 	assert.Contains(t, req.Labels, "team")
 	assert.Contains(t, req.Labels, "review-finding")
-	assert.Contains(t, req.Body, "roborev fix 9")
+	assert.Contains(t, req.Body, "/roborev-fix 9")
 	assert.Contains(t, req.Body, "bad")
 	assert.Contains(t, req.Body, "\n\nFix:")
 }

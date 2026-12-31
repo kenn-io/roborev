@@ -1009,8 +1009,8 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 	t.Chdir(link)
 
 	var got daemonapi.EnqueueRequest
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return true
@@ -1213,8 +1213,8 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 
 	t.Run("qualified branch command sends short name", func(t *testing.T) {
 		var got daemonapi.EnqueueRequest
-		md, _ := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+		md, _ := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 					t.Errorf("decode enqueue request: %v", err)
 					w.WriteHeader(http.StatusBadRequest)

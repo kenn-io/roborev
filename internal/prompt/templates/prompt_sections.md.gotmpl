@@ -171,39 +171,3 @@ Reviewing {{if gt .Count 0}}{{.Count}}{{else}}{{len .Entries}}{{end}} commits:
 {{define "inline_diff"}}```diff
 {{.Body}}```
 {{end}}
-{{define "address_tool_attempts"}}{{if .ToolAttempts}}## Previous Addressing Attempts
-
-The following are previous attempts to address this or related reviews.
-Learn from these to avoid repeating approaches that didn't fully resolve the issues.
-Be pragmatic - if previous attempts were rejected for being too minor, make more substantive fixes.
-If they were rejected for being over-engineered, keep it simpler.
-
-{{range .ToolAttempts}}--- Attempt by {{.Responder}}{{if .When}} at {{.When}}{{end}} ---
-{{.Response}}
-
-{{end}}{{end}}{{end}}
-{{define "address_user_comments"}}{{if .UserComments}}## User Comments
-
-The following comments were left by the developer on this or a related review.
-Take them into account when applying fixes — they may flag false
-positives, provide additional context, or request specific approaches.
-
-{{range .UserComments}}**{{.Responder}}**{{if .When}} ({{.When}}){{end}}:
-{{.Response}}
-
-{{end}}{{end}}{{end}}
-{{define "address_kata_discussion"}}{{if .KataDiscussion}}## Kata Finding Discussions
-
-{{.KataDiscussion}}
-
-{{end}}{{end}}
-{{define "address_findings"}}{{if .SeverityFilter}}{{.SeverityFilter}}
-{{end}}## Review Findings to Address (Job {{.JobID}})
-
-{{.ReviewFindings}}
-
-{{if .OriginalDiff}}## Original Commit Diff (for context)
-
-```diff
-{{.OriginalDiff}}```
-{{end}}{{end}}

@@ -6,16 +6,13 @@ import (
 	"net/http"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/kata"
-	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -32,7 +29,7 @@ func executeKataCmd(t *testing.T, args ...string) (string, string, error) {
 
 func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 	edited := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "42", r.URL.Query().Get("job_id"))
@@ -104,7 +101,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 
 func TestKataCreateAndIncompleteError(t *testing.T) {
 	var state, msg string
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/publish": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			var req daemonapi.KataPublishRequest
@@ -147,7 +144,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 
 func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 	var got daemonapi.KataCommentRequest
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/kata/comment": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			assert.NoError(t, json.UnmarshalRead(r.Body, &got))
@@ -249,32 +246,4 @@ func TestRenderKataDiscussionShowsRefuteReasons(t *testing.T) {
 	assert.NotContains(t, text, "roborev-refute:v1")
 	assert.Contains(t, text, "Kata refute by bob (C0000000000000000000000003) [invalid reason]")
 	assert.Contains(t, text, "Raw body kept visible.")
-}
-
-func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T) {
-	wantUUID := uuid.New()
-	otherUUID := uuid.New()
-	var returnedUUID *uuid.UUID
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		Routes: map[string]http.HandlerFunc{"/api/kata/discussion": func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, daemonapi.KataDiscussionResponse{
-				State:      "complete",
-				JobID:      42,
-				ReviewUUID: returnedUUID,
-				Roots:      []kata.FindingRoot{},
-				PromptText: "Kata finding discussions",
-			})
-		}},
-	})
-
-	addr := lifecycle.GetDaemonEndpoint().BaseURL()
-	job := &storage.ReviewJob{ID: 42}
-	review := &storage.Review{JobID: 42, UUID: &wantUUID}
-
-	returnedUUID = &otherUUID
-	assert.Empty(t, fetchKataDiscussionPromptForJob(t.Context(), addr, job, review))
-
-	returnedUUID = &wantUUID
-	assert.Equal(t, "Kata finding discussions", fetchKataDiscussionPromptForJob(t.Context(), addr, job, review))
 }

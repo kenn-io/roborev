@@ -13,8 +13,7 @@ iteration limit is reached.
 Unlike `/roborev-fix` (single-pass fix without re-review), refine closes the
 loop by re-reviewing after each fix to verify the findings are resolved.
 
-This skill should perform the refine workflow inside the current coding agent
-CLI. Do not simply shell out to `roborev refine`.
+Perform the refine workflow inside the current coding agent session.
 
 ## Usage
 
@@ -33,9 +32,6 @@ behavior and must not run roborev.
 - `--branch <name>`: validate that the current branch matches before refining
 - `--max-iterations <n>`: maximum fix-review cycles (default: 10)
 - `--stop-on-stall`: stop at either stall advisory, leaving the new review open
-
-This skill intentionally focuses on the current branch flow. It does not expose
-`roborev refine --all-branches` or `roborev refine --list`.
 
 ## Sandbox access
 
@@ -72,8 +68,7 @@ work. If it does not, stop and tell the user.
 If `--since` is provided, use the since-scoped review snippets below; they store the raw value safely, verify it resolves to a valid commit and is an ancestor of `HEAD`, then run the review in the same shell invocation.
 
 If `--since` is not provided, ensure you are not refining the default branch.
-This matches `roborev refine`, which refuses to run on the default branch
-without `--since`.
+On the default branch, stop and ask the user for `--since`.
 
 Parse `--max-iterations` if provided (default: 10). This is the maximum number
 of fix-review cycles, not the total number of reviews.
@@ -97,8 +92,7 @@ or, if `--since` was not provided:
 roborev review --from-skill --branch --wait
 ```
 
-`--since` is the closest manual equivalent to `roborev refine --since`.
-`--branch` reviews the current branch relative to its merge-base.
+`--since` reviews the commits after the one given. `--branch` reviews the current branch relative to its merge-base.
 
 **Note:** `--wait` exits with code 1 when the verdict is Fail. This is
 expected. Always capture the command output regardless of exit code and inspect

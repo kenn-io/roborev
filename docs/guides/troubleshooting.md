@@ -81,7 +81,7 @@ Existing valid JSON remains authoritative. Recognized Markdown becomes
 structured findings. Other text returns as an **unstructured historical
 review**, with its original Markdown, recorded verdict, and open/closed state.
 These records remain readable in the CLI, TUI, and web app, searchable and
-exportable, and usable by `roborev fix`. Unavailable finding counts do not mean
+exportable, and usable by `/roborev-fix`. Unavailable finding counts do not mean
 there were no findings.
 
 To convert an unstructured record, give an agent the

@@ -175,7 +175,6 @@ var cliSearchTasks = []struct{ query, command string }{
 	{"check available providers", "roborev agent check"},
 	{"get a configuration value", "roborev config get"},
 	{"report review spending", "roborev report cost"},
-	{"fix review findings", "roborev fix"},
 }
 
 func assertCLISearchResults(t *testing.T, document cliSearchDocument) {

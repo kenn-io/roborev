@@ -534,10 +534,11 @@ A repo can turn these reviews off in its `.roborev.toml`:
 review_default_branch = false
 ```
 
-To fix what these reviews find, pull the reviewed commits and run `roborev fix`
-on the default branch. To fix and review again until the reviews pass, run
-`roborev refine --since <commit>^`, where `<commit>` is the oldest reviewed
-commit to fix. Pull request reviews still need `roborev fix <job-id>`.
+To fix what these reviews find, pull the reviewed commits and run `/roborev-fix`
+in your coding agent on the default branch. To fix and review again until the
+reviews pass, run `/roborev-refine --since <commit>^`, where `<commit>` is the
+oldest reviewed commit to fix. Pull request reviews still need
+`/roborev-fix <job-id>`.
 
 Expect this behavior:
 

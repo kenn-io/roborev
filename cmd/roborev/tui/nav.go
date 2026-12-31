@@ -141,38 +141,11 @@ func (m model) stepVisibleJobIndex(dir int, eligible func(storage.ReviewJob) boo
 	return -1
 }
 
-// findPrevLoggableFixJob finds the previous (older) fix job with a log.
-func (m *model) findPrevLoggableFixJob() int {
-	for i := m.fixSelectedIdx + 1; i < len(m.fixJobs); i++ {
-		if m.fixJobs[i].Status != storage.JobStatusQueued {
-			return i
-		}
-	}
-	return -1
-}
-
-// findNextLoggableFixJob finds the next (newer) fix job with a log.
-func (m *model) findNextLoggableFixJob() int {
-	for i := m.fixSelectedIdx - 1; i >= 0; i-- {
-		if m.fixJobs[i].Status != storage.JobStatusQueued {
-			return i
-		}
-	}
-	return -1
-}
-
 // logViewLookupJob finds the job being viewed in the log view.
-// Searches m.jobs first, then m.fixJobs for jobs opened from
-// the tasks view.
 func (m *model) logViewLookupJob() *storage.ReviewJob {
 	for i := range m.jobs {
 		if m.jobs[i].ID == m.fullLog.jobID {
 			return &m.jobs[i]
-		}
-	}
-	for i := range m.fixJobs {
-		if m.fixJobs[i].ID == m.fullLog.jobID {
-			return &m.fixJobs[i]
 		}
 	}
 	return nil
@@ -320,14 +293,4 @@ func (m model) findFirstVisibleJob() int {
 		}
 	}
 	return -1
-}
-
-// hasActiveFixJobs returns true if any fix jobs are queued or running.
-func (m model) hasActiveFixJobs() bool {
-	for _, j := range m.fixJobs {
-		if j.Status == storage.JobStatusQueued || j.Status == storage.JobStatusRunning {
-			return true
-		}
-	}
-	return false
 }

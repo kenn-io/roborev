@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 func gitRevParse(t *testing.T, dir string, ref string) string {
@@ -17,16 +16,6 @@ func gitRevParse(t *testing.T, dir string, ref string) string {
 		t.Fatalf("git rev-parse failed: %v", err)
 	}
 	return strings.TrimSpace(string(out))
-}
-
-func defaultTestRunContext(t *testing.T, repoDir string) runContext {
-	t.Helper()
-
-	return runContext{
-		WorkingDir:      repoDir,
-		PollInterval:    1 * time.Millisecond,
-		PostCommitDelay: 1 * time.Millisecond,
-	}
 }
 
 func execGit(t *testing.T, dir string, args ...string) string {

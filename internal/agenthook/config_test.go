@@ -24,8 +24,7 @@ func TestResolveOptionsUsesDefaultsWithoutConfig(t *testing.T) {
 	assert.Empty(t, opts.FixGuidelines)
 }
 
-// If hook profile config redirects policy lookup, the active hook and a later
-// roborev fix process can apply different user policy.
+// Hook profile config must not redirect the lookup of the user's fix policy.
 func TestResolveOptionsForAgentUsesStandardGlobalFixGuidelines(t *testing.T) {
 	clearAgentHookEnv(t)
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`fix_guidelines = "Global policy"`), 0o600))

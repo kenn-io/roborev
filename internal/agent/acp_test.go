@@ -68,20 +68,6 @@ func TestACPAgentCommandLine(t *testing.T) {
 	assert.Equal(t, agent.CommandLine(), agentic.CommandLine())
 }
 
-func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
-	acpAgent := NewACPAgent("acp-agent")
-	acpAgent.Args = []string{"--quiet"}
-	acpAgent.Mode = "auto-approve"
-	acpAgent.ReadOnlyMode = "plan"
-	acpAgent.AutoApproveMode = "auto-approve"
-	acpAgent.Agentic = true
-
-	commandLine := CommandLineForPlanning(acpAgent)
-	assert.Contains(t, commandLine, "ACP mode: plan")
-	assert.NotContains(t, commandLine, "auto-approve")
-	assert.Contains(t, commandLine, "acp-agent --quiet")
-}
-
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
 	t.Parallel()
 

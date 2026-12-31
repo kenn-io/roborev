@@ -42,7 +42,7 @@ When the user invokes `/roborev-respond <job_id> [message]`:
 
 ### 1. Validate input
 
-If no job_id is provided, inform the user that a job ID is required. Suggest `roborev daemon status` or `roborev fix --list` to find job IDs. Discovery surfaces synthesis parents (and non-panel reviews), never individual panel members, so the job ID you comment on and close is the parent.
+If no job_id is provided, inform the user that a job ID is required. Suggest `roborev daemon status` or `roborev job list --open` to find job IDs. Discovery surfaces synthesis parents (and non-panel reviews), never individual panel members, so the job ID you comment on and close is the parent.
 
 If a job_id is provided, inspect it before closing:
 
