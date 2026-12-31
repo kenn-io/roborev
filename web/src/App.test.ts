@@ -737,7 +737,7 @@ describe("App", () => {
     hidden.mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
     await screen.findByText("Reviewing");
-    expect(screen.getAllByText("Started")).toHaveLength(1);
+    expect(screen.queryByText("Started")).not.toBeInTheDocument();
     expect(screen.getAllByText("Recent")).toHaveLength(1);
     expect(streams).toHaveLength(2);
     expect(activeStreams()).toHaveLength(1);
