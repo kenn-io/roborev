@@ -16,6 +16,21 @@ import (
 	"go.kenn.io/roborev/internal/skills"
 )
 
+func TestInstallCodexRejectsUnresolvableDataDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows locks the working directory")
+	}
+	config := filepath.Join(t.TempDir(), "config.toml")
+	t.Setenv("ROBOREV_DATA_DIR", "reviews")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.Remove(dir))
+
+	_, err := Install(Options{Agent: skills.AgentCodex, ConfigPath: config})
+	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
+	assert.NoFileExists(t, config)
+}
+
 func TestCodexServerWithoutDataDir(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", "")
 	assert.Nil(t, Server(Options{Agent: skills.AgentCodex}).Env)

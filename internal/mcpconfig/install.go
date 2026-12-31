@@ -41,7 +41,7 @@ type Result struct {
 // Install merges one server entry. An explicit URL selects the existing daemon's
 // HTTP endpoint; stdio runs the installed binary and uses its daemon discovery.
 func Install(opts Options) (Result, error) {
-	if err := Validate(opts); err != nil {
+	if err := errors.Join(Validate(opts), CheckDataDir(opts.Agent)); err != nil {
 		return Result{}, err
 	}
 	name, err := ConfigPath(opts)
@@ -115,6 +115,19 @@ func Server(opts Options) agentmcp.Server {
 		}
 	}
 	return server
+}
+
+// CheckDataDir rejects a ROBOREV_DATA_DIR that Codex setup cannot make
+// absolute. Server would save it as empty, which selects the default folder.
+func CheckDataDir(agent skills.Agent) error {
+	dir := os.Getenv("ROBOREV_DATA_DIR")
+	if agent != skills.AgentCodex || dir == "" {
+		return nil
+	}
+	if _, err := filepath.Abs(dir); err != nil {
+		return fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
+	}
+	return nil
 }
 
 // ConfigPath resolves the destination without reading or parsing configuration.
