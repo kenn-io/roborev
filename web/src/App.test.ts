@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/svelte";
 import { tick } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -699,19 +705,21 @@ describe("App", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     const streams: AbortSignal[] = [];
     let status = "running";
+    let output = "Final output";
+    let startedAt = "2026-08-13T20:01:00Z";
     const activeStreams = () => streams.filter((signal) => !signal.aborted);
     const lines = ["Started", "Recent"];
     renderAuthenticatedApp("/reviews/17", (url, input, init) => {
       if (url.pathname === "/api/jobs")
         return response(200, {
-          jobs: [{ ...job, status }],
+          jobs: [{ ...job, status, started_at: startedAt }],
           has_more: false,
         });
       if (url.pathname === "/api/ui/review-projection")
         return response(200, { responses: [] });
       if (url.pathname === "/api/job/output") {
         if (!url.searchParams.has("stream"))
-          return response(200, { lines: [{ text: "Final output" }] });
+          return response(200, { lines: [{ text: output }] });
         streams.push(input instanceof Request ? input.signal : init!.signal!);
         return new Response(
           new ReadableStream({
@@ -745,11 +753,32 @@ describe("App", () => {
 
     hidden.mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
+    startedAt = "2026-08-13T20:03:00Z";
+    lines.length = 0;
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() =>
+      expect(screen.queryByText("Reviewing")).not.toBeInTheDocument(),
+    );
+    expect(activeStreams()).toHaveLength(1);
+
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
     status = "done";
     hidden.mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
     await screen.findByText("Final output");
     expect(activeStreams()).toHaveLength(0);
+
+    // A rerun finishes while hidden, so the job still looks done.
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    output = "Rerun output";
+    startedAt = "2026-08-13T20:05:00Z";
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Rerun output");
+    expect(screen.queryByText("Final output")).not.toBeInTheDocument();
   });
 
   test("refreshes an off-page deep-linked review from matching events", async () => {
