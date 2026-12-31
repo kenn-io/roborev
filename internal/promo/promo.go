@@ -14,7 +14,8 @@ import (
 const (
 	// Text and URL are the whole notice, shared by the terminal and the web UI.
 	Text = "roborev works even better with the Kenn app. Join the private beta:"
-	URL  = "https://kenn.io/#waitlist"
+	// The tag in URL tells kenn.io which app sent the visitor.
+	URL = "https://kenn.io/?utm_source=roborev#waitlist"
 
 	// OptOutEnv turns the notice off in every Kenn tool.
 	OptOutEnv = "KENN_NO_PROMO"
