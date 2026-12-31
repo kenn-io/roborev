@@ -55,7 +55,7 @@ run = "uv run --no-project --no-config --managed-python python -"
 
 [tasks.test-kata-connection]
 description = "Test the connection to a real Kata daemon. Pass extra go test flags."
-tools = { "github:kenn-io/kata" = "latest" }
+tools = { "github:kenn-io/kata" = "0.28.0" }
 # Windows runs tasks in cmd, which cannot read this command.
 shell = "bash -c"
 run = """

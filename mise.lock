@@ -46,7 +46,7 @@ provenance = "github-attestations"
 [[tools."github:kenn-io/kata"]]
 version = "0.28.0"
 backend = "github:kenn-io/kata"
-specifiers = ["latest"]
+specifiers = ["0.28.0"]
 
 [tools."github:kenn-io/kata"."platforms.linux-arm64"]
 checksum = "sha256:8e70f51dde6e0b2170595b47ae49b78655c173b4a83167a56fc599028507ebae"
