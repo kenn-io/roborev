@@ -14,8 +14,8 @@ import (
 	ghtransport "github.com/bored-engineer/github-conditional-http-transport"
 	"github.com/bored-engineer/github-conditional-http-transport/memory"
 	googlegithub "github.com/google/go-github/v93/github"
-
 	"go.kenn.io/kit/httptransport"
+
 	"go.kenn.io/roborev/internal/procutil"
 )
 
