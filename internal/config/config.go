@@ -193,7 +193,7 @@ type TUIConfig struct {
 
 type WebConfig struct {
 	Enabled        bool     `toml:"enabled" comment:"Serve the browser application on a separate listener."`
-	Listen         string   `toml:"listen" comment:"Browser listener address. Port 0 selects an ephemeral port. Non-loopback requires allowed_origins and a token or auth_key."`
+	Listen         string   `toml:"listen" comment:"Browser listener address. Port 0 reuses the last automatic port for this data directory when available, or picks a free one. Non-loopback requires allowed_origins and a token or auth_key."`
 	PublicOrigin   string   `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
 	AllowedOrigins []string `toml:"allowed_origins" comment:"Exact HTTP or HTTPS browser origins. Requires a token or auth_key."`
 	BasePath       string   `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
