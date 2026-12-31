@@ -195,7 +195,7 @@ Core tables: `repos`, `commits`, `review_jobs`, `reviews`, `responses`,
 mirror tables).
 
 Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
-| `rebased`.
+| `rebased` | `skipped`.
 
 ### Migrations
 

@@ -2052,8 +2052,8 @@ git diff | roborev run --wait "Summarize this change"  # Task first, then the pi
 ```
 
 When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
-even if you give a task. In scripts and loops with no input to send, add
-`</dev/null` so `run` doesn't wait for input or consume the loop's:
+even if you give a task. In scripts and loops with no input to send, redirect
+stdin from `/dev/null` so `run` doesn't wait for input or consume the loop's:
 
 ```bash
 roborev run "Explain the architecture" </dev/null
@@ -2144,16 +2144,16 @@ roborev job cancel 42          # Cancel one queued or running job
 roborev daemon status --json     # Structured status for scripting
 
 roborev post-commit              # Hook entry point (called by git hook)
-roborev hook install             # Install post-commit hook
-roborev hook install --force     # Overwrite existing hook with a fresh one
-roborev hook uninstall           # Remove hook
+roborev hook install             # Install post-commit, post-rewrite, pre-push, and post-applypatch hooks
+roborev hook install --force     # Overwrite all four hooks with fresh versions
+roborev hook uninstall           # Remove roborev from all four hooks
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--json` | Emit daemon, web UI, and queue status as JSON. Includes the canonical browser origin as `web_url` (with `web_disabled_reason` set to `config` or `missing-web-assets` when the browser listener is not running), active snoozes under `daemon.active_snoozes`, and the active daemon endpoint as `network`, `address`, and `port` fields alongside queue counters and version fields |
 | `--running=wait\|interrupt` | On daemon restart, finish running jobs by default (`wait`) or interrupt and requeue them (`interrupt`) |
-| `--force` | Overwrite an existing post-commit hook with a fresh one |
+| `--force` | Overwrite existing `post-commit`, `post-rewrite`, `pre-push`, and `post-applypatch` hooks with fresh versions, discarding other commands in them |
 
 Restart waits for running jobs to finish by default. With `--running=interrupt`,
 running jobs go back to the queue without using a retry and start over after the
@@ -2203,7 +2203,9 @@ LaunchAgent; on Linux, through its systemd user service.
     roborev hook install --force
     ```
 
-    This replaces the hook entirely with a known-good version.
+    This replaces the `post-commit`, `post-rewrite`, `pre-push`, and
+    `post-applypatch` hooks entirely with known-good versions, removing any other
+    commands in them.
 
 ### Post-Commit Hook Entry Point
 
