@@ -78,11 +78,11 @@
       "groupSlug": "kenn-io-dependencies"
     },
     {
-      "description": ["Each fastgcl release supports one golangci-lint version. CI fails until someone finishes the branch: set that version in .custom-gcl.yml."],
+      "description": ["Each fastgcl release supports one golangci-lint version, set in .custom-gcl.yml. Update both together."],
       "matchManagers": ["mise"],
-      "matchPackageNames": ["go.kenn.io/fastgcl"],
-      "groupName": "fastgcl",
-      "groupSlug": "fastgcl"
+      "matchDepNames": ["go:go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     }
   ]
 }
