@@ -3059,6 +3059,9 @@ func (s *Server) humaEnqueue(
 	ctx context.Context, input *daemonapi.EnqueueInput,
 ) (*daemonapi.RawJSONOutput, error) {
 	req := input.Body
+	if req.JobType == storage.JobTypeFix {
+		return errorJSON(http.StatusBadRequest, storage.FixJobRemovedMessage), nil
+	}
 	if req.HoldSynthesis && (req.Panel == "" || req.Panel == "none" || req.Source != "" ||
 		req.CustomPrompt != "" || req.ReviewPrompt != "" || req.ReviewType == config.ReviewTypeGoal) {
 		return errorJSON(http.StatusBadRequest, "hold_synthesis requires an explicitly named foreground review panel"), nil

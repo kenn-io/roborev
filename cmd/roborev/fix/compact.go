@@ -53,17 +53,17 @@ Discovers all completed review jobs still open, including earlier compact
 reviews, and asks an agent to check each of their findings against their
 branch's code. Every original finding gets one outcome: valid, fixed, false
 positive, duplicate of another finding, or unresolved. Each compact review
-keeps every valid and unresolved finding, so /roborev-fix can still act on
+keeps every valid and unresolved finding, so the roborev-fix skill can act on
 them, and its summary lists each outcome with its reason. The review's
 check record keeps the complete text of every original finding. The findings
-that /roborev-fix reads are only the kept ones, but it also reads the whole
+that the skill reads are only the kept ones, but it also reads the whole
 summary, including reasons and the agent's commentary, which roborev does not
 filter and which can repeat dismissed text.
 
 A default run creates one compact job on the current branch, or on the branch
 named by --branch. --all-branches creates one per source branch plus one for
 reviews with no branch, and a detached HEAD creates a single branchless job. A
-branchless compact belongs to the whole repository, so /roborev-fix finds it
+branchless compact belongs to the whole repository, so the skill finds it
 from any branch or detached HEAD. --limit counts reviews with usable findings
 across all of these jobs.
 
@@ -528,7 +528,7 @@ func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, op
 		}
 		if !opts.quiet {
 			cmd.Printf("\nConsolidated review created: job %d\n", id)
-			cmd.Printf("Fix with: /roborev-fix %d in your coding agent\n", id)
+			cmd.Printf("Fix with: the roborev-fix skill on job %d in your coding agent\n", id)
 		}
 	}
 	return errors.Join(errs...)

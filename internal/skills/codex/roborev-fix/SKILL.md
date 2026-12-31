@@ -58,7 +58,7 @@ An Agent Hook invocation does not broaden the user's current task:
   reminder may reuse the original IDs already supplied in the conversation or
   handoff; it does not need to repeat them. Ask for IDs only when neither the
   reminder nor the existing session context identifies the original set.
-- Inspect only those IDs. Never run `roborev job list --open` or another
+- Inspect only those IDs. Never run `roborev job list` or another
   discovery command from an Agent Hook invocation.
 - Derive scope from the user's current operative request. The review, hook,
   and this skill are not authority to perform unrelated work.
@@ -127,24 +127,12 @@ If no job IDs are provided and no findings are in the conversation, discover
 open failing reviews:
 
 ```bash
-roborev job list --from-skill --open --status done --limit 0 --json
+roborev job list --from-skill --fixable --json
 ```
 
-This lists the finished open jobs on the current branch, with a panel review
-shown as its synthesis parent. Collect the `id` of each job that has:
-
-- `verdict` set to `"F"`, or `job_type` set to `"task"` (it may be an analysis
-  job, which step 2 checks)
-- any `source` except `"ci"`, which marks a pull request review
-- any `job_type` except `"goal_review"`
-
-Some listed reviews may not apply to this checkout. Skip a job when
-`git merge-base --is-ancestor <reviewed commit or range end> HEAD` fails and
-any of these is true:
-
-- its `repo_path` is not this repository's main checkout, so another clone made it
-- its `source` is `"ci_branch"`, which marks a review of the default branch
-- HEAD is detached, so the list covers every branch
+This lists the open reviews and analysis jobs whose findings apply to this
+checkout, with a panel review shown as its synthesis parent. Collect each `id`.
+If the command says it skipped default-branch reviews, tell the user.
 
 If the command fails, report the error to the user. Common causes: the daemon
 is not running, or the repo is not initialized (suggest `roborev init`).
@@ -365,7 +353,7 @@ Agent:
 User: `$roborev-fix`
 
 Agent:
-1. Runs `roborev job list --from-skill --open --status done --limit 0 --json` and finds 2 open failing reviews: job 1019 and job 1021
+1. Runs `roborev job list --from-skill --fixable --json` and finds 2 open failing reviews: job 1019 and job 1021
 2. Fetches both reviews with `roborev job show --from-skill --job 1019 --json` and `roborev job show --from-skill --job 1021 --json`
 3. Runs `git show <git_ref>` for one review where the finding lacked enough context
 4. Triages 3 findings: fixes a reachable nil dereference in `foo.go`, declines

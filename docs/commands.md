@@ -417,6 +417,8 @@ roborev job list --open              # List open reviews; failed and canceled
                                  # jobs are excluded unless --status
                                  # selects them
 roborev job list --closed            # List only closed reviews
+roborev job list --fixable           # List every open review with findings to fix
+                                 # in this checkout
 roborev job list --analysis-type refactor # List recorded refactor analyses
 roborev job list --file pkg/a.go     # List analyses that recorded this file
 roborev tui                      # Interactive terminal UI

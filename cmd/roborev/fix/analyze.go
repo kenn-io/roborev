@@ -134,7 +134,8 @@ Fix mode (--fix):
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code "*.go"
 
-To fix an existing analysis job, use /roborev-fix <job_id> in your coding agent.
+To fix an existing analysis job, use the roborev-fix skill with its job ID in your
+coding agent.
 `,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if listTypes {
@@ -524,7 +525,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemonapi.Da
 			jobIDs[i] = info.ID
 		}
 		cmd.Printf("\nCreated %d jobs: %v\n", len(jobIDs), jobIDs)
-		cmd.Println("Use /roborev-fix <job_id> in your coding agent to fix individual jobs.")
+		cmd.Println("Use the roborev-fix skill with a job ID in your coding agent to fix individual jobs.")
 	}
 
 	// If --fix with per-file, run fixes sequentially

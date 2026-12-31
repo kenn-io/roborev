@@ -419,7 +419,7 @@ func TestBeadsCommand(t *testing.T) {
 	cmd = beadsCommand(event)
 	require.NotEmpty(t, cmd)
 	assert.Contains(t, cmd, "-p 2")
-	assert.Contains(t, cmd, "/roborev-fix 7")
+	assert.Contains(t, cmd, "roborev-fix skill")
 }
 
 func TestBeadsCommandPanelRange(t *testing.T) {

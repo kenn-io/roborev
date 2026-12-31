@@ -2584,3 +2584,19 @@ func TestRerunKeepsOldFixJobResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Fixed it", review.Output)
 }
+
+func TestEnqueueRejectsFixJob(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "add a")
+
+	body, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
+		CustomPrompt: "fix it", Agentic: true, JobType: storage.JobTypeFix,
+	})
+	require.NoError(t, err)
+	rr := serveHuma(t, server, http.MethodPost, "/api/enqueue", body)
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "roborev-fix skill")
+	assert.Empty(t, fetchJobs(t, server, "").Jobs)
+}

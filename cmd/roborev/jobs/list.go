@@ -36,6 +36,7 @@ func ListCmd() *cobra.Command {
 		jsonOutput    bool
 		closed        bool
 		open          bool
+		fixable       bool
 	)
 
 	cmd := &cobra.Command{
@@ -55,6 +56,7 @@ Examples:
   roborev list --status done          # Only completed jobs
   roborev list --open                 # Only open (unresolved) reviews
   roborev list --closed               # Only closed reviews
+  roborev list --fixable              # Open reviews with findings to fix in this checkout
   roborev list --limit 5              # Show at most 5 jobs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -73,6 +75,19 @@ Examples:
 			ep := lifecycle.GetDaemonEndpoint()
 			if ep.IsRemote() && (repoPath != "" || len(analysisFiles) > 0) {
 				return cli.UsageError(cmd, fmt.Errorf("remote list uses server repository grants; local path filters are unavailable"))
+			}
+			if ep.IsRemote() && fixable {
+				return cli.UsageError(cmd, fmt.Errorf("--fixable compares reviews with this checkout; it is unavailable with a remote server"))
+			}
+			var roots cli.RepoRoots
+			if fixable {
+				var err error
+				if roots, err = cli.CurrentRepoRoots(ctx); err != nil {
+					return err
+				}
+				if !roots.InRepo {
+					return cli.UsageError(cmd, fmt.Errorf("--fixable needs a git repository"))
+				}
 			}
 			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -149,8 +164,18 @@ Examples:
 				params.Closed = new(generated.ListJobsQueryClosed("false"))
 			}
 			params.Limit = new(int64(limit))
+			timeout := 5 * time.Second
+			if fixable {
+				// filterFixable matches branches, because the server cannot
+				// tell which branchless reviews belong to this checkout.
+				params.Branch, params.BranchIncludeEmpty = nil, nil
+				params.Status = new(string(storage.JobStatusDone))
+				params.Closed = new(generated.ListJobsQueryClosedFalse)
+				params.Limit = new(int64(0))
+				timeout = 30 * time.Second
+			}
 
-			client := ep.APIClient(5 * time.Second)
+			client := ep.APIClient(timeout)
 			resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
@@ -161,6 +186,12 @@ Examples:
 			}](resp, "list jobs")
 			if err != nil {
 				return err
+			}
+			if fixable {
+				jobsResp.Jobs, err = filterFixable(ctx, roots, jobsResp.Jobs, cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
 			}
 
 			if jsonOutput {
@@ -237,6 +268,10 @@ Examples:
 	cmd.Flags().BoolVar(&open, "open", false, "show only open reviews")
 	cmd.Flags().BoolVar(&open, "unaddressed", false, "show only open reviews")
 	_ = cmd.Flags().MarkHidden("unaddressed")
+	cmd.Flags().BoolVar(&fixable, "fixable", false, "show every open review with findings to fix in this checkout")
+	for _, other := range []string{"branch", "all-branches", "repo", "limit", "status", "closed"} {
+		cmd.MarkFlagsMutuallyExclusive("fixable", other)
+	}
 	cmd.MarkFlagsMutuallyExclusive("closed", "open")
 	cmd.MarkFlagsMutuallyExclusive("closed", "unaddressed")
 	return cmd
