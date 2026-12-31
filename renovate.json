@@ -6,6 +6,13 @@
   "enabledManagers": ["bun", "custom.regex", "docker-compose", "dockerfile", "github-actions", "gomod", "mise", "pep621"],
   "customManagers": [
     {
+      "description": ["The checkout action in the workflow that `roborev init gh-action` writes."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^internal/ghaction/ghaction\\.go$/"],
+      "matchStrings": ["uses: (?<depName>actions/checkout)@(?<currentDigest>[a-f0-9]{40})\\s+# (?<currentValue>v\\S+)"],
+      "datasourceTemplate": "github-tags"
+    },
+    {
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
       "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+PG_TAG=(?<currentValue>\\S+)"]
@@ -17,6 +24,20 @@
     "ghActionsLock": "v0.3.0"
   },
   "packageRules": [
+    {
+      "description": ["The migration test upgrades from this old release on purpose."],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": [".github/workflows/windows-migration.yml"],
+      "matchPackageNames": ["kenn-io/roborev"],
+      "enabled": false
+    },
+    {
+      "description": ["CI fails until someone finishes the branch: replace the commit in internal/ghaction/ghaction_test.go."],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["internal/ghaction/ghaction.go"],
+      "groupName": "generated workflow",
+      "groupSlug": "generated-workflow"
+    },
     {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
