@@ -45,10 +45,10 @@ endpoint. Enable `[mcp]` in that daemon's config as described below.
 Installation does not start or restart the daemon.
 
 For Codex over stdio, setup saves the absolute path of `ROBOREV_DATA_DIR` if
-you've set it. Run setup again with the new path after moving your data.
-If you move back to the default folder, remove `ROBOREV_DATA_DIR` from
-`[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with
-the variable unset keeps the saved path.
+you've set it. Run setup again with the new path after moving your data. If you
+move back to the default folder, remove `ROBOREV_DATA_DIR` from
+`[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with the
+variable unset keeps the saved path.
 
 If you start Codex from a desktop icon, it won't inherit your shell variables.
 Set `auth_key_file` in your data directory's `config.toml` and use `--server`
