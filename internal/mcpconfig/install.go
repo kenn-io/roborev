@@ -118,14 +118,20 @@ func Server(opts Options) agentmcp.Server {
 }
 
 // CheckDataDir rejects a ROBOREV_DATA_DIR that Codex setup cannot make
-// absolute. Server would save it as empty, which selects the default folder.
+// absolute. Server must not save a path relative to Codex's working directory.
 func CheckDataDir(agent skills.Agent) error {
 	dir := os.Getenv("ROBOREV_DATA_DIR")
 	if agent != skills.AgentCodex || dir == "" {
 		return nil
 	}
-	if _, err := filepath.Abs(dir); err != nil {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
 		return fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
+	}
+	// On macOS, a deleted working directory can make Abs return a relative
+	// path without an error. Check the result before saving it for Codex.
+	if !filepath.IsAbs(abs) {
+		return fmt.Errorf("resolve ROBOREV_DATA_DIR: working directory is unavailable")
 	}
 	return nil
 }

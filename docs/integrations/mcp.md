@@ -50,6 +50,9 @@ move back to the default folder, remove `ROBOREV_DATA_DIR` from
 `[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with the
 variable unset keeps the saved path.
 
+If setup reports `resolve ROBOREV_DATA_DIR`, change to an existing directory and
+run setup again, or set `ROBOREV_DATA_DIR` to an absolute path.
+
 If you start Codex from a desktop icon, it won't inherit your shell variables.
 Set `auth_key_file` in your data directory's `config.toml` and use `--server`
 during setup to save a specific daemon address in the Codex configuration.
