@@ -15,6 +15,7 @@ import (
 	"github.com/bored-engineer/github-conditional-http-transport/memory"
 	googlegithub "github.com/google/go-github/v93/github"
 
+	"go.kenn.io/kit/httptransport"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -29,11 +30,7 @@ type Client struct {
 	api *googlegithub.Client
 }
 
-const (
-	defaultHTTPTimeout          = 30 * time.Second
-	defaultHTTP2SendPingTimeout = 15 * time.Second
-	defaultHTTP2PingTimeout     = 5 * time.Second
-)
+const defaultHTTPTimeout = 30 * time.Second
 
 var (
 	defaultTransportMu     sync.Mutex
@@ -56,32 +53,10 @@ func DefaultHTTPTransport() http.RoundTripper {
 		return defaultTransportCached
 	}
 	cloned := base.Clone()
-	configureHTTP2HealthCheck(cloned)
+	httptransport.ConfigureHTTP2HealthCheck(cloned)
 	defaultTransportSource = base
 	defaultTransportCached = readTimingTransport{next: cloned}
 	return defaultTransportCached
-}
-
-// configureHTTP2HealthCheck enables HTTP/2 ping health checks on transport when
-// they are not already configured. Without them, a silently dropped connection
-// (such as after a host IP or NAT change) stays in the pool until TCP retries
-// expire, causing pooled requests to time out repeatedly on the same socket.
-func configureHTTP2HealthCheck(transport *http.Transport) {
-	if transport == nil {
-		return
-	}
-	if transport.HTTP2 == nil {
-		transport.HTTP2 = &http.HTTP2Config{}
-	} else {
-		cfg := *transport.HTTP2
-		transport.HTTP2 = &cfg
-	}
-	if transport.HTTP2.SendPingTimeout == 0 {
-		transport.HTTP2.SendPingTimeout = defaultHTTP2SendPingTimeout
-	}
-	if transport.HTTP2.PingTimeout == 0 {
-		transport.HTTP2.PingTimeout = defaultHTTP2PingTimeout
-	}
 }
 
 // NewConditionalHTTPClient revalidates unchanged GETs with quota-free 304 responses.
