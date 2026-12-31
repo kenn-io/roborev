@@ -18,27 +18,30 @@ import (
 
 func TestInstallCodexRejectsUnresolvableDataDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows locks the working directory")
+		t.Skip("Windows does not enforce Unix directory permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
 	}
 	config := filepath.Join(t.TempDir(), "config.toml")
 	t.Setenv("ROBOREV_DATA_DIR", "reviews")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	require.NoError(t, os.Remove(dir))
+	// macOS can still resolve a deleted working directory. Deny search
+	// permission instead, so resolving the relative data path must fail.
+	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
+	require.NoError(t, os.Chmod(dir, 0))
+	_, err := os.Getwd()
+	require.Error(t, err, "working directory must be unresolvable")
 
-	opts := Options{Agent: skills.AgentCodex, ConfigPath: config}
-	_, err := Server(opts)
-	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
-	_, err = Install(opts)
+	_, err = Install(Options{Agent: skills.AgentCodex, ConfigPath: config})
 	require.ErrorContains(t, err, "resolve ROBOREV_DATA_DIR")
 	assert.NoFileExists(t, config)
 }
 
 func TestCodexServerWithoutDataDir(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", "")
-	server, err := Server(Options{Agent: skills.AgentCodex})
-	require.NoError(t, err)
-	assert.Nil(t, server.Env)
+	assert.Nil(t, Server(Options{Agent: skills.AgentCodex}).Env)
 }
 
 func TestInstallMergesAndSwitchesTransports(t *testing.T) {

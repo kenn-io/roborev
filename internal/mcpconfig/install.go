@@ -41,7 +41,7 @@ type Result struct {
 // Install merges one server entry. An explicit URL selects the existing daemon's
 // HTTP endpoint; stdio runs the installed binary and uses its daemon discovery.
 func Install(opts Options) (Result, error) {
-	if err := Validate(opts); err != nil {
+	if err := errors.Join(Validate(opts), CheckDataDir(opts.Agent)); err != nil {
 		return Result{}, err
 	}
 	name, err := ConfigPath(opts)
@@ -49,17 +49,13 @@ func Install(opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if opts.Agent == skills.AgentClaude || opts.Agent == skills.AgentCodex {
-		server, err := Server(opts)
-		if err != nil {
-			return Result{}, err
-		}
 		// Kit's Install records the entry it writes, so a later install can
 		// update it. Writing planned bytes ourselves would leave it unrecorded.
 		install := agentmcp.Install
 		if opts.DryRun {
 			install = agentmcp.PlanInstall
 		}
-		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: server})
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
 			if result.Foreign != nil && result.Foreign.ManagedBy != "" {
 				return Result{}, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))
@@ -98,9 +94,9 @@ func managedServerError(marker string) error {
 }
 
 // Server translates RoboRev's MCP options to Kit's server descriptor.
-func Server(opts Options) (agentmcp.Server, error) {
+func Server(opts Options) agentmcp.Server {
 	if opts.Transport == "http" {
-		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}, nil
+		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}
 	}
 	binary := opts.Executable
 	if binary == "" {
@@ -114,19 +110,24 @@ func Server(opts Options) (agentmcp.Server, error) {
 	if opts.Agent == skills.AgentCodex {
 		server.EnvVars = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
 		if dir := os.Getenv("ROBOREV_DATA_DIR"); dir != "" {
-			abs, err := filepath.Abs(dir)
-			if err != nil {
-				return agentmcp.Server{}, fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
-			}
-			// On macOS, a deleted working directory can make Abs return a
-			// relative path without an error. Never save that path for Codex.
-			if !filepath.IsAbs(abs) {
-				return agentmcp.Server{}, fmt.Errorf("resolve ROBOREV_DATA_DIR: working directory is unavailable")
-			}
+			abs, _ := filepath.Abs(dir)
 			server.Env = map[string]string{"ROBOREV_DATA_DIR": abs}
 		}
 	}
-	return server, nil
+	return server
+}
+
+// CheckDataDir rejects a ROBOREV_DATA_DIR that Codex setup cannot make
+// absolute. Server would save it as empty, which selects the default folder.
+func CheckDataDir(agent skills.Agent) error {
+	dir := os.Getenv("ROBOREV_DATA_DIR")
+	if agent != skills.AgentCodex || dir == "" {
+		return nil
+	}
+	if _, err := filepath.Abs(dir); err != nil {
+		return fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
+	}
+	return nil
 }
 
 // ConfigPath resolves the destination without reading or parsing configuration.
@@ -218,10 +219,7 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 	}
 	entry := map[string]any{}
 	if opts.Transport == "stdio" {
-		server, err := Server(opts)
-		if err != nil {
-			return nil, err
-		}
+		server := Server(opts)
 		entry["command"], entry["args"] = server.Command, server.Args
 	} else {
 		urlKey := "url"

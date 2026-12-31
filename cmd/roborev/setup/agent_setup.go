@@ -54,11 +54,7 @@ func AgentSetupCmd() *cobra.Command {
 			if cmd.Flags().Changed("server") {
 				address = lifecycle.ServerAddr
 			}
-			server, err := mcpconfig.Server(mcpconfig.Options{Agent: skills.Agent(name), Executable: binary.Path, Server: address})
-			if err != nil {
-				return nil, err
-			}
-			return []agentsetup.Item{agentsetup.MCP(name, "roborev", server)}, nil
+			return []agentsetup.Item{agentsetup.MCP(name, "roborev", mcpconfig.Server(mcpconfig.Options{Agent: skills.Agent(name), Executable: binary.Path, Server: address}))}, mcpconfig.CheckDataDir(skills.Agent(name))
 		}
 		var selected *bool
 		if cmd.Flags().Changed("mcp") && !check {
@@ -317,12 +313,8 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 		if server != nil {
 			address = *server
 		}
-		descriptor, err := mcpconfig.Server(mcpconfig.Options{Agent: skills.Agent(name), Executable: binary.Path, Server: address})
-		if err != nil {
-			return nil, err
-		}
-		mcpItem := agentsetup.MCP(name, "roborev", descriptor)
-		installMCP := mcpItem.Install
+		mcpItem := agentsetup.MCP(name, "roborev", mcpconfig.Server(mcpconfig.Options{Agent: skills.Agent(name), Executable: binary.Path, Server: address}))
+		installMCP := checkingDataDir(name, mcpItem.Install)
 		var mcpErr error
 		mcpItem.Install = func(ctx context.Context) error {
 			mcpErr = installMCP(ctx)
@@ -340,6 +332,16 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 		items = append([]agentsetup.Item{mcpItem}, items...)
 	}
 	return items, nil
+}
+
+// checkingDataDir stops an MCP install that would save an unusable data folder.
+func checkingDataDir(name string, install func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := mcpconfig.CheckDataDir(skills.Agent(name)); err != nil {
+			return err
+		}
+		return install(ctx)
+	}
 }
 
 func readinessSummary(rows []agentsetup.Row) (agentsetup.Row, []string) {
