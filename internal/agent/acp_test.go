@@ -1035,7 +1035,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
 			repo := t.TempDir()
-			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			_, err = agent.Review(ctx, repo, "sample-sha", "Compare @file and @../file", io.Discard)
 			require.NoError(t, err)
 			data, err := os.ReadFile(promptFile)
 			require.NoError(t, err)
@@ -1046,7 +1046,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			text := request.Prompt[0].Text.Text
 			assert.Contains(t, text, "sample-sha")
 			assert.Contains(t, text, repo)
-			assert.Contains(t, text, "sample instructions")
+			assert.Contains(t, text, `Compare @file and \@../file`)
 			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
 		})
 	}

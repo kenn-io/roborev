@@ -11,6 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"go.kenn.io/kit/agentcli"
 	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/proctrack"
@@ -229,7 +230,7 @@ func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string, info *acp.Im
 	if info != nil && info.Name == "Antigravity ACP Server" && !a.mutatingOperationsAllowed() {
 		notice = "\n\n" + readOnlyReviewNotice
 	}
-	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
+	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, agentcli.EscapeClaudeMentions(prompt))
 }
 
 func (a *ACPAgent) withPlanningMode() *ACPAgent {
