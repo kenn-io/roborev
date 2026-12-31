@@ -55,11 +55,7 @@ func Install(opts Options) (Result, error) {
 		if opts.DryRun {
 			install = agentmcp.PlanInstall
 		}
-		server, err := Server(opts)
-		if err != nil {
-			return Result{}, err
-		}
-		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: server})
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
 			if result.Foreign != nil && result.Foreign.ManagedBy != "" {
 				return Result{}, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))
@@ -98,9 +94,9 @@ func managedServerError(marker string) error {
 }
 
 // Server translates RoboRev's MCP options to Kit's server descriptor.
-func Server(opts Options) (agentmcp.Server, error) {
+func Server(opts Options) agentmcp.Server {
 	if opts.Transport == "http" {
-		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}, nil
+		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: opts.URL}
 	}
 	binary := opts.Executable
 	if binary == "" {
@@ -114,14 +110,11 @@ func Server(opts Options) (agentmcp.Server, error) {
 	if opts.Agent == skills.AgentCodex {
 		server.EnvVars = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
 		if dir := os.Getenv("ROBOREV_DATA_DIR"); dir != "" {
-			abs, err := filepath.Abs(dir)
-			if err != nil {
-				return agentmcp.Server{}, fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
-			}
+			abs, _ := filepath.Abs(dir)
 			server.Env = map[string]string{"ROBOREV_DATA_DIR": abs}
 		}
 	}
-	return server, nil
+	return server
 }
 
 // ConfigPath resolves the destination without reading or parsing configuration.
@@ -213,10 +206,7 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 	}
 	entry := map[string]any{}
 	if opts.Transport == "stdio" {
-		server, err := Server(opts)
-		if err != nil {
-			return nil, err
-		}
+		server := Server(opts)
 		entry["command"], entry["args"] = server.Command, server.Args
 	} else {
 		urlKey := "url"

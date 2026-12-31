@@ -50,10 +50,6 @@ If you move back to the default folder, remove `ROBOREV_DATA_DIR` from
 `[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with
 the variable unset keeps the saved path.
 
-Codex forwards `ROBOREV_AUTH_KEY` or `ROBOREV_AUTH_KEY_FILE` by name. Setup
-never copies their values. If either is set, use `roborev agent setup --mcp`
-instead of `--print`, since `codex mcp add` can't forward variables by name.
-
 If you start Codex from a desktop icon, it won't inherit your shell variables.
 Set `auth_key_file` in your data directory's `config.toml` and use `--server`
 during setup to save a specific daemon address in the Codex configuration.
