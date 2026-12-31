@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/kit/localrequest"
 )
 
 type BrowserPolicy struct {
@@ -128,7 +130,7 @@ func (p BrowserPolicy) AllowsLocalSession(request *http.Request) bool {
 }
 
 func (p BrowserPolicy) AllowsLocalRequest(request *http.Request) bool {
-	if hasForwardingHeader(request.Header) {
+	if !localrequest.IsDirect(request) {
 		return false
 	}
 	host, err := normalizeAuthority(request.Host)
@@ -147,16 +149,11 @@ func (p BrowserPolicy) AllowsLocalRequest(request *http.Request) bool {
 			return false
 		}
 	}
-	peer, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	ip := net.ParseIP(strings.Trim(peer, "[]"))
-	return ip != nil && ip.IsLoopback()
+	return true
 }
 
 func (p BrowserPolicy) AllowsProxySession(request *http.Request) bool {
-	if p.Authentication != "proxy" || !hasForwardingHeader(request.Header) {
+	if p.Authentication != "proxy" || !hasProxySessionHeader(request.Header) {
 		return false
 	}
 	host, err := normalizeAuthority(request.Host)
@@ -212,7 +209,8 @@ func IsLoopbackAuthority(authority string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func hasForwardingHeader(header http.Header) bool {
+// Proxy sign-in requires a nonempty value from a narrower set of headers than localrequest checks.
+func hasProxySessionHeader(header http.Header) bool {
 	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP"} {
 		if header.Get(name) != "" {
 			return true

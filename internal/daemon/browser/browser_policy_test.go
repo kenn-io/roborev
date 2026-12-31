@@ -61,6 +61,8 @@ func TestBrowserPolicyLocalSessionRequiresEveryTrustCondition(t *testing.T) {
 		func(req *httpRequest) { req.Header.Set("Origin", "https://reviews.example.com") },
 		func(req *httpRequest) { req.Header.Set("Origin", "null") },
 		func(req *httpRequest) { req.Header.Set("X-Forwarded-For", "192.0.2.1") },
+		func(req *httpRequest) { req.Header.Set("Via", "1.1 proxy") },
+		func(req *httpRequest) { req.Header.Set("X-Forwarded-For", "") },
 	}
 	for _, mutate := range mutations {
 		req := httptest.NewRequestWithContext(t.Context(), "POST", "http://127.0.0.1:7374/", nil)
@@ -84,6 +86,11 @@ func TestBrowserPolicyProxySessionRequiresEveryTrustCondition(t *testing.T) {
 
 	mutations := []func(*httpRequest){
 		func(req *httpRequest) { req.Header.Del("X-Forwarded-For") },
+		func(req *httpRequest) { req.Header.Set("X-Forwarded-For", "") },
+		func(req *httpRequest) {
+			req.Header.Del("X-Forwarded-For")
+			req.Header.Set("Via", "1.1 proxy")
+		},
 		func(req *httpRequest) { req.Host = "127.0.0.1:7374" },
 		func(req *httpRequest) { req.Header.Set("Origin", "https://attacker.example") },
 	}
