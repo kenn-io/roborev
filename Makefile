@@ -338,7 +338,7 @@ check-renovate-config:
 
 # Validate GitHub Actions workflows.
 check-actions:
-	mise exec -- jactionlint --profile=correctness --no-online --shellcheck= --pyflakes=
+	mise run lint-actions
 
 # Check links in Markdown files. Links to roborev.io/docs are checked against
 # docs/, because the live site can lag behind main.

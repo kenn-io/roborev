@@ -9,7 +9,6 @@ lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
 
 [tools]
-"github:jdx/jactionlint" = "2.3.0"
 # The CI checker sandbox runs only on Linux x86_64 and accepts only this build;
 # internal/sandbox/sandbox.go checks its SHA-256.
 nono = { version = "0.80.0", os = ["linux/x64"] }
@@ -28,6 +27,11 @@ run = "fastgcl -name custom-gcl -destination"
 description = "Check that workflow downloads retry"
 tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.47.3" }
 run = "kennlint workflow-retries"
+
+[tasks.lint-actions]
+description = "Lint the GitHub Actions workflows"
+tools = { "github:jdx/jactionlint" = "2.3.0" }
+run = "jactionlint --profile=correctness --no-online --shellcheck= --pyflakes="
 
 [tasks.install-scripts]
 description = "Generate the installers. Pass -check to compare them instead."

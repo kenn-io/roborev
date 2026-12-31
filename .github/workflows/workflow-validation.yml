@@ -32,6 +32,8 @@ jobs:
           cache: false
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
       - uses: jdx/mise-action@v5.2.5
+        with:
+          install: false
       - name: Check workflow download retries
         run: kit-retry 3 5 make lint-workflow-retries
       - name: Lint workflows

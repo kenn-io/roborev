@@ -57,7 +57,7 @@ COPY --from=builder /roborev /usr/local/bin/roborev
 WORKDIR /screenshots
 COPY docs/screenshots/package.json docs/screenshots/package-lock.json ./
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN npm ci && npx playwright install --with-deps chromium
+RUN npm ci && npm run browser:install
 COPY docs/screenshots/ ./
 
 # Create config pointing to local daemon, plus the parent directory that
