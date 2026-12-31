@@ -325,6 +325,8 @@ func TestServerRestartInvalidatesBrowserSession(t *testing.T) {
 	firstCredentials, firstCookie := bootstrapLocalBrowserSession(t, firstRuntime.WebOrigin)
 	stopTestServer(t, first, firstErrCh)
 
+	// Keep the API listener from taking the saved browser port on restart.
+	cfg.ServerAddr = firstRuntime.Address
 	second := NewServer(db, cfg, "", withWebCompilationStub())
 	t.Cleanup(func() { require.NoError(t, second.Close()) })
 	secondErrCh, secondRuntime := startServerAndWaitForRuntime(t, second)
