@@ -694,6 +694,59 @@ describe("App", () => {
     expect(streams).toHaveLength(2);
   });
 
+  test("releases a hidden log stream and shows output missed while away", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const streams: AbortSignal[] = [];
+    let status = "running";
+    const activeStreams = () => streams.filter((signal) => !signal.aborted);
+    const lines = ["Started"];
+    renderAuthenticatedApp("/reviews/17", (url, input, init) => {
+      if (url.pathname === "/api/jobs")
+        return response(200, {
+          jobs: [{ ...job, status }],
+          has_more: false,
+        });
+      if (url.pathname === "/api/ui/review-projection")
+        return response(200, { responses: [] });
+      if (url.pathname === "/api/job/output") {
+        if (!url.searchParams.has("stream"))
+          return response(200, { lines: [{ text: "Final output" }] });
+        streams.push(input instanceof Request ? input.signal : init!.signal!);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const text of lines) {
+                const line = JSON.stringify({ type: "line", text });
+                controller.enqueue(new TextEncoder().encode(line + "\n"));
+              }
+            },
+          }),
+        );
+      }
+    });
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Log" }));
+    await screen.findByText("Started");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(activeStreams()).toHaveLength(0);
+
+    lines.push("Reviewing");
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Reviewing");
+    expect(screen.getAllByText("Started")).toHaveLength(1);
+    expect(activeStreams()).toHaveLength(1);
+
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    status = "done";
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Final output");
+    expect(activeStreams()).toHaveLength(0);
+  });
+
   test("refreshes an off-page deep-linked review from matching events", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;

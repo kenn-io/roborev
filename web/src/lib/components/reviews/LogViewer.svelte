@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { StatusDot, overlayScrollbars } from "@kenn-io/kit-ui";
+  import { StatusDot, overlayScrollbars, whileVisible } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
 
   interface Props {
@@ -23,10 +23,15 @@
   $effect(() => {
     if (!logStore) return;
     logStore.clear();
-    const logOwner =
-      jobStatus === "running" || jobStatus === "queued"
-        ? logStore.startStreaming(jobId)
-        : logStore.loadSnapshot(jobId);
+    const id = jobId;
+    const status = jobStatus;
+    if (status === "running" || status === "queued") {
+      return whileVisible(() => {
+        const logOwner = logStore.startStreaming(id);
+        return () => logStore.stopStreaming(logOwner);
+      });
+    }
+    const logOwner = logStore.loadSnapshot(id);
     return () => logStore.stopStreaming(logOwner);
   });
 
