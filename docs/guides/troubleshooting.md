@@ -138,13 +138,18 @@ should see something like:
 
 ```bash
 #!/bin/sh
-# roborev post-commit hook v6 - auto-reviews every commit
+# roborev post-commit hook v8 - auto-reviews every commit
 ROBOREV="/usr/local/bin/roborev"
 if [ ! -x "$ROBOREV" ]; then
     ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
 fi
-"$ROBOREV" post-commit
+if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/null) ||
+    { [ ! -d "$_roborev_git_dir/rebase-merge" ] &&
+      { [ ! -d "$_roborev_git_dir/rebase-apply" ] || [ -f "$_roborev_git_dir/rebase-apply/applying" ]; }; }; then
+    "$ROBOREV" post-commit
+fi
+# roborev hook end
 ```
 
 If you already had a post-commit hook written as a shell script, roborev adds
@@ -288,8 +293,8 @@ directly, such as one from a hook manager, also works and doesn't need
 reinstalling.
 
 If the call is missing or the file looks wrong, reinstall. This overwrites the
-`post-commit`, `post-rewrite`, and `pre-push` hooks, including commands other
-tools added to them, so save those commands first:
+`post-commit`, `post-rewrite`, `pre-push`, and `post-applypatch` hooks,
+including commands other tools added to them, so save those commands first:
 
 ```bash
 roborev hook install --force
@@ -310,8 +315,8 @@ If the above steps don't resolve the issue, reset everything:
 roborev hook install --force
 ```
 
-This overwrites the existing `post-commit`, `post-rewrite`, and `pre-push` hooks
-entirely, including commands other tools added to them.
+This overwrites the existing `post-commit`, `post-rewrite`, `pre-push`, and
+`post-applypatch` hooks entirely, including commands other tools added to them.
 
 **Full reset:** replace the hooks, register the repo again, and restart the
 daemon:
