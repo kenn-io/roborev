@@ -1,5 +1,12 @@
+# Oldest mise release tested that reads this lockfile format.
+min_version = "2026.11.16"
+
+[tool_config]
+locked = true
+
 [settings]
 lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
 
 [tools]
 "github:jdx/jactionlint" = "2.3.0"
@@ -7,3 +14,43 @@ lockfile = true
 # internal/sandbox/sandbox.go checks its SHA-256.
 nono = { version = "0.80.0", os = ["linux/x64"] }
 uv = "0.13.4"
+
+# Task tools install when the task runs, so `mise install` skips them.
+
+[tasks.custom-gcl]
+description = "Build golangci-lint with the plugins in .custom-gcl.yml. Pass the output directory."
+# Each fastgcl release supports exactly one golangci-lint version, so update
+# this and .custom-gcl.yml together.
+tools = { "go:go.kenn.io/fastgcl" = "0.0.6" }
+run = "fastgcl -name custom-gcl -destination"
+
+[tasks.lint-workflow-retries]
+description = "Check that workflow downloads retry"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.47.3" }
+run = "kennlint workflow-retries"
+
+[tasks.install-scripts]
+description = "Generate the installers. Pass -check to compare them instead."
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.82.0" }
+run = "kennlint install-scripts"
+
+# Keep oapi-codegen at the version of its runtime package in go.mod.
+[tasks.api-generate]
+description = "Generate the OpenAPI document and the API clients"
+tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
+run = ["go generate ./pkg/client/generated", "bun run --cwd web generate"]
+
+[tasks.api-check]
+description = "Check that the generated API files match the daemon routes"
+tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
+run = "scripts/api-check.sh"
+
+[tasks.test-kata-connection]
+description = "Test the connection to a real Kata daemon. Pass extra go test flags."
+tools = { "github:kenn-io/kata" = "latest" }
+run = """
+go tool gotestsum --format pkgname-and-test-fails --format-icons text \
+  --jsonfile gotestsum/kata-connection.json \
+  --packages ./internal/kata \
+  -- -timeout 15m -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'\
+"""

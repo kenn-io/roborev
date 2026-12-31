@@ -250,11 +250,15 @@ scripts when web files change. If you installed the hooks before, rerun
 `prek install` to add the pre-push hook.
 
 ```bash
-brew install prek uv  # or use your preferred install method
+brew install mise prek uv  # or use your preferred install method
 mise use --global npm:renovate@latest
 prek install          # install the pre-commit and pre-push hooks
 prek run --all-files --hook-stage pre-push  # run the push checks manually
 ```
+
+[mise](https://mise.jdx.dev/) installs the tools that `make lint`,
+`make api-generate`, and the other checks need, at the versions in `mise.lock`.
+After editing the tools in `mise.toml`, run `mise lock`.
 
 Use `make lint` when you explicitly want golangci-lint to apply fixes. Use
 `make markdown` to wrap prose in published Zensical pages at 80 columns while

@@ -75,7 +75,6 @@ jobs:
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
-              # It pins fastgcl, which builds the linter.
               - 'Makefile'
             platforms:
               - '**/*_{windows,darwin,nonlinux,other}.go'
@@ -118,6 +117,9 @@ jobs:
               - 'docs/scripts/public_markdown_sources.py'
               - 'docs/scripts/test_format_markdown.py'
               - 'Makefile'
+              - 'mise.toml'
+              - 'mise.lock'
+              - 'docs/screenshots/mise.*'
               - 'prek.toml'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -183,11 +185,15 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      - uses: jdx/mise-action@v5.2.5
+        with:
+          install: false
+
       - name: Install frontend dependencies
         run: kit-retry 3 5 bun install --frozen-lockfile
 
       - name: Verify generated API contract
-        run: make api-check DOWNLOAD_RETRY="kit-retry 3 5"
+        run: kit-retry 3 5 make api-check
 
       - name: Verify checks leave the tree unchanged
         run: git diff --exit-code
@@ -233,11 +239,15 @@ jobs:
         with:
           bun-version: '1.4.4'
 
+      - uses: jdx/mise-action@v5.2.5
+        with:
+          install: false
+
       - name: Install frontend dependencies
         run: kit-retry 3 5 bun install --frozen-lockfile
 
       - name: Verify generated API contract
-        run: make api-check DOWNLOAD_RETRY="kit-retry 3 5"
+        run: kit-retry 3 5 make api-check
 
       - name: Check frontend
         run: bun run web:check
@@ -484,20 +494,11 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
-        if: matrix.os == 'ubuntu-latest'
-
       - name: Test connection with current Kata (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -o pipefail
-          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.25.0
-          test -x "$RUNNER_TEMP/kata-bin/kata"
-          export PATH="$RUNNER_TEMP/kata-bin:$PATH"
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-            --jsonfile gotestsum/kata-connection.json \
-            --packages "./internal/kata" \
-            -- -timeout 15m $RACE_FLAGS -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
+          mise run test-kata-connection -- $RACE_FLAGS
           for test in TestAPIClientE2E TestCLIClientE2E; do
             jq -ser --arg test "$test" '
               [ .[] | select(.Package == "go.kenn.io/roborev/internal/kata" and .Test == $test) | .Action ] |
@@ -843,16 +844,20 @@ jobs:
           go-version: '1.27.5'
           cache: false
 
-      - name: Resolve linter version
-        if: needs.go-changes.outputs.changed == 'true'
-        id: golangci
-        run: echo "version=$(make -s print-fastgcl-version)" >> "$GITHUB_OUTPUT"
+      - uses: jdx/mise-action@v5.2.5
+        with:
+          install: false
+
+      - name: Check mise lockfiles
+        run: |
+          mise lock --check
+          mise -C docs/screenshots lock --check
 
       - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
         uses: $/.github/actions/go-cache-restore
         with:
-          group: lint-${{ steps.golangci.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
+          group: lint-${{ hashFiles('.custom-gcl.yml', 'mise.toml') }}-${{ steps.setup_go.outputs.go-version }}
           # Every package merged since the last save is linted again.
           hourly: "true"
           path: |
@@ -869,8 +874,7 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/custom-gcl-build
           GOMODCACHE: ${{ runner.temp }}/custom-gcl-mod
-          FASTGCL_VERSION: ${{ steps.golangci.outputs.version }}
-        run: kit-retry 3 5 go run "go.kenn.io/fastgcl@$FASTGCL_VERSION" -destination . -name custom-gcl
+        run: kit-retry 3 5 mise run custom-gcl -- .
 
       # On Windows this lints the packages that differ there and type checks the rest.
       - name: golangci-lint for Linux and Windows

@@ -34,20 +34,23 @@ RUN CGO_ENABLED=0 go build \
     -ldflags="-X go.kenn.io/roborev/internal/version.Version=${VERSION}" \
     -o /roborev ./cmd/roborev
 
+FROM node:22.23.4-bookworm AS tools
+
+COPY --from=jdxcode/mise:2026.12.16 /usr/local/bin/mise /usr/local/bin/mise
+WORKDIR /tools
+COPY docs/screenshots/mise.toml docs/screenshots/mise.lock ./
+RUN mise trust && mise install && cp "$(mise which freeze)" /usr/local/bin/freeze
+
 FROM node:22.23.4-bookworm
 
 # Install dependencies for freeze + tmux screenshots
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates git tmux wget && \
+    apt-get install -y --no-install-recommends ca-certificates git tmux && \
     rm -rf /var/lib/apt/lists/*
 
-# Install freeze for SVG screenshots (detect architecture)
-RUN ARCH=$(uname -m) && \
-    if [ "$ARCH" = "aarch64" ]; then FREEZE_ARCH="arm64"; else FREEZE_ARCH="x86_64"; fi && \
-    wget -qO- "https://github.com/charmbracelet/freeze/releases/download/v0.2.2/freeze_0.2.2_Linux_${FREEZE_ARCH}.tar.gz" | tar xz -C /tmp && \
-    mv /tmp/freeze_*/freeze /usr/local/bin/freeze && \
-    rm -rf /tmp/freeze_* && \
-    freeze --version
+# Freeze captures terminals as SVG.
+COPY --from=tools /usr/local/bin/freeze /usr/local/bin/freeze
+RUN freeze --version
 
 COPY --from=builder /roborev /usr/local/bin/roborev
 

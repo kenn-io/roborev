@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/**"
       - "Makefile"
+      - "mise.toml"
+      - "mise.lock"
 
 permissions:
   contents: read
@@ -29,17 +31,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: jdx/mise-action@v5.2.5
       - name: Check workflow download retries
-        run: |
-          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
-          make lint-workflow-retries
-      - uses: step-security/jactionlint@v2.2.0
-        with:
-          version: 2.3.0
-          profile: correctness
-          online: "false"
-          args: --shellcheck= --pyflakes=
-          working-directory: ${{ github.workspace }}
+        run: kit-retry 3 5 make lint-workflow-retries
+      - name: Lint workflows
+        run: make check-actions
 
   # The organization requires SHA-pinned actions. actions.lock pins every
   # action, including ones that other actions call, so a stale lockfile fails

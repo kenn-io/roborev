@@ -76,6 +76,13 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": ["Each fastgcl release supports one golangci-lint version. CI fails until someone finishes the branch: set that version in .custom-gcl.yml."],
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["go.kenn.io/fastgcl"],
+      "groupName": "fastgcl",
+      "groupSlug": "fastgcl"
     }
   ]
 }
