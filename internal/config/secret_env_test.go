@@ -100,6 +100,7 @@ func TestConfigLoadRejectsInvalidBackupAndReasoningModels(t *testing.T) {
 		"review_backup_agent = \"claude-code\"\nreview_backup_model = \"sonnet@\"\n",
 		"review_agent = \"claude-code\"\nreview_model_high = \"sonnet@http://user:pw@127.0.0.1:1\"\n",
 		"review_agent = \"codex\"\nreview_agent_high = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
+		"review_agent = \"codex\"\nreview_agent_thorough = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
 	} {
 		cfgPath := filepath.Join(t.TempDir(), "config.toml")
 		require.NoError(t, os.WriteFile(cfgPath, []byte(body), 0o600))
@@ -108,10 +109,11 @@ func TestConfigLoadRejectsInvalidBackupAndReasoningModels(t *testing.T) {
 	}
 
 	// Repo config loader rejects invalid reasoning models too, including when
-	// only the level-specific agent is Claude.
+	// only the level-specific agent (or its legacy alias) is Claude.
 	for _, body := range []string{
 		"review_agent = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
 		"review_agent = \"codex\"\nreview_agent_high = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
+		"review_agent = \"codex\"\nreview_agent_thorough = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
 	} {
 		repoDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(body), 0o600))
