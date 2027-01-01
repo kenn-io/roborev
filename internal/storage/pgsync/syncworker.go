@@ -1206,7 +1206,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
+		preparedJobs := w.prepareJobs(ctx, pool, cur, machineID, jobs)
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
@@ -1261,7 +1261,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
-		success, serverStates, err := pool.batchUpsertReviewsWithState(ctx, reviews)
+		success, serverStates, err := pool.batchUpsertReviewsWithState(ctx, reviews, machineID)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
@@ -1408,7 +1408,7 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 
 // prepareJobs resolves PostgreSQL repo and commit IDs. The cursor remembers each
 // result, so a replayed batch skips lookups that already answered.
-func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) []JobWithPgIDs {
+func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, machineID uuid.UUID, jobs []SyncableJob) []JobWithPgIDs {
 	if cur.repoIDs == nil {
 		cur.repoIDs = make(map[string]int64)
 		cur.commitIDs = make(map[pgCommitKey]int64)
@@ -1471,7 +1471,7 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 			}
 			commitID = &id
 		}
-		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
+		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID, PusherMachineID: machineID})
 	}
 	return prepared
 }

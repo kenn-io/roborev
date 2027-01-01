@@ -70,6 +70,30 @@ var SchemaMigrations = []schemaMigration{
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
 	{32, "review close timestamps", migrateReviewCloseTimestamps},
+	{33, "cross-machine sync push indexes", migrateCrossMachineSyncPushIndexes},
+}
+
+func migrateCrossMachineSyncPushIndexes(ctx context.Context, db *DB) error {
+	_, err := db.ExecContext(ctx, `
+		DROP INDEX IF EXISTS idx_review_jobs_sync_pending;
+		CREATE INDEX idx_review_jobs_sync_pending ON review_jobs(id)
+		WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
+		  AND uuid IS NOT NULL
+		  AND source_machine_id IS NOT NULL
+		  AND (synced_at IS NULL OR `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")+`);
+		CREATE INDEX IF NOT EXISTS idx_responses_sync_pending ON responses(id)
+		WHERE uuid IS NOT NULL
+		  AND source_machine_id IS NOT NULL
+		  AND synced_at IS NULL;
+		DROP INDEX IF EXISTS idx_experiment_assignments_sync_pending;
+		CREATE INDEX idx_experiment_assignments_sync_pending
+		ON experiment_assignments(assigned_at, review_unit_kind, review_unit_uuid, experiment_id)
+		WHERE synced_at IS NULL;
+		CREATE INDEX IF NOT EXISTS idx_experiment_definitions_sync_pending
+		ON experiment_definitions(experiment_id)
+		WHERE synced_at IS NULL;
+	`)
+	return err
 }
 
 func migrateReviewCloseTimestamps(ctx context.Context, db *DB) error {

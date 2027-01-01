@@ -148,8 +148,9 @@ func ClearAllSyncedAt(db *storage.DB) error {
 	if _, err := db.Exec(`UPDATE review_jobs SET synced_at = NULL`); err != nil {
 		return fmt.Errorf("clear review_jobs synced_at: %w", err)
 	}
-	// Clear synced_at on reviews
-	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL`); err != nil {
+	// Clear synced_at and job_synced_at on reviews so re-pushes send full rows
+	// without triggering stale metadata-only repairs.
+	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL, job_synced_at = NULL`); err != nil {
 		return fmt.Errorf("clear reviews synced_at: %w", err)
 	}
 	// Clear synced_at on responses
@@ -396,28 +397,29 @@ var jobsToSyncQuery = `
 			COALESCE(j.worktree_path, ''), COALESCE(j.source, ''), COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
 			NULLIF(j.panel_run_uuid, ''), COALESCE(j.panel_role, ''), COALESCE(j.panel_name, ''), COALESCE(j.panel_member_name, ''), COALESCE(j.panel_member_index, 0), COALESCE(j.panel_member_config_json, ''), COALESCE(j.non_voting, 0),
 			j.source_machine_id, j.updated_at
-		FROM review_jobs j
-		JOIN repos r ON j.repo_id = r.id
+		FROM review_jobs j INDEXED BY idx_review_jobs_sync_pending
+		CROSS JOIN repos r ON j.repo_id = r.id
 		LEFT JOIN commits c ON j.commit_id = c.id
 		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		AND j.source_machine_id = ?
+		AND j.source_machine_id IS NOT NULL
 		AND j.id > ?
 		AND j.uuid IS NOT NULL
 		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
 		AND (j.synced_at IS NULL OR ` + storage.SqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + storage.SqliteNormalizedTimestampExpr("j.synced_at") + `)
+		AND (j.synced_at IS NULL OR j.source_machine_id = ?)
 		ORDER BY j.id
 		LIMIT ?
 	`
 
-// GetJobsToSync returns terminal jobs that need to be pushed to PostgreSQL.
-// These are attempts owned locally that have not been synced or were updated since last sync.
+// GetJobsToSync returns terminal jobs that need to be pushed to PostgreSQL,
+// including locally owned updates and imported history cleared by a sync target switch.
 func GetJobsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]SyncableJob, error) {
 	return jobsToSync(db, machineID, 0, limit)
 }
 
 func jobsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
-	rows, err := db.Query(jobsToSyncQuery, machineID, afterID, limit)
+	rows, err := db.Query(jobsToSyncQuery, afterID, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query jobs to sync: %w", err)
 	}
@@ -647,23 +649,25 @@ const reviewsToSyncQuery = `
 			COALESCE(r.closed_updated_at, ''), NULLIF(r.closed_updated_by_machine_id, ''),
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
-		FROM reviews r
-		JOIN review_jobs j ON r.job_id = j.id
+			r.synced_at IS NOT NULL
+		FROM reviews r INDEXED BY idx_reviews_sync_pending
+		CROSS JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
 		AND r.job_id > ?
 		AND r.job_id <= ?
 		AND j.uuid IS NOT NULL
 		AND j.synced_at IS NOT NULL
+		AND r.updated_by_machine_id IS NOT NULL
 		AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
 		AND (r.synced_at IS NULL OR replace(rtrim(r.job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(r.synced_at, 'Z'), ' ', 'T'))
-		AND ((r.updated_by_machine_id = ? AND r.synced_at IS NULL) OR j.source_machine_id = ?)
+		AND (r.synced_at IS NULL OR j.source_machine_id = ?)
 		ORDER BY r.job_id
 		LIMIT ?
 	`
 
-// GetReviewsToSync returns local edits and completed parent uploads whose
-// review attempt needs to follow them. Previously synced content is sent as a
+// GetReviewsToSync returns unsynced reviews (local edits or imported history
+// cleared by a sync target switch) and completed parent uploads whose review
+// attempt needs to follow them. Previously synced content is sent as a
 // metadata-only repair so a cached copy cannot overwrite a peer edit.
 // Local edits clear synced_at. Do not compare a pulled PostgreSQL timestamp
 // with a local acknowledgment: the server's clock can be ahead. Parent and
@@ -674,7 +678,7 @@ func GetReviewsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]Syncabl
 }
 
 func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID int64, limit int) ([]SyncableReview, error) {
-	rows, err := db.Query(reviewsToSyncQuery, machineID, afterJobID, throughJobID, machineID, machineID, limit)
+	rows, err := db.Query(reviewsToSyncQuery, afterJobID, throughJobID, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query reviews to sync: %w", err)
 	}
@@ -844,28 +848,30 @@ type SyncableResponse struct {
 	CreatedAt       time.Time
 }
 
-// GetCommentsToSync returns comments created locally that need to be pushed.
-// Only returns comments whose parent job has already been synced.
-func GetCommentsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
-	return commentsToSync(db, machineID, 0, limit)
-}
-
-func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(`
+const commentsToSyncQuery = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
-		FROM responses r
-		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.source_machine_id = ?
-		AND r.uuid IS NOT NULL
+		FROM responses r INDEXED BY idx_responses_sync_pending
+		CROSS JOIN review_jobs j ON r.job_id = j.id
+		WHERE r.uuid IS NOT NULL
+		AND r.source_machine_id IS NOT NULL
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
 		AND j.synced_at IS NOT NULL
 		AND r.id > ?
 		ORDER BY r.id
 		LIMIT ?
-	`, machineID, afterID, limit)
+	`
+
+// GetCommentsToSync returns unsynced comments (created locally or imported
+// history cleared by a sync target switch) whose parent job has been synced.
+func GetCommentsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
+	return commentsToSync(db, machineID, 0, limit)
+}
+
+func commentsToSync(db *storage.DB, _ uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
+	rows, err := db.Query(commentsToSyncQuery, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
@@ -1011,7 +1017,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	var localReviewUUID sql.NullString
 	var pendingReview bool
 	err = s.queryRow(ctx, `SELECT j.id, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'), rv.uuid,
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
+		COALESCE(rv.id IS NOT NULL AND rv.synced_at IS NULL, 0)
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`, j.UUID).
 		Scan(&localID, &enqueuedAt, &sourceMachineID, &localReviewUUID, &pendingReview)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1120,7 +1126,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	err := s.queryRow(ctx, `SELECT j.id, j.job_type, COALESCE(j.min_severity, ''), j.enqueued_at, j.status,
 		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
 		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''), COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
+		COALESCE(rv.id IS NOT NULL AND rv.synced_at IS NULL, 0),
 		COALESCE(rv.closed, 0), COALESCE(rv.closed_updated_at, ''), NULLIF(rv.closed_updated_by_machine_id, ''),
 		COALESCE(rv.structured_output, '')
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`,
@@ -1181,6 +1187,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	effectiveCloseAt := r.ClosedUpdatedAt
 	effectiveCloseBy := r.ClosedUpdatedByMachineID
 
+	keepPendingSync := false
 	if sameReview {
 		var localCloseAt *time.Time
 		if localClosedUpdatedAt != "" {
@@ -1197,13 +1204,22 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 
 		if pendingReview {
 			// Keep a pending local edit queued unless the server holds a
-			// strictly newer close state. Even then, keep an owner's pending
-			// review content (or a non-owner's pending legacy conversion against
-			// a server legacy envelope) queued while applying the newer close.
+			// strictly newer close state. For a non-owner whose cached review
+			// is still pending upload (for example behind a capped target-switch
+			// push), still adopt newer owner content while keeping the local
+			// close state and synced_at = NULL so the pending close still pushes.
+			// When a strictly newer close arrives, keep an owner's pending
+			// content (or a non-owner's pending legacy conversion against a
+			// server legacy envelope) queued while applying the newer close.
 			if closeCmp >= 0 {
-				return false, nil
-			}
-			if locallyOwned || (legacyDocument && localHasNonLegacy) {
+				if locallyOwned || (legacyDocument && localHasNonLegacy) || !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+					return false, nil
+				}
+				effectiveClosed = localClosed
+				effectiveCloseAt = localCloseAt
+				effectiveCloseBy = localCloseByPtr
+				keepPendingSync = true
+			} else if locallyOwned || (legacyDocument && localHasNonLegacy) {
 				_, err := s.exec(ctx, `
 					UPDATE reviews
 					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?
@@ -1294,6 +1310,10 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if noVerdict {
 		verdictOnConflict = "NULL"
 	}
+	var conflictSyncedAt any = now
+	if keepPendingSync {
+		conflictSyncedAt = nil
+	}
 	result, err := s.exec(ctx, `
 		INSERT INTO reviews (
 			uuid, job_id, agent, output, closed, closed_updated_at, closed_updated_by_machine_id,
@@ -1309,13 +1329,18 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			structured_output = COALESCE(excluded.structured_output, reviews.structured_output),
 			reviewed_file_count = COALESCE(excluded.reviewed_file_count, reviews.reviewed_file_count),
 			excluded_file_count = COALESCE(excluded.excluded_file_count, reviews.excluded_file_count),
-			updated_by_machine_id = excluded.updated_by_machine_id,
+			updated_by_machine_id = CASE WHEN ? THEN reviews.updated_by_machine_id ELSE excluded.updated_by_machine_id END,
 			updated_at = excluded.updated_at,
 			synced_at = ?
 			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
+			AND (NOT ? OR reviews.output IS NOT excluded.output
+				OR reviews.structured_output IS NOT COALESCE(excluded.structured_output, reviews.structured_output)
+				OR reviews.verdict_bool IS NOT (`+verdictOnConflict+`)
+				OR reviews.reviewed_file_count IS NOT COALESCE(excluded.reviewed_file_count, reviews.reviewed_file_count)
+				OR reviews.excluded_file_count IS NOT COALESCE(excluded.excluded_file_count, reviews.excluded_file_count))
 	`, r.UUID, jobID, r.Agent, r.Output, effectiveClosed, nullTimeStr(effectiveCloseAt), effectiveCloseBy,
 		verdictBool, storage.NullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
-		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
+		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, keepPendingSync, conflictSyncedAt, keepPendingSync)
 	if err != nil {
 		return false, err
 	}

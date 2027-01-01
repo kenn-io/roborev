@@ -355,20 +355,13 @@ func (db *DB) AttachExperimentAssignmentsToJobs(jobs []ReviewJob) error {
 	return nil
 }
 
-func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExperimentDefinition, error) {
+func (db *DB) GetExperimentDefinitionsToSync(_ uuid.UUID) ([]SyncableExperimentDefinition, error) {
 	rows, err := db.Query(`
 		SELECT d.experiment_id, d.definition_hash, d.definition_json,
 		       d.first_seen_at, d.source_machine_id
-		FROM experiment_definitions d
+		FROM experiment_definitions d INDEXED BY idx_experiment_definitions_sync_pending
 		WHERE d.synced_at IS NULL
-		  AND (d.source_machine_id = ? OR EXISTS (
-		      SELECT 1
-		      FROM experiment_assignments a
-		      WHERE a.experiment_id = d.experiment_id
-		        AND a.source_machine_id = ?
-		        AND a.synced_at IS NULL
-		  ))
-		ORDER BY d.experiment_id`, machineID, machineID)
+		ORDER BY d.experiment_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -387,16 +380,16 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 	return definitions, rows.Err()
 }
 
-// GetExperimentAssignmentsToSync returns this machine's oldest unsynced
-// assignments, at most limit of them.
-func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
+// GetExperimentAssignmentsToSync returns the oldest unsynced assignments
+// (including imported history after switching sync targets), at most limit of them.
+func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, _ uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
-		FROM experiment_assignments
-		WHERE source_machine_id = ? AND synced_at IS NULL
+		FROM experiment_assignments INDEXED BY idx_experiment_assignments_sync_pending
+		WHERE synced_at IS NULL
 		ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
-		LIMIT ?`, machineID, limit)
+		LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

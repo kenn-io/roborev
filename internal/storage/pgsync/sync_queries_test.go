@@ -479,34 +479,64 @@ func TestReviewSyncAfterJobAcknowledgment(t *testing.T) {
 func TestSyncQueriesSeekPastCursor(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	for _, tc := range []struct {
-		name, query, alias, index, bounds string
-		args                              []any
-	}{
-		{"jobs", jobsToSyncQuery, "j", "idx_review_jobs_sync_pending", "id>?", []any{h.machineID, 25, 25}},
-		{"reviews", reviewsToSyncQuery, "r", "idx_reviews_sync_pending", "job_id>? AND job_id<?", []any{h.machineID, 25, 50, h.machineID, h.machineID, 25}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+tc.query, tc.args...)
-			require.NoError(t, err)
-			defer rows.Close()
-			var details []string
-			for rows.Next() {
-				var id, parent, unused int
-				var detail string
-				require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-				details = append(details, detail)
-			}
-			require.NoError(t, rows.Err())
-			plan := strings.Join(details, "\n")
-			assert.Contains(t, plan, "SEARCH "+tc.alias+" ")
-			assert.Contains(t, plan, "USING INDEX "+tc.index)
-			assert.Contains(t, plan, tc.bounds)
-			assert.NotContains(t, plan, "SCAN j")
-			assert.NotContains(t, plan, "SCAN r")
-			assert.NotContains(t, plan, "TEMP B-TREE FOR ORDER BY")
-		})
+	checkPlans := func(t *testing.T, phase string) {
+		t.Helper()
+		for _, tc := range []struct {
+			name, query, alias, index, bounds string
+			args                              []any
+		}{
+			{"jobs", jobsToSyncQuery, "j", "idx_review_jobs_sync_pending", "id>?", []any{25, h.machineID, 25}},
+			{"reviews", reviewsToSyncQuery, "r", "idx_reviews_sync_pending", "job_id>? AND job_id<?", []any{25, 50, h.machineID, 25}},
+			{"comments", commentsToSyncQuery, "r", "idx_responses_sync_pending", "id>?", []any{25, 25}},
+			{"experiment_definitions", `SELECT d.experiment_id FROM experiment_definitions d INDEXED BY idx_experiment_definitions_sync_pending WHERE d.synced_at IS NULL ORDER BY d.experiment_id`, "d", "idx_experiment_definitions_sync_pending", "", nil},
+			{"experiment_assignments", `SELECT experiment_id FROM experiment_assignments INDEXED BY idx_experiment_assignments_sync_pending WHERE synced_at IS NULL ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id LIMIT ?`, "experiment_assignments", "idx_experiment_assignments_sync_pending", "", []any{25}},
+		} {
+			t.Run(phase+"/"+tc.name, func(t *testing.T) {
+				rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+tc.query, tc.args...)
+				require.NoError(t, err)
+				defer rows.Close()
+				var details []string
+				for rows.Next() {
+					var id, parent, unused int
+					var detail string
+					require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+					details = append(details, detail)
+				}
+				require.NoError(t, rows.Err())
+				plan := strings.Join(details, "\n")
+				assert.Contains(t, plan, "USING INDEX "+tc.index)
+				if tc.bounds != "" {
+					assert.Contains(t, plan, "SEARCH "+tc.alias+" ")
+					assert.Contains(t, plan, tc.bounds)
+					assert.NotContains(t, plan, "SCAN "+tc.alias)
+				}
+				assert.NotContains(t, plan, "TEMP B-TREE FOR ORDER BY")
+			})
+		}
 	}
+
+	checkPlans(t, "empty")
+
+	// Seed pending rows, run ANALYZE, then acknowledge and run ANALYZE again
+	// to verify SQLite keeps the partial pending indexes under both states.
+	jobs := createSyncHistory(t, h.db, h.repo.ID, 60)
+	for _, job := range jobs {
+		_, err := h.db.AddCommentToJob(job.ID, "alice", "note")
+		require.NoError(t, err)
+	}
+	_, err := h.db.ExecContext(t.Context(), `ANALYZE`)
+	require.NoError(t, err)
+	checkPlans(t, "pending_analyzed")
+
+	now := storage.PreciseTimestampAt(time.Now())
+	_, err = h.db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET synced_at = ?;
+		UPDATE reviews SET synced_at = ?;
+		UPDATE responses SET synced_at = ?;
+		ANALYZE;
+	`, now, now, now)
+	require.NoError(t, err)
+	checkPlans(t, "synced_analyzed")
 }
 
 func TestSyncQueriesPageHistory(t *testing.T) {

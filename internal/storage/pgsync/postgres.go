@@ -988,6 +988,21 @@ const pgIncomingCloseChanged = `(` + pgIncomingCloseWins + ` AND (
  OR reviews.closed_updated_at IS DISTINCT FROM EXCLUDED.closed_updated_at
  OR reviews.closed_updated_by_machine_id IS DISTINCT FROM EXCLUDED.closed_updated_by_machine_id))`
 
+// pgRelayKeepsContent protects existing non-legacy review content when a
+// non-owner machine ($19, pusher != authoritative PostgreSQL parent owner
+// EXCLUDED.job_source_machine_id) pushes a review. A non-owner may still insert
+// a missing review, advance close state via LWW, or upgrade an unstructured
+// legacy envelope to a converted structured review.
+const pgRelayKeepsContent = `($19::uuid <> '00000000-0000-0000-0000-000000000000'::uuid
+ AND $19::uuid <> EXCLUDED.job_source_machine_id
+ AND (
+ reviews.structured_output IS NULL
+ OR reviews.structured_output->'legacy' IS NULL
+ OR EXCLUDED.structured_output IS NULL
+ OR EXCLUDED.structured_output->'legacy' IS NOT NULL))`
+
+const pgKeepReviewContent = `($14::boolean OR ` + pgRelayKeepsContent + ` OR ` + pgKeepConvertedReview + `)`
+
 // pgUpsertReviewSQL merges a pushed review. A NULL verdict normally keeps the
 // central value so an older sender cannot wipe one. Two cases must end
 // unrated even if a legacy verdict was stored before: output that is not a
@@ -1016,6 +1031,8 @@ const pgUpsertReviewSQL = `
  ), eligible_review AS (
  SELECT record FROM locked_review
  WHERE record->>'output' <> '' AND $7::jsonb IS NOT NULL AND NOT $14::boolean
+ AND NOT (EXISTS (SELECT 1 FROM current_attempt a WHERE $19::uuid <> '00000000-0000-0000-0000-000000000000'::uuid AND $19::uuid <> a.source_machine_id)
+  AND (record->'structured_output' IS NULL OR record->'structured_output'->'legacy' IS NULL))
  ), archived AS (
  INSERT INTO legacy_reviews (uuid, record, migration_error, resolved_at)
  SELECT $1, COALESCE((SELECT record || jsonb_build_object('job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id) FROM eligible_review), jsonb_build_object('uuid', $1::uuid, 'job_uuid', $2::uuid, 'agent', $3::text,
@@ -1026,7 +1043,7 @@ const pgUpsertReviewSQL = `
  'updated_by_machine_id', $10::uuid, 'created_at', $11::timestamptz, 'job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id)),
  CASE WHEN $7::jsonb->'legacy' IS NOT NULL THEN 'Unstructured historical review' ELSE '' END,
  CASE WHEN $7::jsonb->'legacy' IS NULL THEN clock_timestamp() ELSE NULL END
- FROM current_attempt a WHERE ($7::jsonb->'legacy' IS NOT NULL OR EXISTS (SELECT 1 FROM eligible_review))
+ FROM current_attempt a WHERE (($7::jsonb->'legacy' IS NOT NULL AND NOT ($19::uuid <> '00000000-0000-0000-0000-000000000000'::uuid AND $19::uuid <> a.source_machine_id AND EXISTS (SELECT 1 FROM locked_review))) OR EXISTS (SELECT 1 FROM eligible_review))
  ON CONFLICT DO NOTHING RETURNING 1
  ), resolved AS (
  UPDATE legacy_reviews SET record = record || jsonb_build_object('job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id),
@@ -1051,19 +1068,21 @@ const pgUpsertReviewSQL = `
 			closed = CASE WHEN ` + pgIncomingCloseWins + ` THEN EXCLUDED.closed ELSE reviews.closed END,
 			closed_updated_at = CASE WHEN ` + pgIncomingCloseWins + ` THEN EXCLUDED.closed_updated_at ELSE reviews.closed_updated_at END,
 			closed_updated_by_machine_id = CASE WHEN ` + pgIncomingCloseWins + ` THEN EXCLUDED.closed_updated_by_machine_id ELSE reviews.closed_updated_by_machine_id END,
- output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.output ELSE EXCLUDED.output END,
+ output = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.output ELSE EXCLUDED.output END,
 			verdict_bool = CASE
-				WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.verdict_bool
+				WHEN ` + pgKeepReviewContent + ` THEN reviews.verdict_bool
 				WHEN $12::boolean THEN NULL
  WHEN EXCLUDED.structured_output->'legacy' IS NOT NULL THEN EXCLUDED.verdict_bool
 				WHEN EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = EXCLUDED.job_uuid AND j.job_type IN ('task', 'insights')) THEN NULL
 				ELSE COALESCE(EXCLUDED.verdict_bool, reviews.verdict_bool) END,
-			structured_output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
-			reviewed_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
-			excluded_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
+			structured_output = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
+			reviewed_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
+			excluded_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
 			updated_by_machine_id = CASE
 				WHEN ` + pgKeepConvertedReview + ` THEN $16::uuid
-				WHEN $14::boolean OR ` + pgIncomingCloseChanged + `
+				WHEN $14::boolean THEN EXCLUDED.updated_by_machine_id
+				WHEN ` + pgRelayKeepsContent + ` THEN CASE WHEN ` + pgIncomingCloseChanged + ` THEN COALESCE(EXCLUDED.closed_updated_by_machine_id, EXCLUDED.updated_by_machine_id) ELSE reviews.updated_by_machine_id END
+				WHEN ` + pgIncomingCloseChanged + `
 				  OR (EXCLUDED.structured_output IS NOT NULL AND reviews.structured_output IS DISTINCT FROM EXCLUDED.structured_output)
 				  OR (EXCLUDED.output IS DISTINCT FROM reviews.output)
 				  OR (EXCLUDED.verdict_bool IS DISTINCT FROM reviews.verdict_bool)
@@ -1075,11 +1094,13 @@ const pgUpsertReviewSQL = `
 				WHEN $14::boolean OR ` + pgKeepConvertedReview + ` OR ` + pgIncomingCloseChanged + `
 				  OR (reviews.job_enqueued_at IS DISTINCT FROM EXCLUDED.job_enqueued_at)
 				  OR (reviews.job_source_machine_id IS DISTINCT FROM EXCLUDED.job_source_machine_id)
-				  OR (EXCLUDED.structured_output IS NOT NULL AND reviews.structured_output IS DISTINCT FROM EXCLUDED.structured_output)
-				  OR (EXCLUDED.output IS DISTINCT FROM reviews.output)
-				  OR (EXCLUDED.verdict_bool IS DISTINCT FROM reviews.verdict_bool)
-				  OR (EXCLUDED.reviewed_file_count IS NOT NULL AND reviews.reviewed_file_count IS DISTINCT FROM EXCLUDED.reviewed_file_count)
-				  OR (EXCLUDED.excluded_file_count IS NOT NULL AND reviews.excluded_file_count IS DISTINCT FROM EXCLUDED.excluded_file_count)
+				  OR (NOT ` + pgKeepReviewContent + ` AND (
+				    (EXCLUDED.structured_output IS NOT NULL AND reviews.structured_output IS DISTINCT FROM EXCLUDED.structured_output)
+				    OR (EXCLUDED.output IS DISTINCT FROM reviews.output)
+				    OR (EXCLUDED.verdict_bool IS DISTINCT FROM reviews.verdict_bool)
+				    OR (EXCLUDED.reviewed_file_count IS NOT NULL AND reviews.reviewed_file_count IS DISTINCT FROM EXCLUDED.reviewed_file_count)
+				    OR (EXCLUDED.excluded_file_count IS NOT NULL AND reviews.excluded_file_count IS DISTINCT FROM EXCLUDED.excluded_file_count)
+				  ))
 				THEN clock_timestamp()
 				ELSE reviews.updated_at END
  RETURNING closed, closed_updated_at, closed_updated_by_machine_id
@@ -1751,11 +1772,11 @@ func sanitizePostgresTextPointer(s *string) *string {
 // BatchUpsertReviews inserts or updates multiple reviews in a single batch operation.
 // Returns a boolean slice indicating success/failure for each item at the corresponding index.
 func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableReview) ([]bool, error) {
-	success, _, err := p.batchUpsertReviewsWithState(ctx, reviews)
+	success, _, err := p.batchUpsertReviewsWithState(ctx, reviews, uuid.Nil())
 	return success, err
 }
 
-func (p *PgPool) batchUpsertReviewsWithState(ctx context.Context, reviews []SyncableReview) ([]bool, []*ReviewCloseState, error) {
+func (p *PgPool) batchUpsertReviewsWithState(ctx context.Context, reviews []SyncableReview, pusherMachineID uuid.UUID) ([]bool, []*ReviewCloseState, error) {
 	if len(reviews) == 0 {
 		return nil, nil, nil
 	}
@@ -1778,7 +1799,7 @@ func (p *PgPool) batchUpsertReviewsWithState(ctx context.Context, reviews []Sync
 			r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
 			verdictBool, nullJSON(structuredOutputs[i]), r.ReviewedFileCount, r.ExcludedFileCount,
 			reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New(),
-			r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID)
+			r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID, pusherMachineID)
 		batch.Queue(pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutputs[i]), r.MetadataOnly)
 	}
 
@@ -1872,9 +1893,10 @@ func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []Sy
 
 // JobWithPgIDs represents a job with its resolved PostgreSQL repo and commit IDs
 type JobWithPgIDs struct {
-	Job        SyncableJob
-	PgRepoID   int64
-	PgCommitID *int64
+	Job             SyncableJob
+	PgRepoID        int64
+	PgCommitID      *int64
+	PusherMachineID uuid.UUID
 }
 
 // BatchUpsertJobs inserts or updates multiple jobs in a single batch operation.
@@ -1948,6 +1970,10 @@ func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs
 
 func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 	j := jw.Job
+	pusherID := jw.PusherMachineID
+	if pusherID == uuid.Nil() {
+		pusherID = j.SourceMachineID
+	}
 	dirtyFilesJSON, err := storage.EncodeDirtyFiles(j.DirtyFiles)
 	if err != nil {
 		return err
@@ -2000,7 +2026,13 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				non_voting = EXCLUDED.non_voting,
 				rubric_sha256 = EXCLUDED.rubric_sha256,
 				updated_at = clock_timestamp()
-			WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
+			WHERE (
+				(review_jobs.enqueued_at, review_jobs.source_machine_id) < (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
+				OR (
+					(review_jobs.enqueued_at, review_jobs.source_machine_id) = (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
+					AND $45::uuid = EXCLUDED.source_machine_id
+				)
+			)
 			-- A rerun without a review can't replace another machine's completed review.
 			AND NOT (review_jobs.source_machine_id <> EXCLUDED.source_machine_id
 				AND review_jobs.status IN ('done', 'applied', 'rebased')
@@ -2009,6 +2041,6 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 		cmp.Or(j.JobType, "review"), j.ReviewType, storage.NullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		storage.NullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), storage.NullString(dirtyFilesJSON), storage.NullString(sanitizePostgresText(j.Error)), storage.NullString(j.TokenUsage), storage.NullString(j.WorktreePath), storage.NullString(j.Source), storage.NormalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, storage.NullString(j.PanelRole), storage.NullString(j.PanelName), storage.NullString(j.PanelMemberName), j.PanelMemberIndex, storage.NullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, storage.NullString(j.RepoIdentitySource), j.RubricSHA256, j.AttemptDropped)
+		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, storage.NullString(j.RepoIdentitySource), j.RubricSHA256, j.AttemptDropped, pusherID)
 	return nil
 }

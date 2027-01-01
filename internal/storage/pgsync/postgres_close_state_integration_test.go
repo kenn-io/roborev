@@ -278,7 +278,7 @@ func openSQLiteAtV31(t *testing.T) *storage.DB {
 	// Reset migration 32 to simulate a pre-v32 database before upgrading.
 	_, err = db.ExecContext(t.Context(), `
 		UPDATE reviews SET closed_updated_at = NULL, closed_updated_by_machine_id = NULL;
-		DELETE FROM schema_migrations WHERE version = 32;
+		DELETE FROM schema_migrations WHERE version >= 32;
 	`)
 	require.NoError(t, err)
 	return db

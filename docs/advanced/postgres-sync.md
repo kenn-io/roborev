@@ -108,6 +108,7 @@ without exposing the host, user, password, or database.
 - Reviews with closed/open state, resolved by the newest change timestamp so a
     late offline close does not undo a newer reopen from another machine
 - Responses/notes
+- Experiment definitions and assignments
 - Review-search vectors, when `[search.embeddings]` is configured. See
     [shared vectors](/docs/search/#shared-vectors-across-synced-machines).
 
@@ -155,8 +156,10 @@ roborev automatically detects this and performs a full resync:
     table
 - On connection, roborev compares this ID with the last synced database
 - If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+- This triggers a complete bidirectional sync: all local data (including
+    reviews, comments, and experiment records previously synced from other or
+    retired machines) is pushed without overwriting newer data from the original
+    owning machine, and all remote data is pulled
 
 This means you can safely:
 

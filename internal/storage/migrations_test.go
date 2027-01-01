@@ -244,6 +244,10 @@ func TestIndexMigrations(t *testing.T) {
 		{"response job", 31, "idx_responses_job_id", "ON responses(job_id)"},
 		{"job patch", 31, "idx_review_jobs_patch_id", "ON review_jobs(patch_id)"},
 		{"review verdict", 31, "idx_reviews_verdict_bool", "ON reviews(verdict_bool)"},
+		{"cross-machine pending jobs", 33, "idx_review_jobs_sync_pending", "ON review_jobs(id)"},
+		{"cross-machine pending responses", 33, "idx_responses_sync_pending", "ON responses(id)"},
+		{"cross-machine pending experiment assignments", 33, "idx_experiment_assignments_sync_pending", "ON experiment_assignments(assigned_at, review_unit_kind, review_unit_uuid, experiment_id)"},
+		{"cross-machine pending experiment definitions", 33, "idx_experiment_definitions_sync_pending", "ON experiment_definitions(experiment_id)"},
 	}
 	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
 	db := openUnmigratedDB(t)
