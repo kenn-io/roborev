@@ -384,7 +384,7 @@ Examples:
 				// repository exclude patterns or .gitattributes overrides
 				// so the security reviewer sees every modified file.
 				globalCfg, _ := cli.LoadConfig()
-				diffType := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
+				diffType := dirtyDiffReviewType(ctx, root, globalCfg, reviewType, panel, local)
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, diffType,
 				)
@@ -696,64 +696,49 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	return nil
 }
 
-// dirtyDiffReviewType returns "security" when the dirty review itself or any
-// member of the panel it will run is a security review, so the captured diff
-// does not drop repository-excluded files before the security member sees them.
+// dirtyDiffReviewType returns "security" when the dirty review itself or a
+// panel it may run has a security member, so the captured diff does not drop
+// repository-excluded files before the security member sees them.
 func dirtyDiffReviewType(
-	ctx context.Context, root, branchName string, globalCfg *config.Config, reviewType, panel string, local bool,
+	ctx context.Context, root string, globalCfg *config.Config, reviewType, panel string, local bool,
 ) string {
 	if strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		return "security"
 	}
-	if local {
+	panel = strings.TrimSpace(panel)
+	if local || strings.EqualFold(panel, config.PanelNone) {
 		return reviewType
 	}
-	// Match daemon enqueue (server.go): an explicit --type without an explicit
-	// --panel disables default_panel so the requested review type runs alone.
-	if strings.TrimSpace(reviewType) != "" && strings.TrimSpace(panel) == "" {
+	// Explicit --type without --panel disables panels in the daemon.
+	if strings.TrimSpace(reviewType) != "" && panel == "" {
 		return reviewType
 	}
 	cfg := globalCfg.ForRepoCtx(ctx, root)
-	repoCfg, rawRepoCfg, _ := config.LoadRepoConfigWithRaw(root)
-	if branchName == "" {
-		if sha, err := git.ResolveCommitCtx(ctx, root, "HEAD"); err == nil {
-			branchName = git.InferBranchForCommit(ctx, root, sha)
-		}
-	}
-	repoRoot, err := gitrepo.MainRoot(ctx, root)
-	if err != nil {
-		repoRoot = root
-	}
-	hasExperiments := (cfg != nil && len(cfg.Experiments) > 0) || (repoCfg != nil && len(repoCfg.Experiments) > 0)
-	if hasExperiments {
-		repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
-		if repo, err := session.RegisteredRepo(ctx, lifecycle.GetDaemonEndpoint(), repoRoot); err == nil && repo != nil && repo.Identity != nil && *repo.Identity != "" {
-			repoIdentity = *repo.Identity
-		}
-		if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
-			Workflow: config.ExperimentWorkflowReview,
-			Subject: config.ExperimentSubject{
-				Repository: repoIdentity,
-				Branch:     branchName,
-			},
-			Global:  cfg,
-			Repo:    repoCfg,
-			RawRepo: rawRepoCfg,
-		}); err == nil {
-			repoCfg = selection.RepoConfig
-		}
-	}
+	repoCfg, _ := config.LoadRepoConfig(root)
 	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
-	panelName := config.SelectPanelName(panel, "", merged)
-	if panelName == "" {
+	panelHasSecurity := func(name string) bool {
+		members, _, err := config.ResolveCIPanel(name, repoCfg, cfg)
+		if err != nil {
+			return false
+		}
+		for _, m := range members {
+			if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
+				return true
+			}
+		}
+		return false
+	}
+	if panel != "" {
+		if panelHasSecurity(panel) {
+			return "security"
+		}
 		return reviewType
 	}
-	members, _, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
-	if err != nil {
-		return reviewType
-	}
-	for _, m := range members {
-		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
+	// When no explicit panel was named, experiments or default_panel may select
+	// any configured panel; preserve excluded files if any panel has a security
+	// member rather than guessing experiment assignment client-side.
+	for name := range merged.Panels {
+		if panelHasSecurity(name) {
 			return "security"
 		}
 	}

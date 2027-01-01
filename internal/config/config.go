@@ -2420,13 +2420,6 @@ func ResolveAutoClosePassingReviews(repoPath string, globalCfg *Config) bool {
 	return resolveBool(globalVal, repoVal)
 }
 
-// ResolveExcludePatterns returns the merged exclude patterns from
-// repo config and global config. Repo patterns are read from the
-// default branch (like review guidelines) to prevent untrusted
-// branches from suppressing files in reviews. Falls back to the
-// filesystem config only when no default branch config exists.
-// Global patterns are appended after repo patterns (deduplicated).
-//
 // LoadUntrackedRepoConfig loads per-repo config from .roborev.toml only when
 // the file is not tracked in Git. Commit and branch reviews use this so a
 // branch that commits its own .roborev.toml cannot override a default branch

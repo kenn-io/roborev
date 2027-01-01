@@ -978,8 +978,9 @@ type DiffOptions struct {
 var attrSourceSupport atomic.Int32
 
 // gitSupportsAttrSource reports whether the installed git binary accepts
-// --attr-source=<tree> (Git 2.42+). Canceled contexts are never cached so an
-// aborted caller cannot permanently disable attribute isolation.
+// --attr-source=<tree> (Git 2.42+). Canceled contexts and transient execution
+// errors are never cached so a temporary failure cannot permanently disable
+// attribute isolation.
 func gitSupportsAttrSource(ctx context.Context) bool {
 	switch attrSourceSupport.Load() {
 	case 2:
@@ -991,7 +992,7 @@ func gitSupportsAttrSource(ctx context.Context) bool {
 		return false
 	}
 	cmd := newGitCmdContext(ctx, "--attr-source="+EmptyTreeSHA, "--version")
-	err := cmd.Run()
+	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		return false
 	}
@@ -999,7 +1000,11 @@ func gitSupportsAttrSource(ctx context.Context) bool {
 		attrSourceSupport.Store(2)
 		return true
 	}
-	attrSourceSupport.Store(1)
+	if _, ok := errors.AsType[*exec.ExitError](err); ok && strings.Contains(strings.ToLower(string(out)), "attr-source") {
+		if attrSourceSupport.CompareAndSwap(0, 1) {
+			log.Printf("git does not support --attr-source (requires Git 2.42+); .gitattributes isolation is disabled")
+		}
+	}
 	return false
 }
 
@@ -2084,38 +2089,51 @@ func GetDirtyDiffWithOptions(
 
 	// 1. Get diff of tracked files (staged + unstaged)
 	ctx := context.Background()
+	headSHA, headErr := ResolveSHACtx(ctx, repoPath, "HEAD")
+	hasHEAD := headErr == nil && headSHA != ""
 	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
-		if sha, err := ResolveSHACtx(ctx, repoPath, "HEAD"); err == nil && sha != "" {
-			return sha
+		if hasHEAD {
+			return headSHA
 		}
 		return ""
 	})
-	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "HEAD"))
-	if err != nil {
-		// If HEAD doesn't exist (no commits yet), we need to combine:
-		// - git diff --cached: Git defaults to the empty tree on an unborn branch
-		// - git diff: shows unstaged changes (working tree vs index)
-		// This covers the edge case where a file is staged but then removed from working tree
-
-		// Get staged changes vs empty tree
-		stagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached"))
+	if opts.IgnoreAttributes && attrSource != "" {
+		// Stage working-tree edits into a disposable index + object directory
+		// with normal .gitattributes first so clean filters (such as git-crypt)
+		// and line-ending normalization run before diffing --cached with
+		// attributes ignored. Diffing the working tree directly with an empty
+		// --attr-source would bypass clean filters and leak plaintext.
+		stagedDiff, err := dirtyTrackedDiffViaTempIndex(ctx, repoPath, attrSource, hasHEAD, diffArgs)
 		if err != nil {
-			return "", fmt.Errorf("git diff --cached: %w", err)
+			return "", err
 		}
-		if len(stagedOut) > 0 {
-			result.Write(stagedOut)
-		}
-
-		// Get unstaged changes (working tree vs index)
-		unstagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff"))
-		if err != nil {
-			return "", fmt.Errorf("git diff: %w", err)
-		}
-		if len(unstagedOut) > 0 {
-			result.Write(unstagedOut)
-		}
+		result.Write(stagedDiff)
 	} else {
-		if len(out) > 0 {
+		out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "HEAD"))
+		if err != nil {
+			// If HEAD doesn't exist (no commits yet), we need to combine:
+			// - git diff --cached: Git defaults to the empty tree on an unborn branch
+			// - git diff: shows unstaged changes (working tree vs index)
+			// This covers the edge case where a file is staged but then removed from working tree
+
+			// Get staged changes vs empty tree
+			stagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached"))
+			if err != nil {
+				return "", fmt.Errorf("git diff --cached: %w", err)
+			}
+			if len(stagedOut) > 0 {
+				result.Write(stagedOut)
+			}
+
+			// Get unstaged changes (working tree vs index)
+			unstagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff"))
+			if err != nil {
+				return "", fmt.Errorf("git diff: %w", err)
+			}
+			if len(unstagedOut) > 0 {
+				result.Write(unstagedOut)
+			}
+		} else if len(out) > 0 {
 			result.Write(out)
 		}
 	}
@@ -2140,7 +2158,7 @@ func GetDirtyDiffWithOptions(
 	}
 
 	// 3. Let git write the "new file" entries for the untracked files.
-	patch, err := untrackedDiff(ctx, repoPath, attrSource, string(untrackedOut))
+	patch, err := untrackedDiff(ctx, repoPath, attrSource, opts.IgnoreAttributes, string(untrackedOut))
 	if err != nil {
 		return "", err
 	}
@@ -2149,10 +2167,105 @@ func GetDirtyDiffWithOptions(
 	return result.String(), nil
 }
 
+// dirtyTrackedDiffViaTempIndex stages tracked working-tree changes into a
+// disposable index and temporary object directory using normal .gitattributes
+// (preserving clean filters and EOL normalization), then diffs --cached using
+// attrSource so -diff attributes cannot hide text changes.
+func dirtyTrackedDiffViaTempIndex(
+	ctx context.Context,
+	repoPath, attrSource string,
+	hasHEAD bool,
+	diffArgs func(baseArgs ...string) []string,
+) ([]byte, error) {
+	stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, true)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	add := newGitCmdContext(ctx, diffArgs("add", "-u", "--sparse")...)
+	add.Dir = repoPath
+	add.Env = append(add.Environ(), stageEnv...)
+	if _, err := gitOutput(add); err != nil {
+		return nil, fmt.Errorf("git add -u: %w", err)
+	}
+
+	if hasHEAD {
+		out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached", "HEAD"), stageEnv...)
+		if err != nil {
+			return nil, fmt.Errorf("git diff --cached HEAD: %w", err)
+		}
+		return out, nil
+	}
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached"), stageEnv...)
+	if err != nil {
+		return nil, fmt.Errorf("git diff --cached: %w", err)
+	}
+	return out, nil
+}
+
+// tempStagingEnv creates a temporary index and temporary object directory
+// backed by the repository's real object store via GIT_ALTERNATE_OBJECT_DIRECTORIES
+// so staging never writes to the user's index or .git/objects.
+func tempStagingEnv(ctx context.Context, repoPath string, copyRealIndex bool) ([]string, func(), error) {
+	resolveGitPath := func(name string) (string, error) {
+		cmd := newGitCmdContext(ctx, "rev-parse", "--git-path", name)
+		cmd.Dir = repoPath
+		out, err := gitOutput(cmd)
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse --git-path %s: %w", name, err)
+		}
+		p := strings.TrimSpace(string(out))
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(repoPath, p)
+		}
+		return filepath.Clean(p), nil
+	}
+
+	realObjects, err := resolveGitPath("objects")
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp("", "roborev-stage-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create temp staging dir: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+
+	tmpObjects := filepath.Join(dir, "objects")
+	if err := os.MkdirAll(tmpObjects, 0o700); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("create temp object dir: %w", err)
+	}
+	tmpIndex := filepath.Join(dir, "index")
+	if copyRealIndex {
+		if realIndex, err := resolveGitPath("index"); err == nil {
+			if data, readErr := os.ReadFile(realIndex); readErr == nil {
+				if writeErr := os.WriteFile(tmpIndex, data, 0o600); writeErr != nil {
+					cleanup()
+					return nil, nil, fmt.Errorf("copy temp index: %w", writeErr)
+				}
+			} else if !errors.Is(readErr, fs.ErrNotExist) {
+				cleanup()
+				return nil, nil, fmt.Errorf("read git index: %w", readErr)
+			}
+		}
+	}
+
+	env := []string{
+		"GIT_INDEX_FILE=" + tmpIndex,
+		"GIT_OBJECT_DIRECTORY=" + tmpObjects,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + realObjects,
+	}
+	return env, cleanup, nil
+}
+
 // untrackedDiff returns new-file patches for the NUL-separated paths that
-// ls-files reported. It records them as intent-to-add in an empty temporary
-// index, so the user's index is never touched.
-func untrackedDiff(ctx context.Context, repoPath, attrSource, list string) ([]byte, error) {
+// ls-files reported. When ignoreAttrs is true, files are staged into a
+// disposable index + object directory with normal .gitattributes first so clean
+// filters (such as git-crypt) run before diffing --cached with attributes
+// ignored. Otherwise it uses --intent-to-add in an empty temporary index.
+func untrackedDiff(ctx context.Context, repoPath, attrSource string, ignoreAttrs bool, list string) ([]byte, error) {
 	var paths strings.Builder
 	for file := range strings.SplitSeq(list, "\x00") {
 		// A trailing slash marks a nested repository.
@@ -2171,6 +2284,33 @@ func untrackedDiff(ctx context.Context, repoPath, attrSource, list string) ([]by
 	}
 	if paths.Len() == 0 {
 		return nil, nil
+	}
+
+	if ignoreAttrs && attrSource != "" {
+		stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, false)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+
+		add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--sparse",
+			"--pathspec-from-file=-", "--pathspec-file-nul")
+		add.Dir = repoPath
+		add.Env = append(add.Environ(), stageEnv...)
+		add.Stdin = strings.NewReader(paths.String())
+		if _, err := gitOutput(add); err != nil {
+			return nil, fmt.Errorf("git add untracked files: %w", err)
+		}
+
+		emptyTree, err := EmptyTree(ctx, repoPath)
+		if err != nil {
+			return nil, err
+		}
+		patch, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, []string{"diff", "--cached", emptyTree}, stageEnv...)
+		if err != nil {
+			return nil, fmt.Errorf("git diff --cached untracked files: %w", err)
+		}
+		return patch, nil
 	}
 
 	indexEnv, removeIndex, err := tempIndex()

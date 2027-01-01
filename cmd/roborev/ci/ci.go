@@ -283,7 +283,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		log.Printf(
 			"ci review: load repo config from %s: %v "+
 				"(using defaults)", repoCfgRef, err)
-		repoCfgInvalid = config.IsConfigParseError(err)
+		repoCfgInvalid = config.IsConfigParseError(err) || config.IsExperimentConfigError(err)
 		repoCfg, repoRaw = nil, nil
 	}
 

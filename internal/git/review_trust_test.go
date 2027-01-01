@@ -173,6 +173,34 @@ func TestAttrSourceCheckDoesNotCacheCanceledContext(t *testing.T) {
 	assert.Contains(t, diff, "+a = 2")
 }
 
+func TestDirtySecurityDiffPreservesCleanFiltersAndEOLWhileIgnoringDiffSuppression(t *testing.T) {
+	repo := NewTestRepo(t)
+	// Configure a git-crypt-style clean filter that encrypts PLAINTEXT -> ENCRYPTED.
+	repo.Run("config", "filter.crypt.clean", "sed 's/PLAINTEXT/ENCRYPTED/g'")
+	repo.Run("config", "filter.crypt.smudge", "sed 's/ENCRYPTED/PLAINTEXT/g'")
+	repo.WriteFile(".gitattributes", "secret*.txt filter=crypt\nhidden.py -diff\ncrlf.txt text eol=crlf\n")
+	repo.WriteFile("secret.txt", "PLAINTEXT_V1\n")
+	repo.WriteFile("hidden.py", "x = 1\n")
+	repo.WriteFile("crlf.txt", "line1\r\nline2\r\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base")
+
+	// Modify both the encrypted file and the -diff text file, and add a new
+	// untracked encrypted file. Leave crlf.txt unchanged on disk.
+	repo.WriteFile("secret.txt", "PLAINTEXT_V2_TOPSECRET\n")
+	repo.WriteFile("secret_new.txt", "PLAINTEXT_UNTRACKED_SECRET\n")
+	repo.WriteFile("hidden.py", "x = 2\n")
+
+	diff, err := GetDirtyDiffWithOptions(repo.Dir, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "PLAINTEXT_V2_TOPSECRET", "dirty security diff must not bypass clean filter on tracked file")
+	assert.NotContains(t, diff, "PLAINTEXT_UNTRACKED_SECRET", "dirty security diff must not bypass clean filter on untracked file")
+	assert.Contains(t, diff, "ENCRYPTED_V2_TOPSECRET", "cleaned blob diff should still appear")
+	assert.Contains(t, diff, "ENCRYPTED_UNTRACKED_SECRET", "cleaned untracked blob diff should still appear")
+	assert.Contains(t, diff, "+x = 2", "-diff attribute must still be ignored for security reviews")
+	assert.NotContains(t, diff, "crlf.txt", "unchanged CRLF file must not show as rewritten")
+}
+
 func TestChangedBinaryFilesIncludesRootCommitWhenShowRootDisabled(t *testing.T) {
 	repo := NewTestRepo(t)
 	repo.Run("config", "log.showRoot", "false")

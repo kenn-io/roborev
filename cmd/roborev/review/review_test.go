@@ -3,7 +3,6 @@ package review
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,9 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -919,19 +916,8 @@ members = ["general"]
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
 
-func TestReviewDirtyExperimentSelectingSecurityPanelIncludesExcludedFiles(t *testing.T) {
+func TestReviewDirtyConfiguredSecurityPanelIncludesExcludedFiles(t *testing.T) {
 	repo, mux := clitest.SetupTestEnvironment(t)
-	cfgPath := filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "config.toml")
-	require.NoError(t, os.WriteFile(cfgPath, []byte(`
-[experiments.sec_panel_exp]
-enabled = true
-ratio = 1.0
-workflows = ["review"]
-
-[experiments.sec_panel_exp.config.review]
-default_panel = "with_sec"
-`), 0o600))
-
 	repo.CommitFile(".roborev.toml", `
 exclude_patterns = ["hide.py"]
 
@@ -960,110 +946,11 @@ members = ["general"]
 	require.NoError(t, err)
 	require.Len(t, captured, 1)
 	req := <-captured
-	assert.Contains(t, req.DiffContent, "+safe = False")
+	assert.Contains(t, req.DiffContent, "+safe = False", "any configured security panel preserves excluded files for unmarked dirty review")
 
-	// When an experiment uses a partial rollout and the daemon stores a
-	// different repository identity than the current remote, dirty diff capture
-	// must use the daemon's stored identity so it matches panel assignment.
-	branchName := git.GetCurrentBranch(repo.Dir)
-	repoCfg, rawRepoCfg, err := config.LoadRepoConfigWithRaw(repo.Dir)
-	require.NoError(t, err)
-	var storedIdentity, localIdentity string
-	for i := range 200 {
-		cand := fmt.Sprintf("https://example.com/org/repo-%d", i)
-		sel, selErr := config.SelectReviewExperiment(config.ExperimentSelectionInput{
-			Workflow: config.ExperimentWorkflowReview,
-			Subject:  config.ExperimentSubject{Repository: cand, Branch: branchName},
-			Global: &config.Config{Experiments: map[string]config.ExperimentDefinition{
-				"partial_sec": {
-					Enabled:   new(true),
-					Ratio:     new(0.5),
-					Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
-					Config:    map[string]any{"review": map[string]any{"default_panel": "with_sec"}},
-				},
-			}},
-			Repo:    repoCfg,
-			RawRepo: rawRepoCfg,
-		})
-		require.NoError(t, selErr)
-		if sel.Assignment != nil && sel.Assignment.Arm == "experiment" && storedIdentity == "" {
-			storedIdentity = cand
-		}
-		if sel.Assignment != nil && sel.Assignment.Arm == "default" && localIdentity == "" {
-			localIdentity = cand
-		}
-		if storedIdentity != "" && localIdentity != "" {
-			break
-		}
-	}
-	require.NotEmpty(t, storedIdentity)
-	require.NotEmpty(t, localIdentity)
-
-	repo.RunGit("remote", "add", "origin", localIdentity)
-	require.NoError(t, os.WriteFile(cfgPath, []byte(`
-[experiments.partial_sec]
-enabled = true
-ratio = 0.5
-workflows = ["review"]
-
-[experiments.partial_sec.config.review]
-default_panel = "with_sec"
-`), 0o600))
-	mux.HandleFunc("/api/repos/detail", func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "true", r.URL.Query().Get("by_path"))
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"repo": map[string]any{
-				"id":        1,
-				"root_path": repo.Dir,
-				"identity":  storedIdentity,
-				"name":      "test-repo",
-			},
-		})
-	})
-
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
-	require.NoError(t, err)
-	require.Len(t, captured, 1)
-	req2 := <-captured
-	assert.Contains(t, req2.DiffContent, "+safe = False", "dirty capture must follow daemon's stored repo identity for experiment bucketing")
-
-	// Experiments defined solely in repository configuration (.roborev.toml)
-	// must also be evaluated when global config defines no experiments.
-	require.NoError(t, os.WriteFile(cfgPath, []byte(""), 0o600))
-	repo.WriteFile(".roborev.toml", `
-exclude_patterns = ["hide.py"]
-
-[experiments.repo_only_sec]
-enabled = true
-ratio = 1.0
-workflows = ["review"]
-
-[experiments.repo_only_sec.config.review]
-default_panel = "with_sec"
-
-[review]
-default_panel = "no_sec"
-
-[review.subagents.general]
-agent = "test"
-review_type = "default"
-
-[review.subagents.sec]
-agent = "test"
-review_type = "security"
-
-[review.panels.with_sec]
-members = ["general", "sec"]
-
-[review.panels.no_sec]
-members = ["general"]
-`)
-	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
-	require.NoError(t, err)
-	require.Len(t, captured, 1)
-	req3 := <-captured
-	assert.Contains(t, req3.DiffContent, "+safe = False", "repo-only experiment selecting security panel must include excluded files")
+	// --panel none explicitly disables panels, so excluded files stay excluded.
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty", "--panel", "none")
+	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
