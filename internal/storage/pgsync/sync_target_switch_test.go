@@ -244,3 +244,60 @@ func TestUpsertPulledReviewPreservesPendingImportedClose(t *testing.T) {
 	require.Len(t, pending, 1, "unsynced imported close must stay queued for push")
 	assert.True(pending[0].Closed)
 }
+
+func TestUpsertPulledReviewPreservesPendingOwnerContentOnNewerPeerClose(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	h := newSyncTestHelper(t)
+
+	peer := storagetest.TestUUID("peer-closer-machine")
+	job := h.createCompletedJob("owner-pending-sha")
+	require.NoError(t, MarkJobSynced(h.db, job.ID))
+
+	localRev, err := h.db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, localRev.UUID)
+	require.NotNil(t, job.UUID)
+	var enqueuedAt string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT enqueued_at FROM review_jobs WHERE id = ?`, job.ID).Scan(&enqueuedAt))
+	jobEnqueued := storage.ParseSQLiteTime(enqueuedAt)
+
+	// Confirm the owner's review is pending upload (synced_at IS NULL).
+	pending, err := GetReviewsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+
+	// A peer sends a strictly newer close carrying a stale copy of the review
+	// before the owner's pending upload has run.
+	peerCloseAt := time.Now().UTC().Add(time.Hour)
+	changed, err := upsertPulledReview(h.db, PulledReview{
+		UUID:                     *localRev.UUID,
+		JobUUID:                  *job.UUID,
+		JobEnqueuedAt:            jobEnqueued,
+		JobSourceMachineID:       h.machineID,
+		Agent:                    "test",
+		Closed:                   true,
+		ClosedUpdatedAt:          &peerCloseAt,
+		ClosedUpdatedByMachineID: &peer,
+		StructuredOutput:         testutil.ReviewFixtureJSON("Stale peer copy."),
+		UpdatedByMachineID:       peer,
+		CreatedAt:                jobEnqueued,
+		UpdatedAt:                peerCloseAt,
+	})
+	require.NoError(t, err)
+	assert.True(changed)
+
+	// The owner adopts the peer's newer close state, keeps its own review
+	// content, and leaves the review queued so its content still uploads.
+	after, err := h.db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.True(after.Closed, "strictly newer peer close should apply")
+	assert.Equal(localRev.Output, after.Output)
+	assert.NotContains(after.Output, "Stale peer copy.")
+
+	pending, err = GetReviewsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "pending owner review must remain queued after applying newer peer close")
+	assert.True(pending[0].Closed)
+	assert.NotContains(string(pending[0].StructuredOutput), "Stale peer copy.")
+}
