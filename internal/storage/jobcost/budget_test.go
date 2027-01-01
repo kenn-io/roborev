@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
@@ -86,6 +87,33 @@ func TestBudgetSelectionOwnershipAndLifecycle(t *testing.T) {
 	assert.Equal(t, "claude-code", claimed.Agent)
 	assert.Empty(t, claimed.BackupAgent)
 	assert.Empty(t, claimed.BackupModel)
+}
+
+func TestSetJobBudgetAgentRejectsInvalidModels(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, "/tmp/budget-model-validation")
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test", Model: "safe-model"})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-a")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	ok, err := SetJobBudgetAgent(db, job.ID, "worker-a", "claude-code", "sonnet@https://user:budgetsecret@proxy.example", "", "")
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.False(t, ok)
+	assert.NotContains(t, err.Error(), "budgetsecret")
+
+	ok, err = SetJobBudgetAgent(db, job.ID, "worker-a", "codex", "safe-budget", "claude-code", "sonnet@https://user:fallbacksecret@proxy.example")
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.False(t, ok)
+	assert.NotContains(t, err.Error(), "fallbacksecret")
+
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "test", stored.Agent)
+	assert.Equal(t, "safe-model", stored.Model)
+	assert.False(t, stored.BudgetRoutingLocked)
 }
 
 func TestBudgetFailoverLocksUnroutedJob(t *testing.T) {

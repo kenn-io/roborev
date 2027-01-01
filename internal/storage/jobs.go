@@ -1050,6 +1050,9 @@ func (db *DB) CountRunningJobsByID(jobIDs []int64) (int, error) {
 func (db *DB) MarkClassifyAgentInvoked(
 	jobID int64, workerID, agent, model, cmdLine string,
 ) error {
+	if err := config.ValidateModelSpec(agent, model); err != nil {
+		return err
+	}
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET agent = ?, model = ?, command_line = ?, agent_invoked = 1
@@ -2983,6 +2986,9 @@ func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status Job
 	if agentName == "" {
 		agentName = AutoDesignAgentSentinel
 	}
+	if err := config.ValidateModelSpec(agentName, p.Model); err != nil {
+		return 0, err
+	}
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return 0, fmt.Errorf("get machine ID: %w", err)
@@ -3037,6 +3043,9 @@ func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status Job
 // (status='running' AND worker_id=?). A stale worker whose job was canceled,
 // reclaimed, or retried will affect zero rows and receive sql.ErrNoRows.
 func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent, model string) error {
+	if err := config.ValidateModelSpec(agent, model); err != nil {
+		return err
+	}
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

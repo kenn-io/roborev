@@ -375,3 +375,49 @@ func TestFailoverJobToTargetRejectsInvalidBackupModelAndSnapshot(t *testing.T) {
 	assert.Equal(t, "test", stored.Agent)
 	assert.Empty(t, stored.Model)
 }
+
+func TestAutoDesignAndClassifyStorageRejectsInvalidModels(t *testing.T) {
+	_, db, dir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(dir)
+	require.NoError(t, err)
+
+	// Rule-selected auto-design job must reject credential-bearing models before insert.
+	id, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{
+		RepoID:     repo.ID,
+		GitRef:     "deadbeef",
+		Agent:      "claude-code",
+		Model:      "sonnet@https://user:autodesignsecret@proxy.example",
+		ReviewType: "design",
+	})
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.Zero(t, id)
+	assert.NotContains(t, err.Error(), "autodesignsecret")
+
+	// Valid classify job transitions must reject credential-bearing models on both
+	// invocation recording and design promotion without mutating the row.
+	classifyID, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{
+		RepoID:     repo.ID,
+		GitRef:     "deadbeef",
+		JobType:    storage.JobTypeClassify,
+		ReviewType: "design",
+	})
+	require.NoError(t, err)
+	require.NotZero(t, classifyID)
+	claimed, err := db.ClaimJob("worker-classify")
+	require.NoError(t, err)
+	require.Equal(t, classifyID, claimed.ID)
+
+	err = db.MarkClassifyAgentInvoked(classifyID, "worker-classify", "claude-code", "sonnet@https://user:classifysecret@proxy.example", "claude")
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.NotContains(t, err.Error(), "classifysecret")
+
+	err = db.PromoteClassifyToDesignReview(classifyID, "worker-classify", "claude-code", "sonnet@https://user:promotesecret@proxy.example")
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.NotContains(t, err.Error(), "promotesecret")
+
+	stored, err := db.GetJobByID(classifyID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobTypeClassify, stored.JobType)
+	assert.Equal(t, storage.JobStatusRunning, stored.Status)
+	assert.Empty(t, stored.Model)
+}

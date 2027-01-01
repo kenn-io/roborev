@@ -165,6 +165,9 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 				model = ""
 			}
 		}
+		if err := config.ValidateModelSpec(selectedName, model); err != nil {
+			return false, "", selectedName, err
+		}
 		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", configPath, cfg))
 		configured := ag.WithReasoning(level)
 		if model != "" {
@@ -204,7 +207,7 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
 		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
 		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
-			workerID, primary, primaryModel, err, backup, backupModel)
+			workerID, primary, config.RedactProxyURL(primaryModel), err, backup, config.RedactProxyURL(backupModel))
 		yes, reason, _, err = tryAgent(backup, backupModel)
 	}
 	if err != nil {
