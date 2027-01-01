@@ -1710,7 +1710,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `post_commit_quiet_period` | string | - | Time without a new commit before reviewing a pending batch, as a Go duration such as `5m`. Empty or `0` disables the timer. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
 | `prompt_retention_days` | int | `0` | Delete the stored prompts of review and range jobs this many days after they finish, except prompts supplied through the API. Zero or negative keeps prompts forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
-| `job_log_retention_days` | int | `30` | Delete job log files older than this many days. Zero or negative keeps logs forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
+| `job_log_retention_days` | int | `0` | Delete job log files older than this many days. Zero or negative keeps logs forever. See [Stored prompts and retention](#stored-prompts-and-retention) | Yes |
 | `agent_env_allowlist` | array | `[]` | Optional list of environment variable names agents may inherit from the daemon. When empty, agents inherit the environment of the process that started the daemon, minus forge credentials, daemon secrets, and preload hooks. Global only | Yes |
 | `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h`. Panel reviews and synthesis steps with a fallback list ignore this cooldown, because a quota may cover only one model. Synthesis also ignores the cooldown without a list when it switches to a backup model on the same agent | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
@@ -2097,14 +2097,13 @@ clients refuse this newer schema.
     names a temporary prompt file. New reviews store their prompt only on the
     job.
 
-By default, `prompt_retention_days` is `0` (keep prompts forever) and
-`job_log_retention_days` is `30` (delete raw agent job logs after 30 days; set
-`0` to keep them forever). The daemon applies both settings at startup and then
-hourly. A changed setting takes effect at the next hourly pass:
+Retention is off by default; roborev keeps everything until you set a limit. The
+daemon applies both settings at startup and then hourly. A changed setting takes
+effect at the next hourly pass:
 
 ```toml
 prompt_retention_days = 90   # remove prompts of review and range jobs finished over 90 days ago
-job_log_retention_days = 30  # remove job log files older than 30 days (default; 0 keeps forever)
+job_log_retention_days = 30  # remove job log files older than 30 days
 ```
 
 - `prompt_retention_days` removes only the prompt of finished review and range

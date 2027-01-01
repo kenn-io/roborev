@@ -515,11 +515,7 @@ func loadCIGlobalConfig(root string) (*config.Config, error) {
 	}
 	cfg, err := cli.LoadConfig()
 	if err != nil {
-		if errors.Is(err, config.ErrInvalidAgentEnvAllowlist) {
-			return nil, fmt.Errorf("ci review: load global config: %w", err)
-		}
-		log.Printf(
-			"ci review: load global config: %v (using defaults)", err)
+		return nil, fmt.Errorf("ci review: load global config: %w", err)
 	}
 	return cfg, nil
 }

@@ -312,7 +312,7 @@ type Config struct {
 	PostCommitQuietPeriod      string                          `toml:"post_commit_quiet_period" comment:"Enqueue pending post-commit reviews after this long without a new commit, such as 5m. Empty or 0 disables the timer."`
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
 	PromptRetentionDays        int                             `toml:"prompt_retention_days" comment:"Delete stored prompts of finished review and range jobs after this many days; reviews are kept. 0 or negative keeps prompts forever."`
-	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days (default: 30). 0 or negative keeps logs forever."`
+	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days. 0 or negative keeps logs forever."`
 	AgentEnvAllowlist          []string                        `toml:"agent_env_allowlist" comment:"Optional list of environment variable names agents may inherit from the daemon. Empty inherits all except stripped credentials."`
 	AgentQuotaCooldown         string                          `toml:"agent_quota_cooldown" comment:"Maximum daemon-wide cooldown after an agent quota error, as a Go duration such as 30m."`
 	ReviewReasoning            string                          `toml:"review_reasoning" comment:"Default reasoning for reviews. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
@@ -884,17 +884,14 @@ func (c *Config) validateDaemonValues() error {
 	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
 }
 
-// ErrInvalidAgentEnvAllowlist indicates an invalid agent_env_allowlist entry.
-var ErrInvalidAgentEnvAllowlist = errors.New("invalid agent_env_allowlist")
-
 func validateAgentEnvAllowlist(keys []string) error {
 	for _, raw := range keys {
 		key := strings.TrimSpace(raw)
 		if key == "" {
-			return fmt.Errorf("%w: entries must not be empty", ErrInvalidAgentEnvAllowlist)
+			return fmt.Errorf("agent_env_allowlist entries must not be empty")
 		}
 		if strings.ContainsAny(key, "=\r\n\x00") {
-			return fmt.Errorf("%w: entry %q must be an environment variable name", ErrInvalidAgentEnvAllowlist, raw)
+			return fmt.Errorf("agent_env_allowlist entry %q must be an environment variable name", raw)
 		}
 	}
 	return nil
@@ -1229,31 +1226,27 @@ const (
 	// handler's sequential git calls can exceed the non-Windows budget before
 	// it can reply. The default is raised 10x to absorb that overhead. See #916.
 	DefaultHookTimeoutWindows = 30 * time.Second
-	// DefaultJobLogRetentionDays is the default number of days to retain raw
-	// per-job agent output logs before automatic cleanup removes them.
-	DefaultJobLogRetentionDays = 30
 )
 
 // DefaultConfig returns the default configuration
 func DefaultConfig() *Config {
 	cfg := &Config{
-		ServerAddr:          "127.0.0.1:7373",
-		MaxWorkers:          4,
-		ReviewContextCount:  DefaultReviewContextCount,
-		DefaultAgent:        "codex",
-		JobTimeoutMinutes:   30,
-		JobLogRetentionDays: DefaultJobLogRetentionDays,
-		AgentQuotaCooldown:  DefaultAgentQuotaCooldown.String(),
-		CodexCmd:            "codex",
-		ClaudeCodeCmd:       "claude",
-		CursorCmd:           "agent",
-		PiCmd:               "pi",
-		OpenCodeCmd:         "opencode",
-		MuseCmd:             "muse",
-		OmpCmd:              "omp",
-		GrokCmd:             "grok",
-		DroidCmd:            "droid",
-		MouseEnabled:        true,
+		ServerAddr:         "127.0.0.1:7373",
+		MaxWorkers:         4,
+		ReviewContextCount: DefaultReviewContextCount,
+		DefaultAgent:       "codex",
+		JobTimeoutMinutes:  30,
+		AgentQuotaCooldown: DefaultAgentQuotaCooldown.String(),
+		CodexCmd:           "codex",
+		ClaudeCodeCmd:      "claude",
+		CursorCmd:          "agent",
+		PiCmd:              "pi",
+		OpenCodeCmd:        "opencode",
+		MuseCmd:            "muse",
+		OmpCmd:             "omp",
+		GrokCmd:            "grok",
+		DroidCmd:           "droid",
+		MouseEnabled:       true,
 		Cost: CostConfig{
 			Timeout: "10s",
 		},
@@ -1374,11 +1367,7 @@ func parseGlobalFrom(path string) (*Config, error) {
 	}
 	md, err := toml.DecodeFile(path, cfg)
 	if err != nil {
-		safeErr := safeGlobalConfigError(path, err)
-		if strings.Contains(err.Error(), "agent_env_allowlist") {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidAgentEnvAllowlist, safeErr)
-		}
-		return nil, safeErr
+		return nil, safeGlobalConfigError(path, err)
 	}
 	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, safeGlobalConfigError(path, err)

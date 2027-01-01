@@ -2046,11 +2046,12 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 			"an absolute path that resolves into the checkout is still the checkout")
 	})
 
-	t.Run("InvalidAgentEnvAllowlistFailsClosed", func(t *testing.T) {
+	t.Run("MalformedGlobalConfigFailsClosed", func(t *testing.T) {
 		for _, content := range []string{
 			"agent_env_allowlist = [\"   \"]\n",
 			"agent_env_allowlist = \"PATH\"\n",
 			"agent_env_allowlist = [\"PATH\", 1]\n",
+			"broken = [unclosed\n",
 		} {
 			repo := testutil.NewTestRepoWithCommit(t)
 			dataDir := t.TempDir()
@@ -2062,7 +2063,7 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", dataDir)
 
 			_, err := loadCIGlobalConfig(repo.Path())
-			require.ErrorIs(t, err, config.ErrInvalidAgentEnvAllowlist, "content: %s", content)
+			require.Error(t, err, "content: %s", content)
 		}
 	})
 }
