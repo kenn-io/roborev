@@ -88,6 +88,19 @@ func migrateReviewCloseTimestamps(ctx context.Context, db *DB) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_reviews')`).Scan(&hasLegacyReviews); err != nil {
 		return err
 	}
+	if hasLegacyReviews {
+		for _, col := range []string{"closed_updated_at", "closed_updated_by_machine_id"} {
+			exists, err := hasColumn(ctx, db, "legacy_reviews", col)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				if _, err := db.ExecContext(ctx, "ALTER TABLE legacy_reviews ADD COLUMN "+col+" TEXT"); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	// Backfill every pre-upgrade review so pre-upgrade reopens (including
 	// already-synced owner reopens) retain their causal timestamp against older
 	// cached closes. Keep resolved legacy conversions on open reviews at

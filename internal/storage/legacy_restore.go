@@ -88,9 +88,13 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 			// Review IDs may have been reused after archival. Keep them when
 			// available; the archived numeric job ID stays unchanged.
 			_, err = tx.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
+ closed_updated_at, closed_updated_by_machine_id,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at)
  SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END,
- job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
+ job_id, agent, '', created_at, closed,
+ COALESCE(l.closed_updated_at, CASE WHEN l.closed != 0 THEN COALESCE(l.updated_at, l.created_at) ELSE l.created_at END),
+ COALESCE(l.closed_updated_by_machine_id, l.updated_by_machine_id),
+ reviewed_file_count, excluded_file_count,
  verdict_bool, ?, uuid, ?, datetime('now') FROM legacy_reviews l WHERE archive_id = ?`, string(raw), machineID, record.ID)
 			if err != nil {
 				return restored, unstructured, err

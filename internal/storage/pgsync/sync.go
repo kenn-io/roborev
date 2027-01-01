@@ -1324,6 +1324,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if legacyDocument {
 		if _, err := s.exec(ctx, `INSERT INTO legacy_reviews (`+storage.LegacyReviewColumns+`, migration_error)
  SELECT id, job_id, agent, json_extract(structured_output, '$.legacy.markdown'), created_at, closed,
+ closed_updated_at, closed_updated_by_machine_id,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at, synced_at,
  'Unstructured historical review' FROM reviews WHERE uuid = ? AND json_extract(structured_output, '$.legacy') IS NOT NULL
  ON CONFLICT(uuid) DO NOTHING`, r.UUID); err != nil {
