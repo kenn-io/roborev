@@ -2579,6 +2579,9 @@ func (db *DB) UpdateJobBranch(jobID int64, branch string) (int64, error) {
 func (db *DB) RemapJobGitRef(
 	repoID int64, oldSHA, newSHA, patchID string, newCommitID int64,
 ) (int, error) {
+	if oldSHA == newSHA {
+		return 0, nil
+	}
 	now := PreciseTimestampAt(time.Now())
 	result, err := db.Exec(`
 		UPDATE review_jobs
@@ -2631,6 +2634,9 @@ func (db *DB) remapJobs(
 	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
+	if oldSHA == newSHA {
+		return 0, nil, nil
+	}
 	except, err := json.Marshal(waiting)
 	if err != nil {
 		return 0, nil, fmt.Errorf("encode waiting jobs: %w", err)

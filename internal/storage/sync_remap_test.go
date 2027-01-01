@@ -84,3 +84,41 @@ func TestRemapJob_RunningJob(t *testing.T) {
 	assert.Equal(t, "rjrun-oldsha", got.GitRef)
 	assert.Equal(t, JobStatusRunning, got.Status)
 }
+
+func TestRemapSkipsIdenticalSHA(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	repo := createRepo(t, db, "/tmp/test-remap-identical-sha")
+	commit := createCommit(t, db, repo.ID, "same-sha")
+
+	job, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:   repo.ID,
+		CommitID: commit.ID,
+		GitRef:   "same-sha",
+		Agent:    "test",
+		PatchID:  "patchSAME",
+	})
+	require.NoError(t, err)
+	setJobStatus(t, db, job.ID, JobStatusDone)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET synced_at = '2026-06-01 10:00:00' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+
+	n, err := db.RemapJobGitRef(repo.ID, "same-sha", "same-sha", "patchSAME", commit.ID)
+	require.NoError(t, err)
+	assert.Zero(n)
+
+	n, running, err := db.RemapJob(repo.ID, "same-sha", "same-sha", "patchSAME", "author", "subject", time.Now())
+	require.NoError(t, err)
+	assert.Zero(n)
+	assert.Empty(running)
+
+	var remappedLocally bool
+	var syncedAt string
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT remapped_locally, COALESCE(synced_at, '') FROM review_jobs WHERE id = ?`, job.ID).
+		Scan(&remappedLocally, &syncedAt))
+	assert.False(remappedLocally, "identical-SHA remap must not set remapped_locally")
+	assert.Equal("2026-06-01 10:00:00", syncedAt, "identical-SHA remap must not clear synced_at")
+}
