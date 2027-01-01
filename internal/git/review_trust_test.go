@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,6 +137,40 @@ func TestReviewDiffsIgnoreSubmoduleIgnoreAll(t *testing.T) {
 	paths, err := DiffPathsCtx(ctx, repo.Dir, base+".."+head, ReviewPathspecArgs())
 	require.NoError(t, err)
 	assert.Contains(t, paths, "deps/sub")
+
+	// Dirty submodule-only change under .gitmodules ignore = all must still
+	// appear in GetDirtyFilesChanged and HasReviewableDirtyChanges.
+	runSub("checkout", subV1)
+	dirtyFiles, err := GetDirtyFilesChangedCtx(ctx, repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, dirtyFiles, "deps/sub")
+	hasReviewable, err := HasReviewableDirtyChanges(repo.Dir)
+	require.NoError(t, err)
+	assert.True(t, hasReviewable)
+}
+
+func TestAttrSourceCheckDoesNotCacheCanceledContext(t *testing.T) {
+	prev := attrSourceSupport.Swap(0)
+	t.Cleanup(func() { attrSourceSupport.Store(prev) })
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.False(t, gitSupportsAttrSource(canceled))
+	assert.Equal(t, int32(0), attrSourceSupport.Load(), "canceled probe must not populate cache")
+
+	// A subsequent live security diff must still ignore base .gitattributes.
+	repo := NewTestRepo(t)
+	repo.WriteFile(".gitattributes", "secret.py -diff\n")
+	repo.WriteFile("secret.py", "a = 1\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base")
+	repo.WriteFile("secret.py", "a = 2\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "change")
+
+	diff, err := GetDiffWithOptionsCtx(t.Context(), repo.Dir, repo.HeadSHA(), DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+a = 2")
 }
 
 func TestChangedBinaryFilesIncludesRootCommitWhenShowRootDisabled(t *testing.T) {

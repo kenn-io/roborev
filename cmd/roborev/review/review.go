@@ -384,7 +384,7 @@ Examples:
 				// repository exclude patterns or .gitattributes overrides
 				// so the security reviewer sees every modified file.
 				globalCfg, _ := cli.LoadConfig()
-				diffType := dirtyDiffReviewType(root, globalCfg, reviewType, panel, local)
+				diffType := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, diffType,
 				)
@@ -700,7 +700,7 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 // member of the panel it will run is a security review, so the captured diff
 // does not drop repository-excluded files before the security member sees them.
 func dirtyDiffReviewType(
-	root string, globalCfg *config.Config, reviewType, panel string, local bool,
+	ctx context.Context, root, branchName string, globalCfg *config.Config, reviewType, panel string, local bool,
 ) string {
 	if strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		return "security"
@@ -713,13 +713,36 @@ func dirtyDiffReviewType(
 	if strings.TrimSpace(reviewType) != "" && strings.TrimSpace(panel) == "" {
 		return reviewType
 	}
-	repoCfg, _ := config.LoadRepoConfig(root)
-	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
+	cfg := globalCfg.ForRepoCtx(ctx, root)
+	repoCfg, rawRepoCfg, _ := config.LoadRepoConfigWithRaw(root)
+	if branchName == "" {
+		if sha, err := git.ResolveCommitCtx(ctx, root, "HEAD"); err == nil {
+			branchName = git.InferBranchForCommit(ctx, root, sha)
+		}
+	}
+	repoRoot, err := gitrepo.MainRoot(ctx, root)
+	if err != nil {
+		repoRoot = root
+	}
+	repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
+	if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+		Workflow: config.ExperimentWorkflowReview,
+		Subject: config.ExperimentSubject{
+			Repository: repoIdentity,
+			Branch:     branchName,
+		},
+		Global:  cfg,
+		Repo:    repoCfg,
+		RawRepo: rawRepoCfg,
+	}); err == nil {
+		repoCfg = selection.RepoConfig
+	}
+	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
 	panelName := config.SelectPanelName(panel, "", merged)
 	if panelName == "" {
 		return reviewType
 	}
-	members, _, err := config.ResolveCIPanel(panelName, repoCfg, globalCfg)
+	members, _, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
 	if err != nil {
 		return reviewType
 	}

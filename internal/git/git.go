@@ -19,7 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -973,19 +973,34 @@ type DiffOptions struct {
 	IgnoreAttributes bool
 }
 
-var (
-	attrSourceOnce      sync.Once
-	attrSourceSupported bool
-)
+// attrSourceSupport caches whether the git binary accepts --attr-source:
+// 0 = unchecked, 1 = unsupported, 2 = supported.
+var attrSourceSupport atomic.Int32
 
 // gitSupportsAttrSource reports whether the installed git binary accepts
-// --attr-source=<tree> (Git 2.42+).
+// --attr-source=<tree> (Git 2.42+). Canceled contexts are never cached so an
+// aborted caller cannot permanently disable attribute isolation.
 func gitSupportsAttrSource(ctx context.Context) bool {
-	attrSourceOnce.Do(func() {
-		cmd := newGitCmdContext(ctx, "--attr-source="+EmptyTreeSHA, "--version")
-		attrSourceSupported = cmd.Run() == nil
-	})
-	return attrSourceSupported
+	switch attrSourceSupport.Load() {
+	case 2:
+		return true
+	case 1:
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	cmd := newGitCmdContext(ctx, "--attr-source="+EmptyTreeSHA, "--version")
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil {
+		attrSourceSupport.Store(2)
+		return true
+	}
+	attrSourceSupport.Store(1)
+	return false
 }
 
 func resolveAttrSource(ctx context.Context, repoPath string, opts DiffOptions, fallback func() string) string {
@@ -1015,9 +1030,9 @@ func rangeAttrSource(ctx context.Context, repoPath, rangeRef string) string {
 		return ""
 	}
 	start = strings.TrimSpace(start)
-	if strings.HasPrefix(end, ".") {
+	if rest, ok := strings.CutPrefix(end, "."); ok {
 		// Three-dot range "base...head": source attributes from the merge-base.
-		if mb, err := GetMergeBaseCtx(ctx, repoPath, start, strings.TrimSpace(strings.TrimPrefix(end, "."))); err == nil && mb != "" {
+		if mb, err := GetMergeBaseCtx(ctx, repoPath, start, strings.TrimSpace(rest)); err == nil && mb != "" {
 			return mb
 		}
 	}
@@ -1891,7 +1906,7 @@ func HasReviewableDirtyChanges(repoPath string, excludes ...string) (bool, error
 
 // statusFiles lists the paths git status reports, including rename sources.
 func statusFiles(ctx context.Context, repoPath, untracked string, pathspec ...string) ([]string, error) {
-	args := []string{"status", "--porcelain=v1", "-z", untracked, "--"}
+	args := []string{"status", "--porcelain=v1", "-z", "--ignore-submodules=none", untracked, "--"}
 	cmd := newGitCmdContext(ctx, append(args, pathspec...)...)
 	cmd.Dir = repoPath
 

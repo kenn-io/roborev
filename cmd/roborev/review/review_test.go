@@ -916,6 +916,50 @@ members = ["general"]
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
 
+func TestReviewDirtyExperimentSelectingSecurityPanelIncludesExcludedFiles(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	cfgPath := filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`
+[experiments.sec_panel_exp]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.sec_panel_exp.config.review]
+default_panel = "with_sec"
+`), 0o600))
+
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["hide.py"]
+
+[review]
+default_panel = "no_sec"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.sec]
+agent = "test"
+review_type = "security"
+
+[review.panels.with_sec]
+members = ["general", "sec"]
+
+[review.panels.no_sec]
+members = ["general"]
+`, "configure panels")
+	repo.CommitFile("hide.py", "safe = True\n", "add hide.py")
+	repo.WriteFile("hide.py", "safe = False\n")
+
+	captured := clitest.CaptureEnqueue(t, mux)
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.NoError(t, err)
+	require.Len(t, captured, 1)
+	req := <-captured
+	assert.Contains(t, req.DiffContent, "+safe = False")
+}
+
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
 	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.WriteFile("nested/.kata.local.toml", "[project]\n")
