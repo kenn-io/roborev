@@ -948,7 +948,7 @@ func isHuskyDir(dir string) bool {
 
 func shellHookInDir(dir, content string) bool {
 	// Husky invokes user scripts with sh, even without a shebang.
-	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir))
+	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir) && !strings.ContainsRune(content, 0))
 }
 
 func referencesRoborev(content string) bool {
