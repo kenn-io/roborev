@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
@@ -289,12 +291,20 @@ members = ["general"]
 	assert.NotContains(t, rec4.Body.String(), "leakedpass2")
 
 	// Panel member whose unavailable primary has a credential-bearing model must
-	// not persist that model into PanelMemberConfigJSON even when backup is valid.
+	// not persist that model into PanelMemberConfigJSON even when top-level
+	// review_backup_agent falls back to an available agent.
+	unavailDB, _ := testutil.OpenTestDBWithDir(t)
+	unavailCfg := config.DefaultConfig()
+	unavailCfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude-binary")
+	unavailServer := newServerWithLogs(unavailDB, unavailCfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
+	t.Cleanup(func() { _ = unavailServer.Close() })
+
 	repo.CommitFile(".roborev.toml", `
+review_backup_agent = "test"
+
 [review.subagents.unavail]
 agent = "claude-code"
 model = "sonnet@http://user:leakedpass3@127.0.0.1:1"
-backup_agent = "test"
 
 [review.panels.unavail_panel]
 members = ["unavail"]
@@ -308,9 +318,13 @@ members = ["unavail"]
 	req5 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(panelPayload2))
 	req5.Header.Set("Content-Type", "application/json")
 	rec5 := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(rec5, req5)
+	unavailServer.httpServer.Handler.ServeHTTP(rec5, req5)
 	require.Equal(t, http.StatusBadRequest, rec5.Code, rec5.Body.String())
 	assert.NotContains(t, rec5.Body.String(), "leakedpass3")
+
+	unavailJobs, err := listing.ListJobs(unavailDB, "", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, unavailJobs, "unavailable panel member with credentialed model must not be stored")
 
 	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
