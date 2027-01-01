@@ -1513,20 +1513,6 @@ func TestHookActiveQuotedHash(t *testing.T) {
 	assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
 }
 
-func TestHookActiveWithoutHuskyForwarding(t *testing.T) {
-	repo := testutil.NewTestRepo(t)
-	repo.Run("config", "core.hooksPath", ".husky/_")
-	dir := filepath.Join(repo.Root, ".husky", "_")
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	entry := filepath.Join(dir, hookPostCommit)
-	require.NoError(t, os.WriteFile(entry, []byte(GeneratePostCommit()), 0o755))
-	assert.True(t, HookActive(t.Context(), repo.Root, hookPostCommit))
-
-	require.NoError(t, os.Rename(entry, filepath.Join(filepath.Dir(dir), hookPostCommit)))
-	require.NoError(t, os.WriteFile(entry, []byte(shebang+"exit 0\n"), 0o755))
-	assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
-}
-
 func TestHuskyWrapperSelection(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	dir := filepath.Join(repo.Root, ".husky")
@@ -1540,10 +1526,16 @@ func TestHuskyWrapperSelection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, hooks)
 
+	require.NoError(t, os.WriteFile(wrapper, []byte(GeneratePostCommit()), 0o755))
+	assert.True(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+
+	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+"exit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
+	assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+
 	if runtime.GOOS != "windows" {
 		repo.Run("config", "core.hooksPath", ".husky")
 		require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "$(dirname "$0")/h"`), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
 		assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
 	}
 }
