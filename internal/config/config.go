@@ -1374,7 +1374,11 @@ func parseGlobalFrom(path string) (*Config, error) {
 	}
 	md, err := toml.DecodeFile(path, cfg)
 	if err != nil {
-		return nil, safeGlobalConfigError(path, err)
+		safeErr := safeGlobalConfigError(path, err)
+		if strings.Contains(err.Error(), "agent_env_allowlist") {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidAgentEnvAllowlist, safeErr)
+		}
+		return nil, safeErr
 	}
 	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, safeGlobalConfigError(path, err)

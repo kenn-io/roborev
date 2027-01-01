@@ -488,8 +488,8 @@ daemon (such as an interactive shell when a command auto-starts the daemon),
 minus stripped forge tokens, daemon secrets, and preload variables. To limit
 inherited variables explicitly, set global `agent_env_allowlist` in
 `~/.roborev/config.toml` (for example
-`agent_env_allowlist = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "TERM"]`
-plus any provider API key variable your agent requires).
+`agent_env_allowlist = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "TERM"]` plus
+any provider API key variable your agent requires).
 
 ## Muse Code
 

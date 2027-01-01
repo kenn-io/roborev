@@ -2047,17 +2047,23 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 	})
 
 	t.Run("InvalidAgentEnvAllowlistFailsClosed", func(t *testing.T) {
-		repo := testutil.NewTestRepoWithCommit(t)
-		dataDir := t.TempDir()
-		require.NoError(t, os.WriteFile(
-			filepath.Join(dataDir, "config.toml"),
-			[]byte("agent_env_allowlist = [\"   \"]\n"),
-			0o600,
-		))
-		t.Setenv("ROBOREV_DATA_DIR", dataDir)
+		for _, content := range []string{
+			"agent_env_allowlist = [\"   \"]\n",
+			"agent_env_allowlist = \"PATH\"\n",
+			"agent_env_allowlist = [\"PATH\", 1]\n",
+		} {
+			repo := testutil.NewTestRepoWithCommit(t)
+			dataDir := t.TempDir()
+			require.NoError(t, os.WriteFile(
+				filepath.Join(dataDir, "config.toml"),
+				[]byte(content),
+				0o600,
+			))
+			t.Setenv("ROBOREV_DATA_DIR", dataDir)
 
-		_, err := loadCIGlobalConfig(repo.Path())
-		require.ErrorIs(t, err, config.ErrInvalidAgentEnvAllowlist)
+			_, err := loadCIGlobalConfig(repo.Path())
+			require.ErrorIs(t, err, config.ErrInvalidAgentEnvAllowlist, "content: %s", content)
+		}
 	})
 }
 
