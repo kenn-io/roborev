@@ -533,6 +533,12 @@ func panelMemberOpts(
 ) ([]storage.EnqueueOpts, error) {
 	out := make([]storage.EnqueueOpts, len(members))
 	for i, m := range members {
+		if err := agent.ValidateModelSpec(agent.StorageNameFromConfig(m.Agent, repoCfg, cfg), m.Model); err != nil {
+			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
+		}
+		if err := agent.ValidateModelSpec(agent.StorageNameFromConfig(m.BackupAgent, repoCfg, cfg), m.BackupModel); err != nil {
+			return nil, fmt.Errorf("panel member %q backup: %w", m.Name, err)
+		}
 		o := descriptor.BaseOpts()
 		cfgJSON, _ := json.Marshal(m)
 		var err error

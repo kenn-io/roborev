@@ -115,6 +115,11 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	if err := agent.ValidateModelSpec(result.BackupAgent, result.BackupModel); err != nil {
 		return resolvedSingleAgent{}, err
 	}
+	// Validate the supplied backup spec even when it matches the primary agent,
+	// because snapshotSuppliedReviewSettings persists settings verbatim.
+	if err := agent.ValidateModelSpec(settings.BackupAgent, settings.BackupModel); err != nil {
+		return resolvedSingleAgent{}, err
+	}
 	return result, nil
 }
 

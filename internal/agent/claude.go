@@ -155,7 +155,11 @@ func shellCommandLine(command string, args []string) string {
 //     Claude as `--model @foo` and produce a confusing downstream error.
 func parseModel(spec string) (model, baseURL string, err error) {
 	if strings.HasPrefix(spec, "@http://") || strings.HasPrefix(spec, "@https://") {
-		return "", "", fmt.Errorf("model spec %q has proxy URL but no model; use '<model>@%s'", spec, spec[1:])
+		if err := validateProxyURL(spec[1:]); err != nil {
+			return "", "", err
+		}
+		safe := redactProxyURL(spec[1:])
+		return "", "", fmt.Errorf("model spec %q has proxy URL but no model; use '<model>@%s'", "@"+safe, safe)
 	}
 	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
 		if err := validateProxyURL(spec); err != nil {
@@ -188,7 +192,7 @@ func parseModel(spec string) (model, baseURL string, err error) {
 		}
 	}
 	if strings.HasSuffix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q has trailing '@' — remove it or append a proxy URL as '<model>@http(s)://<host>'", spec)
+		return "", "", fmt.Errorf("model spec %q has trailing '@' — remove it or append a proxy URL as '<model>@http(s)://<host>'", redactProxyURL(spec))
 	}
 	return spec, "", nil
 }

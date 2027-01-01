@@ -254,6 +254,64 @@ members = ["general"]
 	server.httpServer.Handler.ServeHTTP(rec2, req2)
 	require.Equal(t, http.StatusBadRequest, rec2.Code, rec2.Body.String())
 
+	// Supplied backup matching primary agent must still reject credentialed backup_model.
+	sameAgentPayload, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath:     repo.Path(),
+		GitRef:       sha,
+		Agent:        "test",
+		ReviewPrompt: "review this",
+		ReviewSettings: &daemonapi.SuppliedReviewSettings{
+			BackupAgent: "test",
+			BackupModel: "sonnet@http://user:leakedpass@127.0.0.1:1",
+		},
+	})
+	require.NoError(t, err)
+	req3 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(sameAgentPayload))
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec3, req3)
+	require.Equal(t, http.StatusBadRequest, rec3.Code, rec3.Body.String())
+	assert.NotContains(t, rec3.Body.String(), "leakedpass")
+
+	// Leading @http:// proxy URL with credentials must reject AND redact credentials.
+	missingModelPayload, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(),
+		GitRef:   sha,
+		Agent:    "claude-code",
+		Model:    "@http://user:leakedpass2@127.0.0.1:1",
+	})
+	require.NoError(t, err)
+	req4 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(missingModelPayload))
+	req4.Header.Set("Content-Type", "application/json")
+	rec4 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec4, req4)
+	require.Equal(t, http.StatusBadRequest, rec4.Code, rec4.Body.String())
+	assert.NotContains(t, rec4.Body.String(), "leakedpass2")
+
+	// Panel member whose unavailable primary has a credential-bearing model must
+	// not persist that model into PanelMemberConfigJSON even when backup is valid.
+	repo.CommitFile(".roborev.toml", `
+[review.subagents.unavail]
+agent = "claude-code"
+model = "sonnet@http://user:leakedpass3@127.0.0.1:1"
+backup_agent = "test"
+
+[review.panels.unavail_panel]
+members = ["unavail"]
+`, "panel with unavailable credentialed primary")
+	panelPayload2, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(),
+		GitRef:   sha,
+		Panel:    "unavail_panel",
+	})
+	require.NoError(t, err)
+	req5 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(panelPayload2))
+	req5.Header.Set("Content-Type", "application/json")
+	rec5 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec5, req5)
+	require.Equal(t, http.StatusBadRequest, rec5.Code, rec5.Body.String())
+	assert.NotContains(t, rec5.Body.String(), "leakedpass3")
+
 	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs, "invalid supplied backup and panel fallback jobs must not be stored")
