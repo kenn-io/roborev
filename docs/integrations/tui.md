@@ -25,7 +25,7 @@ roborev tui --branch=feature-x      # Pre-filter to specific branch
 |------|-------------|
 | `--repo [path]` | Lock filter to a repo. Without a value, resolves to the current repo. |
 | `--branch [name]` | Lock filter to a branch. Without a value, resolves to the current branch. |
-| `--no-quit` | Suppress keyboard quit (`q`) in queue and tasks views. Useful for managed TUI instances controlled externally. The `quit` control socket command still works. |
+| `--no-quit` | Suppress keyboard quit (`q`) in the queue. Useful for managed TUI instances controlled externally. The `quit` control socket command still works. |
 | `--control-socket <path>` | Custom path for the control socket (default: `~/.roborev/tui.{PID}.sock`). |
 
 When set via flags, the filter is locked and cannot be changed in the TUI. This
@@ -260,17 +260,16 @@ view when the terminal fits.
 
 ## Column Customization
 
-Press `o` in the queue or tasks view to open the column options modal. From
-there you can reorder columns or toggle their visibility.
+Press `o` in the queue to open the column options modal. From there you can
+reorder columns or toggle their visibility.
 
-Custom column order is saved to `column_order` (queue) and `task_column_order`
-(tasks) in `~/.roborev/config.toml`. Hidden columns are saved to
-`hidden_columns`, which accepts these names: `ref`, `branch`, `repo`, `agent`,
-`review_type`, `queued`, `elapsed`, `status`, `pf`, `closed`, `session_id`,
-`requested_model`, `requested_provider`, `cost`, `reasoning`, `findings`. When
-`hidden_columns` is not set, the Session, Req Model, and Req Provider columns
-are hidden by default. To show separator lines between columns, set
-`column_borders = true`.
+Custom column order is saved to `column_order` in `~/.roborev/config.toml`.
+Hidden columns are saved to `hidden_columns`, which accepts these names: `ref`,
+`branch`, `repo`, `agent`, `review_type`, `queued`, `elapsed`, `status`, `pf`,
+`closed`, `session_id`, `requested_model`, `requested_provider`, `cost`,
+`reasoning`, `findings`. When `hidden_columns` is not set, the Session, Req
+Model, and Req Provider columns are hidden by default. To show separator lines
+between columns, set `column_borders = true`.
 
 The Findings column is visible by default. It shows Critical and High findings
 together, followed by Medium and Low, for example `1/2/0`. Structured review
@@ -543,7 +542,7 @@ identity. External tools can read this file to discover running TUI instances.
 | `clear-filter` | Set `repo` or `branch` to `true` in `params` to clear that filter. Omit `params` or send `{}` to clear both. If a filter it would clear was set with `--repo` or `--branch` at startup, the command returns an error and clears neither. |
 | `set-hide-closed` | Toggle hide-closed state |
 | `select-job` | Select a job by ID (rejects jobs hidden by filters) |
-| `set-view` | Switch between `queue` and `tasks` views |
+| `set-view` | Return to the `queue` view |
 | `close-review` | Toggle closed state for a job |
 | `cancel-job` | Cancel a running or queued job |
 | `rerun-job` | Rerun a completed, failed, or canceled job with its stored agent |

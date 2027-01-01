@@ -3,6 +3,7 @@
 *.golden text eol=lf
 internal/mcpserver/assets/*.png binary
 internal/skills/*/*/SKILL.md text eol=lf
+internal/skills/mcp/*.md text eol=lf
 internal/skills/*/*/agents/openai.yaml text eol=lf
 internal/skills/shipped_files.sha256 text eol=lf linguist-generated=true
 internal/skills/testdata/*.md text eol=lf
