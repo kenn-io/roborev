@@ -47,10 +47,9 @@ curl --unix-socket "$XDG_RUNTIME_DIR/roborev/daemon.sock" http://localhost/opena
 
 These endpoints have typed request/response schemas in the OpenAPI spec. The
 daemon also exposes endpoints used by the CLI, TUI, and subsystems for
-enqueueing jobs, streaming job output, reading logs and patches, sync
-operations, and token backfill. Most JSON endpoints are represented in the
-generated client; endpoints that stream or return raw bytes are exposed through
-raw helper methods.
+enqueueing jobs, streaming job output, reading logs, sync operations, and token
+backfill. Most JSON endpoints are represented in the generated client; endpoints
+that stream or return raw bytes are exposed through raw helper methods.
 
 ### Agent health
 
@@ -235,7 +234,6 @@ streaming or raw-byte endpoints, use the hand-written helpers:
 |--------|----------|
 | `GetJobLogRaw` | `/api/job/log` |
 | `GetJobOutputRaw` | `/api/job/output` |
-| `GetJobPatchRaw` | `/api/job/patch` |
 | `StreamEventsRaw` | `/api/stream/events` |
 | `SyncNowRaw` | `/api/sync/now` |
 

@@ -133,7 +133,7 @@ Agents run in one of two modes depending on the task.
 | Mode | Intended for | Used By |
 |------|--------------|---------|
 | **Review** (default) | Inspecting code | `roborev review`, `roborev run` |
-| **Agentic** | Editing files and running commands | `roborev refine`, `roborev run --agentic` |
+| **Agentic** | Editing files and running commands | `roborev analyze --fix`, `roborev run --agentic` |
 
 ### Review Mode
 
@@ -158,10 +158,10 @@ roborev run --agentic "Refactor the error handling"
 roborev run --yolo "Add input validation"   # --yolo is an alias
 ```
 
-**Per-command:** the `refine` command automatically enables agentic mode:
+**Per-command:** `roborev analyze --fix` runs its fix step in agentic mode:
 
 ```bash
-roborev refine   # Always runs in agentic mode
+roborev analyze refactor --fix src/
 ```
 
 **Globally:**
@@ -191,13 +191,8 @@ When using agentic mode:
 - Safe for your own code on trusted branches
 - Use isolation for untrusted code (containers, VMs)
 
-See
-[Auto-Fix Agentic Loop Security](/docs/guides/auto-fixing/#security-considerations)
-for detailed guidance.
-
 ## See Also
 
 - [Assisted Refactoring](/docs/guides/assisted-refactoring/) - Built-in analysis
-    types with `roborev analyze` and `roborev fix`
-- [Auto-Fix with Refine](/docs/guides/auto-fixing/) - Automated issue resolution
+    types with `roborev analyze`
 - [Terminal UI](/docs/integrations/tui/) - View task results

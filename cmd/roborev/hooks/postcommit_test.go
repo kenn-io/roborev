@@ -2,7 +2,6 @@ package hooks
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,13 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
-	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/setup"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/postcommit"
 )
@@ -1424,37 +1421,6 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 			assert.Equal(t, r.repo.Dir, req.RepoPath)
 		})
 	}
-}
-
-func TestPostCommitSkipsAgentWorktree(t *testing.T) {
-	repo := clitest.NewGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
-	mux := http.NewServeMux()
-	clitest.DaemonFromHandler(t, mux)
-	enqueued := clitest.CaptureEnqueue(t, mux)
-	wt, err := gitworktree.Create(t.Context(), repo.Dir, "HEAD", gitworktree.Options{Prefix: "roborev-worktree-"})
-	require.NoError(t, err)
-	require.NoError(t, git.MarkAgentWorktree(wt.Dir))
-	t.Cleanup(func() { assert.NoError(t, wt.Close(context.WithoutCancel(t.Context()))) })
-	logFile := patchHookLog(t)
-
-	runPostCommit(t, "--repo", wt.Dir)
-
-	assert.Empty(t, enqueued)
-	data, err := os.ReadFile(logFile)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "temporary agent worktree")
-
-	require.NoError(t, os.Truncate(logFile, 0))
-	branch := repo.Run("branch", "--show-current")
-	runPostCommit(t, "--repo", wt.Dir, "--flush", "--flush-branch", branch)
-	data, err = os.ReadFile(logFile)
-	require.NoError(t, err)
-	assert.NotContains(t, string(data), "temporary agent worktree", "a flush reviews a real branch")
-
-	runPostCommit(t, "--repo", repo.Dir)
-
-	require.Len(t, enqueued, 1, "commits in the user's checkout are still reviewed")
 }
 
 // TestPostCommitSkipsEnqueueDuringRebase exercises the real Go code path

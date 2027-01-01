@@ -319,8 +319,6 @@ func TestResolveWorkflowModelForAgentSkipsGenericDefaultModel(t *testing.T) {
 			cfg.FixAgent, cfg.FixModel = workflowAgent, workflowModel
 		case "review":
 			cfg.ReviewAgent, cfg.ReviewModel = workflowAgent, workflowModel
-		case "refine":
-			cfg.RefineAgent, cfg.RefineModel = workflowAgent, workflowModel
 		case "security":
 			cfg.SecurityAgent, cfg.SecurityModel = workflowAgent, workflowModel
 		case "design":
@@ -343,7 +341,7 @@ func TestResolveWorkflowModelForAgentSkipsGenericDefaultModel(t *testing.T) {
 	}
 
 	repoPath := t.TempDir()
-	for _, workflow := range []string{"fix", "review", "refine", "security", "design"} {
+	for _, workflow := range []string{"fix", "review", "security", "design"} {
 		for _, sc := range scenarios {
 			t.Run(workflow+" "+sc.name, func(t *testing.T) {
 				got := ResolveWorkflowModelForAgent(
@@ -364,7 +362,7 @@ func TestResolveWorkflowModelForAgentACPDefaultIdentity(t *testing.T) {
 		ACP:          config.ACPAgentConfigs{"custom-acp": {}},
 	}
 	repoPath := t.TempDir()
-	for _, workflow := range []string{"fix", "review", "refine", "security", "design"} {
+	for _, workflow := range []string{"fix", "review", "security", "design"} {
 		t.Run(workflow+" keeps default model for acp default alias", func(t *testing.T) {
 			got := ResolveWorkflowModelForAgent("acp.custom-acp", "", repoPath, cfg, workflow, "standard")
 			require.Equal(t, "gpt-5.4", got)

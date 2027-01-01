@@ -976,7 +976,6 @@ func TestHumaOpenAPISpec(t *testing.T) {
 		"/api/activity":          "get",
 		"/api/job/output":        "get",
 		"/api/job/log":           "get",
-		"/api/job/patch":         "get",
 		"/api/stream/events":     "get",
 		"/api/job/cancel":        "post",
 		"/api/job/rerun":         "post",
@@ -988,9 +987,6 @@ func TestHumaOpenAPISpec(t *testing.T) {
 		"/api/job/update-branch": "post",
 		"/api/remap":             "post",
 		"/api/sync/now":          "post",
-		"/api/job/fix":           "post",
-		"/api/job/applied":       "post",
-		"/api/job/rebased":       "post",
 		"/api/tokens/backfill":   "post",
 	}
 	for p, method := range wantPaths {

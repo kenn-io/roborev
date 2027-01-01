@@ -11,14 +11,10 @@ import type {
   EnqueueRequest,
   EnqueueSkippedResponse,
   EnqueueSuppliedPanelInputBody,
-  FixJobRequest,
   GetJobInvocationsParams,
   GetJobLogParams,
   GetJobOutputParams,
-  GetJobPatchParams,
-  JobIDRequest,
   JobInvocationsOutputBody,
-  JobStatusOutputBody,
   ListJobsOutputBody,
   ListJobsParams,
   PanelEnqueueResponse,
@@ -111,49 +107,6 @@ export const enqueueJob = async (
   });
 };
 
-export const getMarkJobAppliedUrl = () => {
-  return `/api/job/applied`;
-};
-
-/**
- * @summary Mark a fix job as applied
- */
-export const markJobApplied = async (
-  jobIDRequest: NonReadonly<JobIDRequest>,
-  options?: RequestInit,
-): Promise<JobStatusOutputBody> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-  return roborevFetch<JobStatusOutputBody>(getMarkJobAppliedUrl(), {
-    ...options,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
-    body: JSON.stringify(jobIDRequest),
-  });
-};
-
 export const getCancelJobUrl = () => {
   return `/api/job/cancel`;
 };
@@ -194,49 +147,6 @@ export const cancelJob = async (
       ...getHeaders(options?.headers),
     },
     body: JSON.stringify(cancelJobRequest),
-  });
-};
-
-export const getCreateFixJobUrl = () => {
-  return `/api/job/fix`;
-};
-
-/**
- * @summary Create a background fix job
- */
-export const createFixJob = async (
-  fixJobRequest: NonReadonly<FixJobRequest>,
-  options?: RequestInit,
-): Promise<ReviewJob> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-  return roborevFetch<ReviewJob>(getCreateFixJobUrl(), {
-    ...options,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
-    body: JSON.stringify(fixJobRequest),
   });
 };
 
@@ -327,78 +237,6 @@ export const getJobOutput = async (
   return roborevFetch<void>(getGetJobOutputUrl(params), {
     ...options,
     method: "GET",
-  });
-};
-
-export const getGetJobPatchUrl = (params?: GetJobPatchParams) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : String(value));
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/job/patch?${stringifiedParams}`
-    : `/api/job/patch`;
-};
-
-/**
- * @summary Get a stored fix patch
- */
-export const getJobPatch = async (
-  params?: GetJobPatchParams,
-  options?: RequestInit,
-): Promise<void> => {
-  return roborevFetch<void>(getGetJobPatchUrl(params), {
-    ...options,
-    method: "GET",
-  });
-};
-
-export const getMarkJobRebasedUrl = () => {
-  return `/api/job/rebased`;
-};
-
-/**
- * @summary Mark a fix job as rebased
- */
-export const markJobRebased = async (
-  jobIDRequest: NonReadonly<JobIDRequest>,
-  options?: RequestInit,
-): Promise<JobStatusOutputBody> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-  return roborevFetch<JobStatusOutputBody>(getMarkJobRebasedUrl(), {
-    ...options,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
-    body: JSON.stringify(jobIDRequest),
   });
 };
 

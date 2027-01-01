@@ -408,7 +408,7 @@ func beadsCommand(event daemonapi.Event) string {
 		title := fmt.Sprintf("Review failed for %s (%s): run roborev show %d", repoName, shortSHA, event.JobID)
 		return fmt.Sprintf("bd create %s -p 1", daemonapi.ShellEscape(title))
 	}
-	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
+	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / fix with the roborev-fix skill on job %d", repoName, shortSHA, event.JobID, event.JobID)
 	return fmt.Sprintf("bd create %s -p 2", daemonapi.ShellEscape(title))
 }
 
@@ -699,7 +699,7 @@ func buildKataHookBody(event daemonapi.Event, commit kataCommit) string {
 	}
 	fmt.Fprintf(&b, "\nInspect: `roborev show %d`\n", event.JobID)
 	if event.Type == "review.completed" && event.Verdict == "F" {
-		fmt.Fprintf(&b, "\nFix: `roborev fix %d`\n", event.JobID)
+		fmt.Fprintf(&b, "\nFix: use the roborev-fix skill on job %d in your coding agent\n", event.JobID)
 	}
 	if event.Error != "" {
 		fmt.Fprintf(&b, "\n## Error\n\n%s\n", event.Error)

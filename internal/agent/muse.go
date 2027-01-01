@@ -23,7 +23,7 @@ import (
 var museDriver = &cliDriver{
 	name:           "muse",
 	defaultCommand: "muse",
-	commandLine: func(a *cliAgent, agentic, _ bool) string {
+	commandLine: func(a *cliAgent, agentic bool) string {
 		return a.Command + " " + strings.Join(museBuildArgs(a, agentic, "<prompt-file>"), " ")
 	},
 	review: museReview,

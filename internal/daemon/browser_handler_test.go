@@ -24,25 +24,9 @@ import (
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
-
-func TestProjectBrowserReviewJobDisplaysFixPlanPrompt(t *testing.T) {
-	t.Parallel()
-	job := storage.ReviewJob{
-		JobType: storage.JobTypeFix,
-		Prompt:  prompt.EncodeFixPlan("planning instructions", "implementation instructions"),
-	}
-
-	projected := projectBrowserReviewJob(job, browser.BrowserPrincipal{})
-
-	assert.Equal(t,
-		"## Planning Prompt\n\nplanning instructions\n\n## Implementation Prompt\n\nimplementation instructions",
-		projected.Prompt,
-	)
-}
 
 func TestProjectBrowserReviewJobKeepsFindingCounts(t *testing.T) {
 	t.Parallel()

@@ -220,11 +220,10 @@ user whether to install it. Do not install it by default.
     tokens. The fix stays scoped to the current task, and valid findings outside
     that scope are left open for the user, but the agent still edits code the
     user did not directly ask it to touch.
-- **It edits the working tree in the live session.** Unlike background fix jobs,
-    which run in isolated worktrees, hook-triggered fixes happen in the user's
-    checkout, inside the running agent session. If the agent runs with broad
-    permissions (auto-approve, "yolo", or bypass modes), those edits and any
-    commits happen without a prompt.
+- **It edits the working tree in the live session.** Hook-triggered fixes happen
+    in the user's checkout, inside the running agent session. If the agent runs
+    with broad permissions (auto-approve, "yolo", or bypass modes), those edits
+    and any commits happen without a prompt.
 - **Review text becomes agent instructions.** Findings are written by an AI
     reviewer that read the diff. Code from an untrusted source, such as a
     contributor's branch, can try to steer the reviewer, and those findings then

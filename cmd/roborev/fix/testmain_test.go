@@ -1,7 +1,6 @@
 package fix
 
 import (
-	"fmt"
 	"os"
 	"testing"
 
@@ -11,13 +10,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if mode := os.Getenv("ROBOREV_TEST_CODEX_FIX_GOAL"); mode != "" {
-		if err := fakeCodexFixGoal(mode); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
 	kittelemetry.DisableProcess()
 	os.Exit(testenv.RunIsolatedMain(m))
 }

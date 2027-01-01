@@ -465,7 +465,7 @@ func postCIReviewComment(
 
 // resolveCIAnthropicAPIKey picks the Anthropic API key for a pipeline run.
 // The global config field wins so an explicitly configured key keeps
-// precedence, matching `roborev refine`; otherwise the ANTHROPIC_API_KEY
+// precedence; otherwise the ANTHROPIC_API_KEY
 // environment variable is used, which is how CI systems hand the credential
 // to the job.
 // resolveCIReviewMinSeverity picks the threshold the member reviews are

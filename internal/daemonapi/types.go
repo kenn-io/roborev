@@ -23,11 +23,6 @@ import (
 	"go.kenn.io/roborev/internal/tokens"
 )
 
-// DirtyFixHint directs users to fix uncommitted changes in place.
-func DirtyFixHint(jobID int64) string {
-	return fmt.Sprintf("Run roborev fix %d in your checkout (add --server <addr> if you set one)", jobID)
-}
-
 type EnqueueRequest struct {
 	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"` // Authoritative policy for review_prompt; ignores repository configuration
 	SpecFile          *string                 `json:"spec_file,omitempty"`
@@ -826,37 +821,6 @@ type RemapOutput struct {
 	Body RemapResult
 }
 
-// FixJobRequest is the request body for POST /api/job/fix.
-type FixJobRequest struct {
-	PlanFirst   bool   `json:"plan_first,omitempty"`
-	ParentJobID int64  `json:"parent_job_id"`
-	Prompt      string `json:"prompt,omitempty"`
-	GitRef      string `json:"git_ref,omitempty"`
-	StaleJobID  int64  `json:"stale_job_id,omitempty"`
-}
-
-// FixJobInput is the request body for POST /api/job/fix.
-type FixJobInput struct {
-	Body FixJobRequest
-}
-
-// JobIDRequest is used by job state transition endpoints.
-type JobIDRequest struct {
-	JobID int64 `json:"job_id"`
-}
-
-// JobIDInput is the request body for job state transition endpoints.
-type JobIDInput struct {
-	Body JobIDRequest
-}
-
-// JobStatusOutput is the response for job state transition endpoints.
-type JobStatusOutput struct {
-	Body struct {
-		Status string `json:"status"`
-	}
-}
-
 // ActivityInput holds query parameters for GET /api/activity.
 type ActivityInput struct {
 	Limit string `query:"limit" doc:"Maximum entries to return"`
@@ -922,11 +886,6 @@ type JobLogInput struct {
 	JobID         string `query:"job_id" doc:"Job ID"`
 	Offset        string `query:"offset" doc:"Byte offset into the log file"`
 	PreviousAgent string `header:"X-Job-Agent" doc:"Agent identity used for the previous log chunk"`
-}
-
-// JobPatchInput holds query parameters for GET /api/job/patch.
-type JobPatchInput struct {
-	JobID string `query:"job_id" doc:"Job ID"`
 }
 
 // SyncNowInput holds query parameters for POST /api/sync/now.

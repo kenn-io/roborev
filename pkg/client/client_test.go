@@ -36,34 +36,6 @@ func TestNewWithHTTPClientNormalizesBaseURL(t *testing.T) {
 	assert.Equal("/api/ping", gotPath)
 }
 
-func TestGetJobPatchRawReturnsPlainTextBody(t *testing.T) {
-	assert := assert.New(t)
-	const patch = "diff --git a/file.go b/file.go\n+added\n"
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal("/api/job/patch", r.URL.Path)
-		assert.Equal("123", r.URL.Query().Get("job_id"))
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(patch))
-	}))
-	defer server.Close()
-
-	api, err := NewWithHTTPClient(server.URL, server.Client())
-	require.NoError(t, err)
-
-	jobID := "123"
-	resp, err := api.GetJobPatchRaw(t.Context(), &generated.GetJobPatchRequestOptions{
-		Query: &generated.GetJobPatchQuery{JobID: &jobID},
-	})
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	assert.Equal(http.StatusOK, resp.StatusCode)
-	assert.Equal(patch, string(body))
-}
-
 func TestStreamEventsRawReturnsBeforeStreamCloses(t *testing.T) {
 	assert := assert.New(t)
 

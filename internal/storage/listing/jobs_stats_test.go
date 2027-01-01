@@ -63,13 +63,8 @@ func TestJobStatsTotalAndRepos(t *testing.T) {
 			require.NoError(t, err)
 			_, err = db.ClaimJob("worker")
 			require.NoError(t, err)
-			require.NoError(t, db.CompleteFixJob(job.ID, "test", "fix output", "patch"))
-			switch status {
-			case storage.JobStatusApplied:
-				require.NoError(t, db.MarkJobApplied(job.ID))
-			case storage.JobStatusRebased:
-				require.NoError(t, db.MarkJobRebased(job.ID))
-			}
+			storagetest.CompleteOldFixJob(t, db, job.ID, "fix output")
+			storagetest.SetJobStatus(t, db, job.ID, status)
 			require.NoError(t, db.MarkReviewClosedByJobID(job.ID, path == "/repos/b"))
 		}
 	}

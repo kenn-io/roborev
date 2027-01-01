@@ -20,7 +20,7 @@ func cloneAgent[T any](a *T, mut func(*T)) *T {
 type cliDriver struct {
 	name           string
 	defaultCommand string
-	commandLine    func(a *cliAgent, agentic, planning bool) string
+	commandLine    func(a *cliAgent, agentic bool) string
 	review         func(ctx context.Context, a *cliAgent, repoPath, commitSHA, prompt string, output io.Writer) (string, error)
 }
 
@@ -67,11 +67,7 @@ func (a *cliAgent) WithCommand(command string) Agent {
 }
 
 func (a *cliAgent) CommandLine() string {
-	return a.driver.commandLine(a, a.Agentic || AllowUnsafeAgents(), false)
-}
-
-func (a *cliAgent) PlanningCommandLine() string {
-	return a.driver.commandLine(a, false, true)
+	return a.driver.commandLine(a, a.Agentic || AllowUnsafeAgents())
 }
 
 func (a *cliAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {

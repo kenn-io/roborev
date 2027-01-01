@@ -92,11 +92,9 @@ type Builder struct {
 	ctx            context.Context //nolint:containedctx // WithContext scopes one build, as http.Request.WithContext does
 	repoPath       string
 	configRepoPath string
-	planSkillRoot  string
 	repoID         int64
 	kataClient     kata.Client
 	kataLookup     *kataDiscussionLookup
-	kataDiscussion string
 	sessionContext bool
 	// structuredOutput appends the JSON output instruction to built-in
 	// review prompts when the agent will return schema-constrained findings.
@@ -197,22 +195,6 @@ func (b *Builder) WithKataClient(client kata.Client) *Builder {
 	next := *b
 	next.kataClient = client
 	next.kataLookup = nil
-	return &next
-}
-
-// WithKataDiscussion attaches formatted untrusted Kata finding replies to
-// address and plan prompts built by this builder.
-func (b *Builder) WithKataDiscussion(discussion string) *Builder {
-	next := *b
-	next.kataDiscussion = strings.TrimSpace(discussion)
-	return &next
-}
-
-// WithPlanSkillRoot sets the local skill directory used when assembling a
-// plan prompt from another checkout, such as a detached target-branch worktree.
-func (b *Builder) WithPlanSkillRoot(repoPath string) *Builder {
-	next := *b
-	next.planSkillRoot = repoPath
 	return &next
 }
 
@@ -1324,23 +1306,6 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	return contexts
 }
 
-const PreviousAttemptsHeader = `
-## Previous Addressing Attempts
-
-The following are previous attempts to address this or related reviews.
-Learn from these to avoid repeating approaches that didn't fully resolve the issues.
-Be pragmatic - if previous attempts were rejected for being too minor, make more substantive fixes.
-If they were rejected for being over-engineered, keep it simpler.
-`
-
-const UserCommentsHeader = `## User Comments
-
-The following comments were left by the developer on this or a related review.
-Take them into account when applying fixes — they may flag false
-positives, provide additional context, or request specific approaches.
-
-`
-
 func IsToolResponse(r storage.Response) bool {
 	return strings.HasPrefix(r.Responder, "roborev-")
 }
@@ -1356,96 +1321,4 @@ func SplitResponses(responses []storage.Response) (toolAttempts, userComments, p
 		}
 	}
 	return toolAttempts, userComments, plans
-}
-
-func FormatToolAttempts(attempts []storage.Response) string {
-	if len(attempts) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString(PreviousAttemptsHeader)
-	sb.WriteString("\n")
-	for _, attempt := range attempts {
-		fmt.Fprintf(&sb, "--- Attempt by %s at %s ---\n", attempt.Responder, attempt.CreatedAt.Format("2006-01-02 15:04"))
-		sb.WriteString(attempt.Response)
-		sb.WriteString("\n\n")
-	}
-	return sb.String()
-}
-
-func FormatUserComments(comments []storage.Response) string {
-	if len(comments) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString(UserCommentsHeader)
-	for _, c := range comments {
-		fmt.Fprintf(&sb, "**%s** (%s):\n%s\n\n", c.Responder, c.CreatedAt.Format("2006-01-02 15:04"), c.Response)
-	}
-	return sb.String()
-}
-
-// BuildAddressPrompt constructs a prompt for addressing review findings.
-// When minSeverity is non-empty, a severity filtering instruction is
-// injected before the findings section.
-func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []storage.Response, minSeverity string) (string, error) {
-	view := AddressTemplateContext{
-		SeverityFilter: config.SeverityInstruction(minSeverity),
-		ReviewFindings: review.Output,
-		KataDiscussion: b.kataDiscussion,
-		JobID:          review.JobID,
-	}
-
-	view.ProjectGuidelines = buildProjectGuidelinesSectionView(
-		LoadGuidelinesLocal(b.resolvedConfigRepoPath(), b.globalCfg),
-	)
-
-	if len(previousAttempts) > 0 {
-		toolAttempts, userComments, plans := SplitResponses(previousAttempts)
-		view.PreviousPlans = FormatPlans(plans)
-		if len(toolAttempts) > 0 {
-			view.ToolAttempts = make([]AddressAttemptTemplateContext, 0, len(toolAttempts))
-			for _, attempt := range toolAttempts {
-				when := ""
-				if !attempt.CreatedAt.IsZero() {
-					when = attempt.CreatedAt.Format("2006-01-02 15:04")
-				}
-				view.ToolAttempts = append(view.ToolAttempts, AddressAttemptTemplateContext{
-					Responder: attempt.Responder,
-					Response:  attempt.Response,
-					When:      when,
-				})
-			}
-		}
-		if len(userComments) > 0 {
-			view.UserComments = make([]AddressAttemptTemplateContext, 0, len(userComments))
-			for _, comment := range userComments {
-				when := ""
-				if !comment.CreatedAt.IsZero() {
-					when = comment.CreatedAt.Format("2006-01-02 15:04")
-				}
-				view.UserComments = append(view.UserComments, AddressAttemptTemplateContext{
-					Responder: comment.Responder,
-					Response:  comment.Response,
-					When:      when,
-				})
-			}
-		}
-	}
-
-	if review.Job != nil && review.Job.GitRef != "" && review.Job.GitRef != "dirty" {
-		diff, err := git.GetDiff(b.repoPath, review.Job.GitRef)
-		if err == nil && len(diff) > 0 && len(diff) < MaxPromptSize/2 {
-			view.OriginalDiff = diff
-			if !strings.HasSuffix(view.OriginalDiff, "\n") {
-				view.OriginalDiff += "\n"
-			}
-		}
-	}
-
-	body, err := renderAddressPromptContext(TemplateContext{Address: &view})
-	if err != nil {
-		return "", err
-	}
-	return GetSystemPrompt(review.Agent, "address") + "\n" + body, nil
 }

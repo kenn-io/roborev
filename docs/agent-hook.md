@@ -131,8 +131,8 @@ Stop, commit, failed-review, and deferred reminders put their trigger counts and
 review job IDs after the flow. UserPromptSubmit and SessionStart injections put
 the failed-review facts before the preamble and flow. An active fix-session
 continuation repeats its saved review job IDs and completion command without
-repeating the flow. The built-in flow never runs `roborev fix --open` or
-discovers additional reviews. It gives each finding one disposition:
+repeating the flow. The built-in flow never discovers additional reviews. It
+gives each finding one disposition:
 
 - **Fix:** a reachable defect with real harm, removable by a small change inside
     the current task.
@@ -263,8 +263,7 @@ Recursive Stop events remain skipped. Ownership also expires 12 hours after
 delivery. Hook activity does not extend that fixed period.
 
 This coordination applies only to Agent Hook reminders. Direct human invocations
-of `roborev fix` or the `roborev-fix` skill do not create or check a fix
-session.
+of the `roborev-fix` skill do not create or check a fix session.
 
 When a reminder triggers for a supported agent, the hook compares that agent's
 installed `roborev-fix` skill with the version embedded in the running roborev
@@ -618,9 +617,8 @@ project requirements. Explain findings that are intentionally not applied.
 ```
 
 Roborev appends this policy to triggered reminders after the profile's complete
-instruction and continuation text. It also reaches direct, batch, and
-commit-retry prompts from foreground `roborev fix`. An empty value keeps the
-current automatic behavior unchanged.
+instruction and continuation text. An empty value keeps the current automatic
+behavior unchanged.
 
 `fix_guidelines` belongs only in the standard global config. It is separate from
 the profile `instruction`, which remains a full replacement for workflow text.

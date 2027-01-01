@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"strings"
-
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -36,14 +34,8 @@ func (m *model) navigationBounds() (pageSize, maxScroll int) {
 	case viewCommitMsg:
 		pageSize = max(m.height-4, 1)
 		return pageSize, max(len(m.commitMsgLines())-pageSize, 0)
-	case viewPatch:
-		pageSize = max(m.height-4, 1)
-		return pageSize, max(len(strings.Split(m.patchText, "\n"))-pageSize, 0)
 	case viewHelp:
 		return max(m.height-3, 5), m.helpMaxScroll()
-	case viewTasks:
-		visible, _, _ := m.tasksVisibleWindow(len(m.fixJobs))
-		return visible, 0
 	case viewLog:
 		pageSize = m.logVisibleLines()
 		return pageSize, max(len(m.fullLog.lines)-pageSize, 0)

@@ -35,12 +35,12 @@ func TestStatusCmdWarnsAboutInactivePostApplypatch(t *testing.T) {
 
 func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 	local, remote := uuid.New(), uuid.New()
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version, MachineID: &local})
 			return true
 		},
-		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 			jobs := []storage.ReviewJob{
 				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
@@ -115,7 +115,7 @@ func TestStatusCmdWebUI(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
+			md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{})
 			defer md.Close()
 
 			rt := tc.runtime
@@ -152,7 +152,7 @@ func TestStatusCmdWebUI(t *testing.T) {
 }
 
 func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{})
 	defer md.Close()
 
 	withStatusWebRuntime(t, func() (*daemonapi.RuntimeInfo, error) {
@@ -226,8 +226,8 @@ func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T)
 	oldTimeout := lifecycle.StatusRequestTimeout
 	lifecycle.StatusRequestTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { lifecycle.StatusRequestTimeout = oldTimeout })
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			<-r.Context().Done()
 			return true
 		},
@@ -246,8 +246,8 @@ func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T)
 }
 
 func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"detail": "snooze status unavailable",
@@ -270,8 +270,8 @@ func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
 }
 
 func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"detail": "snooze status unavailable",
@@ -520,8 +520,8 @@ func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 // statusDaemon serves status at /api/status and health at /api/health.
 func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *clitest.MockDaemon {
 	t.Helper()
-	return clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+	return clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 			_ = json.NewEncoder(w).Encode(status)
 			return true
 		},
@@ -533,7 +533,7 @@ func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *clites
 
 func TestStatusIgnoredHooks(t *testing.T) {
 	repo, global := clitest.SetupIgnoredHooks(t)
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{})
 	defer md.Close()
 	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
 	output := clitest.CaptureStdout(t, func() { require.NoError(t, StatusCmd().Execute()) })

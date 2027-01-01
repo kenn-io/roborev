@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/telemetry"
 )
 
 type coreActionReviewVisitFixture struct {
@@ -120,43 +121,17 @@ func TestCoreActionReviewReconnectResumesReports(t *testing.T) {
 //nolint:paralleltest // telemetry environment variables
 func TestCoreActionOpenedReviewCountsOnNextInput(t *testing.T) {
 	enableTelemetryEnv(t)
-	for _, tc := range []struct {
-		name  string
-		count int
-	}{
-		{name: "queue", count: 1},
-		{name: "parent from tasks", count: 1},
-		{name: "fix output"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newCoreActionReviewVisitFixture(t)
-			f.m.layout = splitlayout.Stacked
-			f.m.currentView = viewQueue
-			f.m.tasksEnabled = true
-			origin := viewQueue
-			key := tea.KeyPressMsg{Code: tea.KeyEnter}
-			if tc.name != "queue" {
-				origin = viewTasks
-				f.m.currentView = viewTasks
-				f.m.fixJobs = []storage.ReviewJob{{ID: 9, Status: storage.JobStatusDone, JobType: storage.JobTypeFix, ParentJobID: new(int64(42))}}
-				f.m.fixSelectedIdx = 0
-				if tc.name == "parent from tasks" {
-					key = tea.KeyPressMsg{Code: 'P'}
-				}
-			}
-			f.update(key)
-			response := f.review()
-			response.follow, response.dispatchedFrom = false, origin
-			if tc.name == "fix output" {
-				response.review.Job.JobType = storage.JobTypeFix
-			}
-			f.update(response)
-			require.Equal(t, viewReview, f.m.currentView)
-			assert.Empty(t, f.transport.events, "opening and loading are not a read")
-			f.update(tea.KeyPressMsg{Code: 'j'})
-			assert.Len(t, f.transport.events, tc.count)
-		})
-	}
+	f := newCoreActionReviewVisitFixture(t)
+	f.m.layout = splitlayout.Stacked
+	f.m.currentView = viewQueue
+	f.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	response := f.review()
+	response.follow, response.dispatchedFrom = false, viewQueue
+	f.update(response)
+	require.Equal(t, viewReview, f.m.currentView)
+	assert.Empty(t, f.transport.events, "opening and loading are not a read")
+	f.update(tea.KeyPressMsg{Code: 'j'})
+	assert.Len(t, f.transport.events, 1)
 }
 
 //nolint:paralleltest // telemetry environment variables
@@ -231,34 +206,6 @@ func TestRerunShowsProblemDetail(t *testing.T) {
 }
 
 //nolint:paralleltest // telemetry environment variables
-func TestCoreActionFixOutcomes(t *testing.T) {
-	enableTelemetryEnv(t)
-	for _, tc := range []struct {
-		name   string
-		result tea.Msg
-		events []string
-		kinds  []string
-	}{
-		{name: "enqueue failure", result: fixTriggerResultMsg{err: errors.New("enqueue failed")}, events: []string{"error_shown"}, kinds: []string{"finding_fixed"}},
-		{name: "committed", result: applyPatchResultMsg{success: true}, events: []string{"finding_fixed"}, kinds: []string{""}},
-		{name: "commit failure", result: applyPatchResultMsg{success: true, commitFailed: true, err: errors.New("commit failed")}, events: []string{"error_shown"}, kinds: []string{"finding_fixed"}},
-		{name: "apply failure", result: applyPatchResultMsg{err: errors.New("apply failed")}, events: []string{"error_shown"}, kinds: []string{"finding_fixed"}},
-		{name: "bookkeeping failure", result: applyPatchResultMsg{success: true, err: errors.New("mark failed")}, events: []string{"finding_fixed", "error_shown"}, kinds: []string{"", "finding_fixed"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newCoreActionReviewVisitFixture(t)
-			f.m.currentView = viewTasks
-			f.update(tc.result)
-			if _, ok := tc.result.(fixTriggerResultMsg); ok {
-				assert.Contains(t, f.m.renderTasksView(), "Fix failed: enqueue failed")
-			}
-			assert.Equal(t, tc.events, f.transport.events)
-			assert.Equal(t, tc.kinds, f.transport.kinds)
-		})
-	}
-}
-
-//nolint:paralleltest // telemetry environment variables
 func TestCoreActionUnreadReviews(t *testing.T) {
 	enableTelemetryEnv(t)
 	for _, outcome := range []string{"load failed", "quit: ctrl+c", "quit: ctrl+d"} {
@@ -285,7 +232,7 @@ func TestCoreActionUnreadReviews(t *testing.T) {
 //nolint:paralleltest // telemetry environment variables
 func TestCoreActionReviewOpenFailure(t *testing.T) {
 	enableTelemetryEnv(t)
-	for _, mode := range []string{"ordinary", "follow", "fix panel"} {
+	for _, mode := range []string{"ordinary", "follow"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCoreActionReviewVisitFixture(t)
 			response := f.review()
@@ -297,11 +244,6 @@ func TestCoreActionReviewOpenFailure(t *testing.T) {
 			}
 			if mode != "ordinary" {
 				f.m.pendingReviewOpenRetried = true
-				if mode == "fix panel" {
-					f.m.reviewFixPanelPending = true
-					f.m.fixPromptJobID = response.jobID
-					f.m.fixPromptFollowRetried = true
-				}
 				f.update(reviewFollowErrMsg(msg))
 			} else {
 				f.update(msg)
@@ -345,20 +287,25 @@ func TestCoreActionSplitPaneLoadFailureReportsOncePerSelection(t *testing.T) {
 func TestCoreActionFlashErrorReportsWhenSeen(t *testing.T) {
 	enableTelemetryEnv(t)
 	f := newCoreActionReviewVisitFixture(t)
-	f.update(fixTriggerResultMsg{err: errors.New("enqueue failed")})
-	assert.Empty(t, f.transport.events, "the tasks flash is not on the queue screen")
-	f.m.currentView, f.m.fixShowHelp = viewTasks, true
+	fail := func() {
+		f.m.setFlash("rerun failed", 3*time.Second, viewReview)
+		f.m.markFlashError(telemetry.EventReviewViewed, 42)
+	}
+	f.m.layout = splitlayout.Stacked
+	f.m.currentView = viewQueue
+	fail()
 	f.update(screenDeliveryMsg{})
-	assert.Empty(t, f.transport.events, "the tasks help overlay hides the flash")
-	f.m.fixShowHelp = false
+	assert.Empty(t, f.transport.events, "the review flash is not on the queue screen")
+	f.m.currentReview = splitTestReview()
+	f.m.currentView = viewReview
 	f.update(screenDeliveryMsg{})
 	f.update(screenDeliveryMsg{})
 	assert.Equal(t, []string{"error_shown"}, f.transport.events)
 
 	f.m.currentView = viewQueue
-	f.update(fixTriggerResultMsg{err: errors.New("enqueue failed")})
+	fail()
 	f.m.flashExpiresAt = time.Now().Add(-time.Second)
-	f.m.currentView = viewTasks
+	f.m.currentView = viewReview
 	f.update(screenDeliveryMsg{})
 	assert.Len(t, f.transport.events, 1, "an expired flash was never seen")
 }

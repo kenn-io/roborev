@@ -3,12 +3,13 @@
 1. Resolve roborev MCP tools using tool discovery. If unavailable, report the
    connection error and stop. Use `roborev_list_repos` to resolve `repo_path`.
 2. Validate the requested branch against the current branch. Validate `--since`
-   as a commit and ancestor of HEAD. Require `--since` on the default branch.
+   as a commit and ancestor of HEAD, and use its full SHA for every review,
+   because a value such as `HEAD~3` moves with each fix commit. Require `--since` on the default branch.
    Honor `--max-iterations` (default 10). Pass refs as separate arguments or
    quoted shell variables, never interpolate them into shell source.
 3. Start the authorized review with `roborev review --from-skill --since <commit>` when
-   supplied, otherwise `roborev review --from-skill --branch`. Do not use `--wait` or shell
-   out to the refine CLI. Record the enqueue job ID; for panels this is the
+   supplied, otherwise `roborev review --from-skill --branch`. Do not use `--wait`.
+   Record the enqueue job ID; for panels this is the
    synthesis parent.
 4. Poll `roborev_list_jobs` with `repo_path` and branch, following `next_cursor`
    to find the queued job. On completion, call `roborev_get_review` and

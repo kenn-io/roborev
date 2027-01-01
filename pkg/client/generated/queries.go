@@ -193,11 +193,6 @@ type GetJobOutputQuery struct {
 	Stream *string `json:"stream,omitempty"`
 }
 
-type GetJobPatchQuery struct {
-	// JobID Job ID
-	JobID *string `json:"job_id,omitempty"`
-}
-
 type ListJobsQuery struct {
 	// RangeFallback With shared_history=true, include ranges ending at the commit only when it has no exact review
 	RangeFallback *bool `json:"range_fallback,omitempty"`

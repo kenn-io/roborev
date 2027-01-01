@@ -67,13 +67,6 @@ func TestDroidBuildArgs(t *testing.T) {
 	}
 }
 
-func TestDroidPlanningCommandLine(t *testing.T) {
-	withUnsafeAgents(t, true)
-	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*cliAgent)
-
-	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
-}
-
 func TestDroidReview(t *testing.T) {
 	tests := []struct {
 		name          string

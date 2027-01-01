@@ -24,9 +24,6 @@ func (m model) splitFooterRows() [][]helplayout.HelpItem {
 		if hint := m.foldHint(); hint != "" {
 			rows[0] = append(rows[0], helplayout.HelpItem{Key: "e", Description: hint})
 		}
-		if m.tasksWorkflowEnabled() {
-			rows[0] = append(rows[0], helplayout.HelpItem{Key: "F", Description: "fix"})
-		}
 		return rows
 	}
 	rows := filterHelpItem(m.queueHelpRows(), "↵")
@@ -199,15 +196,10 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m.followSelectionChange(prevSelected)
 		}
 		if m.selectedReviewLoaded() {
-			// Same reasoning as handleTabKey's split branch: this click
-			// enters viewReview from a review the follow-fetch already
-			// loaded, not a fresh dispatch, so stamp the origin explicitly
-			// rather than leave a stale reviewFromView in place. The
-			// selectedReviewLoaded guard (rather than a bare
-			// currentReview != nil check) additionally rules out a stale
-			// review left over from a previously selected job -- see
-			// handleTabKey's identical guard for the full rationale.
-			m.reviewFromView = viewQueue
+			// The selectedReviewLoaded guard (rather than a bare
+			// currentReview != nil check) rules out a stale review left over
+			// from a previously selected job -- see handleTabKey's identical
+			// guard for the full rationale.
 			m.focus = focusDetail
 			m.currentView = viewReview
 		}

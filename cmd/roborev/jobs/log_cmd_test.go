@@ -266,7 +266,7 @@ func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	t.Helper()
 	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		_, _ = fmt.Sscan(r.URL.Query().Get("job_id"), &id)
 		w.Header().Set("X-Log-Path", joblog.JobLogPath(id))
@@ -304,7 +304,7 @@ func TestLogCommandDownloadsWithoutTotalDeadline(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/ping" {
-						clitest.NewMockRefineState().HandlePing(w, r)
+						clitest.NewMockDaemonState().HandlePing(w, r)
 						return
 					}
 					fmt.Fprint(w, "first line\n")
@@ -332,7 +332,7 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/ping" {
-				clitest.NewMockRefineState().HandlePing(w, r)
+				clitest.NewMockDaemonState().HandlePing(w, r)
 				return
 			}
 			w.WriteHeader(http.StatusOK)

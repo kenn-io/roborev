@@ -308,8 +308,8 @@ The agent:
 1. Leaves valid out-of-scope reviews open and asks the user
 1. Audits the original review IDs before reporting completion
 
-This is the interactive equivalent of `roborev fix --batch` -- the agent sees
-all findings at once and can make coordinated fixes across related issues.
+The agent sees all findings at once and can make coordinated fixes across
+related issues.
 
 ### Fix a single review
 
@@ -346,11 +346,10 @@ everything passes or the iteration limit is reached:
 | `--since <commit>` | Refine commits after this commit (exclusive); required on the default branch |
 | `--branch <name>` | Validate that the current branch matches before refining |
 | `--max-iterations <n>` | Maximum fix-review cycles (default: 10) |
+| `--stop-on-stall` | Stop when three fix rounds in a row leave the same files or as many High and Medium findings |
 
-Unlike `roborev refine` on the CLI, the skill performs the full workflow inside
-your agent session: it reviews via the daemon, fixes findings inline, commits,
-and re-reviews. This gives the agent direct access to the codebase while fixing,
-which can produce better results than the CLI's isolated worktree approach.
+The skill performs the full workflow inside your agent session: it reviews via
+the daemon, fixes findings inline, commits, and re-reviews.
 
 ## Agent-Specific Syntax
 
@@ -512,12 +511,9 @@ because it pulls findings from the TUI queue and addresses them within your
 session. The `/roborev-refine` skill goes further, running an iterative loop
 that re-reviews after each fix until everything passes.
 
-For **fully automated** fixing outside an agent session, use
-`roborev fix --batch` (headless, no agent interaction) or `roborev refine`
-(iterative loop until all reviews pass).
+To have reviews handed to your agent as they fail, without invoking a skill
+yourself, install the [Agent Hook](/docs/agent-hook/).
 
 ## See Also
 
-- [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/): Automated fix
-    loop
 - [Commands Reference](/docs/commands/): Full command list

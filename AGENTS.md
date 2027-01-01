@@ -2,7 +2,7 @@
 
 ## Overview & Architecture
 
-**roborev** provides continuous, local-first AI code review for developers and AI coding agents. Rather than waiting for pull-request review, roborev reviews commits asynchronously in the background as code is written so defects surface in seconds while context is fresh. Two automation layers close the loop: git post-commit hooks enqueue reviews without blocking commits, and agent hooks (`roborev agent setup`) surface open findings back into active coding-agent sessions. Users can also inspect reviews, panels, and history through the CLI, Bubble Tea TUI, embedded Svelte browser UI, or MCP server, and address findings via foreground `roborev fix`/`refine` or isolated background fix jobs.
+**roborev** provides continuous, local-first AI code review for developers and AI coding agents. Rather than waiting for pull-request review, roborev reviews commits asynchronously in the background as code is written so defects surface in seconds while context is fresh. Two automation layers close the loop: git post-commit hooks enqueue reviews without blocking commits, and agent hooks (`roborev agent setup`) surface open findings back into active coding-agent sessions. Users can also inspect reviews, panels, and history through the CLI, Bubble Tea TUI, embedded Svelte browser UI, or MCP server, and address findings with the bundled `roborev-fix` and `roborev-refine` skills.
 
 ```text
 CLI / TUI / Browser UI / Agent Hooks / MCP
@@ -13,7 +13,7 @@ CLI / TUI / Browser UI / Agent Hooks / MCP
           |         |           |
           |         |           +-> Hooks, SSE events, CI poller (GitHub/GitLab)
           |         +-> Worker Pool -> Agent adapters (Codex, Claude, Gemini, ACP, ...)
-          |                               └-> Isolated git worktrees (background fix jobs)
+          |                               └-> Isolated git worktrees (committed and CI reviews)
           +-> SQLite (~/.roborev/reviews.db) <-> Sync worker <-> PostgreSQL (optional)
 ```
 
@@ -41,7 +41,7 @@ Keep changes minimal, rely on linters and hooks (`prek`, `make lint-ci`, `make m
 - **Background daemon never mutates the user's working tree**: Because daemon reviews run asynchronously while developers and agents continue editing code, background jobs must not edit tracked source files or apply agent changes in the checked-out working tree. Only two repo-metadata exceptions exist:
   1. `roborev init` may update `.gitignore` for `snapshot_dir` (default `.roborev/`), and daemon reviews may write disposable ignored snapshot files there for oversized prompts/diffs or committed copies of changed binary files when `binary_evidence` is enabled (including via shared config), adding a `.git/info/exclude` fallback if missing and cleaning up best-effort.
   2. Daemon startup may repair roborev-managed git hooks in registered repos only when the hooks directory and managed symlink targets resolve inside the repo's git dir or common git dir (any other `core.hooksPath` is warn-only).
-  Foreground `roborev fix`/`refine` may edit code directly; background `fix` jobs run in isolated temporary git worktrees (`internal/worktree/`) and store patches in SQLite until the user applies them.
+  Foreground `roborev analyze --fix` and `roborev run --agentic` may edit code directly.
 - **Prompt completeness and evidence-backed limits**: Silent truncation hides real bugs from reviewers, and memory use alone is not a defect. Assemble complete prompt content first, then use `prompt.Builder.Prepare` for inline vs. snapshot-file transport across ordinary, dirty, stored-prompt, and synthesis reviews—no separate clipping, rejection, or snapshot policies. Enforce proven provider limits at the provider boundary without silently discarding data. Never add or tighten size, count, memory, or time limits without citing an upstream source at a pinned revision, protocol requirement, or measured failure (value, units, operation, rationale in code and PR).
 - **MCP and public package boundaries**: `internal/mcpserver/` reads reviews and updates review/hook state only—it never creates reviews, keeping review scheduling under explicit CLI/hook/daemon control. `pkg/structuredreview/` is a public Go module API imported by external repositories, so keep it free of `internal/` and third-party imports.
 - **Append-only storage migrations**: SQLite migrations in `internal/storage/migrations.go` are recorded only after completion, so write them to be safe to rerun. Never edit, renumber, or remove migrations on `main`; never alter Migration 1's frozen baseline (`schema`/`migrate()` in `internal/storage/db.go`); keep `internal/storage/pgsync/schemas/postgres_v*.sql` aligned when synced schema changes.

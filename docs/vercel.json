@@ -59,6 +59,46 @@
       "permanent": true
     },
     {
+      "source": "/guides/auto-fixing/",
+      "destination": "/docs/guides/agent-skills/",
+      "permanent": true
+    },
+    {
+      "source": "/guides/auto-fixing.md",
+      "destination": "/docs/guides/agent-skills.md",
+      "permanent": true
+    },
+    {
+      "source": "/docs/guides/auto-fixing/",
+      "destination": "/docs/guides/agent-skills/",
+      "permanent": true
+    },
+    {
+      "source": "/docs/guides/auto-fixing.md",
+      "destination": "/docs/guides/agent-skills.md",
+      "permanent": true
+    },
+    {
+      "source": "/advanced/background-tasks/",
+      "destination": "/docs/guides/agent-skills/",
+      "permanent": true
+    },
+    {
+      "source": "/advanced/background-tasks.md",
+      "destination": "/docs/guides/agent-skills.md",
+      "permanent": true
+    },
+    {
+      "source": "/docs/advanced/background-tasks/",
+      "destination": "/docs/guides/agent-skills/",
+      "permanent": true
+    },
+    {
+      "source": "/docs/advanced/background-tasks.md",
+      "destination": "/docs/guides/agent-skills.md",
+      "permanent": true
+    },
+    {
       "source": "/assets/static/:path*",
       "destination": "/docs/assets/static/:path*",
       "permanent": true
@@ -279,16 +319,6 @@
       "permanent": true
     },
     {
-      "source": "/guides/auto-fixing/",
-      "destination": "/docs/guides/auto-fixing/",
-      "permanent": true
-    },
-    {
-      "source": "/guides/auto-fixing.md",
-      "destination": "/docs/guides/auto-fixing.md",
-      "permanent": true
-    },
-    {
       "source": "/guides/repository-management/",
       "destination": "/docs/guides/repository-management/",
       "permanent": true
@@ -296,16 +326,6 @@
     {
       "source": "/guides/repository-management.md",
       "destination": "/docs/guides/repository-management.md",
-      "permanent": true
-    },
-    {
-      "source": "/advanced/background-tasks/",
-      "destination": "/docs/advanced/background-tasks/",
-      "permanent": true
-    },
-    {
-      "source": "/advanced/background-tasks.md",
-      "destination": "/docs/advanced/background-tasks.md",
       "permanent": true
     },
     {

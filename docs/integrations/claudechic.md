@@ -73,5 +73,3 @@ The entire loop happens without switching windows or terminals.
     including roborev agent skills
 - [Responding to Reviews](/docs/guides/responding-to-reviews/): How to address
     and comment on review findings
-- [Auto-Fix with Refine](/docs/guides/auto-fixing/): Automated fix loops using
-    `roborev fix`

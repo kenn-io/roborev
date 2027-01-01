@@ -43,9 +43,8 @@ type FallbackProgress struct {
 }
 
 func WorkflowForJob(jobType, reviewType string) string {
-	// Fix and compact jobs use the "fix" workflow since they're part of
-	// that pipeline.
-	if jobType == storage.JobTypeFix || jobType == storage.JobTypeCompact {
+	// Compact jobs use the "fix" workflow settings.
+	if jobType == storage.JobTypeCompact {
 		return "fix"
 	}
 	return config.WorkflowForReviewType(reviewType)

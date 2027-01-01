@@ -1,7 +1,6 @@
 package listing
 
 import (
-	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,18 +63,14 @@ func TestJobColumnsRoundTrip(t *testing.T) {
 // output exists (so they can skip reading the output column). An empty or
 // unknown-verdict completion must therefore leave verdict_bool NULL, matching
 // CompleteJob.
-func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
+func TestOldFixJobListsWithoutVerdict(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 	repo := storagetest.CreateRepo(t, db, "/tmp/fix-output-repo")
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fix456", Agent: "test", JobType: storage.JobTypeFix})
 	require.NoError(t, err)
 	storagetest.ClaimJob(t, db, "w1")
-	require.NoError(t, db.CompleteFixJob(job.ID, "test", "Fixed it", "patch content"))
-
-	var verdict sql.NullInt64
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT verdict_bool FROM reviews WHERE job_id = ?", job.ID).Scan(&verdict))
-	assert.False(t, verdict.Valid)
+	storagetest.CompleteOldFixJob(t, db, job.ID, "Fixed it")
 
 	jobs, err := ListJobs(db, "done", "", 0, 0, storage.WithJobType(storage.JobTypeFix))
 	require.NoError(t, err)

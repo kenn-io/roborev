@@ -117,16 +117,6 @@ func (a *ACPAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(a.Args, " ")
 }
 
-// PlanningCommandLine describes the ACP mode negotiated for a read-only plan.
-func (a *ACPAgent) PlanningCommandLine() string {
-	planningAgent := a.withPlanningMode()
-	commandLine := planningAgent.CommandLine()
-	if planningAgent.Mode == "" {
-		return commandLine + " (ACP mode negotiation disabled)"
-	}
-	return fmt.Sprintf("%s (ACP mode: %s)", commandLine, planningAgent.Mode)
-}
-
 func (a *ACPAgent) WithReasoning(level ReasoningLevel) Agent {
 	return &ACPAgent{
 		agentName:       a.agentName,

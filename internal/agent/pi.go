@@ -98,12 +98,6 @@ func (a *PiAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(args, " ")
 }
 
-// PlanningCommandLine returns Pi's representative read-only planning command.
-func (a *PiAgent) PlanningCommandLine() string {
-	args := append(a.buildArgs("", false), "--no-extensions")
-	return a.Command + " " + strings.Join(args, " ")
-}
-
 func (a *PiAgent) buildArgs(sessionPath string, agenticMode bool) []string {
 	args := slices.Clone(a.LaunchArgs)
 	args = append(args, "-p", "--mode", "json")

@@ -33,15 +33,15 @@ import (
 // MockDaemon encapsulates a mock daemon server and its state.
 type MockDaemon struct {
 	Server *httptest.Server
-	State  *MockRefineState
-	hooks  MockRefineHooks
+	State  *MockDaemonState
+	hooks  MockDaemonHooks
 	t      *testing.T
 }
 
 // NewMockDaemon creates a new mock daemon.
-func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
+func NewMockDaemon(t *testing.T, hooks MockDaemonHooks) *MockDaemon {
 	t.Helper()
-	state := NewMockRefineState()
+	state := NewMockDaemonState()
 
 	mux := http.NewServeMux()
 
@@ -59,7 +59,7 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 		{"/api/ping", http.MethodGet, hooks.OnPing, state.HandlePing},
 		{"/api/comment", "", hooks.OnComment, state.handleComment},
 		{"/api/review/close", "", hooks.OnReviewClose, state.handleReviewClose},
-		{"/", "", func(w http.ResponseWriter, r *http.Request, state *MockRefineState) bool {
+		{"/", "", func(w http.ResponseWriter, r *http.Request, state *MockDaemonState) bool {
 			if h, ok := hooks.Routes[r.URL.Path]; ok {
 				h(w, r)
 				return true
@@ -147,10 +147,10 @@ func (f *FunctionalMockAgent) CommandLine() string { return "" }
 
 // mockHook overrides one mock daemon endpoint. It returns true if it handled
 // the request; false falls through to the mock state's default handler.
-type mockHook = func(w http.ResponseWriter, r *http.Request, state *MockRefineState) bool
+type mockHook = func(w http.ResponseWriter, r *http.Request, state *MockDaemonState) bool
 
-// MockRefineHooks allows overriding specific endpoints in the mock refine handler.
-type MockRefineHooks struct {
+// MockDaemonHooks allows overriding specific endpoints in the mock daemon.
+type MockDaemonHooks struct {
 	OnGetJobs, OnEnqueue, OnReview, OnComments, OnPing, OnStatus,
 	OnComment, OnReviewClose, OnUnhandled mockHook
 	// Routes serves paths that have no default handler, keyed by exact
@@ -158,8 +158,8 @@ type MockRefineHooks struct {
 	Routes map[string]http.HandlerFunc
 }
 
-// MockRefineState tracks state for simulating the full refine loop
-type MockRefineState struct {
+// MockDaemonState tracks the jobs, reviews and comments the mock daemon serves
+type MockDaemonState struct {
 	Mu            sync.Mutex
 	Reviews       map[string]*storage.Review   // SHA -> review
 	Jobs          map[int64]*storage.ReviewJob // JobID -> job
@@ -174,8 +174,8 @@ type MockRefineState struct {
 	}
 }
 
-func NewMockRefineState() *MockRefineState {
-	return &MockRefineState{
+func NewMockDaemonState() *MockDaemonState {
+	return &MockDaemonState{
 		Reviews:   make(map[string]*storage.Review),
 		Jobs:      make(map[int64]*storage.ReviewJob),
 		responses: make(map[int64][]storage.Response),
@@ -192,7 +192,7 @@ func mockMethodNotAllowed(w http.ResponseWriter) {
 	})
 }
 
-func (state *MockRefineState) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -202,7 +202,7 @@ func (state *MockRefineState) handleStatus(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (state *MockRefineState) HandlePing(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) HandlePing(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -215,7 +215,7 @@ func (state *MockRefineState) HandlePing(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (state *MockRefineState) handleReview(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleReview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -252,7 +252,7 @@ func (state *MockRefineState) handleReview(w http.ResponseWriter, r *http.Reques
 	_ = json.NewEncoder(w).Encode(reviewCopy)
 }
 
-func (state *MockRefineState) handleComments(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleComments(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -271,7 +271,7 @@ func (state *MockRefineState) handleComments(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-func (state *MockRefineState) handleComment(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleComment(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -302,7 +302,7 @@ func (state *MockRefineState) handleComment(w http.ResponseWriter, r *http.Reque
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (state *MockRefineState) handleReviewClose(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleReviewClose(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -327,7 +327,7 @@ func (state *MockRefineState) handleReviewClose(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 }
 
-func (state *MockRefineState) handleEnqueue(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mockMethodNotAllowed(w)
 		return
@@ -355,7 +355,7 @@ func (state *MockRefineState) handleEnqueue(w http.ResponseWriter, r *http.Reque
 	_ = json.NewEncoder(w).Encode(job)
 }
 
-func (state *MockRefineState) handleJobs(w http.ResponseWriter, r *http.Request) {
+func (state *MockDaemonState) handleJobs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mockMethodNotAllowed(w)
 		return
@@ -363,7 +363,7 @@ func (state *MockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 	state.Mu.Lock()
 	var jobs []storage.ReviewJob
 	if r.URL.Query().Get("closed") == "false" {
-		jobs = OpenRefineJobs(state.Reviews, func(ref string, id int64) storage.ReviewJob {
+		jobs = OpenMockJobs(state.Reviews, func(ref string, id int64) storage.ReviewJob {
 			return storage.ReviewJob{ID: id, GitRef: ref, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}
 		})
 	} else {
@@ -379,11 +379,11 @@ func (state *MockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 // ping keep the mock state's defaults.
 func DaemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 	t.Helper()
-	serve := func(w http.ResponseWriter, r *http.Request, _ *MockRefineState) bool {
+	serve := func(w http.ResponseWriter, r *http.Request, _ *MockDaemonState) bool {
 		handler.ServeHTTP(w, r)
 		return true
 	}
-	return NewMockDaemon(t, MockRefineHooks{
+	return NewMockDaemon(t, MockDaemonHooks{
 		OnGetJobs: serve, OnEnqueue: serve, OnReview: serve, OnComments: serve,
 		OnComment: serve, OnReviewClose: serve, OnUnhandled: serve,
 	})
@@ -445,7 +445,7 @@ func WriteJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
 	testutil.WriteJobs(w, jobs)
 }
 
-func OpenRefineJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
+func OpenMockJobs[K comparable](reviews map[K]*storage.Review, jobFor func(K, int64) storage.ReviewJob) []storage.ReviewJob {
 	var open []storage.ReviewJob
 	for key, review := range reviews {
 		if job := jobFor(key, review.JobID); job.Status == storage.JobStatusDone && !review.Closed {

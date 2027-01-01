@@ -132,9 +132,9 @@ resolved independently of a hook `--config` path, using its normal home or
 Skill updates preserve the installed mode unless `--mcp` or `--mcp=false` is
 explicitly supplied. Use `roborev agent skills install --mcp=false` and
 reinstall hooks without `--mcp` to return to CLI mode. Existing MCP
-registrations remain. Review creation and the refine CLI still use the CLI; no
-MCP tool starts a review. Missing MCP tools produce a connection error rather
-than silently switching the skill back to CLI reads.
+registrations remain. Review creation still uses the CLI; no MCP tool starts a
+review. Missing MCP tools produce a connection error rather than silently
+switching the skill back to CLI reads.
 
 ## Stdio
 

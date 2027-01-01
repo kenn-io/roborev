@@ -187,10 +187,10 @@ command = "echo ok"`, scope: scopeLocal, want: "hooks[0].type"},
 			want:       "fix_reasoning",
 		},
 		{
-			name:      "local refine reasoning",
-			localTOML: `refine_reasoning = "urgent"`,
+			name:      "local fix reasoning",
+			localTOML: `fix_reasoning = "urgent"`,
 			scope:     scopeLocal,
-			want:      "refine_reasoning",
+			want:      "fix_reasoning",
 		},
 		{
 			name:       "global review severity",
@@ -709,7 +709,7 @@ func TestSetConfigKey(t *testing.T) {
 		{"String", "default_agent", "gemini", "gemini"},
 		{"Integer", "max_workers", "8", int64(8)},
 		{"Boolean", "sync.enabled", "true", true},
-		{"NestedBoolean", "advanced.tasks_enabled", "true", true},
+		{"NestedBoolean", "tui.filter_repo", "true", true},
 		{"CIBoolean", "ci.allow_codeowners", "true", true},
 		{"NestedString", "ci.poll_interval", "10m", "10m"},
 	}
@@ -726,7 +726,7 @@ func TestSetConfigKey(t *testing.T) {
 		assertConfigValue(t, path, "default_agent", "gemini")
 		assertConfigValue(t, path, "max_workers", int64(8))
 		assertConfigValue(t, path, "sync.enabled", true)
-		assertConfigValue(t, path, "advanced.tasks_enabled", true)
+		assertConfigValue(t, path, "tui.filter_repo", true)
 	})
 }
 
@@ -1029,7 +1029,7 @@ func TestSetConfigKeyRejectsInvalidAuthKeyWithoutWriting(t *testing.T) {
 }
 
 // If command scope validation drifts, users can persist a repo-local policy
-// that Agent Hook and roborev fix will ignore.
+// that the Agent Hook will ignore.
 func TestSetConfigKeyFixGuidelinesIsGlobalOnly(t *testing.T) {
 	globalPath := clitest.SetupConfigFile(t)
 	require.NoError(t, setConfigKey(globalPath, "fix_guidelines", "Verify first", true))

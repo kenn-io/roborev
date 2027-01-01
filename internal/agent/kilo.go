@@ -14,12 +14,8 @@ import (
 var kiloDriver = &cliDriver{
 	name:           "kilo",
 	defaultCommand: "kilo",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		args := kiloBuildArgs(a, agentic && !planning)
-		if planning {
-			args = append(args, "--agent", "plan")
-		}
-		return a.Command + " " + strings.Join(args, " ")
+	commandLine: func(a *cliAgent, agentic bool) string {
+		return a.Command + " " + strings.Join(kiloBuildArgs(a, agentic), " ")
 	},
 	review: kiloReview,
 }
