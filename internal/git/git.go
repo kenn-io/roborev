@@ -2345,16 +2345,19 @@ func tempStagingEnv(ctx context.Context, repoPath string, copyRealIndex bool) ([
 	}
 	tmpIndex := filepath.Join(dir, "index")
 	if copyRealIndex {
-		if realIndex, err := resolveGitPath("index"); err == nil {
-			if data, readErr := os.ReadFile(realIndex); readErr == nil {
-				if writeErr := os.WriteFile(tmpIndex, data, 0o600); writeErr != nil {
-					cleanup()
-					return nil, nil, fmt.Errorf("copy temp index: %w", writeErr)
-				}
-			} else if !errors.Is(readErr, fs.ErrNotExist) {
+		realIndex, err := resolveGitPath("index")
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		if data, readErr := os.ReadFile(realIndex); readErr == nil {
+			if writeErr := os.WriteFile(tmpIndex, data, 0o600); writeErr != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("read git index: %w", readErr)
+				return nil, nil, fmt.Errorf("copy temp index: %w", writeErr)
 			}
+		} else if !errors.Is(readErr, fs.ErrNotExist) {
+			cleanup()
+			return nil, nil, fmt.Errorf("read git index: %w", readErr)
 		}
 	}
 

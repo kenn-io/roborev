@@ -2517,7 +2517,7 @@ func ResolveExcludePatternsLocal(
 // to prevent untrusted branches from controlling review scope.
 func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
 	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
-	if onDefault.Err != nil && IsConfigParseError(onDefault.Err) {
+	if onDefault.Err != nil && (IsConfigParseError(onDefault.Err) || IsExperimentConfigError(onDefault.Err)) {
 		return nil
 	}
 	if onDefault.Config != nil {

@@ -1256,7 +1256,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
 		readReviewMD = func() string { return reviewMDFromRef(ctx, repoPath, onDefault.FilesRef()) }
 		if err != nil {
-			if config.IsConfigParseError(err) {
+			if config.IsConfigParseError(err) || config.IsExperimentConfigError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
 				// included: the operator's intent is unreadable, so guessing
 				// at guidelines is worse than reviewing without them.

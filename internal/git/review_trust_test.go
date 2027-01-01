@@ -3,7 +3,9 @@ package git
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -261,4 +263,35 @@ func TestChangedBinaryFilesIncludesRootCommitWhenShowRootDisabled(t *testing.T) 
 	require.Len(t, changes, 1)
 	assert.Equal(t, "asset.bin", changes[0].Path)
 	assert.Equal(t, "added", changes[0].Status)
+}
+
+func TestTempStagingEnvPropagatesIndexLookupError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper test requires POSIX sh")
+	}
+	repo := NewTestRepo(t)
+	repo.WriteFile("tracked.txt", "keep\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "init")
+
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	binDir := t.TempDir()
+	wrapper := filepath.Join(binDir, "git")
+	script := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = \"index\" ]; then\n" +
+		"    echo 'index lookup failed' >&2\n" +
+		"    exit 1\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, cleanup, err := tempStagingEnv(t.Context(), repo.Dir, true)
+	if cleanup != nil {
+		cleanup()
+	}
+	require.ErrorContains(t, err, "--git-path index")
 }
