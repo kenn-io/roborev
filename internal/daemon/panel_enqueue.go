@@ -548,6 +548,12 @@ func panelMemberOpts(
 		if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
 			return nil, fmt.Errorf("panel member %q backup: %w", m.Name, err)
 		}
+		for _, fb := range m.Fallbacks {
+			fbAgent := agent.StorageNameFromConfig(fb.Agent, repoCfg, cfg)
+			if err := agent.ValidateModelSpec(fbAgent, fb.Model); err != nil {
+				return nil, fmt.Errorf("panel member %q fallback: %w", m.Name, err)
+			}
+		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
 		o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleMember
@@ -594,6 +600,12 @@ func panelSynthesisOpts(
 	}
 	if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
 		return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis backup: %w", err)
+	}
+	for _, fb := range synth.Fallbacks {
+		fbAgent := agent.StorageNameFromConfig(fb.Agent, repoCfg, cfg)
+		if err := agent.ValidateModelSpec(fbAgent, fb.Model); err != nil {
+			return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis fallback: %w", err)
+		}
 	}
 	o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleSynthesis
 	o.PanelName, o.ClaimBlocked = panelName, true

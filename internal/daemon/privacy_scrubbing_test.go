@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
@@ -90,6 +91,27 @@ func TestRemoveJobLogsDefersActiveWriterUntilClose(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(joblog.JobLogDir(), "777.append"))
 }
 
+func TestRemoveJobLogsBlocksLateWriterAfterDelete(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	const jobID int64 = 778
+
+	require.NoError(t, joblog.RemoveJobLogs([]int64{jobID}))
+
+	// A running worker that opens its log writer after cascade deletion must not
+	// recreate log or metadata files on disk.
+	require.NoError(t, joblog.TruncateJobLog(jobID))
+	require.NoError(t, joblog.RecordJobLogAgent(jobID, "test"))
+	require.NoError(t, joblog.MarkJobLogForAppend(jobID))
+	w := joblog.NewAgentJobLogWriter(jobID, "test")
+	_, err := w.Write([]byte("late worker output\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	assert.NoFileExists(t, joblog.JobLogPath(jobID))
+	assert.NoFileExists(t, filepath.Join(joblog.JobLogDir(), "778.agent"))
+	assert.NoFileExists(t, filepath.Join(joblog.JobLogDir(), "778.append"))
+}
+
 func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
@@ -104,6 +126,7 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 		CommitID:       commit.ID,
 		GitRef:         sha,
 		Agent:          "claude-code",
+		Model:          "sonnet@",
 		RequestedModel: "sonnet@",
 	})
 	require.NoError(t, err)
@@ -123,4 +146,115 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 	review, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Contains(t, review.Output, "existing review output", "existing review must not be discarded when rerun fails validation")
+
+	// Obsolete implicit model (RequestedModel == "") that has since been cleared
+	// in config must be allowed to rerun cleanly.
+	clearedJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:   dbRepo.ID,
+		CommitID: commit.ID,
+		GitRef:   sha,
+		Agent:    "test",
+		Model:    "sonnet@",
+	})
+	require.NoError(t, err)
+	claimed2, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.Equal(t, clearedJob.ID, claimed2.ID)
+	require.NoError(t, db.CompleteJob(clearedJob.ID, "prompt", `{"schema_version":4,"summary":"old review","verdict":"pass","findings":[]}`))
+
+	payload2, err := json.Marshal(map[string]any{"job_id": clearedJob.ID})
+	require.NoError(t, err)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/job/rerun", bytes.NewReader(payload2))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+}
+
+func TestRerunRejectsInvalidDynamicBackupWithoutDiscardingReview(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "configure invalid backup model")
+	sha := repo.CommitFile("main.go", "package main\n", "init")
+	dbRepo, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(dbRepo.ID, sha, "Test", "init", time.Now())
+	require.NoError(t, err)
+
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:   dbRepo.ID,
+		CommitID: commit.ID,
+		GitRef:   sha,
+		Agent:    "test",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"keep this review","verdict":"pass","findings":[]}`))
+
+	payload, err := json.Marshal(map[string]any{"job_id": job.ID})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/job/rerun", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, review.Output, "keep this review")
+}
+
+func TestEnqueueRejectsInvalidSuppliedBackupAndPanelFallbackModels(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", `
+[review.subagents.general]
+agent = "test"
+fallbacks = [{ agent = "claude-code", model = "sonnet@" }]
+
+[review.panels.bad_fallback]
+members = ["general"]
+`, "panel with invalid fallback model")
+	sha := repo.CommitFile("main.go", "package main\n", "init")
+
+	// Supplied single review with invalid backup_model must be rejected before persistence.
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "supplied-backup-check"})
+	suppliedPayload, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath:     repo.Path(),
+		GitRef:       sha,
+		Agent:        "test",
+		ReviewPrompt: "review this",
+		ReviewSettings: &daemonapi.SuppliedReviewSettings{
+			BackupAgent: "supplied-backup-check",
+			BackupModel: "sonnet@http://user:pw@127.0.0.1:1",
+		},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(suppliedPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	// Named panel with an invalid fallback model must be rejected before persistence.
+	panelPayload, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(),
+		GitRef:   sha,
+		Panel:    "bad_fallback",
+	})
+	require.NoError(t, err)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(panelPayload))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusBadRequest, rec2.Code, rec2.Body.String())
+
+	jobs, err := listing.ListJobs(db, "", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs, "invalid supplied backup and panel fallback jobs must not be stored")
 }

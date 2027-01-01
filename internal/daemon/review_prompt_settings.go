@@ -109,6 +109,12 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 		!resolution.AgentMatches(result.Agent, resolution.PreferredAgent) {
 		result.Model = settings.BackupModel
 	}
+	if err := agent.ValidateModelSpec(result.Agent, result.Model); err != nil {
+		return resolvedSingleAgent{}, err
+	}
+	if err := agent.ValidateModelSpec(result.BackupAgent, result.BackupModel); err != nil {
+		return resolvedSingleAgent{}, err
+	}
 	return result, nil
 }
 
@@ -122,6 +128,12 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 	}
 	plan := snapshot.Execution
 	if _, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, plan.Agent, cfg, plan.BackupAgent); err != nil {
+		return storage.ReenqueueOpts{}, err
+	}
+	if err := agent.ValidateModelSpec(plan.Agent, plan.Model); err != nil {
+		return storage.ReenqueueOpts{}, err
+	}
+	if err := agent.ValidateModelSpec(plan.BackupAgent, plan.BackupModel); err != nil {
 		return storage.ReenqueueOpts{}, err
 	}
 	return storage.ReenqueueOpts{

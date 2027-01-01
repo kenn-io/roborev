@@ -1233,6 +1233,9 @@ func resolveRerunOpts(
 		); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
+		if err := validateRerunModels(plan.Agent, plan.Model, plan.BackupAgent, plan.BackupModel); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
 		return storage.ReenqueueOpts{
 			Agent: plan.Agent, Model: plan.Model, Provider: plan.Provider,
 			Reasoning: plan.Reasoning, ReviewType: plan.ReviewType,
@@ -1251,10 +1254,16 @@ func resolveRerunOpts(
 		if err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
+		if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, job.Agent, model, nil); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
 		return storage.ReenqueueOpts{Agent: job.Agent, Model: model, Provider: job.RequestedProvider}, nil
 	}
 	if job.AnalysisType != "" && selectedAgent == "" {
 		if err := validateRerunAgent(resolutionPath, job.Agent, job.BackupAgent, cfg); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, job.Agent, job.Model, nil); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
 		return storage.ReenqueueOpts{Agent: job.Agent, Model: job.Model, Provider: job.Provider}, nil
@@ -1314,6 +1323,9 @@ func resolveRerunOpts(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
 		if job.AnalysisType != "" && storageName == job.Agent {
+			if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, storageName, job.Model, &resolution); err != nil {
+				return storage.ReenqueueOpts{}, err
+			}
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
@@ -1327,6 +1339,9 @@ func resolveRerunOpts(
 		}
 		if job.JobType == storage.JobTypeClassify {
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
+		}
+		if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, storageName, model, &resolution); err != nil {
+			return storage.ReenqueueOpts{}, err
 		}
 		return storage.ReenqueueOpts{
 			Agent: storageName,
@@ -1353,11 +1368,54 @@ func resolveRerunOpts(
 		model = strings.TrimSpace(job.Model)
 	}
 	if requested != "" {
+		if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, job.Agent, model, &resolution); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 
 	model = resolution.ModelForSelectedAgent(job.Agent, "")
+	if err := validateRerunModelsWithDynamicBackup(ctx, job, resolutionPath, cfg, workflow, job.Agent, model, &resolution); err != nil {
+		return storage.ReenqueueOpts{}, err
+	}
 	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
+}
+
+func validateRerunModels(agentName, model, backupAgent, backupModel string) error {
+	if err := agent.ValidateModelSpec(agentName, model); err != nil {
+		return err
+	}
+	return agent.ValidateModelSpec(backupAgent, backupModel)
+}
+
+func validateRerunModelsWithDynamicBackup(
+	ctx context.Context,
+	job *storage.ReviewJob,
+	resolutionPath string,
+	cfg *config.Config,
+	workflow, effectiveAgent, effectiveModel string,
+	resolution *agent.WorkflowConfig,
+) error {
+	if err := agent.ValidateModelSpec(effectiveAgent, effectiveModel); err != nil {
+		return err
+	}
+	if strings.TrimSpace(job.BackupAgent) != "" {
+		return agent.ValidateModelSpec(job.BackupAgent, job.BackupModel)
+	}
+	var resolved agent.WorkflowConfig
+	if resolution != nil {
+		resolved = *resolution
+	} else {
+		var err error
+		resolved, err = agent.ResolveWorkflowConfig("", resolutionPath, cfg, workflow, job.Reasoning)
+		if err != nil {
+			return nil
+		}
+	}
+	backupAgent, backupModel := cipoll.BackupExecutionForSelectedAgent(
+		resolved, effectiveAgent, resolved.RepoConfig, cfg.ForRepoCtx(ctx, resolutionPath),
+	)
+	return agent.ValidateModelSpec(backupAgent, backupModel)
 }
 
 func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path, selectedAgent, requestedModel string) (string, error) {
@@ -2839,16 +2897,6 @@ func (s *Server) humaRerunJob(
 		ctx, job, s.configWatcher.Config(), assignment, selectedAgent,
 	)
 	if err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
-	}
-	effectiveAgent := cmp.Or(rerunOpts.Agent, job.Agent)
-	effectiveModel := cmp.Or(rerunOpts.Model, job.Model, job.RequestedModel)
-	if err := agent.ValidateModelSpec(effectiveAgent, effectiveModel); err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
-	}
-	effectiveBackupAgent := cmp.Or(rerunOpts.BackupAgent, job.BackupAgent)
-	effectiveBackupModel := cmp.Or(rerunOpts.BackupModel, job.BackupModel)
-	if err := agent.ValidateModelSpec(effectiveBackupAgent, effectiveBackupModel); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {

@@ -27,15 +27,21 @@ import (
 
 var JobLogOpenRetryInterval = 5 * time.Second
 
-// jobLogFiles serializes opening job log files with removing them, and counts
-// each job's open log writers so cleanup skips their logs. Without it, cleanup
-// could remove a log a rerun has just reopened; on Unix the job would keep
-// writing to the deleted file and its log would be lost.
+var errJobLogDeleted = errors.New("job log deleted")
+
+type jobLogKey struct {
+	dir   string
+	jobID int64
+}
+
+// jobLogFiles serializes opening job log files with removing them, counts each
+// job's open log writers so cleanup skips their logs, and tracks cascade-deleted
+// jobs so active workers cannot recreate logs after deletion.
 var jobLogFiles = struct {
 	sync.Mutex
-	writers       map[int64]int
-	pendingDelete map[int64]bool
-}{writers: map[int64]int{}, pendingDelete: map[int64]bool{}}
+	writers map[jobLogKey]int
+	deleted map[jobLogKey]bool
+}{writers: map[jobLogKey]int{}, deleted: map[jobLogKey]bool{}}
 
 const (
 	maxBufferedJobLogBytes     = 256 * 1024
@@ -59,10 +65,16 @@ func jobLogAgentPath(jobID int64) string {
 // RecordJobLogAgent records which provider owns the current log bytes.
 func RecordJobLogAgent(jobID int64, agent string) error {
 	dir := JobLogDir()
+	key := jobLogKey{dir: dir, jobID: jobID}
+	jobLogFiles.Lock()
+	defer jobLogFiles.Unlock()
+	if jobLogFiles.deleted[key] {
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create job log dir %s: %w", dir, err)
 	}
-	path := jobLogAgentPath(jobID)
+	path := filepath.Join(dir, fmt.Sprintf("%d.agent", jobID))
 	if err := os.WriteFile(path, []byte(agent+"\n"), 0o600); err != nil {
 		_ = os.Remove(path)
 		return fmt.Errorf("record agent for job log %d: %w", jobID, err)
@@ -137,10 +149,16 @@ func jobLogAppendMarkerPath(jobID int64) string {
 // database row becomes claimable and is consumed exactly once by processJob.
 func MarkJobLogForAppend(jobID int64) error {
 	dir := JobLogDir()
+	key := jobLogKey{dir: dir, jobID: jobID}
+	jobLogFiles.Lock()
+	defer jobLogFiles.Unlock()
+	if jobLogFiles.deleted[key] {
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create job log dir %s: %w", dir, err)
 	}
-	return os.WriteFile(jobLogAppendMarkerPath(jobID), nil, 0o600)
+	return os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.append", jobID)), nil, 0o600)
 }
 
 func ConsumeJobLogAppendMarker(jobID int64) bool {
@@ -157,6 +175,9 @@ func DiscardJobLogAppendMarker(jobID int64) {
 func TruncateJobLog(jobID int64) error {
 	f, err := openJobLogFile(jobID, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
+		if errors.Is(err, errJobLogDeleted) {
+			return nil
+		}
 		return err
 	}
 	return f.Close()
@@ -164,15 +185,21 @@ func TruncateJobLog(jobID int64) error {
 
 func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 	dir := JobLogDir()
+	key := jobLogKey{dir: dir, jobID: jobID}
+	jobLogFiles.Lock()
+	if jobLogFiles.deleted[key] {
+		jobLogFiles.Unlock()
+		return nil, errJobLogDeleted
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		jobLogFiles.Unlock()
 		return nil, fmt.Errorf("create job log dir %s: %w", dir, err)
 	}
 	// Tighten pre-existing directories from older installs.
 	if err := os.Chmod(dir, 0o700); err != nil {
 		log.Printf("Warning: cannot chmod job log dir: %v", err)
 	}
-	path := JobLogPath(jobID)
-	jobLogFiles.Lock()
+	path := filepath.Join(dir, fmt.Sprintf("%d.log", jobID))
 	f, err := os.OpenFile(path, flags, 0o600)
 	jobLogFiles.Unlock()
 	if err != nil {
@@ -187,9 +214,10 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 
 // removeJobLogFilesLocked deletes on-disk log and metadata files for one job.
 // Callers must hold jobLogFiles.Lock().
-func removeJobLogFilesLocked(id int64) error {
+func removeJobLogFilesLocked(dir string, id int64) error {
 	var errs []error
-	for _, path := range []string{JobLogPath(id), jobLogAgentPath(id), jobLogAppendMarkerPath(id)} {
+	for _, ext := range []string{"log", "agent", "append"} {
+		path := filepath.Join(dir, fmt.Sprintf("%d.%s", id, ext))
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
@@ -197,22 +225,25 @@ func removeJobLogFilesLocked(id int64) error {
 	return errors.Join(errs...)
 }
 
-// RemoveJobLogs deletes on-disk log and metadata files for the given job IDs.
-// Any job with an active log writer is marked for deletion as soon as its last
-// writer closes so cascade deletion cannot leave logs behind.
+// RemoveJobLogs deletes on-disk log and metadata files for the given job IDs
+// and records them as deleted so an active worker cannot recreate logs after
+// cascade deletion. Any job with an open writer is deleted when its last writer
+// closes.
 func RemoveJobLogs(jobIDs []int64) error {
 	if len(jobIDs) == 0 {
 		return nil
 	}
+	dir := JobLogDir()
 	jobLogFiles.Lock()
 	defer jobLogFiles.Unlock()
 	var errs []error
 	for _, id := range jobIDs {
-		if jobLogFiles.writers[id] > 0 {
-			jobLogFiles.pendingDelete[id] = true
+		key := jobLogKey{dir: dir, jobID: id}
+		jobLogFiles.deleted[key] = true
+		if jobLogFiles.writers[key] > 0 {
 			continue
 		}
-		if err := removeJobLogFilesLocked(id); err != nil {
+		if err := removeJobLogFilesLocked(dir, id); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -236,7 +267,7 @@ func CleanJobLogs(maxAge time.Duration) int {
 			continue
 		}
 		jobID, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".log"), 10, 64)
-		if err == nil && jobLogFiles.writers[jobID] > 0 {
+		if err == nil && jobLogFiles.writers[jobLogKey{dir: dir, jobID: jobID}] > 0 {
 			continue
 		}
 		info, err := e.Info()
@@ -336,6 +367,7 @@ const (
 type JobLogWriter struct {
 	mu              sync.Mutex
 	jobID           int64
+	dir             string
 	f               io.WriteCloser
 	buf             bytes.Buffer
 	notice          bytes.Buffer
@@ -345,6 +377,7 @@ type JobLogWriter struct {
 	truncatePending bool
 	agent           string
 	registered      bool
+	discard         bool
 }
 
 func NewJobLogWriter(jobID int64) *JobLogWriter {
@@ -362,14 +395,22 @@ func NewAgentJobLogWriter(jobID int64, agent string) *JobLogWriter {
 func newJobLogWriterWithMode(
 	jobID int64, mode jobLogOpenMode, agent string,
 ) *JobLogWriter {
+	dir := JobLogDir()
+	key := jobLogKey{dir: dir, jobID: jobID}
 	w := &JobLogWriter{
 		jobID:           jobID,
+		dir:             dir,
 		truncatePending: mode == jobLogTruncate,
 		agent:           agent,
-		registered:      true,
 	}
 	jobLogFiles.Lock()
-	jobLogFiles.writers[jobID]++
+	if jobLogFiles.deleted[key] {
+		jobLogFiles.Unlock()
+		w.discard = true
+		return w
+	}
+	jobLogFiles.writers[key]++
+	w.registered = true
 	jobLogFiles.Unlock()
 	w.tryOpenLocked()
 	return w
@@ -381,13 +422,13 @@ func (w *JobLogWriter) unregisterLocked() {
 		return
 	}
 	w.registered = false
+	key := jobLogKey{dir: w.dir, jobID: w.jobID}
 	jobLogFiles.Lock()
 	defer jobLogFiles.Unlock()
-	if jobLogFiles.writers[w.jobID]--; jobLogFiles.writers[w.jobID] <= 0 {
-		delete(jobLogFiles.writers, w.jobID)
-		if jobLogFiles.pendingDelete[w.jobID] {
-			delete(jobLogFiles.pendingDelete, w.jobID)
-			if err := removeJobLogFilesLocked(w.jobID); err != nil {
+	if jobLogFiles.writers[key]--; jobLogFiles.writers[key] <= 0 {
+		delete(jobLogFiles.writers, key)
+		if jobLogFiles.deleted[key] {
+			if err := removeJobLogFilesLocked(w.dir, w.jobID); err != nil {
 				log.Printf("joblog: deferred remove for deleted job %d failed: %v", w.jobID, err)
 			}
 		}
@@ -398,8 +439,8 @@ func (w *JobLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	origLen := len(p)
-	if origLen == 0 {
-		return 0, nil
+	if origLen == 0 || w.discard {
+		return origLen, nil
 	}
 	if w.f == nil && time.Since(w.lastTry) >= JobLogOpenRetryInterval {
 		w.tryOpenLocked()
@@ -429,6 +470,9 @@ func (w *JobLogWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	defer w.unregisterLocked()
+	if w.discard {
+		return nil
+	}
 	if w.f == nil {
 		w.tryOpenLocked()
 	}
@@ -454,6 +498,10 @@ func (w *JobLogWriter) tryOpenLocked() {
 	}
 	f, err := openJobLogFile(w.jobID, flags)
 	if err != nil {
+		if errors.Is(err, errJobLogDeleted) {
+			w.discard = true
+			return
+		}
 		log.Printf("Warning: cannot open job log file for job %d: %v", w.jobID, err)
 		return
 	}

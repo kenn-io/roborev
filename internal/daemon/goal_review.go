@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -95,6 +96,12 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.
 	}
 	model := resolution.ModelForSelectedAgent(a.Name(), req.Model)
 	if err := agent.ValidateModelSpec(a.Name(), model); err != nil {
+		return bad(err)
+	}
+	backupAgent, backupModel := cipoll.BackupExecutionForSelectedAgent(
+		resolution, a.Name(), resolution.RepoConfig, cfg.ForRepoCtx(ctx, configRoot),
+	)
+	if err := agent.ValidateModelSpec(backupAgent, backupModel); err != nil {
 		return bad(err)
 	}
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: model, Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})

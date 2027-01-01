@@ -54,4 +54,26 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 		},
 	}
 	assert.Empty(t, customPathCfg.DaemonSecretEnvKeys())
+
+	// A variable whose entire expanded value is a PEM file path is not inline key material.
+	t.Setenv("MY_APP_PEM_FILE", "/etc/roborev/app.pem")
+	envPathCfg := &Config{
+		CI: CIConfig{
+			GitHubAppConfig: GitHubAppConfig{
+				GitHubAppPrivateKey: "${MY_APP_PEM_FILE}",
+			},
+		},
+	}
+	assert.Empty(t, envPathCfg.DaemonSecretEnvKeys())
+
+	// A variable expanding to inline PEM material must be stripped.
+	t.Setenv("MY_INLINE_PEM", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----")
+	inlinePemCfg := &Config{
+		CI: CIConfig{
+			GitHubAppConfig: GitHubAppConfig{
+				GitHubAppPrivateKey: "${MY_INLINE_PEM}",
+			},
+		},
+	}
+	assert.Equal(t, []string{"MY_INLINE_PEM"}, inlinePemCfg.DaemonSecretEnvKeys())
 }
