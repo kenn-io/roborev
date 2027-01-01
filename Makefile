@@ -435,7 +435,7 @@ actions-lock-check: gh-actions-lock-install
 	gh actions-lock --verify
 
 # renovate: datasource=go depName=go.kenn.io/kit
-KIT_VERSION := v0.85.0
+KIT_VERSION := v0.86.0
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

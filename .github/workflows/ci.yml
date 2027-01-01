@@ -171,7 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -221,7 +221,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -486,7 +486,7 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
@@ -762,7 +762,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Start PostgreSQL
         run: |
@@ -836,7 +836,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.85.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go
