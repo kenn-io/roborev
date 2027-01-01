@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -160,11 +161,8 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 			} else {
 				c.FixCommand = "roborev install-hook"
 			}
-		} else if runtime.GOOS == "windows" {
-			c.Details += "; make the post-commit hook readable"
-		} else if dir, err := gitrepo.HooksPath(ctx, repoRoot); err == nil {
-			command, _ := kitagenthook.BuildCommand("chmod", "+rx", filepath.Join(dir, "post-commit"))
-			c.FixCommand = command.POSIX
+		} else {
+			adviseInactiveHook(ctx, repoRoot, &c)
 		}
 		if warning != "" {
 			c.Details += "\n" + warning
@@ -179,6 +177,22 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 	c.Status = statusOK
 	c.Details = "post-commit hook installed"
 	return c
+}
+
+func adviseInactiveHook(ctx context.Context, repoRoot string, c *quickstartCheck) {
+	dir, err := gitrepo.HooksPath(ctx, repoRoot)
+	if err != nil {
+		return
+	}
+	path := filepath.Join(dir, "post-commit")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		c.Details += "; " + missingHookAdvice
+	} else if runtime.GOOS == "windows" {
+		c.Details += "; make the post-commit hook readable"
+	} else {
+		command, _ := kitagenthook.BuildCommand("chmod", "+rx", path)
+		c.FixCommand = command.POSIX
+	}
 }
 
 func checkRepoRegistered(ctx context.Context, repoRoot string, inGitRepo, daemonUp bool) (quickstartCheck, *generated.ResolvedRepo) {

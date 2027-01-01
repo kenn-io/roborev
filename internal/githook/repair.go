@@ -93,7 +93,7 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 		return false, err
 	}
 	migrate := false
-	if isHuskyWrapperDir(dir) {
+	if isHuskyWrapperDir(dir) && (!managed || forwardsToHusky(path)) {
 		dir = filepath.Dir(dir)
 		migrate = managed
 		if !managed {
@@ -110,6 +110,13 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 		return true, Uninstall(path)
 	}
 	return true, nil
+}
+
+// forwardsToHusky reports whether path runs Husky's user script. A managed hook
+// that does not is the one Git runs, so repair keeps it in place.
+func forwardsToHusky(path string) bool {
+	content, err := os.ReadFile(path)
+	return err == nil && strings.HasSuffix(strings.TrimSpace(string(content)), `/h"`)
 }
 
 // installedWorkingBinary returns the installed executable to keep during automatic repair.

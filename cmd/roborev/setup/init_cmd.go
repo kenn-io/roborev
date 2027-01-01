@@ -202,12 +202,26 @@ func printInitHookStatus(ctx context.Context, root string) {
 			fmt.Print("Not reviewing yet: ")
 		}
 		fmt.Printf("Git can't run your %s hook.\n", name)
-		if dir, err := gitrepo.HooksPath(ctx, root); err == nil && runtime.GOOS != "windows" {
-			fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", filepath.Join(dir, name))
-		}
+		printInitHookFix(ctx, root, name)
 	}
 	if ready {
 		fmt.Println("Ready! Automatic review is enabled for git commit.")
+	}
+}
+
+// missingHookAdvice applies when Husky has not yet created the script Git runs.
+const missingHookAdvice = "run your package manager's install so Husky creates its hook scripts"
+
+func printInitHookFix(ctx context.Context, root, name string) {
+	dir, err := gitrepo.HooksPath(ctx, root)
+	if err != nil {
+		return
+	}
+	path := filepath.Join(dir, name)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("To fix it, %s.\n", missingHookAdvice)
+	} else if runtime.GOOS != "windows" {
+		fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", path)
 	}
 }
 
