@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Installation
-description: Install roborev on your system
+description: Install roborev on your system.
+generated: {by: unknown/claude-opus-5-6, at: '2026-12-28T19:28:23Z'}
 ---
 
 On macOS, use [Homebrew](#homebrew-macos). On Linux, use the

@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Claude Chic
-description: Alternate terminal UI for Claude Code based on Textual and the Claude Agent SDK, with live roborev review integration
+description: Claudechic is an alternate terminal UI for Claude Code based on Textual and the Claude Agent SDK, with live roborev review integration.
+generated: {by: human:salmonumbrella, at: '2026-11-02T15:33:17Z'}
 ---
 
 [Claude Chic](https://github.com/mrocklin/claudechic) is an alternative terminal

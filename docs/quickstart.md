@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Quick Start
-description: Get up and running with roborev in minutes
+description: Install roborev, initialize a repository, and view and address reviews.
+generated: {by: human:rodboev, at: '2026-12-23T11:27:28Z'}
 ---
 
 ## Install

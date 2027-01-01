@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-11-19
+type: Reference
 title: Configuration
-description: Configure roborev behavior globally and per-repository
+description: Configure roborev behavior globally and per-repository.
+generated: {by: human:rodboev, at: '2026-12-31T00:42:22Z'}
 ---
 
 roborev uses a layered configuration system. Settings are resolved in this order

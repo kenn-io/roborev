@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Background Tasks
-description: Run fix jobs in isolated worktrees and manage patches from the TUI
+description: Run fix jobs in isolated worktrees and manage patches from the TUI.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T03:24:15Z'}
 ---
 
 !!! warning "Advanced opt-in feature"

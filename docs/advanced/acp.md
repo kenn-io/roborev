@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Agent Client Protocol (ACP)
-description: Integrate any ACP-compatible agent with roborev
+description: Integrate any ACP-compatible agent with roborev.
+generated: {by: human:rodboev, at: '2026-12-24T03:09:56Z'}
 ---
 
 ACP is an [open protocol from Zed](https://zed.dev/acp) for editor-to-agent

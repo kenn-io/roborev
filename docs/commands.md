@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-22
+type: Reference
 title: Command Cheat Sheet
-description: Quick reference for all roborev commands and flags
+description: Find roborev commands and flags in this quick reference.
+generated: {by: codex/gpt-6.3-astra, at: '2026-12-28T15:58:52Z'}
 ---
 
 <figure class="screenshot" data-lightbox>

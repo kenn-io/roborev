@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Responding to Reviews
-description: Use reviews in your agent sessions and record responses and comments
+description: Use reviews in your agent sessions and record responses and comments.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T03:24:15Z'}
 ---
 
 The review queue is a ledger: every review stays open until you explicitly close

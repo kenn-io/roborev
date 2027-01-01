@@ -1,7 +1,8 @@
 ---
+type: Guide
 title: PostgreSQL Sync
-description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2026-10-16
+description: Sync reviews across multiple machines using PostgreSQL.
+generated: {by: human:rodboev, at: '2026-12-13T15:36:47Z'}
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while

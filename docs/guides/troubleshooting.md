@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Troubleshooting
-description: Diagnose and fix common roborev issues
+description: Diagnose and fix common roborev issues.
+generated: {by: human:rodboev, at: '2026-12-23T22:22:32Z'}
 ---
 
 ## Start with roborev doctor

@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Contributing
+description: Learn how to report bugs, request features, and become a trusted contributor.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-29T13:44:00Z'}
+---
 # Contributing
 
 This policy covers every public repository in the

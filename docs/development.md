@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Development
-description: Contributing to roborev
+description: Build, test, and contribute to roborev.
+generated: {by: unknown/claude-opus-5-6, at: '2026-12-28T19:28:23Z'}
 ---
 
 ## Getting Started

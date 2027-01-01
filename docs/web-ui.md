@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Browser UI
-description: Browse reviews and analyze project review health in the native Roborev web application
+description: Browse reviews and analyze project review health in the native Roborev web application.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-30T01:19:24Z'}
 ---
 
 Browse reviews, follow the live queue, and compare review performance in your

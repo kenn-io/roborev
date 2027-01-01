@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Native Request Signing
-description: Signed, restricted HTTPS access to daemon history
+description: Use signed, restricted HTTPS access to daemon history.
+generated: {by: human:rodboev, at: '2026-12-23T20:19:34Z'}
 ---
 
 Native clients can read daemon history over an explicitly configured HTTPS

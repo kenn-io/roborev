@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Repository Management
-description: Manage repositories tracked by roborev
+description: Manage repositories tracked by roborev.
+generated: {by: human:rodboev, at: '2026-12-25T00:38:51Z'}
 ---
 
 Manage repositories tracked by roborev through the daemon API. The daemon owns

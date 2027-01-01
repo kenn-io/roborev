@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Event Streaming & Daemon API
-description: Stream review events and integrate with the daemon REST API
+description: Stream review events and integrate with the daemon REST API.
+generated: {by: human:rodboev, at: '2026-12-24T15:21:15Z'}
 ---
 
 ## Daemon API

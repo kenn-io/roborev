@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-24
+type: Guide
 title: Review History Search
-description: Search completed reviews by keyword, meaning, repository, branch, time, verdict, and state
+description: Search completed reviews by keyword, meaning, repository, branch, time, verdict, and state.
+generated: {by: human:rodboev, at: '2026-12-30T11:56:57Z'}
 ---
 
 Roborev can search completed review history across every repository in the local

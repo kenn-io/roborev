@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Start synthesis when you are ready
+description: Run panel reviewers and request synthesis when ready.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-23T22:23:59Z'}
+---
+
 # Start synthesis when you are ready
 
 An automation client can run a panel's reviewers, inspect their results, then

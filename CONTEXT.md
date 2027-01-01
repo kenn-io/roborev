@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Roborev
+description: Learn the terminology and architecture of roborev reviews.
+generated: {by: codex/gpt-5.6-sol, at: '2026-08-26T13:43:11Z'}
+---
 # Roborev
 
 Roborev maintains a persistent queue of AI-assisted code reviews and the work

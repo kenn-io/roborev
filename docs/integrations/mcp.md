@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-30
+type: Guide
 title: MCP Server
-description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
+description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP.
+generated: {by: human:rodboev, at: '2026-12-31T00:51:21Z'}
 ---
 
 roborev ships an optional

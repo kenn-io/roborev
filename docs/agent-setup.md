@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Agent-Assisted Setup
-description: A setup prompt you hand to your coding agent to configure roborev in a repository
+description: Give a coding agent this prompt to configure roborev in a repository.
+generated: {by: human:rodboev, at: '2026-12-25T02:36:51Z'}
 ---
 
 This page is a prompt for your coding agent. It walks the agent through setting

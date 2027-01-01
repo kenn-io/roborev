@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Proposed HTTP completed-history synchronization
+description: Propose HTTP synchronization for completed review history.
+generated: {by: human:salmonumbrella, at: '2026-10-04T22:35:35Z'}
+---
 # Proposed HTTP completed-history synchronization
 
 This is a design follow-up, not implemented behavior. Native request signing

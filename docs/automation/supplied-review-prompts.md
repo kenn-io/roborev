@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Supplying a review prompt
+description: Supply a prepared review prompt when enqueueing a review.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-23T22:23:59Z'}
+---
+
 # Supplying a review prompt
 
 Automation can send `review_prompt` to `POST /api/enqueue` when it has already

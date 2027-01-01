@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Reviewing Code
-description: Review branches, uncommitted changes, and commit ranges
+description: Review branches, uncommitted changes, and commit ranges.
+generated: {by: claude-code/claude-opus-5-6, at: '2026-12-28T07:39:57Z'}
 ---
 
 When Go files or `go.mod` files change, the review prompt lists the declared Go
