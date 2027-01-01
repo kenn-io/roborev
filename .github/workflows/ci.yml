@@ -89,6 +89,8 @@ jobs:
               - 'internal/daemon/server_agent_hook_snooze_test.go'
               # Secret-file access checks use Windows ACLs instead of POSIX permissions.
               - 'internal/daemon/web_page_request_test.go'
+              # Data-path error fixtures exercise platform-specific filesystem behavior.
+              - 'internal/mcpconfig/**'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
@@ -172,7 +174,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -226,7 +228,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -762,7 +764,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Start PostgreSQL
         run: |
@@ -835,7 +837,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go

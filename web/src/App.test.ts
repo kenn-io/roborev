@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/svelte";
 import { tick } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -651,6 +657,128 @@ describe("App", () => {
     await fireEvent.click(screen.getByRole("link", { name: "Roborev" }));
     expect(location.pathname).toBe("/reviews");
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+  });
+
+  test("releases the hidden tab's stream and catches up the queue and open review", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const streams: AbortSignal[] = [];
+    const completedJob = { ...job, status: "done" };
+    let completed = false;
+    renderAuthenticatedApp("/reviews/17", (url, input, init) => {
+      if (url.pathname === "/api/stream/events") {
+        streams.push(input instanceof Request ? input.signal : init!.signal!);
+      }
+      if (url.pathname === "/api/jobs") {
+        const jobs = url.searchParams.has("id")
+          ? [completed ? completedJob : job]
+          : completed
+            ? [{ ...job, id: 18, commit_subject: "New queued job" }]
+            : [];
+        return response(200, { jobs, has_more: false });
+      }
+      if (url.pathname === "/api/ui/review-projection")
+        return response(200, { responses: [] });
+      if (url.pathname === "/api/review" && completed)
+        return response(200, {
+          id: 7,
+          job_id: 17,
+          output: "Finished while hidden",
+          job: completedJob,
+        });
+    });
+
+    await screen.findByText(/review in progress/i);
+    expect(streams).toHaveLength(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(streams[0]?.aborted).toBe(true);
+
+    completed = true;
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("New queued job");
+    await screen.findByText("Finished while hidden");
+    expect(streams).toHaveLength(2);
+  });
+
+  test("releases a hidden log stream and shows output missed while away", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const streams: AbortSignal[] = [];
+    let status = "running";
+    let output = "Final output";
+    let startedAt = "2026-08-13T20:01:00Z";
+    const activeStreams = () => streams.filter((signal) => !signal.aborted);
+    const lines = ["Started", "Recent"];
+    renderAuthenticatedApp("/reviews/17", (url, input, init) => {
+      if (url.pathname === "/api/jobs")
+        return response(200, {
+          jobs: [{ ...job, status, started_at: startedAt }],
+          has_more: false,
+        });
+      if (url.pathname === "/api/ui/review-projection")
+        return response(200, { responses: [] });
+      if (url.pathname === "/api/job/output") {
+        if (!url.searchParams.has("stream"))
+          return response(200, { lines: [{ text: output }] });
+        streams.push(input instanceof Request ? input.signal : init!.signal!);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const text of lines) {
+                const line = JSON.stringify({ type: "line", text });
+                controller.enqueue(new TextEncoder().encode(line + "\n"));
+              }
+            },
+          }),
+        );
+      }
+    });
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Log" }));
+    await screen.findByText("Started");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(activeStreams()).toHaveLength(0);
+
+    // Only the tail is still in the daemon's buffer.
+    lines.shift();
+    lines.push("Reviewing");
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Reviewing");
+    expect(screen.queryByText("Started")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Recent")).toHaveLength(1);
+    expect(streams).toHaveLength(2);
+    expect(activeStreams()).toHaveLength(1);
+
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    startedAt = "2026-08-13T20:03:00Z";
+    lines.length = 0;
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() =>
+      expect(screen.queryByText("Reviewing")).not.toBeInTheDocument(),
+    );
+    expect(activeStreams()).toHaveLength(1);
+
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    status = "done";
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Final output");
+    expect(activeStreams()).toHaveLength(0);
+
+    // A rerun finishes while hidden, so the job still looks done.
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    output = "Rerun output";
+    startedAt = "2026-08-13T20:05:00Z";
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByText("Rerun output");
+    expect(screen.queryByText("Final output")).not.toBeInTheDocument();
   });
 
   test("refreshes an off-page deep-linked review from matching events", async () => {
