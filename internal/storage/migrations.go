@@ -69,6 +69,94 @@ var SchemaMigrations = []schemaMigration{
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
+	{32, "sync close timestamps, local remap tracking, and cross-machine push indexes", migrateSyncStateAndIndexes},
+}
+
+func migrateSyncStateAndIndexes(ctx context.Context, db *DB) error {
+	for _, col := range []struct {
+		table, name, def string
+	}{
+		{"reviews", "closed_updated_at", "TEXT"},
+		{"reviews", "closed_updated_by_machine_id", "TEXT"},
+		{"review_jobs", "remapped_locally", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		exists, err := hasColumn(ctx, db, col.table, col.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.def); err != nil {
+				return err
+			}
+		}
+	}
+	var hasLegacyReviews bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_reviews')`).Scan(&hasLegacyReviews); err != nil {
+		return err
+	}
+	notLegacyConversion := ""
+	if hasLegacyReviews {
+		notLegacyConversion = `AND NOT EXISTS (SELECT 1 FROM legacy_reviews l WHERE l.uuid = reviews.uuid AND l.resolved_at IS NOT NULL)`
+	}
+	_, err := db.ExecContext(ctx, `
+		UPDATE reviews
+		SET closed_updated_at = COALESCE(updated_at, created_at),
+		    closed_updated_by_machine_id = updated_by_machine_id
+		WHERE closed_updated_at IS NULL
+		  AND (
+		    closed = 1
+		    OR (
+		      synced_at IS NULL
+		      AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.id = reviews.job_id AND j.synced_at IS NOT NULL)
+		      `+notLegacyConversion+`
+		    )
+		    OR (
+		      updated_by_machine_id IS NOT NULL
+		      AND EXISTS (
+		        SELECT 1 FROM review_jobs j
+		        WHERE j.id = reviews.job_id
+		          AND j.source_machine_id IS NOT NULL
+		          AND reviews.updated_by_machine_id != j.source_machine_id
+		      )
+		      `+notLegacyConversion+`
+		    )
+		  );
+		-- Preserve pre-upgrade local rebases on foreign jobs across the one-time
+		-- pull replay below: RemapJob advances updated_at past synced_at while
+		-- keeping the same patch_id on a foreign job.
+		UPDATE review_jobs
+		SET remapped_locally = 1
+		WHERE remapped_locally = 0
+		  AND synced_at IS NOT NULL
+		  AND source_machine_id IS NOT NULL
+		  AND source_machine_id != COALESCE((SELECT value FROM sync_state WHERE key = 'machine_id'), '')
+		  AND COALESCE(patch_id, '') != ''
+		  AND `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")+`;
+		-- Clear pull cursors once so existing databases replay and recover any
+		-- own-machine rows that older clients skipped behind their cursors.
+		DELETE FROM sync_state
+		WHERE key IN (
+		  'last_job_cursor',
+		  'last_review_cursor',
+		  'last_response_id',
+		  'last_experiment_assignment_cursor'
+		);
+		DROP INDEX IF EXISTS idx_review_jobs_sync_pending;
+		CREATE INDEX idx_review_jobs_sync_pending ON review_jobs(id)
+		WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
+		  AND uuid IS NOT NULL
+		  AND source_machine_id IS NOT NULL
+		  AND (synced_at IS NULL OR `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")+`);
+		CREATE INDEX IF NOT EXISTS idx_responses_sync_pending ON responses(id)
+		WHERE uuid IS NOT NULL
+		  AND source_machine_id IS NOT NULL
+		  AND synced_at IS NULL;
+		DROP INDEX IF EXISTS idx_experiment_assignments_sync_pending;
+		CREATE INDEX idx_experiment_assignments_sync_pending
+		ON experiment_assignments(assigned_at, review_unit_kind, review_unit_uuid, experiment_id)
+		WHERE synced_at IS NULL;
+	`)
+	return err
 }
 
 func migrateMissingLookupIndexes(ctx context.Context, db *DB) error {

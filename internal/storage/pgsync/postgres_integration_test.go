@@ -1140,7 +1140,6 @@ func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 	sourceMachineID := storagetest.TestUUID("experiment-source-machine")
-	excludeMachineID := storagetest.TestUUID("experiment-excluded-machine")
 	assignedAt := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
 	definition := storage.SyncableExperimentDefinition{
 		ExperimentID: "session-v1", DefinitionHash: "definition-a",
@@ -1166,14 +1165,14 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	require.NoError(t, err)
 
 	first, cursor, err := env.Pool.PullExperimentAssignments(
-		env.T.Context(), excludeMachineID, "", 2,
+		env.T.Context(), "", 2,
 	)
 	require.NoError(t, err)
 	require.Len(t, first, 2)
 	require.NotEmpty(t, cursor)
 
 	second, cursor, err := env.Pool.PullExperimentAssignments(
-		env.T.Context(), excludeMachineID, cursor, 2,
+		env.T.Context(), cursor, 2,
 	)
 	require.NoError(t, err)
 	require.Len(t, second, 1)
@@ -1190,7 +1189,7 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	require.NoError(t, err)
 
 	third, _, err := env.Pool.PullExperimentAssignments(
-		env.T.Context(), excludeMachineID, cursor, 2,
+		env.T.Context(), cursor, 2,
 	)
 	require.NoError(t, err)
 	require.Len(t, third, 1)

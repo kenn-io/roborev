@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/growthtest"
@@ -73,14 +72,13 @@ func TestIntegration_FirstPullQueryGrowth(t *testing.T) { //nolint:paralleltest 
 				require.NoError(t, rows.Err())
 				require.Equal(t, size, count, probe.name)
 			}
-			machineID := uuid.New()
 			return func() {
 				defer func() { require.NoError(t, tx.Rollback(context.WithoutCancel(ctx))) }()
 				var totalWork float64
 				for i, probe := range probes {
 					var returned float64
 					for _, cursor := range cursors[i] {
-						raw := probe.explain(t, tx, machineID, cursor)
+						raw := probe.explain(t, tx, cursor)
 						rows, work := pullPlanWork(t, raw)
 						require.InDelta(t, 100, rows, 0, probe.name)
 						returned += rows

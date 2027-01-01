@@ -37,6 +37,9 @@ var postgresV23Schema string
 //go:embed schemas/postgres_v24.sql
 var postgresV24Schema string
 
+//go:embed schemas/postgres_v29.sql
+var postgresV29Schema string
+
 // openTestPgPoolRawAtVersion bootstraps a fresh Postgres test pool at the
 // given older schema version by running only the corresponding embedded
 // schema file and seeding schema_version. It deliberately does NOT call
@@ -68,6 +71,7 @@ func openTestPgPoolRawAtVersion(t *testing.T, version int) *PgPool {
 		18: postgresV18Schema,
 		23: postgresV23Schema,
 		24: postgresV24Schema,
+		29: postgresV29Schema,
 	}
 	schemaSQL, ok := schemas[version]
 	require.Truef(t, ok, "openTestPgPoolRawAtVersion: no embedded schema for version %d", version)
@@ -380,4 +384,83 @@ func TestPostgresMigration_BackupColumns(t *testing.T) { //nolint:paralleltest /
 	).Scan(&ba, &bm))
 	require.Empty(t, ba)
 	require.Empty(t, bm)
+}
+
+func TestIntegration_PostgresMigration_V29ToV30(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
+	assert := assert.New(t)
+	pool := openTestPgPoolRawAtVersion(t, 29)
+	ctx := t.Context()
+
+	machineID := uuid.New()
+	peerID := uuid.New()
+	_, err := pool.pool.Exec(ctx, `INSERT INTO roborev.machines (machine_id, name) VALUES ($1, 'legacy-host'), ($2, 'peer-host')`, machineID, peerID)
+	require.NoError(t, err)
+	repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
+	commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
+
+	closedJobUUID := uuid.New()
+	openJobUUID := uuid.New()
+	peerReopenJobUUID := uuid.New()
+	createTestJob(t, pool.Pool(), TestJobOpts{UUID: closedJobUUID, RepoID: repoID, CommitID: commitID, SourceMachineID: machineID})
+	createTestJob(t, pool.Pool(), TestJobOpts{UUID: openJobUUID, RepoID: repoID, CommitID: commitID, SourceMachineID: machineID})
+	createTestJob(t, pool.Pool(), TestJobOpts{UUID: peerReopenJobUUID, RepoID: repoID, CommitID: commitID, SourceMachineID: machineID})
+
+	closedReviewUUID := uuid.New()
+	openReviewUUID := uuid.New()
+	peerReopenReviewUUID := uuid.New()
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO roborev.reviews
+		  (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, closed, updated_by_machine_id, created_at, updated_at)
+		VALUES
+		  ($1, $2, NOW(), $3, 'test', '', '', TRUE, $3, '2026-06-01T10:00:00Z', '2026-06-01T10:05:00Z'),
+		  ($4, $5, NOW(), $3, 'test', '', '', FALSE, $3, '2026-06-01T10:00:00Z', '2026-06-01T10:05:00Z'),
+		  ($6, $7, NOW(), $3, 'test', '', '', FALSE, $8, '2026-06-01T10:00:00Z', '2026-06-01T10:06:00Z')
+	`, closedReviewUUID, closedJobUUID, machineID, openReviewUUID, openJobUUID, peerReopenReviewUUID, peerReopenJobUUID, peerID)
+	require.NoError(t, err)
+
+	// Upgrade v29 -> v30, then rerun EnsureSchema to verify idempotency.
+	require.NoError(t, pool.EnsureSchema(ctx))
+	require.NoError(t, pool.EnsureSchema(ctx))
+
+	var closedUpdatedAt *string
+	var closedUpdatedBy *uuid.UUID
+	require.NoError(t, pool.pool.QueryRow(ctx,
+		`SELECT to_char(closed_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), closed_updated_by_machine_id
+		 FROM roborev.reviews WHERE uuid = $1`, closedReviewUUID,
+	).Scan(&closedUpdatedAt, &closedUpdatedBy))
+	require.NotNil(t, closedUpdatedAt)
+	assert.Equal("2026-06-01T10:05:00Z", *closedUpdatedAt)
+	require.NotNil(t, closedUpdatedBy)
+	assert.Equal(machineID, *closedUpdatedBy)
+
+	var openUpdatedAt *string
+	var openUpdatedBy *uuid.UUID
+	require.NoError(t, pool.pool.QueryRow(ctx,
+		`SELECT to_char(closed_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), closed_updated_by_machine_id
+		 FROM roborev.reviews WHERE uuid = $1`, openReviewUUID,
+	).Scan(&openUpdatedAt, &openUpdatedBy))
+	assert.Nil(openUpdatedAt, "untouched open review must not receive a synthetic close timestamp")
+	assert.Nil(openUpdatedBy)
+
+	var peerReopenAt *string
+	var peerReopenBy *uuid.UUID
+	require.NoError(t, pool.pool.QueryRow(ctx,
+		`SELECT to_char(closed_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), closed_updated_by_machine_id
+		 FROM roborev.reviews WHERE uuid = $1`, peerReopenReviewUUID,
+	).Scan(&peerReopenAt, &peerReopenBy))
+	require.NotNil(t, peerReopenAt, "cross-machine reopen must be backfilled")
+	assert.Equal("2026-06-01T10:06:00Z", *peerReopenAt)
+	require.NotNil(t, peerReopenBy)
+	assert.Equal(peerID, *peerReopenBy)
+
+	for _, col := range []string{"active_instance_id", "last_host_hash", "prev_host_hash", "duplicate_detected_at"} {
+		var exists bool
+		require.NoError(t, pool.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = 'roborev' AND table_name = 'machines' AND column_name = $1
+			)
+		`, col).Scan(&exists))
+		assert.Truef(exists, "machines.%s should exist after v30 upgrade", col)
+	}
 }

@@ -149,7 +149,7 @@ func ClearAllSyncedAt(db *storage.DB) error {
 		return fmt.Errorf("clear review_jobs synced_at: %w", err)
 	}
 	// Clear synced_at on reviews
-	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL`); err != nil {
+	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL, job_synced_at = NULL`); err != nil {
 		return fmt.Errorf("clear reviews synced_at: %w", err)
 	}
 	// Clear synced_at on responses
@@ -385,7 +385,10 @@ type SyncableJob struct {
 	FinishedAtRaw         string
 }
 
-// idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
+// idx_review_jobs_sync_pending covers only unsynced terminal jobs in id order.
+// Without statistics SQLite otherwise picks idx_review_jobs_status and scans
+// every historical terminal job with a temp B-tree for ORDER BY j.id.
+// Scheduled jobs stay local.
 var jobsToSyncQuery = `
 		SELECT
 			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
@@ -396,28 +399,30 @@ var jobsToSyncQuery = `
 			COALESCE(j.worktree_path, ''), COALESCE(j.source, ''), COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
 			NULLIF(j.panel_run_uuid, ''), COALESCE(j.panel_role, ''), COALESCE(j.panel_name, ''), COALESCE(j.panel_member_name, ''), COALESCE(j.panel_member_index, 0), COALESCE(j.panel_member_config_json, ''), COALESCE(j.non_voting, 0),
 			j.source_machine_id, j.updated_at
-		FROM review_jobs j
+		FROM review_jobs j INDEXED BY idx_review_jobs_sync_pending
 		JOIN repos r ON j.repo_id = r.id
 		LEFT JOIN commits c ON j.commit_id = c.id
 		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		AND j.source_machine_id = ?
 		AND j.id > ?
 		AND j.uuid IS NOT NULL
+		AND j.source_machine_id IS NOT NULL
 		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
 		AND (j.synced_at IS NULL OR ` + storage.SqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + storage.SqliteNormalizedTimestampExpr("j.synced_at") + `)
+		AND (j.synced_at IS NULL OR j.source_machine_id = ?)
 		ORDER BY j.id
 		LIMIT ?
 	`
 
 // GetJobsToSync returns terminal jobs that need to be pushed to PostgreSQL.
-// These are attempts owned locally that have not been synced or were updated since last sync.
+// These include any job without synced_at (including imported history after
+// switching sync databases) and locally-owned jobs updated since last sync.
 func GetJobsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]SyncableJob, error) {
 	return jobsToSync(db, machineID, 0, limit)
 }
 
 func jobsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
-	rows, err := db.Query(jobsToSyncQuery, machineID, afterID, limit)
+	rows, err := db.Query(jobsToSyncQuery, afterID, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query jobs to sync: %w", err)
 	}
@@ -569,7 +574,8 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 	if len(marks) == 0 {
 		return nil
 	}
-	now := storage.PreciseTimestampAt(time.Now())
+	nowTime := time.Now().UTC()
+	now := storage.PreciseTimestampAt(nowTime)
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin mark jobs synced: %w", err)
@@ -577,7 +583,8 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(
-		`UPDATE review_jobs SET synced_at = ?
+		`UPDATE review_jobs SET synced_at = ?, updated_at = ?,
+		   remapped_locally = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id') THEN 0 ELSE remapped_locally END
 		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
 		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ? AND attempt_dropped = ?
 		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
@@ -594,8 +601,14 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 		if m.AgentInvoked {
 			invoked = 1
 		}
+		// Clamp a future local updated_at to now once pushed so the job does
+		// not re-enter jobsToSyncQuery on every subsequent idle sync.
+		nextUpdatedAt := m.UpdatedAt
+		if storage.ParseSQLiteTime(m.UpdatedAt).After(nowTime) {
+			nextUpdatedAt = now
+		}
 		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
+			now, nextUpdatedAt, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
 			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256, m.GitRef,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
@@ -608,50 +621,66 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 type SyncableReview struct {
 	// MetadataOnly republishes an already-synced review after its parent upload.
 	// It repairs attempt identity without overwriting edits made by a peer.
-	MetadataOnly       bool
-	JobEnqueuedAt      time.Time
-	JobSourceMachineID uuid.UUID
-	JobEnqueuedAtRaw   string
-	UpdatedAtRaw       string
-	ID                 int64
-	UUID               uuid.UUID
-	JobID              int64
-	JobUUID            uuid.UUID
-	Agent              string
-	Output             string
-	Closed             bool
-	VerdictBool        *bool
-	StructuredOutput   jsontext.Value
-	ReviewedFileCount  *int
-	ExcludedFileCount  *int
-	UpdatedByMachineID uuid.UUID
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	MetadataOnly             bool
+	JobEnqueuedAt            time.Time
+	JobSourceMachineID       uuid.UUID
+	JobEnqueuedAtRaw         string
+	UpdatedAtRaw             string
+	ClosedUpdatedAtRaw       string
+	ID                       int64
+	UUID                     uuid.UUID
+	JobID                    int64
+	JobUUID                  uuid.UUID
+	Agent                    string
+	Output                   string
+	Closed                   bool
+	ClosedUpdatedAt          *time.Time
+	ClosedUpdatedByMachineID *uuid.UUID
+	VerdictBool              *bool
+	StructuredOutput         jsontext.Value
+	ReviewedFileCount        *int
+	ExcludedFileCount        *int
+	UpdatedByMachineID       uuid.UUID
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+}
+
+// ReviewCloseState holds the authoritative close state returned by PostgreSQL
+// after a review upsert, used to reconcile a losing offline push locally.
+type ReviewCloseState struct {
+	Closed       bool
+	UpdatedAt    *time.Time
+	UpdatedBy    *uuid.UUID
+	RowUpdatedBy uuid.UUID
+	RowUpdatedAt time.Time
 }
 
 const reviewsToSyncQuery = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
 			r.agent, r.output, r.closed,
+			COALESCE(r.closed_updated_at, ''), NULLIF(r.closed_updated_by_machine_id, ''),
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
+			r.synced_at IS NOT NULL
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
+		AND r.updated_by_machine_id IS NOT NULL
 		AND r.job_id > ?
 		AND r.job_id <= ?
 		AND j.uuid IS NOT NULL
 		AND j.synced_at IS NOT NULL
 		AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
 		AND (r.synced_at IS NULL OR replace(rtrim(r.job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(r.synced_at, 'Z'), ' ', 'T'))
-		AND ((r.updated_by_machine_id = ? AND r.synced_at IS NULL) OR j.source_machine_id = ?)
+		AND (r.synced_at IS NULL OR j.source_machine_id = ?)
 		ORDER BY r.job_id
 		LIMIT ?
 	`
 
-// GetReviewsToSync returns local edits and completed parent uploads whose
-// review attempt needs to follow them. Previously synced content is sent as a
+// GetReviewsToSync returns unsynced reviews (local edits and imported history
+// after switching sync targets) and completed parent uploads whose review
+// attempt needs to follow them. Previously synced content is sent as a
 // metadata-only repair so a cached copy cannot overwrite a peer edit.
 // Local edits clear synced_at. Do not compare a pulled PostgreSQL timestamp
 // with a local acknowledgment: the server's clock can be ahead. Parent and
@@ -662,7 +691,7 @@ func GetReviewsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]Syncabl
 }
 
 func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID int64, limit int) ([]SyncableReview, error) {
-	rows, err := db.Query(reviewsToSyncQuery, machineID, afterJobID, throughJobID, machineID, machineID, limit)
+	rows, err := db.Query(reviewsToSyncQuery, afterJobID, throughJobID, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query reviews to sync: %w", err)
 	}
@@ -671,7 +700,8 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 	var reviews []SyncableReview
 	for rows.Next() {
 		var r SyncableReview
-		var createdAt, updatedAt, enqueuedAt string
+		var createdAt, updatedAt, enqueuedAt, closedUpdatedAt string
+		var closedUpdatedBy sql.Null[uuid.UUID]
 		var verdictBool sql.NullBool
 		var structuredOutput sql.NullString
 		var reviewedFileCount, excludedFileCount sql.NullInt64
@@ -679,6 +709,7 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 		err := rows.Scan(
 			&r.ID, &r.UUID, &r.JobID, &r.JobUUID, &enqueuedAt, &r.JobSourceMachineID,
 			&r.Agent, &r.Output, &r.Closed,
+			&closedUpdatedAt, &closedUpdatedBy,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
 			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
 		)
@@ -689,8 +720,18 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 		r.JobEnqueuedAt = storage.ParseSQLiteTime(enqueuedAt)
 		r.JobEnqueuedAtRaw = enqueuedAt
 		r.UpdatedAtRaw = updatedAt
+		r.ClosedUpdatedAtRaw = closedUpdatedAt
 		r.CreatedAt = storage.ParseSQLiteTime(createdAt)
 		r.UpdatedAt = storage.ParseSQLiteTime(updatedAt)
+		if closedUpdatedAt != "" {
+			t := storage.ParseSQLiteTime(closedUpdatedAt)
+			if !t.IsZero() {
+				r.ClosedUpdatedAt = &t
+			}
+		}
+		if closedUpdatedBy.Valid {
+			r.ClosedUpdatedByMachineID = new(closedUpdatedBy.V)
+		}
 		if verdictBool.Valid {
 			r.VerdictBool = new(verdictBool.Bool)
 		}
@@ -714,25 +755,135 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 // Numeric IDs can be reused after a rerun deletes a review. UUID and edit-state
 // checks prevent an old upload from acknowledging its replacement or a new edit.
 func MarkReviewsSynced(db *storage.DB, reviews []SyncableReview) error {
+	_, err := reconcilePushedReviews(db, reviews, nil)
+	return err
+}
+
+// reconcilePushedReviews marks pushed reviews synced and, when PostgreSQL kept
+// a strictly newer close state than the pushed snapshot, applies that winning
+// state locally as long as no newer local edit landed while the push was in flight.
+func reconcilePushedReviews(db *storage.DB, reviews []SyncableReview, serverStates []*ReviewCloseState) (bool, error) {
 	if len(reviews) == 0 {
-		return nil
+		return false, nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := storage.PreciseTimestampAt(time.Now())
-	for _, r := range reviews {
+	reconciled := false
+	for i, r := range reviews {
+		var state *ReviewCloseState
+		if i < len(serverStates) {
+			state = serverStates[i]
+		}
+		pushedAt, pushedBy := effectiveReviewClosedState(r.Closed, r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID, r.CreatedAt, r.UpdatedAt, r.UpdatedByMachineID)
+		closeCmp := 0
+		if state != nil {
+			closeCmp = compareReviewCloseState(pushedAt, pushedBy, state.UpdatedAt, state.UpdatedBy)
+		}
+		if !r.MetadataOnly && state != nil && (closeCmp < 0 || (closeCmp == 0 && r.Closed != state.Closed)) {
+			updatedBy := r.UpdatedByMachineID
+			if state.RowUpdatedBy != uuid.Nil() {
+				updatedBy = state.RowUpdatedBy
+			}
+			updatedAt := r.UpdatedAtRaw
+			if !state.RowUpdatedAt.IsZero() {
+				updatedAt = storage.PreciseTimestampAt(state.RowUpdatedAt)
+			}
+			result, err := tx.Exec(`UPDATE reviews
+				SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?,
+				    updated_by_machine_id = ?, updated_at = ?, synced_at = ?
+				WHERE id = ? AND uuid = ? AND updated_at = ? AND closed = ? AND updated_by_machine_id = ?
+				AND COALESCE(closed_updated_at, '') = ? AND closed_updated_by_machine_id IS ?
+				AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.id = reviews.job_id
+				AND j.enqueued_at = ? AND j.source_machine_id = ?)`,
+				state.Closed, nullTimeStr(state.UpdatedAt), state.UpdatedBy,
+				updatedBy, updatedAt, now,
+				r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID,
+				r.ClosedUpdatedAtRaw, r.ClosedUpdatedByMachineID,
+				r.JobEnqueuedAtRaw, r.JobSourceMachineID)
+			if err != nil {
+				return false, err
+			}
+			if rows, err := result.RowsAffected(); err == nil && rows > 0 {
+				reconciled = true
+			}
+			continue
+		}
 		if _, err := tx.Exec(`UPDATE reviews SET synced_at = ?
 		WHERE id = ? AND uuid = ? AND updated_at = ? AND closed = ? AND updated_by_machine_id = ?
+		AND COALESCE(closed_updated_at, '') = ? AND closed_updated_by_machine_id IS ?
 		AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.id = reviews.job_id
 		AND j.enqueued_at = ? AND j.source_machine_id = ?)`,
-			now, r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID, r.JobEnqueuedAtRaw, r.JobSourceMachineID); err != nil {
-			return err
+			now, r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID,
+			r.ClosedUpdatedAtRaw, r.ClosedUpdatedByMachineID,
+			r.JobEnqueuedAtRaw, r.JobSourceMachineID); err != nil {
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return reconciled, nil
+}
+
+// effectiveReviewClosedState resolves the (timestamp, machine) pair that orders
+// open/closed transitions. Untouched initial open reviews return (nil, nil) so
+// any explicit close or reopen beats them even under clock skew.
+func effectiveReviewClosedState(closed bool, closedAt *time.Time, closedBy *uuid.UUID, createdAt, updatedAt time.Time, updatedBy uuid.UUID) (*time.Time, *uuid.UUID) {
+	if closedAt != nil && !closedAt.IsZero() {
+		at := closedAt.UTC().Truncate(time.Microsecond)
+		by := closedBy
+		if by == nil && updatedBy != uuid.Nil() {
+			by = new(updatedBy)
+		}
+		return &at, by
+	}
+	if closed {
+		at := updatedAt
+		if at.IsZero() {
+			at = createdAt
+		}
+		if !at.IsZero() {
+			t := at.UTC().Truncate(time.Microsecond)
+			var by *uuid.UUID
+			if updatedBy != uuid.Nil() {
+				by = new(updatedBy)
+			}
+			return &t, by
+		}
+	}
+	return nil, nil
+}
+
+// compareReviewCloseState orders two review open/closed states using the same
+// microsecond-precision (timestamp, machine_id) total order as PostgreSQL.
+// A nil timestamp (never explicitly toggled) sorts before any explicit toggle.
+func compareReviewCloseState(localAt *time.Time, localBy *uuid.UUID, incomingAt *time.Time, incomingBy *uuid.UUID) int {
+	localValid := localAt != nil && !localAt.IsZero()
+	incomingValid := incomingAt != nil && !incomingAt.IsZero()
+	if !localValid && !incomingValid {
+		return 0
+	}
+	if !localValid {
+		return -1
+	}
+	if !incomingValid {
+		return 1
+	}
+	if order := localAt.UTC().Truncate(time.Microsecond).Compare(incomingAt.UTC().Truncate(time.Microsecond)); order != 0 {
+		return order
+	}
+	var lID, iID uuid.UUID
+	if localBy != nil {
+		lID = *localBy
+	}
+	if incomingBy != nil {
+		iID = *incomingBy
+	}
+	return lID.Compare(iID)
 }
 
 // SyncableResponse contains response data needed for sync
@@ -748,28 +899,30 @@ type SyncableResponse struct {
 	CreatedAt       time.Time
 }
 
-// GetCommentsToSync returns comments created locally that need to be pushed.
-// Only returns comments whose parent job has already been synced.
+// GetCommentsToSync returns unsynced comments (local and imported after
+// switching sync targets) whose parent job has already been synced.
 func GetCommentsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
 	return commentsToSync(db, machineID, 0, limit)
 }
 
-func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(`
+const commentsToSyncQuery = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
 		FROM responses r
 		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.source_machine_id = ?
-		AND r.uuid IS NOT NULL
+		WHERE r.uuid IS NOT NULL
+		AND r.source_machine_id IS NOT NULL
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
 		AND j.synced_at IS NOT NULL
 		AND r.id > ?
 		ORDER BY r.id
 		LIMIT ?
-	`, machineID, afterID, limit)
+	`
+
+func commentsToSync(db *storage.DB, _ uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
+	rows, err := db.Query(commentsToSyncQuery, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
@@ -838,46 +991,51 @@ const pulledJobFinal = "excluded.status IN ('done', 'failed', 'canceled', 'skipp
 
 // pulledJobUpdates lists each column a pulled job overwrites and its new
 // value. upsertPulledJobSQL assigns each value and also skips the update when
-// every column already holds it, so an unchanged replay keeps synced_at.
-var pulledJobUpdates = []struct{ col, expr string }{
-	{"status", "excluded.status"},
-	{"agent", "excluded.agent"},
-	{"started_at", "excluded.started_at"},
-	{"reasoning", "excluded.reasoning"},
-	{"review_type", "excluded.review_type"},
-	{"enqueued_at", "excluded.enqueued_at"},
-	{"source_machine_id", "excluded.source_machine_id"},
-	{"finished_at", "excluded.finished_at"},
-	{"error", "excluded.error"},
-	{"model", "excluded.model"},
-	{"provider", "excluded.provider"},
-	{"requested_model", "excluded.requested_model"},
-	{"requested_provider", "excluded.requested_provider"},
-	{"git_ref", "excluded.git_ref"},
-	{"branch", "excluded.branch"},
-	{"session_id", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END"},
-	{"session_cli", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END"},
-	{"resume_source_job_uuid", "CASE WHEN " + pulledJobFinal + " THEN excluded.resume_source_job_uuid ELSE COALESCE(excluded.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END"},
-	{"commit_id", "excluded.commit_id"},
-	{"patch_id", "excluded.patch_id"},
-	{"dirty_files", "COALESCE(excluded.dirty_files, review_jobs.dirty_files)"},
-	{"token_usage", "CASE WHEN " + pulledJobFinal + " THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END"},
-	{"attempt_dropped", "(review_jobs.attempt_dropped OR excluded.attempt_dropped)"},
-	{"agent_invoked", "CASE WHEN " + pulledJobFinal + " THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END"},
-	{"worktree_path", "COALESCE(excluded.worktree_path, review_jobs.worktree_path)"},
-	{"source", "COALESCE(excluded.source, review_jobs.source)"},
-	{"min_severity", "excluded.min_severity"},
-	{"backup_agent", "excluded.backup_agent"},
-	{"backup_model", "excluded.backup_model"},
-	{"panel_run_uuid", "excluded.panel_run_uuid"},
-	{"panel_role", "excluded.panel_role"},
-	{"panel_name", "excluded.panel_name"},
-	{"panel_member_name", "excluded.panel_member_name"},
-	{"panel_member_index", "excluded.panel_member_index"},
-	{"panel_member_config_json", "excluded.panel_member_config_json"},
-	{"non_voting", "excluded.non_voting"},
-	{"rubric_sha256", "excluded.rubric_sha256"},
-	{"updated_at", "excluded.updated_at"},
+// every semantic column already holds it, so an unchanged replay or echo of
+// this machine's own job writes nothing and keeps synced_at.
+var pulledJobUpdates = []struct {
+	col, expr     string
+	unchangedExpr string
+}{
+	{"status", "excluded.status", ""},
+	{"agent", "excluded.agent", ""},
+	{"started_at", "excluded.started_at", ""},
+	{"reasoning", "excluded.reasoning", "COALESCE(review_jobs.reasoning, '') IS COALESCE(excluded.reasoning, '')"},
+	{"review_type", "excluded.review_type", "COALESCE(review_jobs.review_type, '') IS COALESCE(excluded.review_type, '')"},
+	{"enqueued_at", "excluded.enqueued_at", ""},
+	{"source_machine_id", "excluded.source_machine_id", ""},
+	{"finished_at", "excluded.finished_at", ""},
+	{"error", "excluded.error", "COALESCE(review_jobs.error, '') IS COALESCE(excluded.error, '')"},
+	{"model", "excluded.model", "COALESCE(review_jobs.model, '') IS COALESCE(excluded.model, '')"},
+	{"provider", "excluded.provider", "COALESCE(review_jobs.provider, '') IS COALESCE(excluded.provider, '')"},
+	{"requested_model", "excluded.requested_model", "COALESCE(review_jobs.requested_model, '') IS COALESCE(excluded.requested_model, '')"},
+	{"requested_provider", "excluded.requested_provider", "COALESCE(review_jobs.requested_provider, '') IS COALESCE(excluded.requested_provider, '')"},
+	{"git_ref", "excluded.git_ref", ""},
+	{"branch", "excluded.branch", "COALESCE(review_jobs.branch, '') IS COALESCE(excluded.branch, '')"},
+	{"session_id", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END", "COALESCE(review_jobs.session_id, '') IS COALESCE(CASE WHEN " + pulledJobFinal + " THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END, '')"},
+	{"session_cli", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END", "COALESCE(review_jobs.session_cli, '') IS COALESCE(CASE WHEN " + pulledJobFinal + " THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END, '')"},
+	{"resume_source_job_uuid", "CASE WHEN " + pulledJobFinal + " THEN excluded.resume_source_job_uuid ELSE COALESCE(excluded.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END", ""},
+	{"commit_id", "excluded.commit_id", ""},
+	{"patch_id", "excluded.patch_id", "COALESCE(review_jobs.patch_id, '') IS COALESCE(excluded.patch_id, '')"},
+	{"remapped_locally", "excluded.remapped_locally", ""},
+	{"dirty_files", "COALESCE(excluded.dirty_files, review_jobs.dirty_files)", ""},
+	{"token_usage", "CASE WHEN " + pulledJobFinal + " THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END", "COALESCE(review_jobs.token_usage, '') IS COALESCE(CASE WHEN " + pulledJobFinal + " THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END, '')"},
+	{"attempt_dropped", "(review_jobs.attempt_dropped OR excluded.attempt_dropped)", ""},
+	{"agent_invoked", "CASE WHEN " + pulledJobFinal + " THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END", ""},
+	{"worktree_path", "COALESCE(excluded.worktree_path, review_jobs.worktree_path)", "COALESCE(review_jobs.worktree_path, '') IS COALESCE(COALESCE(excluded.worktree_path, review_jobs.worktree_path), '')"},
+	{"source", "COALESCE(excluded.source, review_jobs.source)", "COALESCE(review_jobs.source, '') IS COALESCE(COALESCE(excluded.source, review_jobs.source), '')"},
+	{"min_severity", "excluded.min_severity", "COALESCE(review_jobs.min_severity, '') IS COALESCE(excluded.min_severity, '')"},
+	{"backup_agent", "excluded.backup_agent", "COALESCE(review_jobs.backup_agent, '') IS COALESCE(excluded.backup_agent, '')"},
+	{"backup_model", "excluded.backup_model", "COALESCE(review_jobs.backup_model, '') IS COALESCE(excluded.backup_model, '')"},
+	{"panel_run_uuid", "excluded.panel_run_uuid", ""},
+	{"panel_role", "excluded.panel_role", "COALESCE(review_jobs.panel_role, '') IS COALESCE(excluded.panel_role, '')"},
+	{"panel_name", "excluded.panel_name", "COALESCE(review_jobs.panel_name, '') IS COALESCE(excluded.panel_name, '')"},
+	{"panel_member_name", "excluded.panel_member_name", "COALESCE(review_jobs.panel_member_name, '') IS COALESCE(excluded.panel_member_name, '')"},
+	{"panel_member_index", "excluded.panel_member_index", "COALESCE(review_jobs.panel_member_index, 0) IS COALESCE(excluded.panel_member_index, 0)"},
+	{"panel_member_config_json", "excluded.panel_member_config_json", "COALESCE(review_jobs.panel_member_config_json, '') IS COALESCE(excluded.panel_member_config_json, '')"},
+	{"non_voting", "excluded.non_voting", "COALESCE(review_jobs.non_voting, 0) IS COALESCE(excluded.non_voting, 0)"},
+	{"rubric_sha256", "excluded.rubric_sha256", ""},
+	{"updated_at", "excluded.updated_at", ""},
 }
 
 var upsertPulledJobSQL = func() string {
@@ -885,39 +1043,78 @@ var upsertPulledJobSQL = func() string {
 	unchanged := make([]string, 0, len(pulledJobUpdates))
 	for _, u := range pulledJobUpdates {
 		set = append(set, u.col+" = "+u.expr)
-		unchanged = append(unchanged, "review_jobs."+u.col+" IS "+u.expr)
+		if u.unchangedExpr != "" {
+			unchanged = append(unchanged, u.unchangedExpr)
+		} else {
+			unchanged = append(unchanged, "review_jobs."+u.col+" IS "+u.expr)
+		}
 	}
 	return `INSERT INTO review_jobs (
-			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked, attempt_dropped,
+			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, remapped_locally, status, agentic, agent_invoked, attempt_dropped,
 			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
 			worktree_path, source, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
 			source_machine_id, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			` + strings.Join(set, ",\n\t\t\t") + `,
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
 			synced_at = ?
-		WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
-			OR ` + storage.SqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + storage.SqliteNormalizedTimestampExpr("excluded.updated_at") + `)
-		AND NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
+		WHERE NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
 }()
 
+func isTerminalJobStatus(status string) bool {
+	switch status {
+	case "done", "failed", "canceled", "skipped", "applied", "rebased":
+		return true
+	default:
+		return false
+	}
+}
+
+func timePtrEqualMicros(localRaw sql.NullString, incoming *time.Time) bool {
+	localValid := localRaw.Valid && localRaw.String != ""
+	incomingValid := incoming != nil && !incoming.IsZero()
+	if !localValid && !incomingValid {
+		return true
+	}
+	if !localValid || !incomingValid {
+		return false
+	}
+	localTime := storage.ParseSQLiteTime(localRaw.String)
+	if localTime.IsZero() {
+		return false
+	}
+	return localTime.UTC().Truncate(time.Microsecond).Equal(incoming.UTC().Truncate(time.Microsecond))
+}
+
 func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID int64, commitID *int64) (bool, error) {
-	now := storage.PreciseTimestampAt(time.Now())
+	nowTime := time.Now().UTC()
+	now := storage.PreciseTimestampAt(nowTime)
+	// Always stamp synced_at with the local clock so the reviews_job_synced_at
+	// trigger never propagates a future PostgreSQL clock into reviews.job_synced_at.
+	syncedAt := now
 	dirtyFilesJSON, err := storage.EncodeDirtyFiles(j.DirtyFiles)
 	if err != nil {
 		return false, err
 	}
-	var enqueuedAt string
+	var enqueuedAt, localStatus, localUpdatedAt, localSyncedAt, localGitRef, localPatchID, localError string
+	var localStartedAt, localFinishedAt sql.NullString
+	var localCommitID sql.NullInt64
 	var localID int64
 	var sourceMachineID uuid.UUID
 	var localReviewUUID sql.NullString
-	var pendingReview bool
-	err = s.queryRow(ctx, `SELECT j.id, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'), rv.uuid,
+	var pendingReview, localRemapped, locallyOwned bool
+	err = s.queryRow(ctx, `SELECT j.id, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
+		j.status, COALESCE(j.updated_at, ''), COALESCE(j.synced_at, ''), j.remapped_locally,
+		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
+		COALESCE(j.git_ref, ''), j.commit_id, COALESCE(j.patch_id, ''), COALESCE(j.error, ''), j.started_at, j.finished_at,
+		rv.uuid,
 		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`, j.UUID).
-		Scan(&localID, &enqueuedAt, &sourceMachineID, &localReviewUUID, &pendingReview)
+		Scan(&localID, &enqueuedAt, &sourceMachineID, &localStatus, &localUpdatedAt, &localSyncedAt, &localRemapped,
+			&locallyOwned, &localGitRef, &localCommitID, &localPatchID, &localError, &localStartedAt, &localFinishedAt,
+			&localReviewUUID, &pendingReview)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("find pulled job attempt: %w", err)
 	}
@@ -925,6 +1122,85 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	if err == nil && attemptOrder > 0 {
 		return false, nil
 	}
+
+	effectiveStatus := j.Status
+	effectiveGitRef := j.GitRef
+	effectiveCommitID := commitID
+	effectivePatchID := j.PatchID
+	effectiveError := j.Error
+	effectiveRemappedLocally := 0
+	effectiveEnqueuedAt := j.EnqueuedAt.Format(time.RFC3339Nano)
+	effectiveStartedAt := nullTimeStr(j.StartedAt)
+	effectiveFinishedAt := nullTimeStr(j.FinishedAt)
+	effectiveUpdatedAt := j.UpdatedAt.Format(time.RFC3339Nano)
+	if s.machineID != uuid.Nil() && j.SourceMachineID == s.machineID && j.UpdatedAt.After(nowTime) {
+		// Keep own-machine pulled jobs at or below local synced_at so a fast
+		// PostgreSQL clock cannot queue a re-push loop.
+		effectiveUpdatedAt = now
+	}
+
+	if localID != 0 && attemptOrder == 0 {
+		// Never overwrite pending local edits on this machine's own terminal
+		// attempt (e.g., token usage, rubric digest, or a local remap awaiting
+		// push). Foreign jobs are not pushed for updated_at > synced_at and
+		// preserve their local remap / applied state below instead.
+		if locallyOwned && isTerminalJobStatus(localStatus) && (localSyncedAt == "" ||
+			storage.ParseSQLiteTime(localUpdatedAt).After(storage.ParseSQLiteTime(localSyncedAt))) {
+			return false, nil
+		}
+		// Preserve local fix application state ('applied'/'rebased') when
+		// PostgreSQL sends the synced 'done' representation of the same attempt.
+		if (localStatus == "applied" || localStatus == "rebased") && j.Status == "done" {
+			effectiveStatus = localStatus
+		}
+		// Keep a local rebase remap when the incoming row is the same attempt
+		// for the same patch.
+		if localRemapped && (j.PatchID == "" || localPatchID == "" || j.PatchID == localPatchID) {
+			effectiveGitRef = localGitRef
+			if localCommitID.Valid {
+				id := localCommitID.Int64
+				effectiveCommitID = &id
+			} else {
+				effectiveCommitID = nil
+			}
+			if localPatchID != "" {
+				effectivePatchID = localPatchID
+			}
+			effectiveRemappedLocally = 1
+		}
+		// Preserve raw SQLite error text when PostgreSQL only sanitized invalid UTF-8 / NUL bytes.
+		if localError != "" && sanitizePostgresText(localError) == j.Error {
+			effectiveError = localError
+		}
+		// Preserve existing local timestamp formatting when equal at
+		// PostgreSQL's microsecond precision so echoes of own jobs are no-ops.
+		effectiveEnqueuedAt = enqueuedAt
+		if timePtrEqualMicros(localStartedAt, j.StartedAt) {
+			if localStartedAt.Valid {
+				effectiveStartedAt = localStartedAt.String
+			} else {
+				effectiveStartedAt = nil
+			}
+		}
+		if timePtrEqualMicros(localFinishedAt, j.FinishedAt) {
+			if localFinishedAt.Valid {
+				effectiveFinishedAt = localFinishedAt.String
+			} else {
+				effectiveFinishedAt = nil
+			}
+		}
+		// For this machine's own job, PostgreSQL's clock_timestamp() differs
+		// from local updated_at even when nothing changed. Keep local updated_at
+		// and synced_at so a pull of an own-machine update neither triggers a
+		// re-push nor trips review_job_synced_update into a spurious metadata push.
+		if locallyOwned && localUpdatedAt != "" {
+			effectiveUpdatedAt = localUpdatedAt
+		}
+		if locallyOwned && localSyncedAt != "" {
+			syncedAt = localSyncedAt
+		}
+	}
+
 	keepReview := false
 	if localID != 0 && attemptOrder < 0 && (j.Status == "done" || j.Status == "applied" || j.Status == "rebased") {
 		// Upload limits and edits after the final push query can leave pending
@@ -935,13 +1211,13 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		}
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
 	}
-	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, commitID, j.GitRef, storage.NullString(j.Branch), storage.NullString(j.SessionID), storage.NullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, storage.NullString(j.Model), storage.NullString(j.Provider), storage.NullString(j.RequestedModel), storage.NullString(j.RequestedProvider), j.Reasoning, j.JobType,
-		j.ReviewType, storage.NullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.AttemptDropped, j.EnqueuedAt.Format(time.RFC3339Nano),
-		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
-		storage.NullString(dirtyFilesJSON), storage.NullString(j.Error), storage.NullString(j.TokenUsage),
+	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, effectiveCommitID, effectiveGitRef, storage.NullString(j.Branch), storage.NullString(j.SessionID), storage.NullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, storage.NullString(j.Model), storage.NullString(j.Provider), storage.NullString(j.RequestedModel), storage.NullString(j.RequestedProvider), j.Reasoning, j.JobType,
+		j.ReviewType, storage.NullString(effectivePatchID), effectiveRemappedLocally, effectiveStatus, j.Agentic, j.AgentInvoked, j.AttemptDropped, effectiveEnqueuedAt,
+		effectiveStartedAt, effectiveFinishedAt,
+		storage.NullString(dirtyFilesJSON), storage.NullString(effectiveError), storage.NullString(j.TokenUsage),
 		storage.NullString(j.WorktreePath), storage.NullString(j.Source), storage.NormalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
 		j.PanelRunUUID, storage.NullString(j.PanelRole), storage.NullString(j.PanelName), storage.NullString(j.PanelMemberName), j.PanelMemberIndex, storage.NullString(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
-		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.Attempts.Active[localID] != nil, now, attemptOrder < 0)
+		j.SourceMachineID, effectiveUpdatedAt, syncedAt, s.db.Attempts.Active[localID] != nil, syncedAt)
 	if err != nil {
 		return false, err
 	}
@@ -966,20 +1242,34 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	}
 	// Content follows the job row: a pulled change, such as a rerun's new
 	// prompt, replaces the local payload. A replay of an unchanged job writes
-	// nothing, so a prompt removed by retention stays removed. If the job does
-	// change, the next retention pass removes its prompt again when it is old.
-	diff := ""
+	// nothing, so a prompt removed by retention stays removed. On a same-attempt
+	// update, keep raw SQLite bytes when PostgreSQL only holds their sanitized copy.
+	promptToStore := j.Prompt
+	diffToStore := ""
 	if j.DiffContent != nil {
-		diff = *j.DiffContent
+		diffToStore = *j.DiffContent
 	}
-	if rows > 0 && (j.Prompt != "" || diff != "") {
+	if rows > 0 && localID != 0 && attemptOrder == 0 && (promptToStore != "" || diffToStore != "") {
+		var localPrompt, localDiff sql.NullString
+		if err := s.queryRow(ctx, `SELECT zstd_decompress(prompt), zstd_decompress(diff_content) FROM job_content WHERE job_id = ?`, localID).
+			Scan(&localPrompt, &localDiff); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("read local job content: %w", err)
+		}
+		if localPrompt.Valid && localPrompt.String != "" && sanitizePostgresText(localPrompt.String) == promptToStore {
+			promptToStore = ""
+		}
+		if localDiff.Valid && localDiff.String != "" && sanitizePostgresText(localDiff.String) == diffToStore {
+			diffToStore = ""
+		}
+	}
+	if rows > 0 && (promptToStore != "" || diffToStore != "") {
 		if _, err := s.exec(ctx, `
 			INSERT INTO job_content (job_id, prompt, diff_content)
 			SELECT id, zstd_compress(?), zstd_compress(?) FROM review_jobs WHERE uuid = ?
 			ON CONFLICT(job_id) DO UPDATE SET
 				prompt = COALESCE(excluded.prompt, job_content.prompt),
 				diff_content = COALESCE(excluded.diff_content, job_content.diff_content)`,
-			j.Prompt, diff, j.UUID); err != nil {
+			promptToStore, diffToStore, j.UUID); err != nil {
 			return false, fmt.Errorf("store pulled job content: %w", err)
 		}
 	}
@@ -1005,19 +1295,64 @@ func upsertPulledReview(db *storage.DB, r PulledReview) (bool, error) {
 	})
 }
 
+func jsonContentEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	va := jsontext.Value(a)
+	vb := jsontext.Value(b)
+	if err := va.Canonicalize(); err != nil {
+		return false
+	}
+	if err := vb.Canonicalize(); err != nil {
+		return false
+	}
+	return string(va) == string(vb)
+}
+
+func isLegacyStructuredJSON(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	doc, err := structuredreview.Decode(jsontext.Value(raw))
+	return err == nil && doc.Legacy != nil
+}
+
+func nullIntPtrEqual(local sql.NullInt64, incoming *int) bool {
+	if incoming == nil {
+		return true // COALESCE preserves existing local value
+	}
+	return local.Valid && int(local.Int64) == *incoming
+}
+
 func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (bool, error) {
 	// First, find the job_id by uuid
 	var jobID int64
 	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt string
-	var locallyOwned, hasReview, sameReview, pendingReview bool
+	var localClosedUpdatedAt, localOutput, localStructured string
+	var localClosedBy, localUpdatedBy sql.Null[uuid.UUID]
+	var localVerdict sql.NullBool
+	var localReviewedCount, localExcludedCount sql.NullInt64
+	var locallyOwned, hasReview, sameReview, pendingReview, localClosed bool
 	var sourceMachineID uuid.UUID
 	err := s.queryRow(ctx, `SELECT j.id, j.job_type, COALESCE(j.min_severity, ''), j.enqueued_at, j.status,
 		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
-		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''), COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
+		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''),
+		COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
+		COALESCE(rv.synced_at IS NULL, 0),
+		COALESCE(rv.closed, 0), COALESCE(rv.closed_updated_at, ''), NULLIF(rv.closed_updated_by_machine_id, ''),
+		COALESCE(rv.output, ''), COALESCE(rv.structured_output, ''), rv.verdict_bool,
+		rv.reviewed_file_count, rv.excluded_file_count, NULLIF(rv.updated_by_machine_id, '')
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`,
 		r.UUID, r.JobUUID).Scan(&jobID, &jobType, &threshold, &enqueuedAt, &status,
-		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview)
+		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt,
+		&sourceMachineID, &pendingReview,
+		&localClosed, &localClosedUpdatedAt, &localClosedBy,
+		&localOutput, &localStructured, &localVerdict,
+		&localReviewedCount, &localExcludedCount, &localUpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Job doesn't exist locally - skip this review (orphaned)
 		return false, nil
@@ -1037,21 +1372,14 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// The executor owns the current result. A peer may edit that same review,
 	// but cannot replace it with a previous attempt or resurrect a review for
 	// an unfinished/failed local attempt after its job has been uploaded.
-	if locallyOwned && !sameReview && (hasReview || status != "done") {
-		return false, nil
-	}
-	if sameReview && pendingReview {
-		// A user can edit after the push phase or while parents are pulling.
-		// Keep that edit queued instead of replacing it with a server snapshot.
-		return false, nil
-	}
-	// SQLite datetime() discards subsecond precision. Compare the stored
-	// timestamp directly so edits uploaded in the same second still arrive.
-	if sameReview && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+	// Once this machine's review has been pushed, allow converging to a newer
+	// canonical review for the same attempt (for example, when two machines
+	// sharing a copied machine_id both completed the same queued job).
+	if locallyOwned && !sameReview && (status != "done" || (hasReview && pendingReview)) {
 		return false, nil
 	}
 	if hasReview && !sameReview {
-		if storage.ParseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
+		if storage.ParseSQLiteTime(reviewCreatedAt).UTC().Truncate(time.Second).After(r.CreatedAt.UTC().Truncate(time.Second)) {
 			return false, nil
 		}
 	}
@@ -1078,23 +1406,11 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		}
 	}
 
-	if hasReview && !sameReview {
-		// Validate before deleting: an ignored Markdown-only row must leave
-		// the existing review intact even when other rows share this transaction.
-		if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID); err != nil {
-			return false, fmt.Errorf("replace pulled review attempt: %w", err)
-		}
-	}
+	incomingCloseAt, incomingCloseBy := effectiveReviewClosedState(
+		r.Closed, r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID,
+		r.CreatedAt, r.UpdatedAt, r.UpdatedByMachineID,
+	)
 
-	now := storage.PreciseTimestampAt(time.Now())
-	// A remote machine on an older release may have stored a verdict for
-	// output that never reviewed the code (an unreadable diff). Do not
-	// re-import that verdict; the row stays unrated here as it would locally.
-	// A NULL verdict normally keeps the local value on conflict, so an older
-	// sender that never sends verdict_bool cannot wipe a locally computed
-	// one. Two cases are the exception and must end unrated even if a legacy
-	// verdict was stored before: output that is not a review, and free-form
-	// task or insights output, which never carries a verdict locally either.
 	var verdictBool any
 	noVerdict := storage.IsFreeFormJobType(jobType) || (!storage.RequiresReviewDocument(jobType) && storage.ClassifyOutput(r.Output) != storage.OutputReviewed)
 	if r.VerdictBool != nil && !noVerdict {
@@ -1105,6 +1421,127 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	} else if r.VerdictBool == nil && !noVerdict {
 		verdictBool = storage.VerdictBoolFromOutput(r.Output)
 	}
+
+	effectiveClosed := r.Closed
+	effectiveCloseAt := incomingCloseAt
+	effectiveCloseBy := incomingCloseBy
+	effectiveOutput := r.Output
+	effectiveStructured := string(r.StructuredOutput)
+
+	if sameReview {
+		var localCloseAtPtr *time.Time
+		if localClosedUpdatedAt != "" {
+			t := storage.ParseSQLiteTime(localClosedUpdatedAt)
+			if !t.IsZero() {
+				localCloseAtPtr = &t
+			}
+		}
+		var localCloseByPtr *uuid.UUID
+		if localClosedBy.Valid {
+			localCloseByPtr = new(localClosedBy.V)
+		}
+		var localUpdatedByID uuid.UUID
+		if localUpdatedBy.Valid {
+			localUpdatedByID = localUpdatedBy.V
+		}
+		localCloseAt, localCloseByResolved := effectiveReviewClosedState(
+			localClosed, localCloseAtPtr, localCloseByPtr,
+			storage.ParseSQLiteTime(reviewCreatedAt), storage.ParseSQLiteTime(reviewUpdatedAt), localUpdatedByID,
+		)
+		closeCmp := compareReviewCloseState(localCloseAt, localCloseByResolved, incomingCloseAt, incomingCloseBy)
+		localHasNonLegacy := localStructured != "" && !isLegacyStructuredJSON(localStructured)
+
+		// Compare against PostgreSQL-sanitized local text so echoing a review
+		// whose raw SQLite bytes contain invalid UTF-8 / NUL does not overwrite
+		// the local copy with the sanitized mirror text.
+		localSanitizedOutput := sanitizePostgresText(localOutput)
+		outputChanged := r.Output != localSanitizedOutput
+		if !outputChanged && localOutput != r.Output {
+			effectiveOutput = localOutput
+		}
+		structuredChanged := false
+		if len(r.StructuredOutput) > 0 {
+			localSanitizedStructured := localStructured
+			if sanitized, err := sanitizePostgresStructuredOutput(jsontext.Value(localStructured)); err == nil && len(sanitized) > 0 {
+				localSanitizedStructured = string(sanitized)
+			}
+			structuredChanged = !jsonContentEqual(localSanitizedStructured, string(r.StructuredOutput))
+			if !structuredChanged && localStructured != "" {
+				effectiveStructured = localStructured
+			}
+		}
+
+		if pendingReview {
+			// Keep a local edit queued unless the server has a strictly newer close state.
+			if closeCmp >= 0 {
+				return false, nil
+			}
+			// If the local row also holds an unpushed conversion to non-legacy
+			// JSON, merge only the newer close state and keep synced_at NULL.
+			if legacyDocument && localHasNonLegacy {
+				_, err := s.exec(ctx, `
+					UPDATE reviews
+					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?
+					WHERE uuid = ?`,
+					r.Closed, nullTimeStr(incomingCloseAt), incomingCloseBy, r.UUID)
+				if err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+		} else {
+			closeAccepted := closeCmp < 0 || (closeCmp == 0 && localClosed != r.Closed)
+			if !closeAccepted {
+				effectiveClosed = localClosed
+				effectiveCloseAt = localCloseAt
+				effectiveCloseBy = localCloseByResolved
+			}
+			if legacyDocument && localHasNonLegacy {
+				// Never downgrade a converted document to a legacy envelope;
+				// still apply a winning close state if one arrived.
+				if !closeAccepted {
+					return false, nil
+				}
+				now := storage.PreciseTimestampAt(time.Now())
+				_, err := s.exec(ctx, `
+					UPDATE reviews
+					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?, synced_at = ?
+					WHERE uuid = ?`,
+					effectiveClosed, nullTimeStr(effectiveCloseAt), effectiveCloseBy, now, r.UUID)
+				if err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+
+			// Skip no-op replays and echoes of this machine's own reviews.
+			closeChanged := closeAccepted
+			countsChanged := !nullIntPtrEqual(localReviewedCount, r.ReviewedFileCount) || !nullIntPtrEqual(localExcludedCount, r.ExcludedFileCount)
+			updatedByChanged := r.UpdatedByMachineID != uuid.Nil() && (!localUpdatedBy.Valid || localUpdatedBy.V != r.UpdatedByMachineID)
+			verdictChanged := false
+			if noVerdict {
+				verdictChanged = localVerdict.Valid
+			} else if verdictBool != nil {
+				want := verdictBool == 1
+				verdictChanged = !localVerdict.Valid || localVerdict.Bool != want
+			} else if legacyDocument {
+				verdictChanged = localVerdict.Valid
+			}
+			if !closeChanged && !structuredChanged && !outputChanged && !countsChanged && !verdictChanged && !updatedByChanged {
+				return false, nil
+			}
+		}
+	}
+
+	if hasReview && !sameReview {
+		// Validate before deleting: an ignored Markdown-only row must leave
+		// the existing review intact even when other rows share this transaction.
+		if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID); err != nil {
+			return false, fmt.Errorf("replace pulled review attempt: %w", err)
+		}
+	}
+
+	now := storage.PreciseTimestampAt(time.Now())
 	verdictOnConflict := "COALESCE(excluded.verdict_bool, reviews.verdict_bool)"
 	if legacyDocument {
 		verdictOnConflict = "excluded.verdict_bool"
@@ -1114,13 +1551,15 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 	result, err := s.exec(ctx, `
 		INSERT INTO reviews (
-			uuid, job_id, agent, output, closed,
+			uuid, job_id, agent, output, closed, closed_updated_at, closed_updated_by_machine_id,
 			verdict_bool, structured_output, reviewed_file_count, excluded_file_count,
 			updated_by_machine_id, created_at, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			closed = excluded.closed,
- output = excluded.output,
+			closed_updated_at = excluded.closed_updated_at,
+			closed_updated_by_machine_id = excluded.closed_updated_by_machine_id,
+			output = excluded.output,
 			verdict_bool = `+verdictOnConflict+`,
 			structured_output = COALESCE(excluded.structured_output, reviews.structured_output),
 			reviewed_file_count = COALESCE(excluded.reviewed_file_count, reviews.reviewed_file_count),
@@ -1129,8 +1568,8 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			updated_at = excluded.updated_at,
 			synced_at = ?
 			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
-	`, r.UUID, jobID, r.Agent, r.Output, r.Closed,
-		verdictBool, storage.NullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
+	`, r.UUID, jobID, r.Agent, effectiveOutput, effectiveClosed, nullTimeStr(effectiveCloseAt), effectiveCloseBy,
+		verdictBool, storage.NullString(effectiveStructured), r.ReviewedFileCount, r.ExcludedFileCount,
 		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
 	if err != nil {
 		return false, err

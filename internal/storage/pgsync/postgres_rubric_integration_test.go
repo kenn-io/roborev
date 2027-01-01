@@ -38,7 +38,7 @@ func TestIntegrationRubricDigestStorageRoundTrip(t *testing.T) { //nolint:parall
 		cursor := ""
 		var match *PulledJob
 		for match == nil {
-			pulled, next, err := pool.PullJobs(ctx, uuid.New(), cursor, 500)
+			pulled, next, err := pool.PullJobs(ctx, cursor, 500)
 			require.NoError(t, err)
 			require.NotEmpty(t, pulled, "job must be present in PostgreSQL pull")
 			for i := range pulled {

@@ -114,9 +114,9 @@ func preparePullPlans(t *testing.T, pool *PgPool) (pgx.Tx, []pullPlanProbe) {
 	return tx, probes
 }
 
-func (p pullPlanProbe) explain(t *testing.T, tx pgx.Tx, machineID uuid.UUID, cursor string) []byte {
+func (p pullPlanProbe) explain(t *testing.T, tx pgx.Tx, cursor string) []byte {
 	t.Helper()
-	query := fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s('%s', %s, 100)", p.name, machineID, cursor)
+	query := fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s(%s, 100)", p.name, cursor)
 	var raw []byte
 	require.NoError(t, tx.QueryRow(t.Context(), query).Scan(&raw))
 	return raw
@@ -143,7 +143,7 @@ func TestIntegration_PullCursorPlans(t *testing.T) { //nolint:paralleltest // sh
 			cursorQuery := fmt.Sprintf("SELECT %s, id FROM %s ORDER BY %s, id OFFSET 1000 LIMIT 1", tc.column, tc.table, tc.column)
 			require.NoError(t, tx.QueryRow(ctx, cursorQuery).Scan(&cursorTime, &cursorID))
 			cursor := fmt.Sprintf("'%s', %d", cursorTime.Format(time.RFC3339Nano), cursorID)
-			raw := tc.explain(t, tx, uuid.New(), cursor)
+			raw := tc.explain(t, tx, cursor)
 			assertPullPlanBounded(t, raw)
 		})
 	}
@@ -154,11 +154,11 @@ func TestIntegration_PullReviewsPagesPastUnknownJobs(t *testing.T) { //nolint:pa
 	pool := newIntegrationEnv(t).Pool
 	seedPullHistory(t, pool, 8)
 	ctx := t.Context()
-	jobs, _, err := pool.PullJobs(ctx, uuid.New(), "", 100)
+	jobs, _, err := pool.PullJobs(ctx, "", 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 8)
 	known := map[uuid.UUID]struct{}{jobs[0].UUID: {}, jobs[6].UUID: {}}
-	reviews, cursor, err := pool.PullReviews(ctx, uuid.New(), known, "", 2)
+	reviews, cursor, err := pool.PullReviews(ctx, known, "", 2)
 	require.NoError(t, err)
 	require.Len(t, reviews, 2)
 	assert.Equal(jobs[0].UUID, reviews[0].JobUUID)
@@ -169,17 +169,17 @@ func TestIntegration_PullReviewsPagesPastUnknownJobs(t *testing.T) { //nolint:pa
 	assert.Equal(formatTimestampIDCursor(updated, id), cursor)
 
 	// A short result still ends at the last known parent, before the tail.
-	reviews, shortCursor, err := pool.PullReviews(ctx, uuid.New(), known, "", 3)
+	reviews, shortCursor, err := pool.PullReviews(ctx, known, "", 3)
 	require.NoError(t, err)
 	assert.Len(reviews, 2)
 	assert.Equal(cursor, shortCursor)
-	reviews, unchanged, err := pool.PullReviews(ctx, uuid.New(), known, cursor, 2)
+	reviews, unchanged, err := pool.PullReviews(ctx, known, cursor, 2)
 	require.NoError(t, err)
 	assert.Empty(reviews)
 	assert.Equal(cursor, unchanged)
 
 	known[jobs[7].UUID] = struct{}{}
-	reviews, next, err := pool.PullReviews(ctx, uuid.New(), known, cursor, 2)
+	reviews, next, err := pool.PullReviews(ctx, known, cursor, 2)
 	require.NoError(t, err)
 	require.Len(t, reviews, 1)
 	assert.Equal(jobs[7].UUID, reviews[0].JobUUID)
@@ -203,10 +203,7 @@ func TestIntegration_PullJobsPagesTiedTimestamps(t *testing.T) { //nolint:parall
 	require.NoError(t, rows.Err())
 	rows.Close()
 	require.Len(t, ids, 8)
-	machineID := uuid.New()
 	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET updated_at = '2026-02-01'::timestamptz`)
-	require.NoError(t, err)
-	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET source_machine_id = $1 WHERE uuid = $2`, machineID, ids[1])
 	require.NoError(t, err)
 	_, err = pool.pool.Exec(ctx, `INSERT INTO commits (repo_id, sha, author, subject, timestamp)
 		SELECT repo_id, 'commit-sha', 'author', 'subject', enqueued_at FROM review_jobs WHERE uuid = $1`, ids[0])
@@ -217,7 +214,7 @@ func TestIntegration_PullJobsPagesTiedTimestamps(t *testing.T) { //nolint:parall
 	var pulled []PulledJob
 	cursor := ""
 	for {
-		page, next, err := pool.PullJobs(ctx, machineID, cursor, 3)
+		page, next, err := pool.PullJobs(ctx, cursor, 3)
 		require.NoError(t, err)
 		pulled = append(pulled, page...)
 		if len(page) < 3 {
@@ -226,12 +223,12 @@ func TestIntegration_PullJobsPagesTiedTimestamps(t *testing.T) { //nolint:parall
 		require.NotEqual(t, cursor, next)
 		cursor = next
 	}
-	require.Len(t, pulled, 7)
+	require.Len(t, pulled, 8)
 	var got []uuid.UUID
 	for _, job := range pulled {
 		got = append(got, job.UUID)
 	}
-	assert.Equal([]uuid.UUID{ids[0], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7]}, got)
+	assert.Equal(ids, got)
 	assert.Equal("commit-sha", pulled[0].CommitSHA)
 	assert.Equal("author", pulled[0].CommitAuthor)
 	assert.Empty(pulled[1].CommitSHA)
@@ -239,12 +236,11 @@ func TestIntegration_PullJobsPagesTiedTimestamps(t *testing.T) { //nolint:parall
 
 func TestIntegration_PullCachedPlansAfterPeerArrives(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	pool := newIntegrationEnv(t).Pool
-	owner := seedPullHistory(t, pool, 10000)
+	seedPullHistory(t, pool, 10000)
 	ctx := t.Context()
 	tx, err := pool.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback(context.WithoutCancel(ctx))) }()
-	peer := uuid.New()
 	for _, tc := range []struct{ name, table, query string }{
 		{"responses", "responses", pgPullResponsesQuery},
 		{"assignments", "experiment_assignments", pgPullExperimentAssignmentsQuery},
@@ -257,17 +253,14 @@ func TestIntegration_PullCachedPlansAfterPeerArrives(t *testing.T) { //nolint:pa
 			var cursorTime time.Time
 			var cursorID int64
 			require.NoError(t, tx.QueryRow(ctx, "SELECT inserted_at, id FROM "+tc.table+" ORDER BY inserted_at, id OFFSET 5100 LIMIT 1").Scan(&cursorTime, &cursorID))
-			args := fmt.Sprintf("'%s', '%s', %d, 100", owner, cursorTime.Format(time.RFC3339Nano), cursorID)
+			args := fmt.Sprintf("'%s', %d, 100", cursorTime.Format(time.RFC3339Nano), cursorID)
 			for range 6 {
 				rows, err := tx.Query(ctx, "EXECUTE cached_"+tc.name+"("+args+")")
 				require.NoError(t, err)
-				hasRow := rows.Next()
+				require.True(t, rows.Next())
 				rows.Close()
 				require.NoError(t, rows.Err())
-				require.False(t, hasRow)
 			}
-			_, err = tx.Exec(ctx, "UPDATE "+tc.table+" SET source_machine_id = $1 WHERE id > (SELECT id FROM "+tc.table+" ORDER BY inserted_at, id OFFSET 5000 LIMIT 1)", peer)
-			require.NoError(t, err)
 			for _, mode := range []string{"auto", "force_generic_plan"} {
 				t.Run(mode, func(t *testing.T) {
 					_, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)

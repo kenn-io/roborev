@@ -20,9 +20,7 @@ func TestIntegration_PullFailureKeepsCursorAndRetries(t *testing.T) { //nolint:p
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 102)
 	db := testutil.OpenTestDB(t)
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	_, pageCursor, err := env.Pool.PullJobs(t.Context(), machineID, "", 100)
+	_, pageCursor, err := env.Pool.PullJobs(t.Context(), "", 100)
 	require.NoError(t, err)
 	worker := NewSyncWorker(db, testSyncConfig())
 	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN (SELECT count(*) FROM review_jobs) = 101 BEGIN SELECT RAISE(ABORT, 'injected job failure'); END`)
@@ -95,9 +93,9 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&count))
 		assert.Equal(t, want, count, table)
 	}
-	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET agent = 'updated', updated_at = updated_at + interval '1 hour' WHERE uuid = md5('job-1')::uuid;
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET agent = 'updated', updated_at = clock_timestamp() + interval '1 second' WHERE uuid = md5('job-1')::uuid;
 		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, enqueued_at, updated_at, source_machine_id)
-		SELECT md5('job-3')::uuid, repo_id, 'later', 'test', 'done', updated_at + interval '2 hours', updated_at + interval '2 hours', source_machine_id FROM review_jobs WHERE uuid = md5('job-1')::uuid;
+		SELECT md5('job-3')::uuid, repo_id, 'later', 'test', 'done', clock_timestamp() + interval '2 seconds', clock_timestamp() + interval '2 seconds', source_machine_id FROM review_jobs WHERE uuid = md5('job-1')::uuid;
 		INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, structured_output, job_enqueued_at, job_source_machine_id, updated_by_machine_id, created_at, updated_at)
 		SELECT md5('review-3')::uuid, j.uuid, r.agent, r.prompt, r.output, r.structured_output, j.enqueued_at, j.source_machine_id, j.source_machine_id, j.updated_at, j.updated_at FROM reviews r, review_jobs j WHERE r.uuid = md5('review-1')::uuid AND j.uuid = md5('job-3')::uuid;
 		INSERT INTO responses (uuid, job_uuid, responder, response, source_machine_id, created_at, inserted_at)

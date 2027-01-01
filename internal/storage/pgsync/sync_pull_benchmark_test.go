@@ -55,15 +55,18 @@ func BenchmarkPulledRows(b *testing.B) {
 		require.NoError(b, err)
 		b.StartTimer()
 		for _, j := range jobs {
-			require.NoError(b, worker.pullJob(b.Context(), session, j))
+			_, err := worker.pullJob(b.Context(), session, j)
+			require.NoError(b, err)
 		}
 		require.NoError(b, session.commit(b.Context()))
 		for _, r := range reviews {
-			require.NoError(b, worker.pullReview(b.Context(), session, r))
+			_, err := worker.pullReview(b.Context(), session, r)
+			require.NoError(b, err)
 		}
 		require.NoError(b, session.commit(b.Context()))
 		for _, r := range responses {
-			require.NoError(b, worker.pullResponse(b.Context(), session, r))
+			_, err := worker.pullResponse(b.Context(), session, r)
+			require.NoError(b, err)
 		}
 		require.NoError(b, session.commit(b.Context()))
 		b.StopTimer()

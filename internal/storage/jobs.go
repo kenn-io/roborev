@@ -1623,7 +1623,7 @@ func (db *DB) completeJob(
 		if err != nil || digest != source.ContentDigest {
 			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, PreciseTimestampAt(finished)); err != nil {
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, finished); err != nil {
 			return err
 		}
 	}
@@ -1967,7 +1967,7 @@ func (db *DB) ReenqueueJobWithRequest(
 	// the same reason.
 	result, err := conn.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL,
+		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, remapped_locally = 0, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
 		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
@@ -2721,7 +2721,7 @@ func (db *DB) RemapJobGitRef(
 	now := time.Now().Format(time.RFC3339)
 	result, err := db.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?
+		SET git_ref = ?, commit_id = ?, patch_id = ?, remapped_locally = 1, updated_at = ?
 		WHERE git_ref = ? AND repo_id = ?
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
@@ -2832,7 +2832,7 @@ func (db *DB) remapJobs(
 	// another one's review would hold back the comments made on it here.
 	result, err := tx.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?,
+		SET git_ref = ?, commit_id = ?, patch_id = ?, remapped_locally = 1, updated_at = ?,
 			synced_at = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
 				THEN NULL ELSE synced_at END
 		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)

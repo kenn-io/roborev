@@ -561,8 +561,11 @@ func TestIntegrationMirrorResetRestoresRepairedReview(t *testing.T) { //nolint:p
 	require.NoError(t, err)
 	_, err = a.Worker.SyncNow()
 	require.NoError(t, err)
-	// A parent repush produces a mirror-authored review association repair.
-	_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET synced_at = NULL WHERE id = ?`, sourceID)
+	// A parent repush with a repaired enqueue timestamp produces a mirror-authored review association repair.
+	var enqueuedAt string
+	require.NoError(t, a.DB.QueryRowContext(t.Context(), `SELECT enqueued_at FROM review_jobs WHERE id = ?`, sourceID).Scan(&enqueuedAt))
+	repairedAt := storage.ParseSQLiteTime(enqueuedAt).Add(time.Microsecond)
+	_, err = a.DB.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = ?, synced_at = NULL WHERE id = ?`, storage.PreciseTimestampAt(repairedAt), sourceID)
 	require.NoError(t, err)
 	_, err = a.Worker.SyncNow()
 	require.NoError(t, err)

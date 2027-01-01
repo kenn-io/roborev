@@ -20,6 +20,7 @@ func TestPulledWritesWaitForWriter(t *testing.T) {
 			h := newSyncTestHelper(t)
 			job := h.createPendingJob("pull-contention")
 			storagetest.SetStatus(t, h.db, job.ID, storage.JobStatusDone)
+			require.NoError(t, MarkJobSynced(h.db, job.ID))
 			now := time.Now().UTC()
 			enqueuedAt := storedJobEnqueuedAt(t, h.db, job.ID)
 			owner := storedJobSourceMachineID(t, h.db, job.ID)

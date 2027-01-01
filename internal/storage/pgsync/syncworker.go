@@ -2,7 +2,9 @@ package pgsync
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -49,31 +51,60 @@ func syncConnectMessage(err error) string {
 
 // SyncWorker handles background synchronization between SQLite and PostgreSQL
 type SyncWorker struct {
-	db              *storage.DB
-	cfg             config.SyncConfig
-	pgPool          *PgPool
-	connectMessage  string
-	pgReachable     bool
-	healthCheckedAt time.Time
-	healthPinging   bool
-	healthCtx       context.Context //nolint:containedctx // owns probes for the current pool's lifetime
-	healthCancel    context.CancelFunc
-	stopCh          chan struct{}
-	doneCh          chan struct{}
-	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
-	syncMu          *semaphore.Weighted // queues sync operations in arrival order
-	connectMu       *semaphore.Weighted // serializes connect operations
-	running         bool
-	skipInitialSync bool  // when true, skip the immediate doSync on connect
-	working         bool  // protected by syncMu; requires a completed push and pull
-	passError       error // protected by syncMu; remote errors swallowed during push
-	resumeComments  int64 // protected by syncMu; comment scan after a capped manual push
-	onSyncFailed    func(string)
-	afterPullWrite  func()
-	afterPull       func()
-	pullWrote       bool // protected by syncMu
-	sourcesChecked  bool // protected by syncMu
-	afterReviewPush func([]string)
+	db                 *storage.DB
+	cfg                config.SyncConfig
+	pgPool             *PgPool
+	connectMessage     string
+	pgReachable        bool
+	healthCheckedAt    time.Time
+	healthPinging      bool
+	healthCtx          context.Context //nolint:containedctx // owns probes for the current pool's lifetime
+	healthCancel       context.CancelFunc
+	stopCh             chan struct{}
+	doneCh             chan struct{}
+	mu                 sync.Mutex          // protects running, pgPool, health state, instanceID, duplicateMachineID, and callbacks
+	syncMu             *semaphore.Weighted // queues sync operations in arrival order
+	connectMu          *semaphore.Weighted // serializes connect operations
+	running            bool
+	skipInitialSync    bool      // when true, skip the immediate doSync on connect
+	instanceID         uuid.UUID // ephemeral per-worker ID for duplicate machine_id detection
+	hostHash           string    // SHA-256 of local hostname (empty if unavailable)
+	duplicateMachineID bool      // true when another computer shares this machine_id
+	working            bool      // protected by syncMu; requires a completed push and pull
+	passError          error     // protected by syncMu; remote errors swallowed during push
+	resumeComments     int64     // protected by syncMu; comment scan after a capped manual push
+	onSyncFailed       func(string)
+	afterPullWrite     func()
+	afterPull          func()
+	pullWrote          bool // protected by syncMu
+	sourcesChecked     bool // protected by syncMu
+	afterReviewPush    func([]string)
+}
+
+const duplicateMachineIDWarning = "this machine ID is also used by another computer syncing to PostgreSQL"
+
+func hostIdentityHash() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(host))
+	return hex.EncodeToString(sum[:])
+}
+
+// DuplicateMachineWarning returns a warning when another computer has synced
+// with the same machine ID, or an empty string otherwise.
+func (w *SyncWorker) DuplicateMachineWarning() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.duplicateMachineID {
+		return ""
+	}
+	return duplicateMachineIDWarning
 }
 
 // SetOnSyncFailed registers a callback for the first failure of each outage.
@@ -253,12 +284,14 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *storage.DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:        db,
-		cfg:       cfg,
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
-		syncMu:    semaphore.NewWeighted(1),
-		connectMu: semaphore.NewWeighted(1),
+		db:         db,
+		cfg:        cfg,
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
+		syncMu:     semaphore.NewWeighted(1),
+		connectMu:  semaphore.NewWeighted(1),
+		instanceID: uuid.New(),
+		hostHash:   hostIdentityHash(),
 	}
 }
 
@@ -307,6 +340,7 @@ func (w *SyncWorker) Start() error {
 	w.doneCh = doneCh
 
 	w.running = true
+	w.instanceID = uuid.New()
 	// Snapshot skipInitialSync under lock so the goroutine reads
 	// an immutable copy — no race with a hypothetical late setter.
 	skipSync := w.skipInitialSync
@@ -499,6 +533,7 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	defer cancel()
 
 	w.passError = nil
+	w.touchMachine(ctx, pool)
 	stats := &SyncStats{}
 
 	// Push local changes (limited batches to ensure pull still runs)
@@ -801,7 +836,16 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 		return false, fmt.Errorf("get machine ID: %w", err)
 	}
 
-	if err := pool.RegisterMachine(ctx, machineID, w.cfg.MachineName); err != nil {
+	w.mu.Lock()
+	if w.instanceID == uuid.Nil() {
+		w.instanceID = uuid.New()
+	}
+	instanceID := w.instanceID
+	hostHash := w.hostHash
+	w.mu.Unlock()
+
+	duplicate, err := pool.RegisterMachineInstance(ctx, machineID, w.cfg.MachineName, instanceID, hostHash)
+	if err != nil {
 		pool.Close()
 		return false, fmt.Errorf("register machine: %w", err)
 	}
@@ -810,12 +854,36 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 	w.pgPool = pool
 	w.connectMessage = ""
 	w.pgReachable = true
+	w.duplicateMachineID = duplicate
 	w.healthCheckedAt = time.Now()
 	// The pool outlives this connection attempt and owns its health probes.
 	w.healthCtx, w.healthCancel = context.WithCancel(context.Background())
 	w.mu.Unlock()
 
 	return true, nil
+}
+
+func (w *SyncWorker) touchMachine(ctx context.Context, pool *PgPool) {
+	if w.db == nil || pool == nil {
+		return
+	}
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	instanceID := w.instanceID
+	hostHash := w.hostHash
+	w.mu.Unlock()
+	duplicate, err := pool.TouchMachineInstance(ctx, machineID, w.cfg.MachineName, instanceID, hostHash)
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	if w.pgPool == pool {
+		w.duplicateMachineID = duplicate
+	}
+	w.mu.Unlock()
 }
 
 // closePool requires w.mu to be held. Close the returned pool after unlocking.
@@ -833,6 +901,9 @@ func (w *SyncWorker) pingPool(ctx context.Context, pool *PgPool) error {
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := pool.Ping(pingCtx)
+	if err == nil {
+		w.touchMachine(pingCtx, pool)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.pgPool == pool {
@@ -972,6 +1043,7 @@ func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur
 	w.lockSync()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	w.touchMachine(ctx, pool)
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
@@ -1206,7 +1278,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
+		preparedJobs := w.prepareJobs(ctx, pool, cur, machineID, jobs)
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
@@ -1261,25 +1333,30 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
-		success, err := pool.BatchUpsertReviews(ctx, reviews)
+		success, serverStates, err := pool.batchUpsertReviewsWithState(ctx, reviews, machineID)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
 
 		// Only mark successfully synced reviews
 		var syncedReviews []SyncableReview
+		var syncedStates []*ReviewCloseState
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
 				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
+				syncedStates = append(syncedStates, serverStates[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
 				stats.Reviews++
 			}
 		}
 		if len(syncedReviews) > 0 {
-			if err := MarkReviewsSynced(w.db, syncedReviews); err != nil {
+			reconciled, err := reconcilePushedReviews(w.db, syncedReviews, syncedStates)
+			if err != nil {
 				log.Printf("Sync: failed to mark reviews synced: %v", err)
+			} else if reconciled {
+				w.notifyAfterPullWrite()
 			}
 		}
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
@@ -1403,7 +1480,7 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 
 // prepareJobs resolves PostgreSQL repo and commit IDs. The cursor remembers each
 // result, so a replayed batch skips lookups that already answered.
-func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) []JobWithPgIDs {
+func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, pusherMachineID uuid.UUID, jobs []SyncableJob) []JobWithPgIDs {
 	if cur.repoIDs == nil {
 		cur.repoIDs = make(map[string]int64)
 		cur.commitIDs = make(map[pgCommitKey]int64)
@@ -1466,7 +1543,7 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 			}
 			commitID = &id
 		}
-		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
+		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID, PusherMachineID: pusherMachineID})
 	}
 	return prepared
 }
@@ -1481,12 +1558,7 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
 	stats := pushPullStats{}
 
-	machineID, err := w.db.GetMachineID()
-	if err != nil {
-		return stats, fmt.Errorf("get machine ID: %w", err)
-	}
-
-	definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
+	definitions, err := pool.PullExperimentDefinitions(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
@@ -1512,13 +1584,16 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastJobCursor, "jobs", timestampIDCursors,
 		func(cursor string) ([]PulledJob, string, error) {
-			return pool.PullJobs(ctx, machineID, cursor, pullPageSize)
+			return pool.PullJobs(ctx, cursor, pullPageSize)
 		},
 		func(j PulledJob) error {
-			if err := w.pullJob(ctx, session, j); err != nil {
+			changed, err := w.pullJob(ctx, session, j)
+			if err != nil {
 				return fmt.Errorf("pull job %s: %w", j.UUID, err)
 			}
-			stats.Jobs++
+			if changed {
+				stats.Jobs++
+			}
 			return nil
 		}); err != nil {
 		return stats, err
@@ -1526,7 +1601,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastExperimentAssignmentCursor, "experiment assignments", timestampIDCursors,
 		func(cursor string) ([]storage.SyncableExperimentAssignment, string, error) {
-			return pool.PullExperimentAssignments(ctx, machineID, cursor, pullPageSize)
+			return pool.PullExperimentAssignments(ctx, cursor, pullPageSize)
 		},
 		func(assignment storage.SyncableExperimentAssignment) error {
 			if err := session.begin(ctx, false); err != nil {
@@ -1549,13 +1624,16 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 	if err := pullCursorPages(ctx, w, session, SyncStateLastReviewCursor, "reviews", timestampIDCursors,
 		func(cursor string) ([]PulledReview, string, error) {
-			return pool.PullReviews(ctx, machineID, knownJobUUIDs, cursor, pullPageSize)
+			return pool.PullReviews(ctx, knownJobUUIDs, cursor, pullPageSize)
 		},
 		func(r PulledReview) error {
-			if err := w.pullReview(ctx, session, r); err != nil {
+			changed, err := w.pullReview(ctx, session, r)
+			if err != nil {
 				return fmt.Errorf("pull review %s: %w", r.UUID, err)
 			}
-			stats.Reviews++
+			if changed {
+				stats.Reviews++
+			}
 			return nil
 		}); err != nil {
 		return stats, err
@@ -1563,13 +1641,16 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastResponseID, "responses", responseCursors,
 		func(cursor string) ([]PulledResponse, string, error) {
-			return pool.PullResponses(ctx, machineID, cursor, pullPageSize)
+			return pool.PullResponses(ctx, cursor, pullPageSize)
 		},
 		func(r PulledResponse) error {
-			if err := w.pullResponse(ctx, session, r); err != nil {
+			changed, err := w.pullResponse(ctx, session, r)
+			if err != nil {
 				return fmt.Errorf("pull response %s: %w", r.UUID, err)
 			}
-			stats.Responses++
+			if changed {
+				stats.Responses++
+			}
 			return nil
 		}); err != nil {
 		return stats, err
@@ -1772,49 +1853,66 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 }
 
 // pullJob inserts a pulled job into SQLite, creating repo/commit as needed
-func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) error {
+func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) (bool, error) {
 	if err := s.begin(ctx, true); err != nil {
-		return err
+		return false, err
 	}
 	var owner int64
-	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&owner)
+	var remappedLocally bool
+	var localPatchID, localEnqueuedAt string
+	var localSourceMachineID uuid.UUID
+	var localCommitID sql.NullInt64
+	err := s.queryRow(ctx, `SELECT repo_id, remapped_locally, COALESCE(patch_id, ''), enqueued_at,
+		COALESCE(source_machine_id, '00000000-0000-0000-0000-000000000000'), commit_id
+		FROM review_jobs WHERE uuid = ?`, j.UUID).
+		Scan(&owner, &remappedLocally, &localPatchID, &localEnqueuedAt, &localSourceMachineID, &localCommitID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return s.finishRow(false, fmt.Errorf("find job owner: %w", err))
+		return false, s.finishRow(false, fmt.Errorf("find job owner: %w", err))
 	}
 	repoID, err := s.resolvePulledRepo(ctx, storage.NewRepoIdentity(j.RepoIdentity, j.RepoIdentitySource), owner)
 	if err != nil {
-		return s.finishRow(false, fmt.Errorf("get or create repo: %w", err))
+		return false, s.finishRow(false, fmt.Errorf("get or create repo: %w", err))
 	}
+
+	// Keep the local commit when this machine remapped the same attempt's patch.
+	keepLocalRemap := owner != 0 && remappedLocally &&
+		compareJobAttempts(storage.ParseSQLiteTime(localEnqueuedAt), localSourceMachineID, j.EnqueuedAt, j.SourceMachineID) == 0 &&
+		(j.PatchID == "" || localPatchID == "" || j.PatchID == localPatchID)
 
 	// Get or create commit if we have one
 	var commitID *int64
-	if j.CommitSHA != "" {
+	if keepLocalRemap {
+		if localCommitID.Valid {
+			id := localCommitID.Int64
+			commitID = &id
+		}
+	} else if j.CommitSHA != "" {
 		id, changed, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp)
 		if err != nil {
-			return s.finishRow(false, fmt.Errorf("get or create commit: %w", err))
+			return false, s.finishRow(false, fmt.Errorf("get or create commit: %w", err))
 		}
 		commitID = &id
 		s.changed = s.changed || changed
 	}
 
 	changed, err := s.upsertPulledJob(ctx, j, repoID, commitID)
-	return s.finishRow(changed, err)
+	return changed, s.finishRow(changed, err)
 }
 
-func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
+func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) (bool, error) {
 	if err := s.begin(ctx, false); err != nil {
-		return err
+		return false, err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
-	return s.finishRow(changed, err)
+	return changed, s.finishRow(changed, err)
 }
 
-func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {
+func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) (bool, error) {
 	if err := s.begin(ctx, false); err != nil {
-		return err
+		return false, err
 	}
 	changed, err := s.upsertPulledResponse(ctx, response)
-	return s.finishRow(changed, err)
+	return changed, s.finishRow(changed, err)
 }
 
 // HealthCheck returns the health status of the sync worker

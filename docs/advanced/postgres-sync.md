@@ -1,7 +1,7 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2026-10-16
+last_edited: 2027-01-01
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
@@ -94,12 +94,17 @@ without exposing the host, user, password, or database.
 ## What Gets Synced
 
 - Completed jobs (done, failed, canceled)
-- Reviews with closed/open state
+- Reviews with closed/open state, resolved by the newest change timestamp so a
+    late offline close does not undo a newer reopen from another machine
 - Responses/notes
+- Experiment definitions and assignments
 - Review-search vectors, when `[search.embeddings]` is configured. See
     [shared vectors](/docs/search/#shared-vectors-across-synced-machines).
 
-Jobs in `queued` or `running` states remain local-only until they complete.
+Jobs in `queued` or `running` states remain local-only until they complete. When
+a commit is cleanly rebased on a machine that pulled its review from PostgreSQL,
+the local commit mapping is preserved across subsequent syncs for that review
+attempt.
 
 ## Credential Expansion
 
@@ -143,8 +148,10 @@ roborev automatically detects this and performs a full resync:
     table
 - On connection, roborev compares this ID with the last synced database
 - If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+- This triggers a complete bidirectional sync: all local data (including
+    reviews, comments, and experiment records previously synced from other or
+    retired machines) is pushed without overwriting newer data from the original
+    owning machine, and all remote data is pulled
 
 This means you can safely:
 
@@ -154,6 +161,17 @@ This means you can safely:
 
 The sync will never be left in an inconsistent state where it thinks data was
 synced but the target database doesn't have it.
+
+## Restoring Backups and Migrating Machines
+
+If you restore `~/.roborev/reviews.db` from an older backup, the next sync pulls
+back newer reviews, close-state changes, and comments carrying this machine's ID
+from PostgreSQL without needing a manual reset.
+
+If you copy `~/.roborev` to a second machine (for example with Migration
+Assistant) and both machines stay active with the same machine ID, sync still
+exchanges reviews in both directions and `roborev sync status` reports a warning
+so you can clear or regenerate the second machine's local database.
 
 ## See Also
 

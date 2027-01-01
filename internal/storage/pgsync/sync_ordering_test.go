@@ -653,15 +653,18 @@ func TestUpsertPulledReviewRefreshesSortKeys(t *testing.T) {
 		UUID: storagetest.TestUUID("pulled-review-sort"), JobUUID: *job.UUID, Agent: "test",
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
 		StructuredOutput: []byte(storagetest.SortDoc("high")), VerdictBool: new(false), Closed: true,
-		CreatedAt: now, UpdatedAt: now, UpdatedByMachineID: storagetest.TestUUID("pulled-review-sort-peer"),
+		ClosedUpdatedAt: &now,
+		CreatedAt:       now, UpdatedAt: now, UpdatedByMachineID: storagetest.TestUUID("pulled-review-sort-peer"),
 	}
 	require.NoError(t, UpsertPulledReview(h.db, review))
 	check("F", 1, 100_000_000)
 
+	reopenedAt := now.Add(time.Second)
 	review.StructuredOutput = []byte(storagetest.SortDoc("low"))
 	review.VerdictBool = new(true)
 	review.Closed = false
-	review.UpdatedAt = now.Add(time.Second)
+	review.ClosedUpdatedAt = &reopenedAt
+	review.UpdatedAt = reopenedAt
 	require.NoError(t, UpsertPulledReview(h.db, review))
 	check("P", 0, 1)
 }

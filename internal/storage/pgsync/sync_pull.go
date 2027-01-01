@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"uuid"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -13,13 +14,14 @@ import (
 // pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
-	db      *storage.DB
-	conn    *sql.Conn
-	active  bool
-	jobs    bool
-	changed bool
-	cancels []func()
-	notify  func()
+	db        *storage.DB
+	conn      *sql.Conn
+	machineID uuid.UUID
+	active    bool
+	jobs      bool
+	changed   bool
+	cancels   []func()
+	notify    func()
 }
 
 func newPullSession(ctx context.Context, db *storage.DB) (*pullSession, error) {
@@ -27,7 +29,9 @@ func newPullSession(ctx context.Context, db *storage.DB) (*pullSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pullSession{db: db, conn: conn}, nil
+	var machineID uuid.UUID
+	_ = conn.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = 'machine_id'`).Scan(&machineID)
+	return &pullSession{db: db, conn: conn, machineID: machineID}, nil
 }
 
 // pullOne runs one row in its own transaction for callers outside the sync worker.

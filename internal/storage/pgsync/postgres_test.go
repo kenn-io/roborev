@@ -139,7 +139,7 @@ func TestIntegration_PullReviewsFiltersByKnownJobs(t *testing.T) { //nolint:para
 	})
 
 	t.Run("empty knownJobUUIDs returns empty and preserves cursor", func(t *testing.T) {
-		reviews, newCursor, err := pool.PullReviews(ctx, machineID, map[uuid.UUID]struct{}{}, "", 100)
+		reviews, newCursor, err := pool.PullReviews(ctx, map[uuid.UUID]struct{}{}, "", 100)
 		require.NoError(t, err, "PullReviews failed: %v")
 
 		assert.Empty(t, reviews)
@@ -148,7 +148,7 @@ func TestIntegration_PullReviewsFiltersByKnownJobs(t *testing.T) { //nolint:para
 
 	t.Run("filters to only known job UUIDs", func(t *testing.T) {
 		// Only request reviews for job1
-		reviews, _, err := pool.PullReviews(ctx, machineID, map[uuid.UUID]struct{}{jobUUID1: {}}, "", 100)
+		reviews, _, err := pool.PullReviews(ctx, map[uuid.UUID]struct{}{jobUUID1: {}}, "", 100)
 		require.NoError(t, err, "PullReviews failed: %v")
 
 		assert.Len(t, reviews, 1)
@@ -157,14 +157,14 @@ func TestIntegration_PullReviewsFiltersByKnownJobs(t *testing.T) { //nolint:para
 
 	t.Run("cursor does not skip reviews for later-known jobs", func(t *testing.T) {
 		// First pull with only job1 known - gets review1, advances cursor
-		reviews1, cursor1, err := pool.PullReviews(ctx, machineID, map[uuid.UUID]struct{}{jobUUID1: {}}, "", 100)
+		reviews1, cursor1, err := pool.PullReviews(ctx, map[uuid.UUID]struct{}{jobUUID1: {}}, "", 100)
 		require.NoError(t, err, "First PullReviews failed: %v")
 
 		assert.Len(t, reviews1, 1)
 
 		// Second pull with both jobs known - should still get review2
 		// even though cursor advanced past review1's timestamp
-		reviews2, _, err := pool.PullReviews(ctx, machineID, map[uuid.UUID]struct{}{jobUUID1: {}, jobUUID2: {}}, cursor1, 100)
+		reviews2, _, err := pool.PullReviews(ctx, map[uuid.UUID]struct{}{jobUUID1: {}, jobUUID2: {}}, cursor1, 100)
 		require.NoError(t, err, "Second PullReviews failed: %v")
 
 		assert.Len(t, reviews2, 1)
@@ -657,7 +657,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		require.NoError(t, err)
 		cursor := fmt.Sprintf("%s %d", updatedAt.Format(time.RFC3339Nano), rowID-1)
 
-		pulled, _, err := pool.PullJobs(ctx, uuid.New(), cursor, 100)
+		pulled, _, err := pool.PullJobs(ctx, cursor, 100)
 		require.NoError(t, err)
 		idx := slices.IndexFunc(pulled, func(j PulledJob) bool { return j.UUID == jobUUID })
 		require.GreaterOrEqual(t, idx, 0, "expected job %s in pull results", jobUUID)
@@ -1234,7 +1234,7 @@ func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paral
 	var exists bool
 	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'repo_identity_source')`).Scan(&exists))
 	assert.True(t, exists)
-	jobs, _, err := pool.PullJobs(t.Context(), uuid.New(), "", 10)
+	jobs, _, err := pool.PullJobs(t.Context(), "", 10)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, jobID, jobs[0].UUID)

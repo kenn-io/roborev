@@ -244,6 +244,9 @@ func TestIndexMigrations(t *testing.T) {
 		{"response job", 31, "idx_responses_job_id", "ON responses(job_id)"},
 		{"job patch", 31, "idx_review_jobs_patch_id", "ON review_jobs(patch_id)"},
 		{"review verdict", 31, "idx_reviews_verdict_bool", "ON reviews(verdict_bool)"},
+		{"cross-machine pending jobs", 32, "idx_review_jobs_sync_pending", "ON review_jobs(id)"},
+		{"cross-machine pending comments", 32, "idx_responses_sync_pending", "ON responses(id)"},
+		{"cross-machine pending assignments", 32, "idx_experiment_assignments_sync_pending", "ON experiment_assignments(assigned_at, review_unit_kind, review_unit_uuid, experiment_id)"},
 	}
 	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
 	db := openUnmigratedDB(t)
@@ -523,4 +526,101 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.False(t, ParseSQLiteTime(next).Before(now.Truncate(time.Second)))
 		assert.False(t, ParseSQLiteTime(next).After(time.Now()))
 	}
+}
+
+func TestSyncStateAndIndexesMigrationBackfill(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openDBAtVersion(t, 31)
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/sync-v32", 4)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerID := testUUID("v32-peer")
+
+	// Mark jobs[2] and jobs[3] as already synced so jobs[2] models a pending
+	// offline reopen and jobs[3] models a synced cross-machine reopen.
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET source_machine_id = ?, synced_at = '2026-06-01T10:01:00Z' WHERE id IN (?, ?)
+	`, machineID, jobs[2].ID, jobs[3].ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs SET source_machine_id = ? WHERE id IN (?, ?)
+	`, machineID, jobs[0].ID, jobs[1].ID)
+	require.NoError(t, err)
+
+	// Seed:
+	// - jobs[0]: closed review -> must backfill
+	// - jobs[1]: untouched open review (same machine, unsynced job) -> stays NULL
+	// - jobs[2]: pending offline reopen (synced job, unsynced open review) -> must backfill
+	// - jobs[3]: cross-machine reopen (updated_by_machine_id != source_machine_id) -> must backfill
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO reviews (job_id, agent, output, closed, uuid, updated_at, updated_by_machine_id, created_at, synced_at)
+		VALUES
+			(?, 'test', 'closed output', 1, ?, '2026-06-01T10:05:00.123456Z', ?, '2026-06-01 10:00:00', NULL),
+			(?, 'test', 'open output', 0, ?, '2026-06-01T10:00:00.123456Z', ?, '2026-06-01 10:00:00', NULL),
+			(?, 'test', 'reopened offline', 0, ?, '2026-06-01T10:06:00.123456Z', ?, '2026-06-01 10:00:00', NULL),
+			(?, 'test', 'reopened by peer', 0, ?, '2026-06-01T10:07:00.123456Z', ?, '2026-06-01 10:00:00', '2026-06-01T10:07:01Z')
+	`, jobs[0].ID, testUUID("v32-closed"), machineID,
+		jobs[1].ID, testUUID("v32-open"), machineID,
+		jobs[2].ID, testUUID("v32-pending-reopen"), machineID,
+		jobs[3].ID, testUUID("v32-peer-reopen"), peerID)
+	require.NoError(t, err)
+
+	// Seed pre-upgrade pull cursors; v32 must clear them once so existing
+	// databases replay and recover any previously skipped own-machine rows.
+	for _, key := range []string{"last_job_cursor", "last_review_cursor", "last_response_id", "last_experiment_assignment_cursor"} {
+		require.NoError(t, db.SetSyncState(key, "2026-06-01T10:00:00Z 42"))
+	}
+
+	// Seed a pre-upgrade locally-rebased foreign job (updated_at > synced_at
+	// with a patch_id) and verify v32 backfills remapped_locally = 1 so the
+	// one-time cursor reset replay does not revert the rebase.
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE review_jobs
+		SET source_machine_id = ?, patch_id = 'patch-pre-v32',
+		    synced_at = '2026-06-01T10:00:00Z', updated_at = '2026-06-01T10:05:00Z'
+		WHERE id = ?
+	`, peerID, jobs[0].ID)
+	require.NoError(t, err)
+
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+	// Rerunning the migration function must be safe and idempotent.
+	require.NoError(t, migrateSyncStateAndIndexes(t.Context(), db))
+
+	checkClose := func(jobID int64, wantAt string, wantBy *uuid.UUID, msg string) {
+		t.Helper()
+		var gotAt, gotBy sql.NullString
+		require.NoError(t, db.QueryRowContext(t.Context(),
+			`SELECT closed_updated_at, closed_updated_by_machine_id FROM reviews WHERE job_id = ?`, jobID,
+		).Scan(&gotAt, &gotBy))
+		if wantAt == "" {
+			assert.False(gotAt.Valid, msg)
+			assert.False(gotBy.Valid, msg)
+			return
+		}
+		assert.True(gotAt.Valid, msg)
+		assert.Equal(wantAt, gotAt.String, msg)
+		assert.True(gotBy.Valid, msg)
+		assert.Equal(wantBy.String(), gotBy.String, msg)
+	}
+	checkClose(jobs[0].ID, "2026-06-01T10:05:00.123456Z", &machineID, "closed review backfilled")
+	checkClose(jobs[1].ID, "", nil, "untouched open review must not receive a synthetic close timestamp")
+	checkClose(jobs[2].ID, "2026-06-01T10:06:00.123456Z", &machineID, "pending offline reopen backfilled")
+	checkClose(jobs[3].ID, "2026-06-01T10:07:00.123456Z", &peerID, "cross-machine reopen backfilled")
+
+	for _, key := range []string{"last_job_cursor", "last_review_cursor", "last_response_id", "last_experiment_assignment_cursor"} {
+		val, err := db.GetSyncState(key)
+		require.NoError(t, err)
+		assert.Empty(val, "v32 must clear pull cursor %s for one-time replay", key)
+	}
+
+	var remappedForeign, remappedLocal int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT remapped_locally FROM review_jobs WHERE id = ?`, jobs[0].ID,
+	).Scan(&remappedForeign))
+	assert.Equal(1, remappedForeign, "pre-upgrade rebased foreign job must preserve remapped_locally")
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT remapped_locally FROM review_jobs WHERE id = ?`, jobs[1].ID,
+	).Scan(&remappedLocal))
+	assert.Equal(0, remappedLocal)
 }

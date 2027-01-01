@@ -31,10 +31,12 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
 		SourceMachineID: storagetest.TestUUID("peer"),
 	}
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	_, err = worker.pullJob(t.Context(), s, job)
+	require.NoError(t, err)
 	second := job
 	second.UUID = storagetest.TestUUID("batch-second")
-	require.NoError(t, worker.pullJob(t.Context(), s, second))
+	_, err = worker.pullJob(t.Context(), s, second)
+	require.NoError(t, err)
 	assert.Zero(t, notifications)
 	var count int
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE identity = ?`, job.RepoIdentity).Scan(&count))
@@ -52,13 +54,15 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 		job.UUID = storagetest.TestUUID("rollback-first")
 		job.RepoIdentity = "https://example.com/rollback.git"
 		job.CommitSHA = "def456"
-		require.NoError(t, worker.pullJob(t.Context(), s, job))
+		_, err = worker.pullJob(t.Context(), s, job)
+		require.NoError(t, err)
 		second := job
 		second.UUID = storagetest.TestUUID("rollback-second")
 		second.RepoIdentity = "https://example.com/failed.git"
 		second.CommitSHA = "failed"
 		second.GitRef = "fail"
-		require.ErrorContains(t, worker.pullJob(t.Context(), s, second), "injected row failure")
+		_, err = worker.pullJob(t.Context(), s, second)
+		require.ErrorContains(t, err, "injected row failure")
 		assert.Equal(t, 1, notifications)
 		require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE identity = ?`, second.RepoIdentity).Scan(&count))
 		assert.Zero(t, count)
@@ -239,7 +243,8 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
 		SourceMachineID: storagetest.TestUUID("remote-identity-peer"),
 	}
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	_, err := worker.pullJob(t.Context(), s, job)
+	require.NoError(t, err)
 	require.NoError(t, s.commit(t.Context()))
 	var oldRepo, oldCommit int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&oldRepo, &oldCommit))
@@ -249,20 +254,23 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	// replay must recover it without transferring ownership to the checkout.
 	_, err = h.db.ExecContext(t.Context(), `UPDATE repos SET identity_source = '' WHERE id = ?`, oldRepo)
 	require.NoError(t, err)
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	_, err = worker.pullJob(t.Context(), s, job)
+	require.NoError(t, err)
 	require.NoError(t, s.commit(t.Context()))
 	ids, err := h.db.HistoryRepoIDs(t.Context(), *checkout)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{oldRepo, checkout.ID}, ids)
 	job.UpdatedAt = now.Add(time.Minute)
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	_, err = worker.pullJob(t.Context(), s, job)
+	require.NoError(t, err)
 	require.NoError(t, s.commit(t.Context()))
 	var repoID, commitID int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, oldCommit, commitID)
 	assert.Equal(t, oldRepo, repoID)
 	job.UUID = storagetest.TestUUID("remote-identity-new-job")
-	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	_, err = worker.pullJob(t.Context(), s, job)
+	require.NoError(t, err)
 	require.NoError(t, s.commit(t.Context()))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, checkout.ID, repoID)
@@ -289,17 +297,19 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 		JobType: storage.JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
 		SourceMachineID: storagetest.TestUUID("ssh-peer"),
 	}
-	require.NoError(t, worker.pullJob(ctx, s, job))
-	require.NoError(t, worker.pullReview(ctx, s, PulledReview{
+	_, err := worker.pullJob(ctx, s, job)
+	require.NoError(t, err)
+	_, err = worker.pullReview(ctx, s, PulledReview{
 		UUID: storagetest.TestUUID("ssh-review"), JobUUID: job.UUID, Agent: job.Agent, StructuredOutput: testutil.ReviewFixtureJSON("shared review"),
 		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
 		CreatedAt: now, UpdatedAt: now,
-	}))
+	})
+	require.NoError(t, err)
 	require.NoError(t, s.commit(ctx))
 	var owner int64
 	require.NoError(t, h.db.QueryRowContext(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&owner))
 	require.NotContains(t, clones, owner)
-	_, err := h.db.ReviewByRef(ctx, job.GitRef, []int64{owner})
+	_, err = h.db.ReviewByRef(ctx, job.GitRef, []int64{owner})
 	require.NoError(t, err)
 	for _, id := range clones {
 		scope, err := h.db.HistoryRepoIDs(ctx, storage.Repo{ID: id})
@@ -368,12 +378,14 @@ func TestPullKeepsConflictingPlaceholderSourcesSeparate(t *testing.T) {
 					GitRef: "abc123", Agent: "test", JobType: storage.JobTypeReview, Status: "done",
 					EnqueuedAt: now, UpdatedAt: now, SourceMachineID: storagetest.TestUUID(source + "-peer"),
 				}
-				require.NoError(t, worker.pullJob(ctx, s, job))
-				require.NoError(t, worker.pullReview(ctx, s, PulledReview{
+				_, err := worker.pullJob(ctx, s, job)
+				require.NoError(t, err)
+				_, err = worker.pullReview(ctx, s, PulledReview{
 					UUID: storagetest.TestUUID(source + "-review"), JobUUID: job.UUID, Agent: job.Agent,
 					StructuredOutput: testutil.ReviewFixtureJSON(source), CreatedAt: now, UpdatedAt: now,
 					JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
-				}))
+				})
+				require.NoError(t, err)
 			}
 			require.NoError(t, s.commit(ctx))
 			local, err := GetRepoByIdentityCaseInsensitive(h.db, identity)

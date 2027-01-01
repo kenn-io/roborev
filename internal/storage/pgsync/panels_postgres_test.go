@@ -47,7 +47,7 @@ func TestPostgresJobColumnRoundTrip(t *testing.T) { //nolint:paralleltest // sha
 	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 
 	// Pull it back from a different machine ID to bypass the echo filter.
-	pulled, _, err := pool.PullJobs(ctx, uuid.New(), "", 100)
+	pulled, _, err := pool.PullJobs(ctx, "", 100)
 	require.NoError(t, err)
 	var found *PulledJob
 	for i := range pulled {
