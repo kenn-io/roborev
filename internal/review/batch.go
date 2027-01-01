@@ -193,9 +193,16 @@ func runSingle(
 		promptReviewType = ""
 	}
 
-	excludes := config.ResolveExcludePatterns(
-		ctx, cfg.RepoPath, cfg.GlobalConfig, promptReviewType,
-	)
+	var excludes []string
+	if cfg.RepoConfig != nil || cfg.RepoConfigRef != "" {
+		excludes = config.ResolveExcludePatternsFromConfig(
+			cfg.RepoConfig, cfg.GlobalConfig, promptReviewType,
+		)
+	} else {
+		excludes = config.ResolveExcludePatterns(
+			ctx, cfg.RepoPath, cfg.GlobalConfig, promptReviewType,
+		)
+	}
 	// An agent shown an empty diff reports no issues, which reads as a pass.
 	// Skip instead. A census failure leaves prompt building to report the
 	// Git error.

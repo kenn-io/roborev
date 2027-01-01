@@ -2427,6 +2427,53 @@ func ResolveAutoClosePassingReviews(repoPath string, globalCfg *Config) bool {
 // filesystem config only when no default branch config exists.
 // Global patterns are appended after repo patterns (deduplicated).
 //
+// LoadUntrackedRepoConfig loads per-repo config from .roborev.toml only when
+// the file is not tracked in Git. Commit and branch reviews use this so a
+// branch that commits its own .roborev.toml cannot override a default branch
+// that has only REVIEW.md (or no repo config at all), while an untracked local
+// .roborev.toml still applies during local setup.
+func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	path := RepoConfigPathCtx(ctx, repoPath)
+	// When RepoConfigPathCtx falls back to the main worktree, it has already
+	// verified that the file is untracked there.
+	if rel, err := filepath.Rel(repoPath, path); err == nil && filepath.IsLocal(filepath.Clean(rel)) {
+		tracked, trackErr := git.HasTrackedFilesUnderCtx(ctx, repoPath, path)
+		if trackErr != nil || tracked {
+			return nil, nil
+		}
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg, _, err := parseRepoConfig(data)
+	return cfg, err
+}
+
+// ResolveExcludePatternsFromConfig resolves exclude patterns from already-loaded
+// trusted configuration without reading the working tree. Security reviews skip
+// repo-level patterns so a repository cannot suppress files from review.
+func ResolveExcludePatternsFromConfig(
+	repoCfg *RepoConfig, globalCfg *Config, reviewType string,
+) []string {
+	var repo []string
+	if reviewType != "security" && repoCfg != nil {
+		repo = repoCfg.ExcludePatterns
+	}
+	var global []string
+	if globalCfg != nil {
+		global = globalCfg.ExcludePatterns
+	}
+	if len(repo) == 0 && len(global) == 0 {
+		return nil
+	}
+	return mergePatterns(repo, global)
+}
+
+// ResolveExcludePatterns returns the effective exclude patterns for a repo.
 // Security reviews skip repo-level patterns entirely so a
 // compromised default branch cannot suppress files from review.
 func ResolveExcludePatterns(
@@ -2483,7 +2530,14 @@ func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
 	if onDefault.Config != nil {
 		return onDefault.Config.ExcludePatterns
 	}
-	if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	var fsCfg *RepoConfig
+	var err error
+	if onDefault.Ref != "" && onDefault.Err == nil {
+		fsCfg, err = LoadUntrackedRepoConfig(ctx, repoPath)
+	} else {
+		fsCfg, err = LoadRepoConfig(repoPath)
+	}
+	if err == nil && fsCfg != nil {
 		return fsCfg.ExcludePatterns
 	}
 	return nil
@@ -2609,8 +2663,15 @@ const (
 // 2. Global config (default_max_prompt_size in config.toml)
 // 3. Default (200KB)
 func ResolveMaxPromptSize(repoPath string, globalCfg *Config) int {
+	repoCfg, _ := LoadRepoConfig(repoPath)
+	return ResolveMaxPromptSizeFromConfig(repoCfg, globalCfg)
+}
+
+// ResolveMaxPromptSizeFromConfig determines the maximum prompt size from
+// already-loaded configuration without reading the working tree.
+func ResolveMaxPromptSizeFromConfig(repoCfg *RepoConfig, globalCfg *Config) int {
 	var repoVal int
-	if repoCfg, err := LoadRepoConfig(repoPath); err == nil && repoCfg != nil {
+	if repoCfg != nil {
 		repoVal = clampPositive(repoCfg.MaxPromptSize)
 	}
 	var globalVal int

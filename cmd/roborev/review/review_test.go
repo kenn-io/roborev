@@ -874,6 +874,40 @@ func TestReviewDirtyExcludedFiles(t *testing.T) {
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
 
+func TestReviewDirtyPanelWithSecurityMemberIncludesExcludedFiles(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["hide.py"]
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.sec]
+agent = "test"
+review_type = "security"
+
+[review.panels.with_sec]
+members = ["general", "sec"]
+
+[review.panels.no_sec]
+members = ["general"]
+`, "configure panels")
+	repo.CommitFile("hide.py", "safe = True\n", "add hide.py")
+	repo.WriteFile("hide.py", "safe = False\n")
+
+	captured := clitest.CaptureEnqueue(t, mux)
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--panel", "with_sec")
+	require.NoError(t, err)
+	require.Len(t, captured, 1)
+	req := <-captured
+	assert.Contains(t, req.DiffContent, "+safe = False")
+
+	// Pair deny with allow: a panel without a security member still excludes hide.py.
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty", "--panel", "no_sec")
+	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
+}
+
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
 	repo, _ := clitest.SetupTestEnvironment(t)
 	repo.WriteFile("nested/.kata.local.toml", "[project]\n")

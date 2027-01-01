@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -964,6 +965,65 @@ func listRemotes(repoPath string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
+// DiffOptions controls how review diffs are generated.
+type DiffOptions struct {
+	// IgnoreAttributes ignores all .gitattributes files (including those on
+	// the base commit) by sourcing attributes from the empty tree. Security
+	// reviews enable this so repository attributes cannot suppress text diffs.
+	IgnoreAttributes bool
+}
+
+var (
+	attrSourceOnce      sync.Once
+	attrSourceSupported bool
+)
+
+// gitSupportsAttrSource reports whether the installed git binary accepts
+// --attr-source=<tree> (Git 2.42+).
+func gitSupportsAttrSource(ctx context.Context) bool {
+	attrSourceOnce.Do(func() {
+		cmd := newGitCmdContext(ctx, "--attr-source="+EmptyTreeSHA, "--version")
+		attrSourceSupported = cmd.Run() == nil
+	})
+	return attrSourceSupported
+}
+
+func resolveAttrSource(ctx context.Context, repoPath string, opts DiffOptions, fallback func() string) string {
+	if !gitSupportsAttrSource(ctx) {
+		return ""
+	}
+	if opts.IgnoreAttributes {
+		if empty, err := EmptyTree(ctx, repoPath); err == nil {
+			return empty
+		}
+		return EmptyTreeSHA
+	}
+	if fallback != nil {
+		if ref := strings.TrimSpace(fallback()); ref != "" {
+			return ref
+		}
+	}
+	if empty, err := EmptyTree(ctx, repoPath); err == nil {
+		return empty
+	}
+	return EmptyTreeSHA
+}
+
+func rangeAttrSource(ctx context.Context, repoPath, rangeRef string) string {
+	start, end, ok := ParseRange(rangeRef)
+	if !ok {
+		return ""
+	}
+	start = strings.TrimSpace(start)
+	if strings.HasPrefix(end, ".") {
+		// Three-dot range "base...head": source attributes from the merge-base.
+		if mb, err := GetMergeBaseCtx(ctx, repoPath, start, strings.TrimSpace(strings.TrimPrefix(end, "."))); err == nil && mb != "" {
+			return mb
+		}
+	}
+	return start
+}
+
 // GetDiff returns the full diff for a commit, excluding generated
 // files like lock files. Extra exclude patterns (filenames or globs)
 // are appended to the built-in exclusion list.
@@ -977,10 +1037,26 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
+	return GetDiffWithOptionsCtx(ctx, repoPath, sha, DiffOptions{}, extraExcludes...)
+}
+
+// GetDiffWithOptionsCtx returns the full diff for a commit with explicit diff options.
+// By default, .gitattributes are read from the commit's base rather than the
+// reviewed commit or working tree so a commit cannot hide its own changes with -diff.
+func GetDiffWithOptionsCtx(
+	ctx context.Context, repoPath, sha string, opts DiffOptions, extraExcludes ...string,
+) (string, error) {
 	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
+		base, err := CommitBaseCtx(ctx, repoPath, sha)
+		if err != nil {
+			return ""
+		}
+		return base
+	})
 
-	out, err := reviewDiffOutput(ctx, repoPath, args)
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, args)
 	if err != nil {
 		return "", fmt.Errorf("git show: %w", err)
 	}
@@ -1764,10 +1840,22 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
+	return GetRangeDiffWithOptionsCtx(ctx, repoPath, rangeRef, DiffOptions{}, extraExcludes...)
+}
+
+// GetRangeDiffWithOptionsCtx returns the combined diff for a range with explicit diff options.
+// By default, .gitattributes are read from the base of the range rather than the
+// reviewed branch or working tree so a branch cannot hide its own changes with -diff.
+func GetRangeDiffWithOptionsCtx(
+	ctx context.Context, repoPath, rangeRef string, opts DiffOptions, extraExcludes ...string,
+) (string, error) {
 	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
+		return rangeAttrSource(ctx, repoPath, rangeRef)
+	})
 
-	out, err := reviewDiffOutput(ctx, repoPath, args)
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, args)
 	if err != nil {
 		return "", fmt.Errorf("git diff range: %w", err)
 	}
@@ -1957,6 +2045,15 @@ func EmptyTree(ctx context.Context, repoPath string) (string, error) {
 func GetDirtyDiff(
 	repoPath string, extraExcludes ...string,
 ) (string, error) {
+	return GetDirtyDiffWithOptions(repoPath, DiffOptions{}, extraExcludes...)
+}
+
+// GetDirtyDiffWithOptions is GetDirtyDiff with explicit diff options.
+// By default, .gitattributes are read from HEAD (or the empty tree on an
+// unborn branch) so uncommitted .gitattributes edits cannot hide dirty changes.
+func GetDirtyDiffWithOptions(
+	repoPath string, opts DiffOptions, extraExcludes ...string,
+) (string, error) {
 	var result strings.Builder
 
 	extra := FormatExcludeArgs(extraExcludes)
@@ -1972,7 +2069,13 @@ func GetDirtyDiff(
 
 	// 1. Get diff of tracked files (staged + unstaged)
 	ctx := context.Background()
-	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"))
+	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
+		if sha, err := ResolveSHACtx(ctx, repoPath, "HEAD"); err == nil && sha != "" {
+			return sha
+		}
+		return ""
+	})
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "HEAD"))
 	if err != nil {
 		// If HEAD doesn't exist (no commits yet), we need to combine:
 		// - git diff --cached: Git defaults to the empty tree on an unborn branch
@@ -1980,7 +2083,7 @@ func GetDirtyDiff(
 		// This covers the edge case where a file is staged but then removed from working tree
 
 		// Get staged changes vs empty tree
-		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached"))
+		stagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached"))
 		if err != nil {
 			return "", fmt.Errorf("git diff --cached: %w", err)
 		}
@@ -1989,7 +2092,7 @@ func GetDirtyDiff(
 		}
 
 		// Get unstaged changes (working tree vs index)
-		unstagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"))
+		unstagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff"))
 		if err != nil {
 			return "", fmt.Errorf("git diff: %w", err)
 		}
@@ -2022,7 +2125,7 @@ func GetDirtyDiff(
 	}
 
 	// 3. Let git write the "new file" entries for the untracked files.
-	patch, err := untrackedDiff(ctx, repoPath, string(untrackedOut))
+	patch, err := untrackedDiff(ctx, repoPath, attrSource, string(untrackedOut))
 	if err != nil {
 		return "", err
 	}
@@ -2034,7 +2137,7 @@ func GetDirtyDiff(
 // untrackedDiff returns new-file patches for the NUL-separated paths that
 // ls-files reported. It records them as intent-to-add in an empty temporary
 // index, so the user's index is never touched.
-func untrackedDiff(ctx context.Context, repoPath, list string) ([]byte, error) {
+func untrackedDiff(ctx context.Context, repoPath, attrSource, list string) ([]byte, error) {
 	var paths strings.Builder
 	for file := range strings.SplitSeq(list, "\x00") {
 		// A trailing slash marks a nested repository.
@@ -2072,7 +2175,7 @@ func untrackedDiff(ctx context.Context, repoPath, list string) ([]byte, error) {
 		return nil, fmt.Errorf("git add --intent-to-add: %w", err)
 	}
 
-	patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff"}, indexEnv)
+	patch, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, []string{"diff"}, indexEnv)
 	if err != nil {
 		return nil, fmt.Errorf("git diff untracked files: %w", err)
 	}
@@ -2208,9 +2311,9 @@ func ReviewPathspecArgs(extraExcludes ...string) []string {
 func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []string) ([]string, error) {
 	var args []string
 	if IsRange(gitRef) {
-		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"diff", "--ignore-submodules=none", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--ignore-submodules=none", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)
@@ -2247,16 +2350,30 @@ type BinaryChange struct {
 // not files and are skipped. A single merge commit is compared with its first
 // parent, including changes introduced by conflict resolution.
 func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExcludes ...string) ([]BinaryChange, error) {
-	flags := []string{"--raw", "--numstat", "--no-renames", "--no-abbrev", "-z", "--"}
+	flags := []string{"--ignore-submodules=none", "--raw", "--numstat", "--no-renames", "--no-abbrev", "-z", "--"}
 	var args []string
+	var attrSource string
 	if IsRange(gitRef) {
 		args = append([]string{"diff", gitRef}, flags...)
+		attrSource = resolveAttrSource(ctx, repoPath, DiffOptions{}, func() string {
+			return rangeAttrSource(ctx, repoPath, gitRef)
+		})
 	} else {
 		// A merge commit is compared with its first parent: the changes the
 		// merge brought in, including binary conflict resolutions.
 		args = append([]string{"show", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
+		attrSource = resolveAttrSource(ctx, repoPath, DiffOptions{}, func() string {
+			base, err := CommitBaseCtx(ctx, repoPath, gitRef)
+			if err != nil {
+				return ""
+			}
+			return base
+		})
 	}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	if attrSource != "" {
+		args = append([]string{"--attr-source=" + attrSource}, args...)
+	}
 	cmd := newGitCmdContext(ctx, args...)
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
@@ -2330,9 +2447,17 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 }
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
-	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
+	return reviewDiffOutputWithAttrSource(ctx, repoPath, "", args, env...)
+}
+
+func reviewDiffOutputWithAttrSource(ctx context.Context, repoPath, attrSource string, args []string, env ...string) (out []byte, err error) {
+	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
 	err = runReviewDiff(args, func(args []string) error {
-		cmd := newGitCmdContext(ctx, args...)
+		fullArgs := args
+		if attrSource != "" {
+			fullArgs = append([]string{"--attr-source=" + attrSource}, args...)
+		}
+		cmd := newGitCmdContext(ctx, fullArgs...)
 		cmd.Dir = repoPath
 		if len(env) > 0 {
 			cmd.Env = append(cmd.Environ(), env...)
@@ -2347,7 +2472,7 @@ func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env .
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
+	cmd := newGitCmdContext(ctx, "diff", "--ignore-submodules=none", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2928,13 +3053,21 @@ func BranchMergeBase(ctx context.Context, root, base, tip string) (string, error
 
 // GetMergeBase returns the merge-base (common ancestor) between two refs
 func GetMergeBase(repoPath, ref1, ref2 string) (string, error) {
-	cmd := newGitCmd("merge-base", ref1, ref2)
+	return GetMergeBaseCtx(context.Background(), repoPath, ref1, ref2)
+}
+
+// GetMergeBaseCtx is GetMergeBase with a cancellable context.
+func GetMergeBaseCtx(ctx context.Context, repoPath, ref1, ref2 string) (string, error) {
+	cmd := newGitCmdContext(ctx, "merge-base", ref1, ref2)
 	cmd.Dir = repoPath
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
 	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return "", fmt.Errorf("git merge-base: %w: %s", err, msg)
 		}
