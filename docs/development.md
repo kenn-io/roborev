@@ -248,7 +248,9 @@ Embedded agent skills live under `internal/skills/`.
     (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
     `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
     `go generate ./internal/skills/` to regenerate the checked-in `claude/`
-    variants.
+    variants. It also adds the new files to `shipped_files.sha256`, which lets
+    an update tell an older skill from one that somebody edited. Never remove
+    lines from it.
 
 ## Conventions
 

@@ -96,11 +96,11 @@ type installConfig struct{ replace bool }
 // Option changes how bundled skills are installed.
 type Option func(*installConfig)
 
-// Replace overwrites bundled skills that differ from this release.
+// Replace overwrites bundled skills even when someone edited them.
 func Replace(c *installConfig) { c.replace = true }
 
 // Install installs skills for all supported agents whose config directories exist.
-// It keeps skills that differ from this release unless Replace is supplied.
+// It keeps skills that someone edited unless Replace is supplied.
 func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
 	var errs []error
@@ -631,18 +631,18 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 	return result, nil
 }
 
-// customized reports whether a skill's files differ from both renderings of
-// this release; an unreadable file counts as different.
+// customized reports whether someone edited a skill's files, which means that
+// no version of roborev wrote them; an unreadable file counts as edited.
 func customized(skillDir string, skill embeddedSkill) bool {
-	differs := func(path string, want ...[]byte) bool {
+	edited := func(path string) bool {
 		got, err := os.ReadFile(path)
 		if err != nil {
 			return !errors.Is(err, fs.ErrNotExist)
 		}
-		return !slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(got, w) })
+		return !shipped(got)
 	}
-	return differs(filepath.Join(skillDir, "SKILL.md"), skill.Content, renderMCPSkill(skill.Content)) ||
-		skill.OpenAIYAML != nil && differs(filepath.Join(skillDir, "agents", "openai.yaml"), skill.OpenAIYAML)
+	return edited(filepath.Join(skillDir, "SKILL.md")) ||
+		skill.OpenAIYAML != nil && edited(filepath.Join(skillDir, "agents", "openai.yaml"))
 }
 
 // SkillInfo describes an available skill.
@@ -669,7 +669,7 @@ type AgentStatus struct {
 	Available bool                  // Whether the agent config dir exists
 	Err       error                 // Why the config dir could not be resolved
 	Skills    map[string]SkillState // keyed by dir name (e.g. "roborev-fix")
-	Kept      []string              // skills that differ from this release
+	Kept      []string              // skills that someone edited
 }
 
 // ListSkills returns metadata for all embedded skills, deduplicated by
