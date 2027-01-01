@@ -999,7 +999,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     opts.navigate();
   }
 
-  function connectEventStream(baseUrl: string): string {
+  function connectEventStream(baseUrl: string, resuming = false): string {
     const eventOwner = makeRoborevOwner(`${owner}:events`);
     const liveReconcileOwner = `${eventOwner}:reconcile`;
     activeEventOwner = eventOwner;
@@ -1031,10 +1031,20 @@ export function createJobsStore(opts: JobsStoreOptions) {
       }
     };
 
+    const reconnect = (signal: AbortSignal) => {
+      // The selected review may be outside the current page of jobs.
+      if (activeEventOwner === eventOwner && selectedJobId !== undefined) {
+        selectedReviewRevision += 1;
+      }
+      return reconcile(eventOwner, signal);
+    };
+
     workflow.connectEvents({
       owner: eventOwner,
       baseUrl,
-      onInitialOpen: (signal) => reconcile(eventOwner, signal),
+      onInitialOpen: resuming
+        ? reconnect
+        : (signal) => reconcile(eventOwner, signal),
       onOpen: () => {
         if (activeEventOwner !== eventOwner) return;
         eventStreamConnected = true;
@@ -1051,15 +1061,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         }
       },
       onEventReconcile: (signal) => reconcile(liveReconcileOwner, signal),
-      onReconnect: (_checkpoint, signal) => {
-        if (activeEventOwner === eventOwner && selectedJobId !== undefined) {
-          // The connection may have missed any job or review-state event
-          // while it was down, so revalidate the selected authority once
-          // before resuming the stream.
-          selectedReviewRevision += 1;
-        }
-        return reconcile(eventOwner, signal);
-      },
+      onReconnect: (_checkpoint, signal) => reconnect(signal),
       onError: () => {
         if (activeEventOwner !== eventOwner) return;
         eventStreamConnected = false;

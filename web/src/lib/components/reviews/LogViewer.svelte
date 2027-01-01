@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { StatusDot, overlayScrollbars } from "@kenn-io/kit-ui";
+  import { StatusDot, overlayScrollbars, whileVisible } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
 
   interface Props {
@@ -8,6 +8,8 @@
   }
   let { jobId, jobStatus }: Props = $props();
 
+  const id = $derived(jobId);
+  const status = $derived(jobStatus);
   const stores = getReviewStores();
   const logStore = stores.roborevLog;
   let viewer = $state<HTMLDivElement>();
@@ -23,10 +25,14 @@
   $effect(() => {
     if (!logStore) return;
     logStore.clear();
-    const logOwner =
-      jobStatus === "running" || jobStatus === "queued"
-        ? logStore.startStreaming(jobId)
-        : logStore.loadSnapshot(jobId);
+    const currentId = id;
+    if (status === "running" || status === "queued") {
+      return whileVisible(() => {
+        const logOwner = logStore.startStreaming(currentId);
+        return () => logStore.stopStreaming(logOwner);
+      });
+    }
+    const logOwner = logStore.loadSnapshot(currentId);
     return () => logStore.stopStreaming(logOwner);
   });
 
