@@ -107,8 +107,6 @@ func (m model) flashOnScreen() bool {
 		return false
 	}
 	switch {
-	case m.currentView == viewTasks:
-		return !m.fixShowHelp
 	case m.splitActive():
 		return true
 	case m.currentView == viewReview:

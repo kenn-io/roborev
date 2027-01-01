@@ -56,7 +56,7 @@ The first available agent is used unless you specify one explicitly.
 ```bash
 roborev review --agent claude-code <sha>
 roborev run --agent codex "Explain this code"
-roborev refine --agent gemini
+roborev analyze refactor --agent gemini src/
 ```
 
 ### Per-Repository
@@ -79,7 +79,7 @@ You can override the default model for any agent using the `--model` flag:
 
 ```bash
 roborev review --model gpt-4.1 <sha>
-roborev refine --model claude-sonnet-4-20250514
+roborev run --model claude-sonnet-4-20250514 "Explain this code"
 ```
 
 ### Model Format by Agent
@@ -501,25 +501,23 @@ selected.
 
 Requires Muse Code 1.4.10 or later; the flags were verified against 1.4.10.
 
-Reviews and planning pass `-c 'run.toolset=["read_file","search"]'` to allow
-only native file reads and searches, excluding write, shell, web, MCP, and
-workflow tools regardless of saved Muse permissions. Reviews and planning don't
-start MCP servers. Fix and refine pass `--yolo`. Setting
-`allow_unsafe_agents = true` also enables that mode for reviews. Planning always
-uses the read-only allowlist. Reviews and planning also pass `-c 'hooks={}'` and
-`-c managed_hooks_path=null` to clear user and managed hooks for the run.
-Reviews and planning set `HOME` and `USERPROFILE` to one temporary home, with
-private `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and temp
-(`TMPDIR`, `TMP`, `TEMP`) directories under it. Muse's `auth.json` is copied,
-and a login Muse renews during the run is saved back if the original credentials
-are unchanged and no other Muse process holds the login lock. Its
-`settings.json` is copied with `mcpServers` and `mcp_servers` removed; only
-settings schema version 1 is accepted. Saved workspace trust and installed user
-plugins are excluded, so trusted project `.muse/hooks.json` hooks and user
-plugin hooks don't run. The `--no-foreign-personal-context` flag also excludes
-foreign personal rules and skills, including configured foreign roots. Muse's
-bundled plugins remain available. Agentic runs inherit your environment and
-plugins.
+Reviews pass `-c 'run.toolset=["read_file","search"]'` to allow only native file
+reads and searches, excluding write, shell, web, MCP, and workflow tools
+regardless of saved Muse permissions. Reviews don't start MCP servers. Agentic
+runs pass `--yolo`. Setting `allow_unsafe_agents = true` also enables that mode
+for reviews. Reviews also pass `-c 'hooks={}'` and `-c managed_hooks_path=null`
+to clear user and managed hooks for the run. Reviews set `HOME` and
+`USERPROFILE` to one temporary home, with private `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME`, and temp (`TMPDIR`, `TMP`, `TEMP`)
+directories under it. Muse's `auth.json` is copied, and a login Muse renews
+during the run is saved back if the original credentials are unchanged and no
+other Muse process holds the login lock. Its `settings.json` is copied with
+`mcpServers` and `mcp_servers` removed; only settings schema version 1 is
+accepted. Saved workspace trust and installed user plugins are excluded, so
+trusted project `.muse/hooks.json` hooks and user plugin hooks don't run. The
+`--no-foreign-personal-context` flag also excludes foreign personal rules and
+skills, including configured foreign roots. Muse's bundled plugins remain
+available. Agentic runs inherit your environment and plugins.
 
 The private home has only been verified on Linux; macOS Muse normally stores
 login credentials in Keychain. If a macOS review can't find saved credentials,
@@ -575,10 +573,10 @@ on an older release:
 - 19.5.1 is the first release with `--output-schema`, which roborev needs for
     every review, including built-in review types.
 
-Fix and refine use omp's default tools with `--approval-mode yolo`, whatever
+Agentic runs use omp's default tools with `--approval-mode yolo`, whatever
 approval mode your omp settings choose. Per-tool `deny` rules and restricted
 folders in those settings still apply. Setting `allow_unsafe_agents = true` also
-enables that mode for reviews. Planning always uses the read-only allowlist.
+enables that mode for reviews.
 
 roborev passes `--model` only when it has a model configured; otherwise, omp
 uses its own default. omp matches a bare model name fuzzily; `provider/model`
@@ -618,12 +616,11 @@ exits with status 4, which means it has no valid result, or when the model sent
 its result in sections: omp assembles sections only in its text output, which
 roborev does not read.
 
-omp resumes sessions with `--resume`. roborev uses this for branch session
-reuse, `roborev fix` (its commit retry and `--resume` across calls), and
-rebuttals.
+omp resumes sessions with `--resume`. roborev uses this for branch session reuse
+and rebuttals.
 
-For branch session reuse and `roborev fix`, roborev starts a fresh omp session
-instead of resuming when either of these holds:
+For branch session reuse, roborev starts a fresh omp session instead of resuming
+when either of these holds:
 
 - The session was recorded in another checkout. omp resumes a session in the
     directory where it was recorded and ignores `--cwd`, so resuming would run
@@ -635,8 +632,6 @@ instead of resuming when either of these holds:
 
 A rebuttal must continue the review's own session, so roborev refuses it with a
 400 error in either case, before saving your explanation or queuing a job.
-`roborev fix --resume` prints one warning that omp cannot resume the session and
-runs a fresh session.
 
 ## Grok Build
 
@@ -684,7 +679,7 @@ grok --no-auto-update --output-format streaming-json \
   --prompt-file <path>
 ```
 
-Agentic mode (`roborev fix` / `allow_unsafe_agents` / job `agentic`):
+Agentic mode (`analyze --fix` / `allow_unsafe_agents` / job `agentic`):
 
 ```bash
 grok --no-auto-update --output-format streaming-json --always-approve \

@@ -25,3 +25,14 @@ func (*PiAgent) CheckReadOnlyReview(context.Context) error     { return nil }
 func (*OmpAgent) CheckReadOnlyReview(context.Context) error    { return nil }
 func (*GrokAgent) CheckReadOnlyReview(context.Context) error   { return nil }
 func (*TestAgent) CheckReadOnlyReview(context.Context) error   { return nil }
+
+type planningContextKey struct{}
+
+func planningReadOnly(ctx context.Context) bool {
+	readOnly, _ := ctx.Value(planningContextKey{}).(bool)
+	return readOnly
+}
+
+func effectiveAgentic(ctx context.Context, agentic bool) bool {
+	return !planningReadOnly(ctx) && (agentic || AllowUnsafeAgents())
+}

@@ -11,7 +11,7 @@ import (
 // TestDetachedBranchLabel exercises the placeholder used when a review job's
 // branch is empty because the commit was made on top of a detached HEAD
 // (e.g. mid git-bisect), per issue #499. A blank branch cell reads as a bug,
-// so the queue/tasks views and review screen should show something like
+// so the queue view and review screen should show something like
 // "(detached @ <sha>)" instead - but only for jobs where a branch is
 // meaningful in the first place.
 func TestDetachedBranchLabel(t *testing.T) {

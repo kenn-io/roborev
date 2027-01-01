@@ -575,6 +575,22 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 	}
 }
 
+func TestCompactWaitNamesTheBranchToFixOn(t *testing.T) {
+	oldInterval := lifecycle.PollStartInterval
+	lifecycle.PollStartInterval = time.Millisecond
+	t.Cleanup(func() { lifecycle.PollStartInterval = oldInterval })
+	job := storage.ReviewJob{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeCompact, Branch: "other"}
+	clitest.NewMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{job}).
+		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
+			clitest.WriteJSON(w, storage.Review{JobID: job.ID, Job: &job, Output: "completed"})
+		}).Build()
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	require.NoError(t, waitForCompactJobs(t.Context(), cmd, []int64{job.ID}, compactOptions{}))
+	assert.Contains(t, out.String(), "on job 7 in your coding agent, in a checkout of other")
+}
+
 func TestCompactWaitTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := lifecycle.PollStartInterval
@@ -583,7 +599,7 @@ func TestCompactWaitTimeout(t *testing.T) {
 		oldAddr := lifecycle.ServerAddr
 		lifecycle.ServerAddr = "127.0.0.1:9999"
 		defer func() { lifecycle.ServerAddr = oldAddr }()
-		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
+		_, err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
 		require.ErrorContains(t, err, "the job was not canceled")
 		assert.ErrorContains(t, err, "roborev --server '127.0.0.1:9999' job wait --job 42")
 	})

@@ -53,13 +53,12 @@ func TestViewChangesKeepTheRestOfTheConfigFile(t *testing.T) { //nolint:parallel
 			},
 		},
 		{
-			name:   "reorder the queue and task columns",
+			name:   "reorder the queue columns",
 			before: kept,
-			want:   kept + "column_order = ['branch', 'ref']\ntask_column_order = ['job', 'status']\n",
+			want:   kept + "column_order = ['branch', 'ref']\n",
 			act: func(t *testing.T) {
 				m := disabled()
 				m.columnOrder = []int{colBranch, colRef}
-				m.taskColumnOrder = []int{tcolJobID, tcolStatus}
 				save(t, m.saveColumnOptions())
 			},
 		},

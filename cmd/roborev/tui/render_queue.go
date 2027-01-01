@@ -121,9 +121,6 @@ func (m model) queueHelpRows() [][]helplayout.HelpItem {
 		{Key: "y", Description: "copy"},
 		{Key: "m", Description: "commit"},
 	}
-	if m.tasksWorkflowEnabled() {
-		row1 = append(row1, helplayout.HelpItem{Key: "F", Description: "fix"})
-	}
 	row1 = append(row1, helplayout.HelpItem{Key: "o", Description: "options"})
 	row2 := []helplayout.HelpItem{
 		{Key: "↑/↓", Description: "nav"}, {Key: "↵", Description: "review"}, {Key: "a", Description: "close"},
@@ -143,9 +140,6 @@ func (m model) queueHelpRows() [][]helplayout.HelpItem {
 		pauseLabel = "resume"
 	}
 	row2 = append(row2, helplayout.HelpItem{Key: "P", Description: pauseLabel})
-	if m.tasksWorkflowEnabled() {
-		row2 = append(row2, helplayout.HelpItem{Key: "T", Description: "tasks"})
-	}
 	row2 = append(row2, helplayout.HelpItem{Key: "?", Description: "help"})
 	if !m.noQuit {
 		row2 = append(row2, helplayout.HelpItem{Key: "q", Description: "quit"})
@@ -1539,21 +1533,16 @@ func (m model) usesDefaultColumnOrder() bool {
 	return slices.Equal(m.columnOrder, toggleableColumns)
 }
 
-// saveColumnOptions persists table preferences and advanced task workflow state.
+// saveColumnOptions persists table preferences.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
 func (m model) saveColumnOptions() tea.Cmd {
 	hidden := hiddenColumnsToNames(m.hiddenColumns)
 	borders := m.colBordersOn
 	mouseEnabled := m.mouseEnabled
-	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
 	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
-	}
-	var taskColOrd []string
-	if !slices.Equal(m.taskColumnOrder, taskToggleableColumns) {
-		taskColOrd = taskColumnOrderToNames(m.taskColumnOrder)
 	}
 	return func() tea.Msg {
 		cfg, err := config.LoadGlobal()
@@ -1574,12 +1563,6 @@ func (m model) saveColumnOptions() tea.Cmd {
 			}
 			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
 				setColumnNames(doc, "column_order", colOrd)
-			}
-			if !slices.Equal(parseTaskColumnOrder(cfg.TaskColumnOrder), parseTaskColumnOrder(taskColOrd)) {
-				setColumnNames(doc, "task_column_order", taskColOrd)
-			}
-			if cfg.Advanced.TasksEnabled != tasksEnabled {
-				setSetting(configTable(doc, "advanced"), "tasks_enabled", tasksEnabled)
 			}
 		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}

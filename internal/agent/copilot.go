@@ -56,10 +56,7 @@ var copilotReviewDenyTools = []string{
 var copilotDriver = &cliDriver{
 	name:           "copilot",
 	defaultCommand: "copilot",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		if planning {
-			return a.Command + " " + strings.Join(copilotPlanningArgs(a, true, true, true, true), " ")
-		}
+	commandLine: func(a *cliAgent, agentic bool) string {
 		return a.Command + " " + strings.Join(copilotCommandArgs(a, agentic, false, false, false, false), " ")
 	},
 	review: copilotReview,

@@ -13,18 +13,6 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 )
 
-// ============================================================================
-// Refine Command Tests
-// ============================================================================
-
-// ============================================================================
-// Integration Tests for Refine Loop Business Logic
-// ============================================================================
-
-// ============================================================================
-// Show Command Tests
-// ============================================================================
-
 // TestDaemonStopNotRunning verifies daemon stop reports when no daemon is running
 func TestDaemonStopNotRunning(t *testing.T) {
 	_ = clitest.SetupIsolatedDataDir(t)

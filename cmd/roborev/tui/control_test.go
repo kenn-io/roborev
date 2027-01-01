@@ -32,10 +32,8 @@ func TestViewKindString(t *testing.T) {
 	}{
 		{viewQueue, "queue"},
 		{viewReview, "review"},
-		{viewTasks, "tasks"},
 		{viewLog, "log"},
 		{viewFilter, "filter"},
-		{viewPatch, "patch"},
 		{viewRerunAgent, "rerun-agent"},
 		{viewKind(999), "unknown"},
 	}
@@ -52,9 +50,9 @@ func TestParseViewKind(t *testing.T) {
 		want viewKind
 	}{
 		{"queue", viewQueue},
-		{"tasks", viewTasks},
+		{"tasks", viewKind(-1)},
 		{"invalid", viewKind(-1)},
-		{"review", viewKind(-1)}, // only queue and tasks are settable
+		{"review", viewKind(-1)}, // only queue is settable
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, parseViewKind(tt.s),
@@ -503,7 +501,7 @@ func TestHandleCtrlSelectJob_HiddenByClosed(t *testing.T) {
 func TestHandleCtrlSetView(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewTasks
+	m.currentView = viewReview
 
 	params, _ := json.Marshal(map[string]string{"view": "queue"})
 	updated, resp, _ := m.handleCtrlSetView(params)
@@ -518,17 +516,6 @@ func TestHandleCtrlSetView_Invalid(t *testing.T) {
 	params, _ := json.Marshal(map[string]string{"view": "review"})
 	_, resp, _ := m.handleCtrlSetView(params)
 	require.False(t, resp.OK, "expected error for unsettable view")
-}
-
-func TestHandleCtrlSetView_TasksDisabled(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.tasksEnabled = false
-
-	params, _ := json.Marshal(map[string]string{"view": "tasks"})
-	_, resp, _ := m.handleCtrlSetView(params)
-	require.False(t, resp.OK,
-		"expected error when tasks workflow disabled")
 }
 
 func TestHandleCtrlCloseReview(t *testing.T) {
@@ -925,8 +912,8 @@ func TestNoQuit_QueueHelpOmitsQuit(t *testing.T) {
 
 func TestNoQuit_HelpViewOmitsQuit(t *testing.T) {
 	t.Parallel()
-	normal := helpLines(true, false)
-	noQuit := helpLines(true, true)
+	normal := helpLines(false)
+	noQuit := helpLines(true)
 
 	contains := func(lines []string, substr string) bool {
 		for _, line := range lines {
@@ -941,27 +928,6 @@ func TestNoQuit_HelpViewOmitsQuit(t *testing.T) {
 		"normal help should mention Quit")
 	assert.False(t, contains(noQuit, "Quit"),
 		"noQuit help should omit Quit")
-}
-
-func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
-	t.Parallel()
-	normal := newModel(testEndpoint, withExternalIODisabled())
-	normal.currentView = viewTasks
-	normal.tasksEnabled = true
-	normal.fixJobs = nil // empty tasks view
-
-	noQuitM := newModel(testEndpoint, withExternalIODisabled(), withNoQuit())
-	noQuitM.currentView = viewTasks
-	noQuitM.tasksEnabled = true
-	noQuitM.fixJobs = nil
-
-	normalOut := stripANSI(normal.renderTasksView())
-	noQuitOut := stripANSI(noQuitM.renderTasksView())
-
-	assert.Contains(t, normalOut, "quit",
-		"normal tasks empty view should show quit")
-	assert.NotContains(t, noQuitOut, "quit",
-		"noQuit tasks empty view should omit quit")
 }
 
 // --- Control message routing through Update() ---

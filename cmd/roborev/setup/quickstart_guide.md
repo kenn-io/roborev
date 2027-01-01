@@ -9,19 +9,21 @@ roborev init
 roborev review HEAD
 roborev job wait --job 42
 roborev job show --job 42
-roborev fix 42
+```
+
+Fix the findings, verify the result and commit it. Only then record what you did
+and close the job:
+
+```bash
 roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
 `doctor` may start the MCP server and daemon it checks. `init` configures the
 repository and git hooks. Reviews run in the background; `wait` follows an
-existing job. `fix` runs an agent in the foreground, edits and commits code,
-and closes the job, unless a review of the fix commit can't be queued. If the
-agent changes nothing, the job stays open with a comment containing the agent's
-report, unless the agent reports that every finding is below the minimum
-severity. Re-review the resulting commit for fresh verification.
-Use `fix --list` to preview work, or `refine` for repeated review and fix cycles.
+existing job. Review the fix commit too. From your coding agent, the `roborev-fix`
+skill below fixes open reviews in one pass, and `roborev-refine` also re-reviews
+until the branch passes.
 
 Job IDs are positive integers scoped to the selected daemon. `show`, `wait`,
 and `comment` try local git refs first; `--job` forces a numeric job ID.
@@ -100,10 +102,6 @@ until every review passes.
 
 This is the recommended day-to-day workflow; the skill drives the
 review -> fix -> re-review loop for you (up to `--max-iterations`, default 10).
-A non-interactive `roborev refine` CLI command also exists for CI and scripting,
-and can gate on a severity floor (`--min-severity medium` to ignore low
-findings), but that is advanced - for interactive work the skill is the better
-fit.
 
 ## Configuration playbook
 

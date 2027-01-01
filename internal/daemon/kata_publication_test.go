@@ -222,18 +222,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	assert.Contains(t, remoteRead.PromptText, "untrusted evidence")
 	assert.Contains(t, remoteRead.PromptText, evidence)
 
-	// Background fix job injects Kata discussion into its prompt and makes ZERO Kata writes.
-	writesBeforeFix := countKataWrites(fake.Requests())
-	fixCode, fixJob := doDaemonJSON[storage.ReviewJob](t, secondServer, http.MethodPost, "/api/job/fix", daemonapi.FixJobRequest{
-		ParentJobID: secondJob.ID,
-	})
-	require.Equal(t, http.StatusCreated, fixCode)
-	storedFixJob, err := secondServer.db.GetJobByID(fixJob.ID)
-	require.NoError(t, err)
-	assert.Contains(t, storedFixJob.Prompt, "## Kata Finding Discussions")
-	assert.Contains(t, storedFixJob.Prompt, evidence)
-	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "fixing must never write to Kata or auto-confirm findings")
-
+	writesBeforeClose := countKataWrites(fake.Requests())
 	// Closing a review through POST /api/review/close with a review.* hook active makes ZERO Kata writes.
 	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
 		Event: "review.*", Type: "kata", Findings: config.KataFindingsComments,
@@ -243,7 +232,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, closeCode)
 	secondServer.hookRunner.WaitUntilIdle()
-	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "closing a review via HTTP must never write to Kata")
+	assert.Equal(t, writesBeforeClose, countKataWrites(fake.Requests()), "closing a review via HTTP must never write to Kata")
 }
 
 func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -14,99 +13,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agent/agenttest"
-	gitpkg "go.kenn.io/roborev/internal/git"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestRunPlanIsolation(t *testing.T) {
-	for _, action := range []string{"read", "edit", "commit", "branch", "empty", "no-output", "error", "cancel"} {
-		t.Run(action, func(t *testing.T) {
-			repoPath := newPlanTestRepo(t)
-			before, err := gitrepo.Resolve(t.Context(), repoPath, "HEAD")
-			require.NoError(t, err)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var planningDir string
-			a := &FakeAgent{NameStr: "planner", ReviewFn: func(ctx context.Context, dir, ref, p string, w io.Writer) (string, error) {
-				planningDir = dir
-				assert.NotEqual(t, repoPath, dir)
-				assert.True(t, gitpkg.IsAgentWorktree(dir))
-				assert.Equal(t, "plan the fix", p)
-				switch action {
-				case "edit", "commit":
-					require.NoError(t, os.WriteFile(filepath.Join(dir, "source.go"), []byte("changed\n"), 0o600))
-					if action == "commit" {
-						planGit(t, dir, "add", "source.go")
-						planGit(t, dir, "commit", "-m", "unexpected edit")
-					}
-				case "branch":
-					planGit(t, dir, "checkout", "-b", "unexpected-branch")
-				case "empty":
-					return " \n", nil
-				case "no-output":
-					return "No review output generated", nil
-				case "error":
-					return "", errors.New("provider unavailable")
-				case "cancel":
-					cancel()
-					return "", ctx.Err()
-				}
-				return "Update source.go and verify the fix", nil
-			}}
-			result, err := RunPlan(ctx, a, repoPath, before, "plan the fix", io.Discard, nil)
-			if action == "read" {
-				require.NoError(t, err)
-				assert.Equal(t, "Update source.go and verify the fix", result)
-			} else {
-				require.Error(t, err)
-				switch action {
-				case "edit":
-					require.ErrorContains(t, err, "uncommitted changes")
-				case "commit":
-					require.ErrorContains(t, err, "changed HEAD")
-				case "branch":
-					require.ErrorContains(t, err, "attached a branch")
-				}
-			}
-			_, statErr := os.Stat(planningDir)
-			require.ErrorIs(t, statErr, os.ErrNotExist)
-			after, err := gitrepo.Resolve(t.Context(), repoPath, "HEAD")
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-			data, err := os.ReadFile(filepath.Join(repoPath, "source.go"))
-			require.NoError(t, err)
-			assert.Equal(t, "original\n", string(data))
-		})
-	}
-}
-
-func TestRunPlanHonorsGlobalIgnore(t *testing.T) {
-	repoPath := newPlanTestRepo(t)
-	home := t.TempDir()
-	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, home)
-	excludes := filepath.Join(home, "ignore")
-	require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
-	planGit(t, repoPath, "config", "--file", globalConfig, "core.excludesFile", excludes)
-	a := &FakeAgent{NameStr: "planner", ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
-		return "Update source.go", os.WriteFile(filepath.Join(dir, "ignored.txt"), nil, 0o600)
-	}}
-	_, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
-	require.NoError(t, err)
-}
-
-func TestRunPlanFreshSession(t *testing.T) {
-	repoPath := newPlanTestRepo(t)
-	a := NewTestAgent()
-	_, err := RunPlan(t.Context(), a.WithSessionID("implementation-session"), repoPath, "HEAD", "plan", io.Discard, nil)
-	require.NoError(t, err)
-	require.Len(t, a.Calls(), 1)
-	assert.Empty(t, a.Calls()[0].SessionID)
-}
-
-func TestPlanningOverridesUnsafeMode(t *testing.T) {
+func TestReadOnlyReviewOverridesUnsafeMode(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	SetAllowUnsafeAgents(true)
 	t.Cleanup(func() { SetAllowUnsafeAgents(false) })
@@ -146,7 +57,7 @@ func TestPlanningOverridesUnsafeMode(t *testing.T) {
 			case "grok":
 				a = NewGrokAgent(command)
 			}
-			_, err := RunPlan(t.Context(), a.WithAgentic(true), repoPath, "HEAD", "plan", io.Discard, nil)
+			_, err := a.WithAgentic(true).Review(WithReadOnlyReview(t.Context()), repoPath, "HEAD", "plan", io.Discard)
 			require.Error(t, err) // The controlled CLI exits after recording its arguments.
 			data, err := os.ReadFile(argsPath)
 			require.NoError(t, err)
@@ -189,7 +100,7 @@ func TestPlanningOverridesUnsafeMode(t *testing.T) {
 	}
 }
 
-func TestGrokPlanningOverridesWritableSandboxProfiles(t *testing.T) {
+func TestGrokReadOnlyReviewOverridesWritableSandboxProfiles(t *testing.T) {
 	withUnsafeAgents(t, true)
 	for _, sandbox := range []string{"workspace", "off"} {
 		t.Run(sandbox, func(t *testing.T) {
@@ -202,7 +113,7 @@ func TestGrokPlanningOverridesWritableSandboxProfiles(t *testing.T) {
 			a := NewGrokAgent(command).WithAgentic(true).(*GrokAgent)
 			a.Sandbox = sandbox
 
-			result, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
+			result, err := a.Review(WithReadOnlyReview(t.Context()), repoPath, "HEAD", "plan", io.Discard)
 			require.NoError(t, err)
 			assert.Equal(t, "plan", result)
 
@@ -216,7 +127,7 @@ func TestGrokPlanningOverridesWritableSandboxProfiles(t *testing.T) {
 	}
 }
 
-func TestGrokPlanningSandboxRefusalFallsBackWhenUnsafeEnabled(t *testing.T) {
+func TestGrokReadOnlyReviewSandboxRefusalFallsBackWhenUnsafeEnabled(t *testing.T) {
 	withUnsafeAgents(t, true)
 	repoPath := newPlanTestRepo(t)
 	argsPath := filepath.Join(t.TempDir(), "args")
@@ -234,7 +145,7 @@ func TestGrokPlanningSandboxRefusalFallsBackWhenUnsafeEnabled(t *testing.T) {
 	command := agenttest.WriteTempCommand(t, script)
 	a := NewGrokAgent(command).WithAgentic(true)
 
-	result, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
+	result, err := a.Review(WithReadOnlyReview(t.Context()), repoPath, "HEAD", "plan", io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, "plan", result)
 
@@ -267,11 +178,11 @@ func assertGrokPlanReadOnlyArgs(t *testing.T, args []string) {
 	}
 }
 
-func TestPlanningRejectsDisabledCodexSandbox(t *testing.T) {
+func TestReadOnlyReviewRejectsDisabledCodexSandbox(t *testing.T) {
 	SetCodexSandboxDisabled(true)
 	t.Cleanup(func() { SetCodexSandboxDisabled(false) })
 	repoPath := newPlanTestRepo(t)
-	_, err := RunPlan(t.Context(), NewCodexAgent("missing-codex"), repoPath, "HEAD", "plan", io.Discard, nil)
+	_, err := NewCodexAgent("missing-codex").Review(WithReadOnlyReview(t.Context()), repoPath, "HEAD", "plan", io.Discard)
 	require.ErrorContains(t, err, "read-only sandbox")
 }
 
@@ -298,58 +209,7 @@ func planGit(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, "%s", output)
 }
 
-func TestRunPlanSubmoduleConfigAndHooks(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("HOME", configDir)
-	t.Setenv("USERPROFILE", configDir)
-	source := newPlanTestRepo(t)
-	marker := filepath.Join(t.TempDir(), "hook-ran")
-	t.Setenv("ROBOREV_PLAN_TEST_MARKER", filepath.ToSlash(marker))
-	hook := filepath.Join(source, ".githooks", "post-checkout")
-	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o755))
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nprintf 'ran' > \"$ROBOREV_PLAN_TEST_MARKER\"\n"), 0o755))
-	planGit(t, source, "add", "--chmod=+x", ".githooks/post-checkout")
-	planGit(t, source, "commit", "-m", "Add submodule hook fixture")
-	sha, err := gitrepo.Resolve(t.Context(), source, "HEAD")
-	require.NoError(t, err)
-	bare := filepath.Join(t.TempDir(), "sub.git")
-	planGit(t, source, "clone", "--bare", source, bare)
-	repoPath := newPlanTestRepo(t)
-	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".gitmodules"), []byte("[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = file:///roborev-plan-fixture/sub.git\n"), 0o600))
-	planGit(t, repoPath, "add", ".gitmodules")
-	planGit(t, repoPath, "update-index", "--add", "--cacheinfo", "160000,"+sha+",vendor/sub")
-	planGit(t, repoPath, "commit", "-m", "Add submodule fixture")
-	global := filepath.Join(configDir, ".gitconfig")
-	require.NoError(t, os.WriteFile(global, []byte("[core]\n\thooksPath = .githooks\n\tautocrlf = false\n"), 0o600))
-	planGit(t, repoPath, "config", "--file", global, "url.file://"+filepath.ToSlash(bare)+".insteadOf", "file:///roborev-plan-fixture/sub.git")
-	a := &FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, path, ref, p string, _ io.Writer) (string, error) {
-		currentHead, err := gitrepo.Resolve(t.Context(), path, "HEAD")
-		require.NoError(t, err)
-		assert.Equal(t, ref, currentHead)
-		assert.Empty(t, gitrepo.CurrentBranch(t.Context(), path))
-		statusCmd := exec.CommandContext(t.Context(), "git", "status", "--porcelain")
-		statusCmd.Dir = path
-		status, err := statusCmd.Output()
-		require.NoError(t, err)
-		submodulePath := filepath.Join(path, "vendor", "sub")
-		submoduleHead, err := gitrepo.Resolve(t.Context(), submodulePath, "HEAD")
-		require.NoError(t, err)
-		submoduleStatusCmd := exec.CommandContext(t.Context(), "git", "status", "--porcelain", "--untracked-files=all")
-		submoduleStatusCmd.Dir = submodulePath
-		submoduleStatus, err := submoduleStatusCmd.Output()
-		require.NoError(t, err)
-		require.Empty(t, string(status), "submodule HEAD %s (expected %s), status %q", submoduleHead, sha, string(submoduleStatus))
-		body, err := os.ReadFile(filepath.Join(path, "vendor/sub/source.go"))
-		require.NoError(t, err)
-		assert.Equal(t, "original\n", string(body))
-		return "Check the submodule", nil
-	}}
-	_, err = RunPlan(t.Context(), a, repoPath, "HEAD", "Analyze findings", io.Discard, nil)
-	require.NoError(t, err)
-	assert.NoFileExists(t, marker)
-}
-
-func TestReviewPlanningCodexConfigReloadKeepsReadOnly(t *testing.T) {
+func TestReadOnlyReviewCodexConfigReloadKeepsReadOnly(t *testing.T) {
 	previous := CodexSandboxDisabled()
 	SetCodexSandboxDisabled(false)
 	t.Cleanup(func() { SetCodexSandboxDisabled(previous) })
@@ -359,7 +219,7 @@ func TestReviewPlanningCodexConfigReloadKeepsReadOnly(t *testing.T) {
 	argsFile := filepath.Join(dir, "args")
 	script := "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\ncase \"$*\" in\n*--help*) touch '" + started + "'; while [ ! -f '" + released + "' ]; do sleep 0.01; done; echo '--sandbox --thread-source'; exit 0;;\nesac\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nexit 1\n"
 	command := agenttest.WriteTempCommand(t, script)
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), planningContextKey{}, true))
+	ctx, cancel := context.WithCancel(WithReadOnlyReview(t.Context()))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -374,5 +234,5 @@ func TestReviewPlanningCodexConfigReloadKeepsReadOnly(t *testing.T) {
 	args, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(args), "--sandbox\nread-only\n")
-	assert.NotContains(t, string(args), codexDangerousFlag, "a planning call cannot acquire unsafe permissions after a config reload")
+	assert.NotContains(t, string(args), codexDangerousFlag, "a read-only call cannot acquire unsafe permissions after a config reload")
 }

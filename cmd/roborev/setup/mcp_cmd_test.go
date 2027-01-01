@@ -33,7 +33,7 @@ func TestMCPServeSpeaksProtocolOverStdio(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	clitest.ResetCLIUse(t)
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 	md.State.Jobs[42] = &storage.ReviewJob{ID: 42, GitRef: "abc", Agent: "codex", JobType: "review", Status: storage.JobStatusDone, Prompt: "secret"}
 
 	stdinR, stdinW, err := os.Pipe()

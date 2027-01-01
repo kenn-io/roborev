@@ -225,7 +225,7 @@ func TestRunAgentHookFixDoneRejectsMalformedUUIDBeforeDaemonStart(t *testing.T) 
 func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 	clitest.ResetCLIUse(t)
 	fixSessionID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(agenthook.Response{
 			SessionID: "session-1", Triggered: true, FixSessionID: new(fixSessionID),
 			Reason: "Resolve reviews.",

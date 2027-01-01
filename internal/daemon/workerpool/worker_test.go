@@ -1928,7 +1928,6 @@ func TestApplyCodexReviewSettings(t *testing.T) {
 		{name: "agentic task job", job: storage.ReviewJob{JobType: storage.JobTypeTask, Agentic: true}, wantSkills: true, wantIgnore: false},
 		{name: "compact job", job: storage.ReviewJob{JobType: storage.JobTypeCompact}, wantSkills: true, wantIgnore: true},
 		{name: "classify job", job: storage.ReviewJob{JobType: storage.JobTypeClassify}, wantSkills: false, wantIgnore: false},
-		{name: "fix job", job: storage.ReviewJob{JobType: storage.JobTypeFix}, wantSkills: true, wantIgnore: false},
 	}
 
 	for _, tt := range tests {
@@ -2368,122 +2367,76 @@ func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
 	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
 }
 
-func TestProcessJob_FixRemovedWorktree(t *testing.T) {
+func TestProcessJob_AllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
-	const agentName = "fix-removed-worktree"
+	const agentName = "task-free-form"
 	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: agentName,
-		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-			require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			return "Task completed successfully.", nil
+		},
+	})
+
+	tc := newWorkerTestContext(t, 1)
+	_, eventCh := tc.Broadcaster.Subscribe("")
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
+		Prompt: "Do the task", JobType: storage.JobTypeTask,
+	})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
+	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Task completed successfully.", reviewRow.Output)
+
+	_, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok, "expected review.started event")
+	completed, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	require.Equal(t, "review.completed", completed.Type)
+	assert.Empty(t, completed.Verdict)
+	assert.Equal(t, reviewRow.Output, completed.Findings)
+
+	var verdict sql.NullInt64
+	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
+		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
+	).Scan(&verdict))
+	assert.False(t, verdict.Valid)
+}
+
+// A fix job queued before an upgrade must not run its agent in the checkout.
+func TestProcessJob_OldFixJobFailsWithoutRunning(t *testing.T) {
+	t.Parallel()
+	const agentName = "old-fix-job"
+	ran := false
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			ran = true
 			return "Fixed it", nil
 		},
 	})
 	tc := newWorkerTestContext(t, 1)
-	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
-	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
-	caller := filepath.Join(t.TempDir(), "caller")
-	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
-		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID, WorktreePath: caller,
+		RepoID: tc.Repo.ID, GitRef: testutil.GetHeadSHA(t, tc.TmpDir), Agent: agentName,
+		Prompt: "Fix the finding", Agentic: true, JobType: storage.JobTypeFix,
 	})
 	require.NoError(t, err)
-	tc.GitRepo.Run("worktree", "remove", caller)
 	claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 
 	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
 
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	assert.NoFileExists(t, filepath.Join(tc.TmpDir, "fixed.txt"))
-}
-
-func TestProcessJob_FixRunsInMarkedAgentWorktree(t *testing.T) {
-	t.Parallel()
-	const agentName = "fix-marked-worktree"
-	marked := false
-	agent.RegisterForTest(t, &agent.FakeAgent{
-		NameStr: agentName,
-		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-			marked = gitpkg.IsAgentWorktree(path)
-			return "Fixed it", os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600)
-		},
-	})
-	tc := newWorkerTestContext(t, 1)
-	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
-	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
-		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID,
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
-	require.NoError(t, err)
-
-	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
-
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	assert.True(t, marked, "the post-commit hook must recognize the agent's worktree")
-	assert.False(t, gitpkg.IsAgentWorktree(tc.TmpDir))
-}
-
-func TestProcessJob_AllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
-	t.Parallel()
-	for _, jobType := range []string{storage.JobTypeTask, storage.JobTypeFix} {
-		t.Run(jobType, func(t *testing.T) {
-			t.Parallel()
-			agentName := jobType + "-free-form"
-			agent.RegisterForTest(t, &agent.FakeAgent{
-				NameStr: agentName,
-				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-					if jobType == storage.JobTypeFix {
-						require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
-					}
-					return "Task completed successfully.", nil
-				},
-			})
-
-			tc := newWorkerTestContext(t, 1)
-			opts := storage.EnqueueOpts{
-				RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
-				Prompt: "Do the task", JobType: jobType,
-			}
-			if jobType == storage.JobTypeFix {
-				parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
-				require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
-				opts.GitRef, opts.ParentJobID, opts.Agentic = parent.GitRef, parent.ID, true
-			}
-			_, eventCh := tc.Broadcaster.Subscribe("")
-			job, err := tc.DB.EnqueueJob(opts)
-			require.NoError(t, err)
-			claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
-			require.NoError(t, err)
-			require.Equal(t, job.ID, claimed.ID)
-
-			tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
-			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-			reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
-			require.NoError(t, err)
-			assert.Equal(t, "Task completed successfully.", reviewRow.Output)
-
-			_, ok := waitForEvent(t, eventCh, time.Second)
-			require.True(t, ok, "expected review.started event")
-			completed, ok := waitForEvent(t, eventCh, time.Second)
-			require.True(t, ok)
-			require.Equal(t, "review.completed", completed.Type)
-			assert.Empty(t, completed.Verdict)
-			assert.Equal(t, reviewRow.Output, completed.Findings)
-
-			if jobType == storage.JobTypeTask {
-				var verdict sql.NullInt64
-				require.NoError(t, tc.DB.QueryRowContext(t.Context(),
-					`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
-				).Scan(&verdict))
-				assert.False(t, verdict.Valid)
-			}
-		})
-	}
+	assert.False(t, ran)
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Zero(t, failed.RetryCount)
+	assert.Contains(t, failed.Error, "roborev-fix skill")
 }
 
 func TestProcessJob_NonzeroAgentExitFailsPromptly(t *testing.T) {
@@ -3724,8 +3677,8 @@ func TestResolveBackupAgent(t *testing.T) {
 	}
 }
 
-func TestFailoverWorkflow_FixJob(t *testing.T) {
-	// Fix jobs should use "fix" workflow, not "review"
+func TestFailoverWorkflow_CompactJob(t *testing.T) {
+	// Compact jobs should use "fix" workflow, not "review"
 	cfg := config.DefaultConfig()
 	cfg.FixBackupAgent = "test"
 	cfg.FixBackupModel = "fix-model"
@@ -3734,19 +3687,19 @@ func TestFailoverWorkflow_FixJob(t *testing.T) {
 	job := &storage.ReviewJob{
 		Agent:    "codex",
 		RepoPath: t.TempDir(),
-		JobType:  storage.JobTypeFix,
-		// ReviewType is empty for fix jobs
+		JobType:  storage.JobTypeCompact,
+		// ReviewType is empty for compact jobs
 	}
 
 	gotAgent := pool.ResolveBackupAgent(job)
-	assert.Equal(t, "test", gotAgent, "resolveBackupAgent(fix job) = %q, want %q", gotAgent, "test")
+	assert.Equal(t, "test", gotAgent, "resolveBackupAgent(compact job) = %q, want %q", gotAgent, "test")
 
 	gotModel := pool.ResolveBackupModel(job)
-	assert.Equal(t, "fix-model", gotModel, "resolveBackupModel(fix job) = %q, want %q", gotModel, "fix-model")
+	assert.Equal(t, "fix-model", gotModel, "resolveBackupModel(compact job) = %q, want %q", gotModel, "fix-model")
 }
 
-func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
-	// A fix job should NOT pick up review_backup_agent/model
+func TestFailoverWorkflow_CompactJobDoesNotUseReviewBackup(t *testing.T) {
+	// A compact job should NOT pick up review_backup_agent/model
 	cfg := config.DefaultConfig()
 	cfg.ReviewBackupAgent = "test"
 	cfg.ReviewBackupModel = "review-model"
@@ -3755,14 +3708,14 @@ func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
 	job := &storage.ReviewJob{
 		Agent:    "codex",
 		RepoPath: t.TempDir(),
-		JobType:  storage.JobTypeFix,
+		JobType:  storage.JobTypeCompact,
 	}
 
 	gotAgent := pool.ResolveBackupAgent(job)
-	assert.Empty(t, gotAgent, "resolveBackupAgent(fix job) = %q, want empty (no fix-specific backup)", gotAgent)
+	assert.Empty(t, gotAgent, "resolveBackupAgent(compact job) = %q, want empty (no fix-specific backup)", gotAgent)
 
 	gotModel := pool.ResolveBackupModel(job)
-	assert.Empty(t, gotModel, "resolveBackupModel(fix job) = %q, want empty", gotModel)
+	assert.Empty(t, gotModel, "resolveBackupModel(compact job) = %q, want empty", gotModel)
 }
 
 func TestFailoverWorkflow_CustomTypeNamedLikeASetting(t *testing.T) {
@@ -4224,37 +4177,6 @@ func TestProcessJob_ReviewStoreFailureFailsWithoutRerun(t *testing.T) {
 	assert.Contains(failed.Error, "store review: ")
 	assert.Contains(failed.Error, "database or disk is full")
 	assert.Equal(1, calls)
-}
-
-func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
-	t.Parallel()
-	const agentName = "fix-store-failure"
-	agent.RegisterForTest(t, &agent.FakeAgent{
-		NameStr: agentName,
-		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-			require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
-			return "Fixed it", nil
-		},
-	})
-	tc := newWorkerTestContext(t, 1)
-	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
-	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
-	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_review_insert BEFORE INSERT ON reviews
-		BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
-	require.NoError(t, err)
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
-		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID,
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-
-	tc.Pool.ProcessJob(jobtest.TestWorkerID, claimed)
-
-	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	assert.Equal(t, 1, retried.RetryCount)
 }
 
 func TestReviewTimeoutUsesLinkedWorktree(t *testing.T) {

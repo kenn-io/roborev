@@ -1009,8 +1009,8 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 	t.Chdir(link)
 
 	var got daemonapi.EnqueueRequest
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return true
@@ -1213,8 +1213,8 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 
 	t.Run("qualified branch command sends short name", func(t *testing.T) {
 		var got daemonapi.EnqueueRequest
-		md, _ := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+		md, _ := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 					t.Errorf("decode enqueue request: %v", err)
 					w.WriteHeader(http.StatusBadRequest)
@@ -1597,6 +1597,24 @@ func TestAnalyzeSkipped(t *testing.T) {
 		assert.Equal(t, []string{"a.go"}, result.Files)
 		assert.Contains(t, stderr.String(), "branch excluded")
 	})
+}
+
+func TestPerFileAnalysisNamesTheBranchToFixOn(t *testing.T) {
+	server, _ := clitest.NewMockServer(t, clitest.MockServerOpts{OnEnqueue: func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"id":42,"agent":"test"}`)
+	}})
+	ep := clitest.MustParseEndpoint(t, server.URL)
+	files := map[string]string{"a.go": "package a"}
+	for branch, want := range map[string]string{
+		"HEAD":  "to fix individual jobs.\n",
+		"other": "to fix individual jobs, in a checkout of other.\n",
+	} {
+		cmd, out := clitest.NewTestCmd(t)
+		opts := analyzeOptions{perFile: true, branch: branch}
+		require.NoError(t, runPerFileAnalysis(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize))
+		assert.Contains(t, out.String(), want)
+	}
 }
 
 func TestAnalyzeJSONOutput(t *testing.T) {

@@ -12,11 +12,6 @@ import (
 
 // handleKeyMsg dispatches key events to view-specific handlers.
 func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Fix panel captures input when focused in review view
-	if m.currentView == viewReview && m.reviewFixPanelOpen && m.reviewFixPanelFocused {
-		return m.handleReviewFixPanelKey(msg)
-	}
-
 	// Modal views that capture most keys for typing
 	switch m.currentView {
 	case viewKindComment:
@@ -25,12 +20,6 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleFilterKey(msg)
 	case viewLog:
 		return m.handleLogKey(msg)
-	case viewKindWorktreeConfirm:
-		return m.handleWorktreeConfirmKey(msg)
-	case viewTasks:
-		return m.handleTasksKey(msg)
-	case viewPatch:
-		return m.handlePatchKey(msg)
 	case viewColumnOptions:
 		return m.handleColumnOptionsInput(msg)
 	case viewReleaseNotes:
@@ -63,25 +52,21 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // Split's two panes advance independently: detail navigation (stepReviewNav's
 // arrow keys) moves selectedJobID immediately and only replaces
 // m.currentReview once the async fetch lands, so in that window every
-// review-scoped key -- 'a' (close), 'c' (comment), 'F' (fix), 'p' (prompt),
+// review-scoped key -- 'a' (close), 'c' (comment), 'p' (prompt),
 // 'm' (commit message), 'y' (copy) -- would act on the PREVIOUS job's
-// review while the list already highlights the new one. 'F' is the worst of
-// them: it opens the inline fix panel over the newly selected job while
-// bound to the old job's ID, so submitting starts a fix for the wrong job.
+// review while the list already highlights the new one.
 //
 // The predicate is m.selectedReviewLoaded() (helpers.go) -- the same one
 // tab (handleTabKey) and the detail-pane click (split_render.go) already
 // use to refuse handing review actions to the wrong job -- so all three
 // entry points agree by construction.
 //
-// Only the split DETAIL pane is gated: splitActive() excludes a
-// tasks-origin review (rendered full-screen even on a split-capable
-// terminal), whose displayed review legitimately has nothing to do with
-// the queue selection, and list focus (currentView == viewQueue) acts on
-// the selected JOB rather than on currentReview, so neither is affected.
+// Only the split DETAIL pane is gated: list focus (currentView ==
+// viewQueue) acts on the selected JOB rather than on currentReview, so it
+// is not affected.
 //
-// The three keys with side effects flash, because silently swallowing a
-// close/comment/fix reads as a broken keyboard; the three read-only ones
+// The two keys with side effects flash, because silently swallowing a
+// close/comment reads as a broken keyboard; the three read-only ones
 // (prompt/commit message/copy) are silent, since a flash on every stray
 // keypress during the sub-second load window would be noise.
 func (m model) guardStaleSplitDetailAction(msg tea.KeyMsg) (model, bool) {
@@ -89,7 +74,7 @@ func (m model) guardStaleSplitDetailAction(msg tea.KeyMsg) (model, bool) {
 		return m, false
 	}
 	switch msg.String() {
-	case "a", "c", "F":
+	case "a", "c":
 		m.setFlash("Review still loading", 2*time.Second, m.currentView)
 		return m, true
 	case "p", "m", "y":
@@ -103,7 +88,7 @@ func (m model) guardStaleSplitDetailAction(msg tea.KeyMsg) (model, bool) {
 // handleKeyMsg's viewQueue wrapper. Mouse events never pass through
 // handleKeyMsg, so without this the non-split wheel paths would move the
 // selection while skipping the abandonment chokepoint, leaving pending
-// review/fix intents armed for a job the cursor already left.
+// review intents armed for a job the cursor already left.
 func (m model) mouseNavWithFollow(nav func() (tea.Model, tea.Cmd)) (tea.Model, tea.Cmd) {
 	prevSelected := m.selectedJobID
 	res, cmd := nav()
@@ -132,23 +117,11 @@ func (m model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			if m.currentView == viewTasks {
-				if m.fixSelectedIdx > 0 {
-					m.fixSelectedIdx--
-				}
-				return m, nil
-			}
 			return m.mouseNavWithFollow(m.handleUpKey)
 		case tea.MouseWheelDown:
 			if m.currentView == viewColumnOptions {
 				if m.colOptionsIdx < len(m.colOptionsList)-1 {
 					m.colOptionsIdx++
-				}
-				return m, nil
-			}
-			if m.currentView == viewTasks {
-				if m.fixSelectedIdx < len(m.fixJobs)-1 {
-					m.fixSelectedIdx++
 				}
 				return m, nil
 			}
@@ -165,8 +138,6 @@ func (m model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			prevSelected := m.selectedJobID
 			m.handleQueueMouseClick(mouse.X, mouse.Y)
 			return m.followSelectionChange(prevSelected)
-		case viewTasks:
-			m.handleTasksMouseClick(mouse.Y)
 		case viewColumnOptions:
 			return m.handleColumnOptionsMouseClick(mouse.Y)
 		}
@@ -260,10 +231,6 @@ func (m model) handleGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleHelpKey()
 	case "esc":
 		return m.handleEscKey()
-	case "F":
-		return m.handleFixKey()
-	case "T":
-		return m.handleToggleTasksKey()
 	case "o":
 		return m.handleColumnOptionsKey()
 	case "D":
@@ -332,18 +299,11 @@ func (m model) handleQuitKey() (tea.Model, tea.Cmd) {
 		return left, cmd
 	}
 	if m.currentView == viewReview {
-		returnTo := m.reviewFromView
-		if returnTo == 0 {
-			returnTo = viewQueue
-		}
-		m.closeFixPanel()
-		m.currentView = returnTo
+		m.currentView = viewQueue
 		m.currentReview = nil
 		m.reviewScroll = 0
 		m.paginateNav = 0
-		if returnTo == viewQueue {
-			m.normalizeSelectionIfHidden()
-		}
+		m.normalizeSelectionIfHidden()
 		return m, nil
 	}
 	if exited, ok := m.exitSecondaryView(); ok {
@@ -352,19 +312,11 @@ func (m model) handleQuitKey() (tea.Model, tea.Cmd) {
 	return m, tea.Quit
 }
 
-// leaveSplitReview returns a split-layout review to the queue list, closing
-// an open fix panel first. It reports false when the review is not shown in
-// the split panes. A tasks-origin review renders full-screen even in split
-// (splitActive() excludes it -- see its doc comment), so it falls through to
-// the caller's general viewReview branch, which returns to reviewFromView
-// (viewTasks) like every other full-screen review return.
+// leaveSplitReview returns a split-layout review to the queue list. It reports
+// false when the review is not shown in the split panes.
 func (m model) leaveSplitReview() (model, tea.Cmd, bool) {
-	if m.layout != splitlayout.Split || m.currentView != viewReview || m.reviewFromView == viewTasks {
+	if m.layout != splitlayout.Split || m.currentView != viewReview {
 		return m, nil, false
-	}
-	if m.reviewFixPanelOpen {
-		m.closeFixPanel()
-		return m, nil, true
 	}
 	m.focus = focusList
 	m.currentView = viewQueue
@@ -654,7 +606,6 @@ func (m model) stepReviewNav(dir int) (tea.Model, tea.Cmd) {
 		return m, m.contentNavBoundary(viewReview, dir)
 	}
 	prevSelected := m.selectedJobID
-	m.closeFixPanel()
 	m = m.moveSelectionToJobID(job.ID)
 	m.reviewScroll = 0
 	// Before the dispatch: the gen bump must precede the fetch it stamps,
@@ -739,9 +690,7 @@ func (m model) stepPromptNav(dir int) (tea.Model, tea.Cmd) {
 // splitActive()), so this still arms the debounced follow while the log view
 // is on screen in split layout; the resulting tick/fetch lands quietly in
 // the background and the pane is already caught up by the time the user
-// returns to the queue. In stacked layout (or tasks-origin log nav, which
-// never reaches this function -- see handleNextKey/handlePrevKey's
-// logFromView == viewTasks branch) followSelectionChange is a no-op.
+// returns to the queue. In stacked layout followSelectionChange is a no-op.
 func (m model) stepLogNav(dir int) (tea.Model, tea.Cmd) {
 	job, found, present := m.contentNavStep(dir, eligibleLogRow)
 	if !present {
@@ -771,25 +720,8 @@ func (m model) handleNextKey() (tea.Model, tea.Cmd) {
 	case viewKindPrompt:
 		return m.stepPromptNav(-1)
 	case viewLog:
-		if m.logFromView == viewTasks {
-			return m.nextFixLog()
-		}
 		return m.stepLogNav(-1)
 	}
-	return m, nil
-}
-
-// nextFixLog steps to the next (newer) tasks-origin fix-job log, or flashes the
-// boundary. Tasks-origin log nav is index-based over m.fixJobs and unchanged.
-func (m model) nextFixLog() (tea.Model, tea.Cmd) {
-	idx := m.findNextLoggableFixJob()
-	if idx >= 0 {
-		m.fixSelectedIdx = idx
-		job := m.fixJobs[idx]
-		m.fullLog.streaming = false
-		return m.openLogView(job, viewTasks)
-	}
-	m.setFlash("No newer log", 2*time.Second, viewLog)
 	return m, nil
 }
 
@@ -824,9 +756,6 @@ func (m model) handlePrevKey() (tea.Model, tea.Cmd) {
 	case viewKindPrompt:
 		return m.stepPromptNav(+1)
 	case viewLog:
-		if m.logFromView == viewTasks {
-			return m.prevFixLog()
-		}
 		return m.stepLogNav(+1)
 	}
 	return m, nil
@@ -845,20 +774,6 @@ func (m model) prevQueueSelection() (tea.Model, tea.Cmd) {
 		m.loadingMore = true
 		return m, m.fetchMoreJobs()
 	}
-	return m, nil
-}
-
-// prevFixLog steps to the previous (older) tasks-origin fix-job log, or flashes
-// the boundary. Tasks-origin log nav is index-based over m.fixJobs and unchanged.
-func (m model) prevFixLog() (tea.Model, tea.Cmd) {
-	idx := m.findPrevLoggableFixJob()
-	if idx >= 0 {
-		m.fixSelectedIdx = idx
-		job := m.fixJobs[idx]
-		m.fullLog.streaming = false
-		return m.openLogView(job, viewTasks)
-	}
-	m.setFlash("No older log", 2*time.Second, viewLog)
 	return m, nil
 }
 
@@ -943,26 +858,14 @@ func (m model) handleEscKey() (tea.Model, tea.Cmd) {
 		m.resetQueueForFilterChange()
 		return m, m.fetchJobs()
 	case viewReview:
-		// If fix panel is open (unfocused), esc closes it rather than leaving the review
-		if m.reviewFixPanelOpen {
-			m.closeFixPanel()
-			return m, nil
-		}
-		m.closeFixPanel()
-		returnTo := m.reviewFromView
-		if returnTo == 0 {
-			returnTo = viewQueue
-		}
-		m.currentView = returnTo
+		m.currentView = viewQueue
 		m.currentReview = nil
 		m.reviewScroll = 0
 		m.paginateNav = 0
-		if returnTo == viewQueue {
-			m.normalizeSelectionIfHidden()
-			if m.hideClosed && !m.loadingJobs {
-				m.loadingJobs = true
-				return m, m.fetchJobs()
-			}
+		m.normalizeSelectionIfHidden()
+		if m.hideClosed && !m.loadingJobs {
+			m.loadingJobs = true
+			return m, m.fetchJobs()
 		}
 	default:
 		m, _ = m.exitSecondaryView()

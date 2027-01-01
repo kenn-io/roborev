@@ -142,7 +142,7 @@ priority = 2
 | Event | Verdict | Action |
 |-------|---------|--------|
 | `review.failed` | n/a | Creates a priority-1 Kata issue for the failed review job |
-| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
+| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including the compatible `roborev show` command and how to fix them with `/roborev-fix` |
 | `review.completed` | `P` (pass) | No action |
 
 A review panel files one issue, from its synthesis review. The issue names the
@@ -232,16 +232,16 @@ roborev kata comment 42 --refute 1 --reason false-positive \
     teammate, or `--teammate <name>` to override `[integrations.kata].teammate`
     for this reply (for example, in a multi-teammate swarm).
 
-When `[integrations.kata]` is enabled, subsequent `roborev fix` (single, batch,
-and `--plan`), background daemon fixes, `roborev refine`, and later local
-reviews read current Kata replies for failing structured reviews they already
-include. Replies appear in their own untrusted-evidence section with quoted
-bodies and Kata's attribution (`author`/`teammate`, kind, handle, and edited
-state). Conflicting replies remain visible. Fixing, passing, re-reviewing, or
-closing a roborev review never auto-confirms a finding or closes its Kata
-discussion. CI reviews never read Kata finding discussions. Because replies are
-embedded into stored review and fix prompts, any remote reader permitted to
-inspect stored job prompts can see replies included in those prompts.
+When `[integrations.kata]` is enabled, later local reviews read current Kata
+replies for failing structured reviews they already include, and the
+`roborev-fix` skill reads them before it triages findings. Replies appear in
+their own untrusted-evidence section with quoted bodies and Kata's attribution
+(`author`/`teammate`, kind, handle, and edited state). Conflicting replies
+remain visible. Fixing, passing, re-reviewing, or closing a roborev review never
+auto-confirms a finding or closes its Kata discussion. CI reviews never read
+Kata finding discussions. Because replies are embedded into stored review
+prompts, any remote reader permitted to inspect stored job prompts can see
+replies included in those prompts.
 
 ## Confirm or refute findings with a swarm
 

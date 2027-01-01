@@ -88,50 +88,12 @@ func TestRetryWaitPoll(t *testing.T) {
 	})
 }
 
-func TestHTTPClientWaitForReviewRecovers(t *testing.T) {
-	var jobs, reviews atomic.Int32
-	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/jobs":
-			if jobs.Add(1) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-		case "/api/review":
-			if reviews.Add(1) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
-		default:
-			http.Error(w, fmt.Sprintf("unexpected path %s", r.URL.Path), http.StatusNotFound)
-		}
-	})
-	review, err := client.WaitForReview(t.Context(), 7)
-	require.NoError(t, err)
-	assert.Equal(t, "Review complete", review.Output)
-	assert.EqualValues(t, 2, jobs.Load())
-	assert.EqualValues(t, 2, reviews.Load())
+// waitForReview fetches a review the way wait commands do.
+func waitForReview(ctx context.Context, client *HTTPClient) (*storage.Review, error) {
+	return RetryWaitPoll(ctx, 7, func() (*storage.Review, error) { return client.GetReviewByJobID(ctx, 7) })
 }
 
-func TestHTTPClientWaitForReviewFetchOutage(t *testing.T) {
-	old := WaitOutageLimit
-	WaitOutageLimit = time.Nanosecond
-	t.Cleanup(func() { WaitOutageLimit = old })
-	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/jobs" {
-			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-			return
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	_, err := client.WaitForReview(t.Context(), 7)
-	require.ErrorContains(t, err, "fetch the review for job 7")
-	assert.NotContains(t, err.Error(), "may still be running")
-}
-
-func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {
+func TestRetryWaitPollTerminalResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -140,7 +102,6 @@ func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {
 		{"bad request", http.StatusBadRequest, ""},
 		{"malformed", http.StatusOK, "{"},
 		{"empty", http.StatusOK, ""},
-		{"missing", http.StatusOK, `{"jobs":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -149,7 +110,7 @@ func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {
 				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			})
-			_, err := client.WaitForReview(t.Context(), 7)
+			_, err := waitForReview(t.Context(), client)
 			require.Error(t, err)
 			assert.EqualValues(t, 1, calls.Load())
 		})
@@ -170,38 +131,22 @@ func (t *observeFailedDial) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func TestHTTPClientWaitForReviewRestartsSamePort(t *testing.T) {
+func TestRetryWaitPollDaemonStartsOnSamePort(t *testing.T) {
 	var config net.ListenConfig
 	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := listener.Addr().String()
-	first := make(chan struct{})
-	var firstOnce sync.Once
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
-		firstOnce.Do(func() { close(first) })
-	}))
-	server.Listener.Close()
-	server.Listener = listener
-	server.Start()
-	defer server.Close()
+	require.NoError(t, listener.Close())
 	ep, err := ParseEndpoint("http://" + addr)
 	require.NoError(t, err)
 	client := NewHTTPClient(ep)
-	client.SetPollInterval(time.Millisecond)
 	transport := &observeFailedDial{next: client.httpClient.Transport, failed: make(chan struct{})}
 	client.httpClient.Transport = transport
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := client.WaitForReview(ctx, 7); done <- err }()
-	// Real sockets are needed to exercise closing and rebinding the same port.
-	select {
-	case <-first:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	server.Close()
+	go func() { _, err := waitForReview(ctx, client); done <- err }()
+	// Real sockets are needed to exercise rebinding the same port.
 	select {
 	case <-transport.failed:
 	case <-ctx.Done():
@@ -209,64 +154,44 @@ func TestHTTPClientWaitForReviewRestartsSamePort(t *testing.T) {
 	}
 	listener, err = config.Listen(t.Context(), "tcp", addr)
 	require.NoError(t, err)
-	restarted := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/jobs" {
-			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-		} else {
-			writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
-		}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
 	}))
-	restarted.Listener.Close()
-	restarted.Listener = listener
-	restarted.Start()
-	defer restarted.Close()
+	server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
 	require.NoError(t, <-done)
 }
 
-func TestHTTPClientWaitForReviewInterruptedResponseBody(t *testing.T) {
-	for _, path := range []string{"/api/jobs", "/api/review"} {
-		t.Run(path, func(t *testing.T) {
+func TestRetryWaitPollRecoversFromBrokenResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first http.HandlerFunc
+	}{
+		{"unavailable", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }},
+		{"interrupted body", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"partial":`))
+		}},
+		{"stalled body", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path && calls.Add(1) == 1 {
-					w.Header().Set("Content-Length", "100")
-					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`{"partial":`))
+				if calls.Add(1) == 1 {
+					tc.first(w, r)
 					return
 				}
-				if r.URL.Path == "/api/jobs" {
-					writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-				} else {
-					writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
-				}
-			})
-			review, err := client.WaitForReview(t.Context(), 7)
-			require.NoError(t, err)
-			assert.Equal(t, "Review complete", review.Output)
-			assert.EqualValues(t, 2, calls.Load())
-		})
-	}
-}
-
-func TestHTTPClientWaitForReviewStalledBody(t *testing.T) {
-	for _, path := range []string{"/api/jobs", "/api/review"} {
-		t.Run(path, func(t *testing.T) {
-			var calls atomic.Int32
-			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path && calls.Add(1) == 1 {
-					w.WriteHeader(http.StatusOK)
-					w.(http.Flusher).Flush()
-					<-r.Context().Done()
-					return
-				}
-				if r.URL.Path == "/api/jobs" {
-					writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-				} else {
-					writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
-				}
+				writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
 			})
 			client.httpClient.Timeout = 50 * time.Millisecond //nolint:kennlint // deadlinetest: the server stalls until this HTTP timeout interrupts its body
-			review, err := client.WaitForReview(t.Context(), 7)
+			review, err := waitForReview(t.Context(), client)
 			require.NoError(t, err)
 			assert.Equal(t, "Review complete", review.Output)
 			assert.EqualValues(t, 2, calls.Load())

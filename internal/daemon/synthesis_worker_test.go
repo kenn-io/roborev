@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"uuid"
@@ -290,15 +289,8 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 				assert.Contains(review.Output, tt.wantLine)
 			}
 			assert.Equal(tt.wantAgentRun, agentRan, "synthesis agent invocation")
-			if !tt.wantPass {
-				if tt.members == 2 {
-					assert.Equal(tt.wantLine, review.StructuredOutput["summary"])
-				}
-				w := serve(NewServer(tc.DB, cfg, ""), testutil.MakeJSONRequest(
-					t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: synth.ID},
-				))
-				assertHandlerStatus(t, w, http.StatusBadRequest)
-				assert.Contains(w.Body.String(), "rerun the panel")
+			if !tt.wantPass && tt.members == 2 {
+				assert.Equal(tt.wantLine, review.StructuredOutput["summary"])
 			}
 		})
 	}

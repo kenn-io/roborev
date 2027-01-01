@@ -119,11 +119,6 @@ func (a *GeminiAgent) CommandLine() string {
 	return a.commandLine(agenticMode)
 }
 
-// PlanningCommandLine returns Gemini's representative read-only planning command.
-func (a *GeminiAgent) PlanningCommandLine() string {
-	return a.commandLine(false)
-}
-
 func (a *GeminiAgent) commandLine(agenticMode bool) string {
 	args := a.buildArgs(agenticMode)
 	return a.Command + " " + strings.Join(args, " ")

@@ -35,7 +35,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
-	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/checkouts"
@@ -50,7 +49,6 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/mcpserver"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/jobcost"
@@ -1469,70 +1467,10 @@ func jobLogLastNewlineEnd(f *os.File, fileSize int64) int64 {
 	return 0
 }
 
-func isValidGitRef(ref string) bool {
-	if ref == "" || ref[0] == '-' {
-		return false
-	}
-	for _, r := range ref {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
 // findings, optional user-provided instructions, optional Kata discussions, and
 // any comments/responses (split into tool attempts and user comments for proper
 // framing).
-func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, kataDiscussion, reviewedRef string) string {
-	toolAttempts, userComments, plans := prompt.SplitResponses(responses)
-	p := "# Fix Request\n\n" +
-		"An analysis was performed and produced the following findings:\n\n"
-	if inst := config.SeverityInstruction(minSeverity); inst != "" {
-		p += inst + "\n"
-	}
-	p += "## Analysis Findings\n\n" +
-		reviewOutput + "\n\n"
-	p += prompt.FormatPlans(plans)
-	p += prompt.FormatToolAttempts(toolAttempts)
-	p += prompt.FormatUserComments(userComments)
-	p += prompt.FormatKataDiscussionSection(kataDiscussion)
-	p += "## Restoration History\n\n" +
-		autofix.RestorationHistoryGuidance + "\n\n" +
-		autofix.FormatReviewedRef(reviewedRef)
-	if userInstructions != "" {
-		p += "## Additional Instructions\n\n" +
-			userInstructions + "\n\n"
-	}
-	p += "## Instructions\n\n" +
-		"Please apply the suggested changes from the analysis above. " +
-		"Make the necessary edits to address each finding. " +
-		"Focus on the highest priority items first.\n\n" +
-		"After making changes:\n" +
-		"1. Verify the code still compiles/passes linting\n" +
-		"2. Run any relevant tests to ensure nothing is broken\n" +
-		"3. Stage the changes with git add but do NOT commit — the changes will be captured as a patch\n"
-	return p
-}
-
-// buildRebasePrompt constructs a prompt for re-applying a stale patch to current HEAD.
-func buildRebasePrompt(stalePatch *string) string {
-	prompt := "# Rebase Fix Request\n\n" +
-		"A previous fix attempt produced a patch that no longer applies cleanly to the current HEAD.\n" +
-		"Your task is to achieve the same changes but adapted to the current state of the code.\n\n"
-	if stalePatch != nil && *stalePatch != "" {
-		prompt += "## Previous Patch (stale)\n\n`````diff\n" + *stalePatch + "\n`````\n\n"
-	}
-	prompt += "## Instructions\n\n" +
-		"1. Review the intent of the previous patch\n" +
-		"2. Apply equivalent changes to the current codebase\n" +
-		"3. Resolve any conflicts with recent changes\n" +
-		"4. Verify the code compiles and tests pass\n" +
-		"5. Stage the changes with git add but do NOT commit\n"
-	return prompt
-}
-
 // formatDuration formats a duration in human-readable form (e.g., "2h 15m")
 func formatDuration(d time.Duration) string {
 	d = d.Round(time.Second)
@@ -1565,14 +1503,6 @@ func stripJobPrompts(jobs []storage.ReviewJob) {
 			jobs[i].Prompt = ""
 		}
 		jobs[i].DiffContent = nil
-	}
-}
-
-func renderFixPlanPrompts(jobs []storage.ReviewJob) {
-	for i := range jobs {
-		if jobs[i].IsFixJob() {
-			jobs[i].Prompt = prompt.DisplayFixPlanPrompt(jobs[i].Prompt)
-		}
 	}
 }
 
@@ -1619,7 +1549,6 @@ func (s *Server) humaListJobs(
 		resp := &daemonapi.ListJobsOutput{}
 		job.WebURL = s.reviewBrowserURL(job.ID)
 		resp.Body.Jobs = []storage.ReviewJob{*job}
-		renderFixPlanPrompts(resp.Body.Jobs)
 		if !remoteScoped(ctx) {
 			attachPanelSummaries(s.db, resp.Body.Jobs)
 		} else {
@@ -1839,7 +1768,6 @@ func (s *Server) humaListJobs(
 		}
 		nextCursor = &encoded
 	}
-	renderFixPlanPrompts(jobs)
 
 	if input.OmitPrompt == "true" {
 		stripJobPrompts(jobs)
@@ -1971,9 +1899,6 @@ func (s *Server) humaGetReview(
 	review.WebURL = s.reviewBrowserURL(review.JobID)
 	if review.Job != nil {
 		review.Job.WebURL = review.WebURL
-		if review.Job.IsFixJob() {
-			review.Prompt = prompt.DisplayFixPlanPrompt(review.Prompt)
-		}
 	}
 	return &daemonapi.GetReviewOutput{Body: review}, nil
 }
@@ -2799,6 +2724,11 @@ func (s *Server) humaRerunJob(
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
 	}
 
+	// A rerun would delete the job's saved result.
+	if job.IsFixJob() {
+		return nil, huma.Error400BadRequest(storage.FixJobRemovedMessage)
+	}
+
 	missing, err := s.missingCheckout(job.RepoID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load repo: %v", err))
@@ -3132,6 +3062,9 @@ func (s *Server) humaEnqueue(
 	ctx context.Context, input *daemonapi.EnqueueInput,
 ) (*daemonapi.RawJSONOutput, error) {
 	req := input.Body
+	if req.JobType == storage.JobTypeFix {
+		return errorJSON(http.StatusBadRequest, storage.FixJobRemovedMessage), nil
+	}
 	if req.HoldSynthesis && (req.Panel == "" || req.Panel == "none" || req.Source != "" ||
 		req.CustomPrompt != "" || req.ReviewPrompt != "" || req.ReviewType == config.ReviewTypeGoal) {
 		return errorJSON(http.StatusBadRequest, "hold_synthesis requires an explicitly named foreground review panel"), nil
@@ -3729,12 +3662,6 @@ func (s *Server) humaBatchJobs(
 		)
 	}
 
-	for _, result := range results {
-		if result.Job.IsFixJob() && result.Review != nil {
-			result.Review.Prompt = prompt.DisplayFixPlanPrompt(result.Review.Prompt)
-		}
-	}
-
 	resp := &daemonapi.BatchJobsOutput{}
 	resp.Body.Results = results
 	return resp, nil
@@ -3884,265 +3811,6 @@ func (s *Server) humaRemap(
 		Remapped: remapped,
 		Skipped:  skipped,
 	}}, nil
-}
-
-func (s *Server) humaFixJob(
-	ctx context.Context, input *daemonapi.FixJobInput,
-) (*daemonapi.RawJSONOutput, error) {
-	req := input.Body
-	if req.ParentJobID == 0 {
-		return errorJSON(http.StatusBadRequest, "parent_job_id is required"), nil
-	}
-
-	parentJob, err := s.db.GetJobByIDContext(ctx, req.ParentJobID)
-	if err != nil {
-		return errorJSON(http.StatusNotFound, "parent job not found"), nil
-	}
-	if parentJob.IsGoalReviewJob() {
-		return errorJSON(http.StatusBadRequest, "goal reviews cannot be fixed as code"), nil
-	}
-	if parentJob.IsFixJob() {
-		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
-	}
-	req.GitRef = strings.TrimSpace(req.GitRef)
-	missing, err := s.missingCheckout(parentJob.RepoID)
-	if err != nil {
-		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
-	}
-	if missing {
-		return errorJSON(http.StatusBadRequest, noLocalCheckout), nil
-	}
-
-	fixPrompt := ""
-	var planReview *storage.Review
-	var planComments []storage.Response
-	if req.StaleJobID > 0 {
-		staleJob, err := s.db.GetJobByIDContext(ctx, req.StaleJobID)
-		if err != nil {
-			return errorJSON(http.StatusNotFound, "stale job not found"), nil
-		}
-		if staleJob.JobType != storage.JobTypeFix {
-			return errorJSON(http.StatusBadRequest, "stale job is not a fix job"), nil
-		}
-		if staleJob.RepoID != parentJob.RepoID {
-			return errorJSON(http.StatusBadRequest, "stale job belongs to a different repo"), nil
-		}
-		if staleJob.ParentJobID == nil ||
-			*staleJob.ParentJobID != req.ParentJobID {
-			return errorJSON(http.StatusBadRequest, "stale job is not linked to the specified parent"), nil
-		}
-		switch staleJob.Status {
-		case storage.JobStatusDone, storage.JobStatusApplied, storage.JobStatusRebased:
-		default:
-			return errorJSON(http.StatusBadRequest, "stale job is not in a terminal state"), nil
-		}
-		if staleJob.Patch == nil || *staleJob.Patch == "" {
-			return errorJSON(http.StatusBadRequest, "stale job has no patch to rebase from"), nil
-		}
-		fixPrompt = buildRebasePrompt(staleJob.Patch)
-	}
-
-	var fixMinSev string
-	var kataDiscussion string
-	if fixPrompt == "" {
-		if !parentJob.IsTaskJob() {
-			effectivePath := parentJob.RepoPath
-			if parentJob.WorktreePath != "" &&
-				git.ValidateWorktreeForRepo(
-					parentJob.WorktreePath, parentJob.RepoPath,
-				) {
-				effectivePath = parentJob.WorktreePath
-			}
-			cfg := s.configWatcher.Config()
-			resolved, resolveErr := config.ResolveFixMinSeverity(
-				"", effectivePath, cfg,
-			)
-			if resolveErr != nil {
-				return errorJSON(http.StatusBadRequest, fmt.Sprintf(
-					"resolve fix min-severity: %v", resolveErr,
-				)), nil
-			}
-			fixMinSev = resolved
-		}
-
-		review, err := s.db.GetReviewByJobID(req.ParentJobID)
-		if err != nil || review == nil {
-			return errorJSON(http.StatusBadRequest, "parent job has no review to fix"), nil
-		}
-		if review.IncompletePanel() {
-			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
-		}
-		if parentJob.GitRef == "dirty" && (req.GitRef == "" || req.GitRef == "dirty") {
-			return errorJSON(http.StatusBadRequest, daemonapi.DirtyFixHint(req.ParentJobID)), nil
-		}
-
-		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
-		comments, commentsErr := s.db.GetAllCommentsForJob(
-			req.ParentJobID, commitID, fallbackSHA,
-		)
-		if commentsErr != nil {
-			log.Printf(
-				"fix job for parent %d: failed to fetch comments: %v",
-				req.ParentJobID, commentsErr,
-			)
-		}
-		reviewedRef := ""
-		if parentJob.IsReviewJob() && !parentJob.IsDirtyJob() {
-			reviewedRef = parentJob.GitRef
-		}
-		kataDiscussion = s.fetchKataDiscussionForPrompt(ctx, parentJob, review)
-		fixPrompt = buildFixPromptWithInstructions(
-			review.Output, req.Prompt, fixMinSev, comments, kataDiscussion, reviewedRef,
-		)
-		planReview, planComments = review, comments
-	}
-
-	cfg := s.configWatcher.Config()
-	resolutionPath := parentJob.RepoPath
-	worktreePath := daemonapi.ValidatedWorktreePath(
-		parentJob.WorktreePath, parentJob.RepoPath,
-	)
-	if parentJob.WorktreePath != "" && worktreePath == "" {
-		return errorJSON(http.StatusBadRequest, "parent job worktree path is stale or invalid"), nil
-	}
-	if worktreePath != "" {
-		resolutionPath = worktreePath
-	}
-	reasoning, err := config.ResolveFixReasoning(
-		"", resolutionPath, cfg,
-	)
-	if err != nil {
-		return errorJSON(http.StatusBadRequest, err.Error()), nil
-	}
-	if err := config.ValidateRepoConfig(resolutionPath); err != nil {
-		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
-	}
-	resolution, err := agent.ResolveWorkflowConfig(
-		"", resolutionPath, cfg, "fix", reasoning,
-	)
-	if err != nil {
-		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
-	}
-	agentName := resolution.PreferredAgent
-	if resolved, err := agent.GetPreferredOrBackupWithConfig(
-		resolutionPath, agentName, cfg, resolution.BackupAgent,
-	); err != nil {
-		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-			return errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err)), nil
-		}
-		return errorJSON(http.StatusServiceUnavailable, fmt.Sprintf("no agent available: %v", err)), nil
-	} else {
-		agentName = resolved.Name()
-	}
-
-	model := resolution.ModelForSelectedAgent(agentName, "")
-
-	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
-		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
-	}
-
-	// A rebase must run against the branch tip the patch will be applied
-	// to. Reusing the reviewed commit would reproduce the same conflict.
-	fixGitRef := req.GitRef
-	if fixGitRef == "" && req.StaleJobID == 0 && !strings.Contains(parentJob.GitRef, "..") {
-		fixGitRef = parentJob.GitRef
-	}
-	if fixGitRef == "" {
-		fixGitRef = parentJob.Branch
-	}
-	if fixGitRef == "" {
-		fixGitRef = "HEAD"
-		log.Printf(
-			"fix job for parent %d: no git ref or branch available, falling back to HEAD",
-			req.ParentJobID,
-		)
-	}
-
-	var commitID int64
-	if parentJob.CommitID != nil {
-		commitID = *parentJob.CommitID
-	}
-
-	if req.PlanFirst {
-		findings := fixPrompt
-		if planReview != nil {
-			review := *planReview
-			review.Job = parentJob
-			findings = prompt.FixPlanReviewContext(ctx, resolutionPath, &review)
-		}
-		planningPrompt, planErr := prompt.BuildFixPlanPrompt(resolutionPath, cfg, findings, fixMinSev, planComments, kataDiscussion, req.Prompt)
-		if planErr != nil {
-			return errorJSON(http.StatusBadRequest, fmt.Sprintf("build fix plan: %v", planErr)), nil
-		}
-		fixPrompt = prompt.EncodeFixPlan(planningPrompt, fixPrompt)
-	}
-
-	job, err := s.db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:       parentJob.RepoID,
-		CommitID:     commitID,
-		GitRef:       fixGitRef,
-		Branch:       parentJob.Branch,
-		Agent:        agentName,
-		Model:        model,
-		Reasoning:    reasoning,
-		Prompt:       fixPrompt,
-		Agentic:      true,
-		Label:        fmt.Sprintf("fix #%d", req.ParentJobID),
-		JobType:      storage.JobTypeFix,
-		ParentJobID:  req.ParentJobID,
-		WorktreePath: worktreePath,
-		MinSeverity:  fixMinSev,
-	})
-	if err != nil {
-		if s.errorLog != nil {
-			s.errorLog.LogError(
-				"server",
-				fmt.Sprintf("enqueue fix job: %v", err),
-				0,
-			)
-		}
-		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue fix job: %v", err)), nil
-	}
-	s.workerPool.Wake()
-	if commitID > 0 {
-		job.CommitSubject = parentJob.CommitSubject
-	}
-
-	return rawJSONOutput(http.StatusCreated, job)
-}
-
-func (s *Server) humaMarkJobApplied(
-	ctx context.Context, input *daemonapi.JobIDInput,
-) (*daemonapi.JobStatusOutput, error) {
-	return markFixJob(input, s.db.MarkJobApplied, "applied")
-}
-
-func (s *Server) humaMarkJobRebased(
-	ctx context.Context, input *daemonapi.JobIDInput,
-) (*daemonapi.JobStatusOutput, error) {
-	return markFixJob(input, s.db.MarkJobRebased, "rebased")
-}
-
-// markFixJob records what became of a finished fix job's patch.
-func markFixJob(input *daemonapi.JobIDInput, mark func(int64) error, status string) (*daemonapi.JobStatusOutput, error) {
-	if input.Body.JobID == 0 {
-		return nil, huma.Error400BadRequest("job_id is required")
-	}
-
-	if err := mark(input.Body.JobID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, huma.Error404NotFound(
-				"job not found or not in done state",
-			)
-		}
-		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("mark %s: %v", status, err),
-		)
-	}
-
-	resp := &daemonapi.JobStatusOutput{}
-	resp.Body.Status = status
-	return resp, nil
 }
 
 func (s *Server) humaGetHealth(
@@ -4732,40 +4400,6 @@ func (s *Server) humaJobLog(
 				)
 			}
 		}
-	}}, nil
-}
-
-func (s *Server) humaJobPatch(
-	ctx context.Context, input *daemonapi.JobPatchInput,
-) (*huma.StreamResponse, error) {
-	return &huma.StreamResponse{Body: func(hctx huma.Context) {
-		jobID, ok := parseHumaJobID(
-			hctx, input.JobID, "job_id parameter required",
-		)
-		if !ok {
-			return
-		}
-
-		job, err := s.db.GetJobByID(jobID)
-		if err != nil {
-			writeHumaJSON(
-				hctx, http.StatusNotFound,
-				daemonapi.ErrorResponse{Error: "job not found"},
-			)
-			return
-		}
-
-		if !job.HasViewableOutput() || job.Patch == nil {
-			writeHumaJSON(
-				hctx, http.StatusNotFound,
-				daemonapi.ErrorResponse{Error: "no patch available for this job"},
-			)
-			return
-		}
-
-		hctx.SetHeader("Content-Type", "text/plain")
-		hctx.SetStatus(http.StatusOK)
-		_, _ = hctx.BodyWriter().Write([]byte(*job.Patch))
 	}}, nil
 }
 

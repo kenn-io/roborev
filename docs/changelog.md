@@ -9,6 +9,24 @@ All notable changes to roborev, grouped by minor release.
 
 **Upgrade notes**
 
+- `roborev fix` and `roborev refine` were removed, along with background fix
+    jobs in the TUI (the `F` and `T` keys, the Tasks view, and patches). Fix
+    findings from your coding agent with
+    [`/roborev-fix` and `/roborev-refine`](/docs/guides/agent-skills/), which
+    remain, or have the [Agent Hook](/docs/agent-hook/) hand failed reviews to
+    your agent. `roborev analyze --fix` still works.
+    - Apply or save any finished background patch before you upgrade; no command
+        shows it afterwards. A fix job that is still queued fails.
+    - If you edited the `roborev-fix` skill, `roborev update` keeps your copy,
+        which finds open reviews with `roborev fix --list`. That command no longer
+        exists, so move your edits to the new version. Run
+        `roborev agent skills update --replace` to install it.
+    - `refine_*`, `fix_min_severity`, `task_column_order`, and
+        `advanced.tasks_enabled` are now unknown settings: roborev ignores them,
+        and `roborev doctor` lists them. The other `fix_*` settings still apply to
+        `compact`, panel synthesis, and `analyze --fix`.
+    - `POST /api/job/fix`, `/api/job/applied`, and `/api/job/rebased` and
+        `GET /api/job/patch` were removed from the daemon API.
 - The container image is now built on distroless Debian 13 and no longer
     includes `apt`, `tar`, or Perl. The user (UID 1000), `/data`, and the
     entrypoint are unchanged. If you build a derived image, replace `apt-get`
@@ -53,7 +71,7 @@ All notable changes to roborev, grouped by minor release.
 - Multiple local clones sharing a repository identity (`.roborev-id`, or
     equivalent `origin` HTTPS, `ssh://`, or `git@host:owner/repo.git` URLs) now
     share committed review history across local `job list`, `job show`,
-    `job wait`, `refine`, prompt history, Agent Hook, and
+    `job wait`, prompt history, Agent Hook, and
     `job search --repo <identity|name>` (pass `--repo <path>` to narrow to one
     checkout; uncommitted reviews stay checkout-local). In the browser UI,
     **Settings > Repositories** groups checkouts by repository identity, adds a
@@ -1422,7 +1440,7 @@ Upgrade all machines sharing a PostgreSQL mirror together.
     `roborev refine --plan`. Use `--plan-only` to print and store plans without
     editing code. Background fixes also offer a **Plan first** toggle in the
     TUI. See [fix options](/docs/commands/#fixing-reviews) and
-    [the refine workflow](/docs/guides/auto-fixing/).
+    [the refine workflow](/docs/guides/agent-skills/#refine-a-branch).
 - Review specifications, linked plans, and open Kata tasks with
     `roborev review --type goal`. The new `roborev-superpowers` skill connects
     these reviews with implementation and verification. An optional watcher
@@ -2074,7 +2092,7 @@ Before updating, check the
 - Fix agents check Git history when asked to restore or revert behavior,
     preserving established names and migration definitions when compatible with
     current requirements. See
-    [Responding to Reviews](/docs/guides/responding-to-reviews/#auto-fix-with-roborev-fix).
+    [Responding to Reviews](/docs/guides/responding-to-reviews/).
 
 **Bug fixes**
 
@@ -2690,7 +2708,7 @@ ______________________________________________________________________
     confuse later fix workflows.
 - The refine guide now directs users to Agent Hook when they want an active
     Codex or Claude Code session to pick up review fixes automatically. See
-    [Auto-Fix with Refine](/docs/guides/auto-fixing/).
+    [Auto-Fix with Refine](/docs/guides/agent-skills/#refine-a-branch).
 
 **Bug fixes**
 

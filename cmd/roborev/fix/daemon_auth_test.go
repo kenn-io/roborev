@@ -2,7 +2,6 @@ package fix
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,10 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/session"
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 )
@@ -38,8 +35,6 @@ func TestAuthExplicitURLHelpers(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/review":
-			_, _ = w.Write([]byte(`{"job_id":23,"output":"review"}`))
 		case "/api/review/close":
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -49,10 +44,6 @@ func TestAuthExplicitURLHelpers(t *testing.T) {
 	defer server.Close()
 	clitest.PatchServerAddr(t, server.URL)
 	ctx := t.Context()
-	review, err := fetchReview(ctx, server.URL, 23)
-	require.NoError(t, err)
-	require.NotNil(t, review)
-	assert.EqualValues(t, 23, review.JobID)
 	require.NoError(t, markJobClosed(ctx, server.URL, 23))
 	assert.False(t, recovered.Load())
 }
@@ -68,7 +59,7 @@ func TestAuthConfigDenialDoesNotRecoverDaemon(t *testing.T) {
 	fixDaemonRecoveryWait = 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	defer server.Close()
-	_, err := fetchReview(t.Context(), server.URL, 23)
+	err := addJobResponse(t.Context(), server.URL, 23, "test", "comment")
 	require.Error(t, err)
 	require.ErrorIs(t, err, daemonapi.ErrClientConfig)
 	assert.NotContains(t, err.Error(), "access denied")
@@ -216,53 +207,5 @@ func TestAuthFixRecoveryStopsOnAccessErrors(t *testing.T) {
 				assert.Equal(t, 1, calls)
 			})
 		})
-	}
-}
-
-func TestAuthFixStopsOnDeniedRequests(t *testing.T) {
-	for _, mode := range []string{"batch", "direct"} {
-		for _, tc := range []struct {
-			name, path string
-			legacy     bool
-		}{
-			{"job", "/api/jobs", false},
-			{"review", "/api/review", false},
-			{"comments", "/api/comments", false},
-			{"legacy comments", "/api/comments", true},
-		} {
-			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-				require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`), 0o600))
-				repo := clitest.CreateTestRepo(t, map[string]string{"main.go": "package main\n"})
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == tc.path && (!tc.legacy || r.URL.Query().Get("commit_id") != "") {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					switch r.URL.Path {
-					case "/api/jobs":
-						_, _ = w.Write([]byte(`{"jobs":[{"id":23,"status":"done","agent":"test","commit_id":7}]}`))
-					case "/api/review":
-						_, _ = w.Write([]byte(`{"job_id":23,"output":"## Issues\n- A high severity bug."}`))
-					default:
-						_, _ = w.Write([]byte(`{"responses":[]}`))
-					}
-				}))
-				defer server.Close()
-				clitest.PatchServerAddr(t, server.URL)
-				tester := agent.NewTestAgent()
-				tracker := &fixSessionTracker{base: tester, out: io.Discard}
-				cmd, _ := clitest.NewTestCmd(t)
-				var err error
-				if mode == "batch" {
-					err = processFixBatch(t.Context(), cmd, cli.RepoRoots{WorktreeRoot: repo.Dir, MainRepoRoot: repo.Dir}, []int64{23}, 0, fixOptions{agentName: "test", quiet: true}, tracker)
-				} else {
-					err = fixSingleJob(cmd, singleCheckoutRoots(repo.Dir), 23, fixOptions{agentName: "test", quiet: true}, tracker)
-				}
-				require.ErrorIs(t, err, daemonapi.ErrDaemonAccessDenied)
-				assert.Empty(t, tester.Calls())
-			})
-		}
 	}
 }

@@ -21,7 +21,6 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	gitcmd "go.kenn.io/kit/git/cmd"
-	gitrepo "go.kenn.io/kit/git/repo"
 	gitworktree "go.kenn.io/kit/git/worktree"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -791,7 +790,7 @@ func (wp *WorkerPool) OwnsJob(workerID string, jobID int64) bool {
 }
 
 func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
-	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) && !job.IsFixJob() &&
+	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) &&
 		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && SamePath(agentRepoPath, job.RepoPath) {
 		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
 	}
@@ -1026,7 +1025,7 @@ func (wp *WorkerPool) markAgentInvokedWithCommandLine(workerID string, job *stor
 }
 
 func (wp *WorkerPool) JobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, error) {
-	if job == nil || job.PanelRunUUID == nil || job.IsFixJob() {
+	if job == nil || job.PanelRunUUID == nil {
 		return false, nil
 	}
 	if job.Source == storage.JobSourceCI || job.Source == storage.JobSourceCIBranch {
@@ -1241,24 +1240,11 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		timeoutMinutes = config.ResolveJobTimeout(configRoot, cfg)
 	}
 	jobTimeoutDuration := resolveJobTimeoutDuration(job, timeoutMinutes)
-	timeoutDuration := jobTimeoutDuration
-	var planningTimeout time.Duration
-	planningPrompt := ""
 	// A prebuilt prompt stored by an earlier attempt already ends with the
 	// member instructions; drop them so this attempt appends them once.
 	memberSuffix := reviewplan.MemberInstructionSuffix(job)
 	storedPromptValue := strings.TrimSuffix(job.Prompt, memberSuffix)
-	var planningDecodeErr error
-	if job.IsFixJob() {
-		planningPrompt, storedPromptValue, _, planningDecodeErr = prompt.DecodeFixPlan(job.Prompt)
-		if planningDecodeErr == nil && planningPrompt != "" {
-			// Give plan-first fixes a second per-job timeout budget for planning.
-			// The worker's cancellation context still covers the entire job.
-			planningTimeout = jobTimeoutDuration
-			timeoutDuration += planningTimeout
-		}
-	}
-	ctx, cancel := WithWallClockTimeout(context.Background(), timeoutDuration)
+	ctx, cancel := WithWallClockTimeout(context.Background(), jobTimeoutDuration)
 	defer cancel()
 	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
 	ctx = config.RememberDefaultBranchConfigs(ctx)
@@ -1321,6 +1307,13 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		} else {
 			wp.finishCanceledAttempt(workerID, job, job.Agent, job.WorktreePath)
 		}
+		return
+	}
+	// An older release may have queued this job before the upgrade.
+	if job.IsFixJob() {
+		wp.runAttemptTransition(workerID, job, func() {
+			wp.failNonRetryableJobLocked(workerID, job, job.Agent, storage.FixJobRemovedMessage)
+		})
 		return
 	}
 
@@ -1509,12 +1502,6 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	// resolve it only if they still need the prior range reviews file.
 	var contextCount int
 	var contextCountResolved bool
-	if job.IsFixJob() {
-		if planningDecodeErr != nil {
-			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, job.Agent, planningDecodeErr.Error())
-			return
-		}
-	}
 	if job.Source == storage.JobSourceRebuttal {
 		if storedPromptValue == "" {
 			err = fmt.Errorf("rebuttal job has no stored prompt")
@@ -1821,22 +1808,13 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		}
 		// Strict Claude sessions are not saved, so read usage from the job log
 		// on every terminal path; failed attempts can still spend tokens.
-		if planningPrompt == "" && tools != nil && agentName == "claude-code" {
+		if tools != nil && agentName == "claude-code" {
 			wp.captureSessionlessUsage(workerID, job, agentName)
 		}
 	}()
 	displayOutput := io.MultiWriter(jobLog, outputWriter)
 	logOutput := joblog.NewPiInvocationLogWriter(a.Name(), jobLog)
 	agentOutput := io.MultiWriter(logOutput, outputWriter)
-	var planningUsageCapture *tokens.CodexUsageCaptureWriter
-	var implementationUsageCapture *tokens.CodexUsageCaptureWriter
-	var planningSessionWriter *agent.SessionCaptureWriter
-	var plannerInvoked, implementationInvoked bool
-	if planningPrompt != "" {
-		planningUsageCapture = tokens.NewCodexUsageCaptureWriter()
-		implementationUsageCapture = tokens.NewCodexUsageCaptureWriter()
-		agentOutput = io.MultiWriter(logOutput, outputWriter, implementationUsageCapture)
-	}
 	var invocationStream invocationOutput
 	if events.HasSuppliedReviewSettings(job) {
 		agentOutput = io.MultiWriter(&invocationStream, agentOutput)
@@ -1846,44 +1824,10 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		if err := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, reviewplan.SessionCLIForAgent(a)); err != nil {
 			log.Printf("[%s] Error saving session ID for job %d: %v", workerID, job.ID, err)
 		}
-		if planningPrompt != "" && implementationInvoked {
-			wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
-				{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
-				{invoked: true, implementation: true, sessionID: sessionID, logUsage: implementationUsageCapture.Usage()},
-			}, false)
-		}
 	}, clearSession)
 	agentOutput = sessionWriter
 
-	// For fix jobs, create an isolated worktree to run the agent in.
-	// The agent modifies files in the worktree; afterwards we capture the diff as a patch.
 	reviewRepoPath := checkout.agentRepoPath
-	var fixWorktree *gitworktree.Worktree
-	if job.IsFixJob() {
-		wt, wtErr := checkouts.CreateWorkerWorktree(ctx, job.RepoPath, job.GitRef, gitworktree.Options{
-			Prefix:         "roborev-worktree-",
-			InitSubmodules: true,
-			PullLFS:        true,
-		})
-		if wtErr != nil {
-			log.Printf("[%s] Error creating worktree for fix job %d: %v", workerID, job.ID, wtErr)
-			wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("create worktree: %v", wtErr))
-			return
-		}
-		defer func() {
-			if err := wt.Close(context.Background()); err != nil {
-				log.Printf("[%s] Warning: remove worktree for fix job %d: %v", workerID, job.ID, err)
-			}
-		}()
-		// Without the marker the job still works; a commit by the agent only
-		// queues a needless review.
-		if err := gitpkg.MarkAgentWorktree(wt.Dir); err != nil {
-			log.Printf("[%s] Warning: mark worktree for fix job %d: %v", workerID, job.ID, err)
-		}
-		fixWorktree = wt
-		reviewRepoPath = wt.Dir
-		log.Printf("[%s] Fix job %d: running agent in worktree %s", workerID, job.ID, wt.Dir)
-	}
 
 	// A session the agent cannot resume in the final run directory would
 	// start fresh silently; drop the stored resume record so the job does not
@@ -1924,49 +1868,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	}
 	reviewPrompt = priorResult.Prompt
 
-	var fixPlan string
-	defer func() {
-		if planningPrompt == "" || (!plannerInvoked && !implementationInvoked) {
-			return
-		}
-		var plannerSessionID string
-		var plannerLogUsage *tokens.Usage
-		if planningSessionWriter != nil {
-			plannerSessionID = planningSessionWriter.SessionID()
-			plannerLogUsage = planningUsageCapture.Usage()
-		}
-		wp.capturePlanTokenUsageForTerminalAttempt(
-			context.Background(), workerID, job, []planTokenPhase{
-				{invoked: plannerInvoked, sessionID: plannerSessionID, logUsage: plannerLogUsage},
-				{invoked: implementationInvoked, implementation: true, sessionID: sessionWriter.SessionID(), logUsage: implementationUsageCapture.Usage()},
-			},
-		)
-	}()
-	implementationRef := job.GitRef
-	if planningPrompt != "" {
-		implementationRef, err = gitrepo.Resolve(ctx, reviewRepoPath, "HEAD")
-		if err == nil {
-			planningSessionWriter = agent.NewSessionCaptureWriter(
-				io.MultiWriter(joblog.NewPiInvocationLogWriter(a.Name(), jobLog), outputWriter, planningUsageCapture), nil, nil,
-			)
-			fixPlan, reviewPrompt, err = wp.prepareFixPlan(
-				ctx, planningTimeout, workerID, a, job, reviewRepoPath,
-				planningPrompt, reviewPrompt, pb, checkout.resolvedConfigRepoPath(),
-				planningSessionWriter, func() { plannerInvoked = true },
-			)
-			planningSessionWriter.Flush()
-			planningUsageCapture.Flush()
-		}
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	if plannerInvoked {
-		wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
-			{invoked: true, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
-			{implementation: true},
-		}, err != nil)
-	}
+	err = ctx.Err()
 	var invocation *storage.ReviewInvocation
 	// promptFileSize is the length of a prompt delivered as a file, or 0 when
 	// the agent got it inline.
@@ -2008,27 +1910,20 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 			invocation = &record
 		}
 		wp.markAgentInvoked(workerID, job, a)
-		if planningPrompt != "" {
-			implementationInvoked = true
-			wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
-				{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
-				{invoked: true, implementation: true},
-			}, false)
-		}
 	}
 
-	// Tasks and fixes use free-form output. Reviews and compact jobs validate
+	// Tasks use free-form output. Reviews and compact jobs validate
 	// the same JSON document before completing.
 	log.Printf("[%s] Running %s %sreview (job %d)...",
 		workerID, agentName, rtTag, job.ID)
 	var agentReview review.ReviewResult
 	if err == nil && job.Source == storage.JobSourceRebuttal {
 		agentReview.Output, err = runRebuttalAssessment(
-			ctx, a, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
+			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, agentOutput,
 		)
-	} else if err == nil && (job.IsTaskJob() || job.IsFixJob()) {
+	} else if err == nil && job.IsTaskJob() {
 		agentReview.Output, err = a.Review(
-			ctx, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
+			ctx, reviewRepoPath, job.GitRef, reviewPrompt, agentOutput,
 		)
 		agentReview.RawOutput = agentReview.Output
 	} else if err == nil && compactManifest != nil {
@@ -2061,15 +1956,6 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	if implementationUsageCapture != nil {
-		implementationUsageCapture.Flush()
-	}
-	if planningPrompt != "" && implementationInvoked {
-		wp.persistPlanTokenUsageForRunningAttempt(workerID, job, []planTokenPhase{
-			{invoked: plannerInvoked, sessionID: planningSessionWriter.SessionID(), logUsage: planningUsageCapture.Usage()},
-			{invoked: true, implementation: true, sessionID: sessionWriter.SessionID(), logUsage: implementationUsageCapture.Usage()},
-		}, true)
-	}
 	if sessionID := sessionWriter.SessionID(); sessionID != "" {
 		if saveErr := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, reviewplan.SessionCLIForAgent(a)); saveErr != nil {
 			log.Printf("[%s] Error persisting session ID for job %d: %v", workerID, job.ID, saveErr)
@@ -2087,11 +1973,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 			timeoutErr := agentTimeoutMessage(ctx)
 			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
-			if planningPrompt != "" && !implementationInvoked {
-				wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, timeoutErr)
-			} else {
-				wp.FailOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
-			}
+			wp.FailOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
 			return
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
@@ -2110,29 +1992,6 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		return
 	}
 
-	if fixPlan != "" {
-		output = "## Plan\n\n" + fixPlan + "\n\n## Implementation\n\n" + output
-	}
-
-	// For fix jobs, capture the patch from the worktree. Patch capture
-	// failures are fatal — a fix job without a patch is useless.
-	var fixPatch string
-	if job.IsFixJob() {
-		var patchErr error
-		fixPatch, patchErr = fixWorktree.CapturePatch(ctx)
-		if patchErr != nil {
-			log.Printf("[%s] Fix job %d: patch capture failed: %v", workerID, job.ID, patchErr)
-			wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("patch capture: %v", patchErr))
-			return
-		}
-		if fixPatch == "" {
-			log.Printf("[%s] Fix job %d: agent produced no file changes", workerID, job.ID)
-			wp.failOrRetryContext(ctx, workerID, job, agentName, "agent produced no file changes")
-			return
-		}
-		log.Printf("[%s] Fix job %d: captured patch (%d bytes)", workerID, job.ID, len(fixPatch))
-	}
-
 	if job.Source == storage.JobSourceRebuttal {
 		if _, err := rebuttal.Parse(output); err != nil {
 			wp.FailOrRetryAgentContext(ctx, workerID, job, agentName, err.Error())
@@ -2141,7 +2000,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	var tokenUsage *sessionTokenUsage
-	if planningPrompt == "" && (tools == nil || agentName != "claude-code") {
+	if tools == nil || agentName != "claude-code" {
 		collected := wp.collectTokenUsageForSession(context.Background(), workerID, job, sessionWriter.SessionID())
 		tokenUsage = &collected
 	}
@@ -2149,28 +2008,17 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
 		// Store the result (use actual agent name, not requested).
-		// CompleteJob/CompleteFixJob is a no-op (returns nil) if the job was
+		// CompleteJob is a no-op (returns nil) if the job was
 		// canceled between agent finish and now. A store error ends the
 		// attempt here: a job left running would only be failed later by the
-		// orphan sweep, with an error that hides the real cause. Only fix
-		// jobs rerun, because they write to their own worktree. Any other
-		// agent may have edited the checkout, and the worker cannot tell from
-		// agent flags and settings whether it could, so a rerun could repeat
-		// those edits.
+		// orphan sweep, with an error that hides the real cause. The job does
+		// not rerun: the agent may have edited the checkout, and the worker
+		// cannot tell from agent flags and settings whether it could, so a
+		// rerun could repeat those edits.
 		storeFailed := func(errorMsg string) {
-			if job.IsFixJob() {
-				wp.FailOrRetryInnerLocked(workerID, job, agentName, errorMsg, false, nil)
-				return
-			}
 			wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
 		}
-		if job.IsFixJob() {
-			if err := wp.db.CompleteFixJob(job.ID, agentName, output, fixPatch); err != nil {
-				log.Printf("[%s] Error storing fix review: %v", workerID, err)
-				storeFailed(fmt.Sprintf("store fix review: %v", err))
-				return
-			}
-		} else if job.JobType == storage.JobTypeCompact {
+		if job.JobType == storage.JobTypeCompact {
 			sources := make([]storage.CompactSourceIdentity, 0, len(compactManifest.Sources))
 			for _, source := range compactManifest.Sources {
 				sources = append(sources, storage.CompactSourceIdentity{JobID: source.JobID, ReviewUUID: source.ReviewUUID, ContentDigest: source.ContentDigest})
@@ -2209,7 +2057,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		}
 
 		// Verify the job actually completed (not silently skipped due to
-		// cancel race). CompleteJob/CompleteFixJob no-ops when status !=
+		// cancel race). CompleteJob no-ops when status !=
 		// running, so a job canceled between agent finish and DB update
 		// must not broadcast review.completed or the batch counters will
 		// over-count successes.
@@ -2272,7 +2120,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 
 		// Broadcast completion event
 		eventVerdict := string(verdict)
-		if job.IsTaskJob() || job.IsFixJob() || job.Source == storage.JobSourceRebuttal {
+		if job.IsTaskJob() || job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
 		event := events.EventForJob("review.completed", job, job.ID)
@@ -2439,9 +2287,9 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 		config.ResolveDisableCodexReviewSkills(job.RepoPath, cfg),
 	)
 	// Non-editing stored-prompt jobs (including analysis) use the same user
-	// config isolation as reviews. Explicit agentic tasks and fixes retain it.
+	// config isolation as reviews. Explicit agentic tasks retain it.
 	if !job.IsReviewJob() && job.Source != storage.JobSourceRebuttal &&
-		(job.Agentic || job.IsFixJob()) {
+		job.Agentic {
 		return a
 	}
 	a = agent.WithCodexUserConfigIgnored(

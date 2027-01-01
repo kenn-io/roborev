@@ -21,7 +21,7 @@ import (
 
 func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 	var calls int
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			assert.Equal(t, http.MethodGet, r.Method)
@@ -40,7 +40,7 @@ func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 }
 
 func TestSearchCmdKataQueryAndAgentConvention(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "memory leak", r.URL.Query().Get("q"))
 			assert.Equal(t, "auto", r.URL.Query().Get("mode"))
@@ -67,7 +67,7 @@ func TestSearchCmdAgentOutputReportsResultsAndDegradation(t *testing.T) {
 		"finished_at": "2026-09-15T10:11:12Z", "score": 0.5,
 		"matched_in": []string{"lexical"}, "excerpt": "Lock the \x1b[31mshared\x1b[0m map.\nNext line.",
 	}}
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			clitest.WriteSearchResponse(t, w, response)
 		}},
@@ -82,7 +82,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 	repo := "/tmp/acme + api?&="
 	branch := "feature/a+b ?&="
 	since := "2026-09-15T10:11:12+02:00"
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/repos/detail": testutil.RegisteredPath(repo, repo), "/api/search": func(w http.ResponseWriter, r *http.Request) {
 			values := r.URL.Query()
 			assert.Equal(t, query, values.Get("q"))
@@ -117,7 +117,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 
 func TestSearchCmdAcceptsTwoThousandRuneQuery(t *testing.T) {
 	query := strings.Repeat("界", 2000)
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, query, r.URL.Query().Get("q"))
 			clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse(query, "lexical"))
@@ -141,7 +141,7 @@ func TestSearchCmdTranslatesStateAndModeSwitches(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, tt.wantState, r.URL.Query().Get("state"))
 					assert.Equal(t, tt.wantMode, r.URL.Query().Get("mode"))
@@ -191,12 +191,12 @@ func TestSearchCmdRejectsInvalidInputWithRecoveryExitCode(t *testing.T) {
 
 func TestSearchCmdValidatesSinceBeforeCallingDaemon(t *testing.T) {
 	var calls int
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnPing: func(http.ResponseWriter, *http.Request, *clitest.MockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnPing: func(http.ResponseWriter, *http.Request, *clitest.MockDaemonState) bool {
 			calls++
 			return false
 		},
-		OnUnhandled: func(http.ResponseWriter, *http.Request, *clitest.MockRefineState) bool {
+		OnUnhandled: func(http.ResponseWriter, *http.Request, *clitest.MockDaemonState) bool {
 			calls++
 			return false
 		},
@@ -214,7 +214,7 @@ func TestSearchCmdValidatesSinceBeforeCallingDaemon(t *testing.T) {
 func TestSearchCmdPassesThroughValidSinceValues(t *testing.T) {
 	for _, since := range []string{"90m", "2026-09-15T10:11:12+02:00"} {
 		t.Run(since, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, since, r.URL.Query().Get("since"))
 					clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("query", "lexical"))
@@ -237,7 +237,7 @@ func TestSearchCmdReturnsSanitizedTypedProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/problem+json")
 					w.WriteHeader(tt.status)
@@ -280,7 +280,7 @@ func TestSearchCmdUsesStatusOnlyForUnsafeProblemBodies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					if tt.body != "" {
@@ -303,7 +303,7 @@ func TestSearchCmdUsesStatusOnlyForUnsafeProblemBodies(t *testing.T) {
 }
 
 func TestSearchCmdSanitizesTransportFailures(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			hijacker, ok := w.(http.Hijacker)
 			assert.True(t, ok)
@@ -327,7 +327,7 @@ func TestSearchCmdSanitizesTransportFailures(t *testing.T) {
 
 func TestSearchCmdJSONPreservesUnsanitizedResponseBytes(t *testing.T) {
 	raw := `{"query":"q","mode":"\u001b[31mhybrid\u001b[0m","degraded":false,"bounded":false,"partial":false,"coverage":{"mirror_complete":true,"embeddings_configured":false,"vector_state":"disabled","embedding_backlog":0,"skipped":0},"hits":[{"job_id":1,"review_id":2,"repo_name":"repo\nname","repo_path":"/repo","git_ref":"main","review_type":"code","agent":"codex","closed":false,"finished_at":"2026-09-15T10:11:12Z","score":0.5,"matched_in":[],"excerpt":"raw\t\u001b]0;title\u0007"}]}`
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, err := w.Write([]byte(raw))
@@ -341,7 +341,7 @@ func TestSearchCmdJSONPreservesUnsanitizedResponseBytes(t *testing.T) {
 }
 
 func TestSearchCmdHumanOutputShowsModeCoverageAndZeroHits(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("nothing", "lexical"))
 		}},
@@ -359,7 +359,7 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 	for _, mode := range []string{"human", "stdout terminal", "json", "agent", "populated"} {
 		t.Run(mode, func(t *testing.T) {
 			clitest.ResetCLIUse(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					response := clitest.EmptySearchResponse("nothing", "lexical")
 					if mode == "populated" {
@@ -424,7 +424,7 @@ func TestSearchCmdHumanOutputShowsNoticesAndCompactHit(t *testing.T) {
 			"excerpt": "Lock the shared map before writing.",
 		}},
 	}
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			clitest.WriteSearchResponse(t, w, response)
 		}},
@@ -469,7 +469,7 @@ func TestSearchCmdHumanOutputSanitizesDaemonStrings(t *testing.T) {
 			"excerpt":    "hel\u202elo\u009b\x1b[31mred\x1b[0m\rline\n\tindent\x00tail\u0085\x1b]0;evil\x07",
 		}},
 	}
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			clitest.WriteSearchResponse(t, w, response)
 		}},
@@ -510,7 +510,7 @@ func TestSearchCmdHumanOutputPreservesCosineScorePrecisionAndClosedState(t *test
 			"score": 0.9234567890123457, "matched_in": []string{"semantic"}, "excerpt": "Check permissions.",
 		}},
 	}
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			clitest.WriteSearchResponse(t, w, response)
 		}},
@@ -547,7 +547,7 @@ func TestSearchCmdEveryWordHint(t *testing.T) {
 		"code":    "every_word_required",
 		"message": "no review contains every word; search again with fewer words",
 	}}
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 		clitest.WriteSearchResponse(t, w, response)
 	}}})
 	for _, tc := range []struct {

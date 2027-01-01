@@ -155,11 +155,6 @@ func (a *CodexAgent) CommandLine() string {
 	return a.commandLine(agenticMode, CodexSandboxDisabled())
 }
 
-// PlanningCommandLine returns Codex's representative read-only planning command.
-func (a *CodexAgent) PlanningCommandLine() string {
-	return a.commandLine(false, false)
-}
-
 func (a *CodexAgent) commandLine(agenticMode, sandboxBroken bool) string {
 	args := a.commandArgs(codexArgOptions{
 		agenticMode:   agenticMode,

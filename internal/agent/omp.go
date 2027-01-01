@@ -135,10 +135,6 @@ func (a *OmpAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(a.buildArgs(a.Agentic || AllowUnsafeAgents()), " ")
 }
 
-func (a *OmpAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.buildArgs(false), " ")
-}
-
 // ompSessionFile returns the path of session sessionID in omp's default
 // session store when a run in workDir can resume it, and otherwise an error
 // saying why not; Review passes the path as --resume and turns the error into

@@ -88,12 +88,6 @@ func (v viewKind) String() string {
 		return "help"
 	case viewLog:
 		return "log"
-	case viewTasks:
-		return "tasks"
-	case viewKindWorktreeConfirm:
-		return "worktree-confirm"
-	case viewPatch:
-		return "patch"
 	case viewColumnOptions:
 		return "column-options"
 	case viewReleaseNotes:
@@ -111,8 +105,6 @@ func parseViewKind(s string) viewKind {
 	switch s {
 	case "queue":
 		return viewQueue
-	case "tasks":
-		return viewTasks
 	default:
 		return -1
 	}
