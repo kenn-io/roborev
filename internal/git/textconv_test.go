@@ -8,26 +8,27 @@ import (
 )
 
 // newTextconvTestRepo commits report.pdf and notes.txt, routes PDFs through a
-// textconv driver that always fails and text files through one that prefixes
-// each line with "CONV:", and returns the repo with the base commit SHA.
+// textconv driver that always fails and text files through one that simulates
+// a decrypting converter ("DECRYPTED:..."), and returns the repo with the base
+// commit SHA.
 func newTextconvTestRepo(t *testing.T) (*TestRepo, string) {
 	t.Helper()
 	repo := NewTestRepo(t)
 	repo.Run("config", "diff.fail.textconv", "false")
-	repo.Run("config", "diff.conv.textconv", "sed s/^/CONV:/")
+	repo.Run("config", "diff.conv.textconv", "sed s/^/DECRYPTED:/")
 	repo.WriteFile(".gitattributes", "*.pdf diff=fail\n*.txt diff=conv\n")
 	repo.WriteFile("report.pdf", "%PDF\x00v1")
-	repo.WriteFile("notes.txt", "old note\n")
+	repo.WriteFile("notes.txt", "ciphertext-v1\n")
 	repo.Run("add", "-A")
 	repo.Run("commit", "-m", "base")
 	return repo, repo.HeadSHA()
 }
 
-func TestReviewDiffsFallBackWhenTextconvFails(t *testing.T) {
+func TestReviewDiffsDisableTextconvDrivers(t *testing.T) {
 	ctx := t.Context()
 	repo, base := newTextconvTestRepo(t)
 	repo.WriteFile("report.pdf", "%PDF\x00v2")
-	repo.WriteFile("notes.txt", "new note\n")
+	repo.WriteFile("notes.txt", "ciphertext-v2\n")
 
 	type result struct {
 		diff string
@@ -38,7 +39,7 @@ func TestReviewDiffsFallBackWhenTextconvFails(t *testing.T) {
 	results["dirty"] = result{diff, err}
 
 	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "change report")
+	repo.Run("commit", "-m", "change report and notes")
 	head := repo.HeadSHA()
 	rangeRef := base + ".." + head
 
@@ -51,17 +52,8 @@ func TestReviewDiffsFallBackWhenTextconvFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, r.err)
 			assert.Contains(t, r.diff, "Binary files a/report.pdf and b/report.pdf differ")
-			assert.Contains(t, r.diff, "+new note")
+			assert.Contains(t, r.diff, "+ciphertext-v2")
+			assert.NotContains(t, r.diff, "DECRYPTED:", "textconv driver must not run during review diffs")
 		})
-	}
-}
-
-func TestReviewDiffsKeepWorkingTextconvOutput(t *testing.T) {
-	repo, base := newTextconvTestRepo(t)
-	repo.WriteFile("notes.txt", "new note\n")
-
-	for name, diff := range collectReviewDiffs(t, repo, base) {
-		assert.Contains(t, diff, "+CONV:new note", name)
-		assert.Contains(t, diff, "-CONV:old note", name)
 	}
 }

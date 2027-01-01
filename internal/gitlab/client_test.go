@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -210,6 +211,11 @@ func TestGitLabAPIBaseURL_RejectsUntrustedOrigins(t *testing.T) {
 			rawBase: "ftp://gitlab.example.com",
 			wantErr: "scheme",
 		},
+		{
+			name:    "MalformedURLWithCredentials",
+			rawBase: "https://oauth2:supersecret@gitlab.example.com:badport",
+			wantErr: "parse GitLab API base URL",
+		},
 	}
 
 	for _, tt := range tests {
@@ -219,6 +225,13 @@ func TestGitLabAPIBaseURL_RejectsUntrustedOrigins(t *testing.T) {
 
 			_, err := GitLabAPIBaseURL(tt.rawBase)
 			require.ErrorContains(t, err, tt.wantErr)
+			assert.NotContains(t, err.Error(), "pass")
+			assert.NotContains(t, err.Error(), "supersecret")
+			assert.NotContains(t, err.Error(), "oauth2")
+			if strings.Contains(tt.rawBase, "@") {
+				assert.NotContains(t, err.Error(), "user@")
+				assert.NotContains(t, err.Error(), "user:")
+			}
 		})
 	}
 }

@@ -62,6 +62,9 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.
 			return bad(err)
 		}
 	}
+	if err := agent.ValidateModelSpec(req.Agent, req.Model); err != nil {
+		return bad(err)
+	}
 	cfg := s.configWatcher.Config()
 	a, reasoning, err := goalreview.ResolveAgent(configRoot, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
 	if err != nil {

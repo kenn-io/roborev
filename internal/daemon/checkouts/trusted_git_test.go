@@ -57,3 +57,26 @@ func TestTrustedGitRemembersTrustSettingsUntilTheyChange(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", other)
 	assert.Contains(t, trusted(), "/third", "a new environment reads its own settings")
 }
+
+func TestWorkerWorktreeCapturePatchHonorsGlobalExcludesFile(t *testing.T) {
+	dir := t.TempDir()
+	excludes := filepath.Join(dir, "global-ignore")
+	require.NoError(t, os.WriteFile(excludes, []byte(".env.local\n"), 0o600))
+	globalCfg := filepath.Join(dir, "gitconfig")
+	require.NoError(t, os.WriteFile(globalCfg, []byte(fmt.Sprintf("[core]\n\texcludesFile = %s\n", filepath.ToSlash(excludes))), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+
+	repo := testutil.NewTestRepoWithCommit(t)
+	wt, err := CreateWorkerWorktree(t.Context(), repo.Path(), "HEAD", gitworktree.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wt.Close(t.Context()) })
+
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".env.local"), []byte("API_SECRET=topsecret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "fix.go"), []byte("package fix\n"), 0o600))
+
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+	assert.Contains(t, patch, "fix.go")
+	assert.NotContains(t, patch, ".env.local")
+	assert.NotContains(t, patch, "topsecret")
+}

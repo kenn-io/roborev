@@ -5,6 +5,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -186,6 +187,28 @@ func HostnameFromAPIBaseURL(apiBaseURL string) string {
 	return parsed.Host
 }
 
+// redactURLForError strips embedded credentials (both username and password)
+// from a URL before including it in an error message.
+func redactURLForError(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = url.User("REDACTED")
+		return u.String()
+	}
+	// Fallback for malformed URLs that still contain scheme://userinfo@host.
+	if schemeEnd := strings.Index(raw, "://"); schemeEnd >= 0 {
+		rest := raw[schemeEnd+3:]
+		end := strings.IndexAny(rest, "/?#")
+		authority := rest
+		if end >= 0 {
+			authority = rest[:end]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			return raw[:schemeEnd+3] + "REDACTED@" + rest[at+1:]
+		}
+	}
+	return raw
+}
+
 // GitLabAPIBaseURL resolves the REST API base URL. An empty rawBase falls back
 // to DefaultServerURL (CI_SERVER_URL / GITLAB_HOST / GL_HOST / gitlab.com).
 // The "/api/v4/" suffix is appended when missing.
@@ -196,13 +219,17 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 	} else {
 		rawBase = normalizeServerURL(rawBase)
 	}
+	safeBase := redactURLForError(rawBase)
 
 	parsed, err := url.Parse(rawBase)
 	if err != nil {
-		return "", fmt.Errorf("parse GitLab API base URL: %w", err)
+		if uerr, ok := errors.AsType[*url.Error](err); ok {
+			return "", fmt.Errorf("parse GitLab API base URL %q: %w", safeBase, uerr.Err)
+		}
+		return "", fmt.Errorf("parse GitLab API base URL %q: %w", safeBase, err)
 	}
 	if parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("invalid GitLab API base URL %q", rawBase)
+		return "", fmt.Errorf("invalid GitLab API base URL %q", safeBase)
 	}
 	// The resolved origin receives the token in a request header, so refuse
 	// origins that would expose it. This runs on every resolution path — flag,
@@ -210,7 +237,7 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 	// is a predefined variable a pipeline starter can override.
 	if parsed.User != nil {
 		return "", fmt.Errorf(
-			"GitLab API base URL %q must not embed credentials", rawBase)
+			"GitLab API base URL %q must not embed credentials", safeBase)
 	}
 	switch parsed.Scheme {
 	case "https":
@@ -219,12 +246,12 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 			return "", fmt.Errorf(
 				"GitLab API base URL %q uses plaintext http, which would "+
 					"expose the token in transit — use https "+
-					"(http is allowed for loopback addresses only)", rawBase)
+					"(http is allowed for loopback addresses only)", safeBase)
 		}
 	default:
 		return "", fmt.Errorf(
 			"invalid GitLab API base URL %q (unsupported scheme %q)",
-			rawBase, parsed.Scheme)
+			safeBase, parsed.Scheme)
 	}
 
 	path := strings.TrimSuffix(parsed.Path, "/")

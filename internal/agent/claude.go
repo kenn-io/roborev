@@ -158,10 +158,14 @@ func parseModel(spec string) (model, baseURL string, err error) {
 		return "", "", fmt.Errorf("model spec %q has proxy URL but no model; use '<model>@%s'", spec, spec[1:])
 	}
 	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
-		return "", "", fmt.Errorf("model spec %q is a bare proxy URL; use '<model>@%s'", spec, spec)
+		if err := validateProxyURL(spec); err != nil {
+			return "", "", err
+		}
+		safe := redactProxyURL(spec)
+		return "", "", fmt.Errorf("model spec %q is a bare proxy URL; use '<model>@%s'", safe, safe)
 	}
 	if strings.HasPrefix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q starts with '@'; model name must come before the '@<base_url>' suffix", spec)
+		return "", "", fmt.Errorf("model spec %q starts with '@'; model name must come before the '@<base_url>' suffix", redactProxyURL(spec))
 	}
 	for i := 1; i < len(spec); i++ {
 		if spec[i] != '@' {
@@ -178,7 +182,7 @@ func parseModel(spec string) (model, baseURL string, err error) {
 			// a malformed multi-URL spec that would otherwise silently pass
 			// a nonsensical --model argument to Claude.
 			if strings.Contains(model, "://") {
-				return "", "", fmt.Errorf("model spec %q has URL-like substring in model component %q; only one '@<base_url>' suffix is allowed", spec, model)
+				return "", "", fmt.Errorf("model spec %q has URL-like substring in model component %q; only one '@<base_url>' suffix is allowed", redactProxyURL(spec), redactProxyURL(model))
 			}
 			return model, suffix, nil
 		}
@@ -189,17 +193,63 @@ func parseModel(spec string) (model, baseURL string, err error) {
 	return spec, "", nil
 }
 
+// ValidateModelSpec rejects malformed or credential-bearing proxy URLs in a
+// model specification before the job is persisted. When agentName is Claude
+// Code, full Claude model@proxy syntax is validated; for any agent (or empty
+// agent before resolution), any embedded-credential URL or proxy suffix is
+// still checked so passwords are never stored in the job database.
+func ValidateModelSpec(agentName, spec string) error {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil
+	}
+	if CanonicalName(agentName) == "claude-code" ||
+		strings.Contains(spec, "@http://") ||
+		strings.Contains(spec, "@https://") ||
+		strings.HasPrefix(spec, "http://") ||
+		strings.HasPrefix(spec, "https://") {
+		_, _, err := parseModel(spec)
+		return err
+	}
+	return nil
+}
+
+// redactProxyURL removes embedded credentials before formatting a proxy URL in
+// error messages.
+func redactProxyURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = url.User("REDACTED")
+		return u.String()
+	}
+	if schemeEnd := strings.Index(raw, "://"); schemeEnd >= 0 {
+		rest := raw[schemeEnd+3:]
+		end := strings.IndexAny(rest, "/?#")
+		authority := rest
+		if end >= 0 {
+			authority = rest[:end]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			return raw[:schemeEnd+3] + "REDACTED@" + rest[at+1:]
+		}
+	}
+	return raw
+}
+
 // validateProxyURL rejects proxy URLs that would leak credentials via the
 // child-process environment. The parsed URL must not contain userinfo; http://
 // is only permitted for loopback hosts so real credentials aren't forwarded
 // over plaintext to remote endpoints.
 func validateProxyURL(raw string) error {
+	safe := redactProxyURL(raw)
 	u, err := url.ParseRequestURI(raw)
 	if err != nil {
-		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
+		if uerr, ok := errors.AsType[*url.Error](err); ok {
+			return fmt.Errorf("invalid proxy URL %q: %w", safe, uerr.Err)
+		}
+		return fmt.Errorf("invalid proxy URL %q: %w", safe, err)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("proxy URL %q has no host", raw)
+		return fmt.Errorf("proxy URL %q has no host", safe)
 	}
 	if u.User != nil {
 		return fmt.Errorf("proxy URL must not embed credentials; set ROBOREV_CLAUDE_PROXY_TOKEN instead")
@@ -208,10 +258,10 @@ func validateProxyURL(raw string) error {
 	// and indicate operator error. Belt-and-suspenders: also scan the raw
 	// string in case ParseRequestURI's fragment handling changes.
 	if u.Fragment != "" || strings.Contains(raw, "#") {
-		return fmt.Errorf("proxy URL %q must not contain a fragment", raw)
+		return fmt.Errorf("proxy URL %q must not contain a fragment", safe)
 	}
 	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
-		return fmt.Errorf("proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", raw)
+		return fmt.Errorf("proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", safe)
 	}
 	return nil
 }

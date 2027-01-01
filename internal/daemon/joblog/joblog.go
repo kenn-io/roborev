@@ -184,6 +184,25 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 	return f, nil
 }
 
+// RemoveJobLogs deletes on-disk log and metadata files for the given job IDs.
+// Used after a cascading repository deletion so deleted findings do not remain
+// readable via job log files.
+func RemoveJobLogs(jobIDs []int64) {
+	if len(jobIDs) == 0 {
+		return
+	}
+	jobLogFiles.Lock()
+	defer jobLogFiles.Unlock()
+	for _, id := range jobIDs {
+		if jobLogFiles.writers[id] > 0 {
+			continue
+		}
+		_ = os.Remove(JobLogPath(id))
+		_ = os.Remove(jobLogAgentPath(id))
+		_ = os.Remove(jobLogAppendMarkerPath(id))
+	}
+}
+
 // CleanJobLogs removes log files older than maxAge and returns the
 // number of files removed.
 func CleanJobLogs(maxAge time.Duration) int {

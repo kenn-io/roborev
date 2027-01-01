@@ -2315,18 +2315,12 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 	return out, nil
 }
 
-// runReviewDiff runs a review diff command and, when git exits with code 128,
-// retries it once with --no-textconv after the subcommand. A failing textconv
-// driver, such as Git for Windows' PDF converter on a file it does not
-// recognize, makes git exit 128; without conversion git reports the file as
-// binary instead. Working converters never trigger the retry.
+// runReviewDiff runs a review diff command with color and textconv disabled.
+// Textconv drivers (such as sops/git-crypt decryptors) would otherwise run on
+// every review and send decrypted secrets to the review agent.
 func runReviewDiff(args []string, run func(args []string) error) error {
-	args = slices.Concat(args[:1], []string{"--no-color"}, args[1:])
-	err := run(args)
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 128 {
-		err = run(slices.Concat(args[:1], []string{"--no-textconv"}, args[1:]))
-	}
-	return err
+	args = slices.Concat(args[:1], []string{"--no-color", "--no-textconv"}, args[1:])
+	return run(args)
 }
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {

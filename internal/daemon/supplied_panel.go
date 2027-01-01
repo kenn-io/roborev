@@ -13,6 +13,7 @@ import (
 
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
@@ -264,10 +265,16 @@ func suppliedPanelJobOpts(descriptor cipoll.TargetDescriptor, req daemonapi.Enqu
 	if err != nil {
 		return storage.EnqueueOpts{}, err
 	}
+	if err := agent.ValidateModelSpec(req.Agent, req.Model); err != nil {
+		return storage.EnqueueOpts{}, err
+	}
 	execution, err := resolveSuppliedReviewExecution(singleAgentInputs{
 		req: req, cfg: cfg, workflow: config.WorkflowForReviewType(req.ReviewType), reasoning: reasoning, requestedModel: strings.TrimSpace(req.Model),
 	})
 	if err != nil {
+		return storage.EnqueueOpts{}, err
+	}
+	if err := agent.ValidateModelSpec(execution.Agent, execution.Model); err != nil {
 		return storage.EnqueueOpts{}, err
 	}
 	opts := descriptor.BaseOpts()

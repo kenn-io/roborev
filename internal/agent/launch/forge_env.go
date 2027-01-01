@@ -1,8 +1,11 @@
 package launch
 
 import (
+	"context"
 	"log"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // Forge (GitHub/GitLab) API credentials must not reach agent subprocesses.
@@ -112,17 +115,82 @@ var preloadEnvKeys = []string{
 }
 
 // Daemon credentials are used by roborev and must not reach agents.
-var daemonAuthEnvKeys = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
+var daemonAuthEnvKeys = []string{
+	"ROBOREV_AUTH_KEY",
+	"ROBOREV_AUTH_KEY_FILE",
+	"AGENTSVIEW_SERVER_TOKEN",
+}
+
+type daemonSecretEnvContextKey struct{}
+
+var daemonSecretEnvState struct {
+	mu   sync.RWMutex
+	keys []string
+}
+
+// SetDaemonSecretEnvKeys registers the environment variable names referenced
+// by daemon-only secret settings (for example sync.postgres_url or
+// ci.github_app_private_key) so every agent launch and capability probe strips
+// them. Callers update this on daemon startup and config reload.
+func SetDaemonSecretEnvKeys(keys []string) {
+	daemonSecretEnvState.mu.Lock()
+	daemonSecretEnvState.keys = slices.Clone(keys)
+	daemonSecretEnvState.mu.Unlock()
+}
+
+func registeredDaemonSecretEnvKeys() []string {
+	daemonSecretEnvState.mu.RLock()
+	defer daemonSecretEnvState.mu.RUnlock()
+	return slices.Clone(daemonSecretEnvState.keys)
+}
+
+// WithDaemonSecretEnvKeys attaches daemon secret environment variable names to
+// ctx so agent subprocesses started under ctx strip them even outside a
+// running daemon (such as CI review runs and isolated tests).
+func WithDaemonSecretEnvKeys(ctx context.Context, keys []string) context.Context {
+	if len(keys) == 0 {
+		return ctx
+	}
+	existing := contextDaemonSecretEnvKeys(ctx)
+	combined := make([]string, 0, len(existing)+len(keys))
+	combined = append(combined, existing...)
+	combined = append(combined, keys...)
+	return context.WithValue(ctx, daemonSecretEnvContextKey{}, combined)
+}
+
+func contextDaemonSecretEnvKeys(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	keys, _ := ctx.Value(daemonSecretEnvContextKey{}).([]string)
+	return keys
+}
+
+func allDaemonSecretEnvKeys(ctx context.Context) []string {
+	registered := registeredDaemonSecretEnvKeys()
+	fromCtx := contextDaemonSecretEnvKeys(ctx)
+	keys := make([]string, 0, len(daemonAuthEnvKeys)+len(registered)+len(fromCtx))
+	keys = append(keys, daemonAuthEnvKeys...)
+	keys = append(keys, registered...)
+	keys = append(keys, fromCtx...)
+	return keys
+}
 
 // StripUntrustedEnv returns a copy of env without the values roborev refuses
 // to hand a child process: forge and daemon credentials and runtime preload hooks.
 func StripUntrustedEnv(env []string) []string {
-	return stripUntrustedEnv(env, false)
+	return stripUntrustedEnv(context.Background(), env, false)
 }
 
-func stripUntrustedEnv(env []string, keepGitHub bool) []string {
+// StripUntrustedEnvContext is StripUntrustedEnv with context-scoped daemon
+// secret environment keys stripped as well.
+func StripUntrustedEnvContext(ctx context.Context, env []string) []string {
+	return stripUntrustedEnv(ctx, env, false)
+}
+
+func stripUntrustedEnv(ctx context.Context, env []string, keepGitHub bool) []string {
 	env = FilterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
-	return FilterEnv(env, daemonAuthEnvKeys...)
+	return FilterEnv(env, allDaemonSecretEnvKeys(ctx)...)
 }
 
 // ForgeCredentialEnvKeys returns the forge credential environment variable
@@ -150,7 +218,13 @@ func ForgeCredentialEnvKeys() []string {
 // variables so the cause is diagnosable from the job output. site identifies the
 // launch path for the log message.
 func StripUntrustedEnvLogged(env []string, site string) []string {
-	return logRemovedUntrustedEnv(env, StripUntrustedEnv(env), site)
+	return StripUntrustedEnvLoggedContext(context.Background(), env, site)
+}
+
+// StripUntrustedEnvLoggedContext is StripUntrustedEnvLogged with context-scoped
+// daemon secret environment keys stripped as well.
+func StripUntrustedEnvLoggedContext(ctx context.Context, env []string, site string) []string {
+	return logRemovedUntrustedEnv(env, StripUntrustedEnvContext(ctx, env), site)
 }
 
 // logRemovedUntrustedEnv reports which entries the strip removed, by name

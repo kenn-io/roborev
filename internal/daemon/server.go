@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/backfill"
@@ -280,8 +281,10 @@ func newServerWithLogs(
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.CaptureSetupFinished = s.captureSetupFinishedTelemetry
+	launch.SetDaemonSecretEnvKeys(cfg.DaemonSecretEnvKeys())
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
+		launch.SetDaemonSecretEnvKeys(cfg.DaemonSecretEnvKeys())
 	})
 	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(
@@ -3247,6 +3250,9 @@ func (s *Server) humaEnqueue(
 
 	requestedModel := strings.TrimSpace(req.Model)
 	requestedProvider := strings.TrimSpace(req.Provider)
+	if err := agent.ValidateModelSpec(req.Agent, requestedModel); err != nil {
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
+	}
 
 	var rawRepoCfg map[string]any
 	if req.ReviewSettings == nil {
