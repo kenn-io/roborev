@@ -1111,7 +1111,7 @@ default_panel = "with_sec"
 	// instead of silently bucketing with the local remote identity.
 	repoDetailStatus = http.StatusInternalServerError
 	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
-	require.Error(t, err)
+	require.ErrorContains(t, err, "get repository")
 	assert.Empty(t, captured)
 	repoDetailStatus = http.StatusOK
 
