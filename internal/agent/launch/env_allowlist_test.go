@@ -48,4 +48,6 @@ func TestAgentEnvAllowlistRestrictsInheritedEnvironment(t *testing.T) {
 	require.NotEmpty(t, base)
 	assert.Contains(t, envKeys(base), "MY_ALLOWED_VAR")
 	assert.NotContains(t, envKeys(base), "MY_SHELL_SECRET")
+	assert.Equal(t, "allowed-value", EnvValue(t.Context(), "MY_ALLOWED_VAR"))
+	assert.Empty(t, EnvValue(t.Context(), "MY_SHELL_SECRET"))
 }

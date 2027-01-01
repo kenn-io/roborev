@@ -96,12 +96,12 @@ func (a *ClaudeAgent) CommandName() string {
 	return a.Command
 }
 
-func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
+func (a *ClaudeAgent) signInProbe(ctx context.Context) ([]string, []string, bool) {
 	model, baseURL, err := parseModel(a.Model)
 	if err != nil || baseURL != "" {
 		return nil, nil, false
 	}
-	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(launch.BaseEnv(ctx), model, baseURL)
 	return []string{"auth", "status", "--text"}, env, err == nil
 }
 

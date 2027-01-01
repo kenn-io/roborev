@@ -1241,16 +1241,16 @@ func DefaultConfig() *Config {
 		JobTimeoutMinutes:   30,
 		JobLogRetentionDays: DefaultJobLogRetentionDays,
 		AgentQuotaCooldown:  DefaultAgentQuotaCooldown.String(),
-		CodexCmd:           "codex",
-		ClaudeCodeCmd:      "claude",
-		CursorCmd:          "agent",
-		PiCmd:              "pi",
-		OpenCodeCmd:        "opencode",
-		MuseCmd:            "muse",
-		OmpCmd:             "omp",
-		GrokCmd:            "grok",
-		DroidCmd:           "droid",
-		MouseEnabled:       true,
+		CodexCmd:            "codex",
+		ClaudeCodeCmd:       "claude",
+		CursorCmd:           "agent",
+		PiCmd:               "pi",
+		OpenCodeCmd:         "opencode",
+		MuseCmd:             "muse",
+		OmpCmd:              "omp",
+		GrokCmd:             "grok",
+		DroidCmd:            "droid",
+		MouseEnabled:        true,
 		Cost: CostConfig{
 			Timeout: "10s",
 		},
@@ -1333,7 +1333,11 @@ func LoadGlobalFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(errors.Join(cfg.daemonErrs...), validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB)); err != nil {
+	if err := errors.Join(
+		errors.Join(cfg.daemonErrs...),
+		validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB),
+		validateAgentEnvAllowlist(cfg.AgentEnvAllowlist),
+	); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil

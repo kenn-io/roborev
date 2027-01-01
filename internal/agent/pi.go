@@ -236,7 +236,7 @@ func (a *PiAgent) piUntrustedCheckoutArgs(ctx context.Context, repoPath string, 
 	}
 	args := []string{"--no-approve"}
 	if newSession {
-		dir, err := piDefaultSessionDir(repoPath)
+		dir, err := piDefaultSessionDir(ctx, repoPath)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +247,7 @@ func (a *PiAgent) piUntrustedCheckoutArgs(ctx context.Context, repoPath string, 
 
 // piDefaultSessionDir returns the directory Pi saves a session for cwd in
 // when no setting overrides it, so resolvePiSessionPath still finds it.
-func piDefaultSessionDir(cwd string) (string, error) {
+func piDefaultSessionDir(ctx context.Context, cwd string) (string, error) {
 	abs, err := filepath.Abs(cwd)
 	if err != nil {
 		return "", fmt.Errorf("resolve pi session directory: %w", err)
@@ -257,7 +257,7 @@ func piDefaultSessionDir(cwd string) (string, error) {
 		abs = abs[1:]
 	}
 	safe := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(abs)
-	return filepath.Join(piDataDir(), "sessions", "--"+safe+"--"), nil
+	return filepath.Join(piDataDirForEnv(ctx), "sessions", "--"+safe+"--"), nil
 }
 
 func piSupportsNoApprove(ctx context.Context, command string) bool {
@@ -328,7 +328,7 @@ func (a *PiAgent) runSchema(
 		}
 		args = append(args, untrustedArgs...)
 	} else {
-		sessionPath := resolvePiSessionPath(a.SessionID)
+		sessionPath := resolvePiSessionPathForEnv(ctx, a.SessionID)
 		if a.SessionID != "" && sessionPath == "" {
 			return nil, fmt.Errorf("pi session not found; cannot resume requested session")
 		}
@@ -348,7 +348,7 @@ func (a *PiAgent) runSchema(
 			settingsRepo = ""
 		}
 		schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
-			piSettingsInstallPackage(settingsRepo, a.jsonSchemaExtension())
+			piSettingsInstallPackage(ctx, settingsRepo, a.jsonSchemaExtension())
 		var containExt string
 		if !agenticMode {
 			var containCleanup func()
@@ -429,7 +429,7 @@ func (a *PiAgent) Review(
 	}
 	defer cleanup()
 
-	sessionPath := resolvePiSessionPath(a.SessionID)
+	sessionPath := resolvePiSessionPathForEnv(ctx, a.SessionID)
 	if a.SessionID != "" && sessionPath == "" {
 		return "", fmt.Errorf("pi session not found; cannot resume requested session")
 	}
@@ -529,12 +529,12 @@ func piDisablesExtensions(args []string) bool {
 // the repository's own, install the npm package that source names, at any
 // version. pi loads installed packages itself, and two copies of an extension
 // conflict over the flags they register.
-func piSettingsInstallPackage(repoPath, source string) bool {
+func piSettingsInstallPackage(ctx context.Context, repoPath, source string) bool {
 	name := piNpmPackageName(source)
 	if name == "" {
 		return false
 	}
-	paths := []string{filepath.Join(piDataDir(), "settings.json")}
+	paths := []string{filepath.Join(piDataDirForEnv(ctx), "settings.json")}
 	if repoPath != "" {
 		paths = append(paths, filepath.Join(repoPath, ".pi", "settings.json"))
 	}
@@ -568,19 +568,29 @@ func piSettingsInstallPackage(repoPath, source string) bool {
 	return false
 }
 
-func piDataDir() string {
-	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
+func piDataDirForEnv(ctx context.Context) string {
+	if dir := launch.EnvValue(ctx, "PI_CODING_AGENT_DIR"); dir != "" {
 		return dir
+	}
+	if home := launch.EnvValue(ctx, "HOME"); home != "" {
+		return filepath.Join(home, ".pi", "agent")
+	}
+	if home := launch.EnvValue(ctx, "USERPROFILE"); home != "" {
+		return filepath.Join(home, ".pi", "agent")
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".pi", "agent")
 }
 
 func resolvePiSessionPath(sessionID string) string {
+	return resolvePiSessionPathForEnv(context.Background(), sessionID)
+}
+
+func resolvePiSessionPathForEnv(ctx context.Context, sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	matches, err := filepath.Glob(filepath.Join(piDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
+	matches, err := filepath.Glob(filepath.Join(piDataDirForEnv(ctx), "sessions", "*", "*_"+sessionID+".jsonl"))
 	if err != nil || len(matches) == 0 {
 		return ""
 	}

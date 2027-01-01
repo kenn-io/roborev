@@ -55,6 +55,29 @@ func BaseEnv(ctx context.Context) []string {
 	return ApplyEnvAllowlist(ctx, os.Environ())
 }
 
+// EnvValue returns the value of key from the effective agent environment
+// (after applying any configured agent_env_allowlist). Probes and helper
+// lookups use this so they agree with what the agent subprocess receives.
+func EnvValue(ctx context.Context, key string) string {
+	want := key
+	if envKeysAreCaseInsensitive {
+		want = strings.ToUpper(want)
+	}
+	for _, entry := range BaseEnv(ctx) {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if envKeysAreCaseInsensitive {
+			k = strings.ToUpper(k)
+		}
+		if k == want {
+			return v
+		}
+	}
+	return ""
+}
+
 // ApplyEnvAllowlist filters env to only the keys named in the active
 // allowlist. When no allowlist is configured, env is returned unchanged.
 func ApplyEnvAllowlist(ctx context.Context, env []string) []string {

@@ -11,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/launch"
+	"go.kenn.io/roborev/internal/config"
 )
 
 func TestPiContainmentExtensionBlocksOutsidePaths(t *testing.T) {
@@ -179,4 +182,80 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
 	rawArgs, err = os.ReadFile(argsFile)
 	require.NoError(t, err)
 	assert.NotContains(t, string(rawArgs), "--extension")
+}
+
+func TestPiContainmentAllowsAbsolutePathsInUnicodeAndApostropheCheckouts(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+
+	harness := filepath.Join(t.TempDir(), "harness.mjs")
+	harnessSrc := `import { pathToFileURL } from "node:url";
+const [extPath, cwd, targetPath] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+let handler = null;
+mod.default({
+	on(name, fn) {
+		if (name === "tool_call") handler = fn;
+	},
+});
+const res = await handler({ toolName: "read", input: { path: targetPath } }, { cwd });
+process.stdout.write(JSON.stringify({ blocked: Boolean(res && res.block), reason: res?.reason ?? "" }));
+`
+	require.NoError(t, os.WriteFile(harness, []byte(harnessSrc), 0o600))
+
+	for _, dirName := range []string{"café", "Anne's work"} {
+		t.Run(dirName, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), dirName)
+			require.NoError(t, os.MkdirAll(root, 0o700))
+			readme := filepath.Join(root, "README.md")
+			require.NoError(t, os.WriteFile(readme, []byte("# hello\n"), 0o600))
+
+			extPath, cleanup, err := writePiContainmentExtension(root)
+			require.NoError(t, err)
+			defer cleanup()
+
+			for _, target := range []string{"README.md", readme} {
+				cmd := exec.CommandContext(t.Context(), nodeBin, harness, extPath, root, target)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "node harness failed: %s", string(out))
+				var got struct {
+					Blocked bool   `json:"blocked"`
+					Reason  string `json:"reason"`
+				}
+				require.NoError(t, json.Unmarshal(out, &got))
+				assert.False(t, got.Blocked, "path %q in checkout %q should be allowed (reason: %s)", target, dirName, got.Reason)
+			}
+		})
+	}
+}
+
+func TestAllowlistAffectsPiDataDirAndSignInProbe(t *testing.T) {
+	customDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(customDir, "settings.json"),
+		[]byte(`{"packages":["`+config.DefaultPiJSONSchemaExtension+`"]}`),
+		0o600,
+	))
+	t.Setenv("PI_CODING_AGENT_DIR", customDir)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test-secret")
+
+	// With PI_CODING_AGENT_DIR allowlisted, piSettingsInstallPackage sees customDir.
+	ctxAllowed := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME", "PI_CODING_AGENT_DIR"})
+	assert.True(t, piSettingsInstallPackage(ctxAllowed, "", config.DefaultPiJSONSchemaExtension))
+
+	// With PI_CODING_AGENT_DIR excluded from the allowlist (and HOME pointing to an empty dir),
+	// piSettingsInstallPackage does not read the unallowlisted directory.
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	ctxFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	assert.False(t, piSettingsInstallPackage(ctxFiltered, "", config.DefaultPiJSONSchemaExtension))
+
+	// Claude sign-in probe uses the same allowlisted environment as reviews.
+	_, envFiltered, ok := NewClaudeAgent("claude").signInProbe(ctxFiltered)
+	require.True(t, ok)
+	for _, entry := range envFiltered {
+		assert.False(t, strings.HasPrefix(entry, "ANTHROPIC_API_KEY="), "unallowlisted key must not reach signInProbe")
+	}
 }

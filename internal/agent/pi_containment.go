@@ -151,25 +151,28 @@ export default function roborevCheckoutContainment(pi) {
 			}
 
 			let canonicalExisting = null;
-			for (const spelling of candidateSpellings(rawPath)) {
-				const abs = resolveSpelling(spelling, realCwd);
-				// Also verify the unresolved lexical target stays inside ROOT
-				// (catches paths that traverse out and back or through symlinks).
+			const spellings = candidateSpellings(rawPath);
+			for (let i = 0; i < spellings.length; i++) {
+				const abs = resolveSpelling(spellings[i], realCwd);
 				const { real, exists } = realpathNearest(abs);
-				if (!isWithinRoot(real)) {
-					return { block: true, reason: "Access denied: path resolves outside the review checkout." };
-				}
-				// Check lstat for dangling symlinks pointing outside ROOT.
+				let isSymlink = false;
 				try {
-					const st = lstatSync(abs);
-					if (st.isSymbolicLink()) {
-						// Dangling symlink (exists=false) must not point outside ROOT.
-						if (!exists) {
-							return { block: true, reason: "Access denied: unresolved symlink." };
-						}
-					}
+					isSymlink = lstatSync(abs).isSymbolicLink();
 				} catch {
 					// Entry does not exist under this spelling.
+				}
+				// Always verify the written path (index 0). Variant spellings
+				// (NFD, curly apostrophe, narrow no-break space) are only openable
+				// by Pi's readCandidates when they actually exist on disk; skipping
+				// nonexistent variants avoids false rejections on absolute paths
+				// inside checkouts whose names contain accents or apostrophes.
+				if (i === 0 || exists || isSymlink) {
+					if (!isWithinRoot(real)) {
+						return { block: true, reason: "Access denied: path resolves outside the review checkout." };
+					}
+					if (isSymlink && !exists) {
+						return { block: true, reason: "Access denied: unresolved symlink." };
+					}
 				}
 				if (exists && canonicalExisting === null) {
 					canonicalExisting = real;
