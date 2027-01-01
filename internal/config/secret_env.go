@@ -5,27 +5,43 @@ import (
 	"strings"
 )
 
-// standardSystemEnvKeys are non-secret host/path variables that must never be
-// stripped from agent environments even if referenced in a config path such as
-// `$HOME/.config/review/app.pem`.
-var standardSystemEnvKeys = map[string]struct{}{
-	"HOME":             {},
-	"USERPROFILE":      {},
-	"PATH":             {},
-	"TMPDIR":           {},
-	"TEMP":             {},
-	"TMP":              {},
-	"XDG_CONFIG_HOME":  {},
-	"XDG_DATA_HOME":    {},
-	"XDG_STATE_HOME":   {},
-	"XDG_CACHE_HOME":   {},
-	"PWD":              {},
-	"USER":             {},
-	"USERNAME":         {},
-	"SHELL":            {},
-	"LANG":             {},
-	"TERM":             {},
-	"ROBOREV_DATA_DIR": {},
+// nonDaemonEnvKeys are system/path variables and shared AI provider credential
+// variables that must never be stripped as daemon-only secrets (for example
+// "$HOME/.config/review/app.pem" or search.embeddings.api_key referencing
+// OPENAI_API_KEY, which coding agents also use to authenticate).
+var nonDaemonEnvKeys = map[string]struct{}{
+	"HOME":                           {},
+	"USERPROFILE":                    {},
+	"PATH":                           {},
+	"TMPDIR":                         {},
+	"TEMP":                           {},
+	"TMP":                            {},
+	"XDG_CONFIG_HOME":                {},
+	"XDG_DATA_HOME":                  {},
+	"XDG_STATE_HOME":                 {},
+	"XDG_CACHE_HOME":                 {},
+	"PWD":                            {},
+	"USER":                           {},
+	"USERNAME":                       {},
+	"SHELL":                          {},
+	"LANG":                           {},
+	"TERM":                           {},
+	"ROBOREV_DATA_DIR":               {},
+	"OPENAI_API_KEY":                 {},
+	"ANTHROPIC_API_KEY":              {},
+	"GEMINI_API_KEY":                 {},
+	"GOOGLE_API_KEY":                 {},
+	"GOOGLE_APPLICATION_CREDENTIALS": {},
+	"CODEX_API_KEY":                  {},
+	"OPENROUTER_API_KEY":             {},
+	"XAI_API_KEY":                    {},
+	"DEEPSEEK_API_KEY":               {},
+	"MISTRAL_API_KEY":                {},
+	"COHERE_API_KEY":                 {},
+	"GROQ_API_KEY":                   {},
+	"COPILOT_GITHUB_TOKEN":           {},
+	"TOGETHER_API_KEY":               {},
+	"FIREWORKS_API_KEY":              {},
 }
 
 // DaemonSecretEnvKeys returns the names of environment variables referenced by
@@ -44,7 +60,7 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		if key == "" {
 			return
 		}
-		if _, sys := standardSystemEnvKeys[strings.ToUpper(key)]; sys {
+		if _, skip := nonDaemonEnvKeys[strings.ToUpper(key)]; skip {
 			return
 		}
 		if _, ok := seen[key]; ok {

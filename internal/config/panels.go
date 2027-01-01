@@ -140,6 +140,14 @@ func (rc ReviewConfig) Validate() error {
 		if err := validateFallbacks(spec.Fallbacks); err != nil {
 			errs = append(errs, fmt.Errorf("subagent %q fallbacks: %w", name, err))
 		}
+		if err := ValidateModelSpec(spec.Agent, spec.Model); err != nil {
+			errs = append(errs, fmt.Errorf("subagent %q: %w", name, err))
+		}
+		for _, fb := range spec.Fallbacks {
+			if err := ValidateModelSpec(fb.Agent, fb.Model); err != nil {
+				errs = append(errs, fmt.Errorf("subagent %q fallback: %w", name, err))
+			}
+		}
 		if _, err := CanonicalReviewToolPolicy(spec.Tools); err != nil {
 			errs = append(errs, fmt.Errorf("subagent %q: %w", name, err))
 		}
@@ -160,6 +168,17 @@ func (rc ReviewConfig) Validate() error {
 		}
 		if err := validateFallbacks(panel.SynthesisFallbacks); err != nil {
 			errs = append(errs, fmt.Errorf("panel %q synthesis_fallbacks: %w", name, err))
+		}
+		if err := ValidateModelSpec(panel.SynthesisAgent, panel.SynthesisModel); err != nil {
+			errs = append(errs, fmt.Errorf("panel %q synthesis_model: %w", name, err))
+		}
+		if err := ValidateModelSpec(panel.SynthesisBackupAgent, panel.SynthesisBackupModel); err != nil {
+			errs = append(errs, fmt.Errorf("panel %q synthesis_backup_model: %w", name, err))
+		}
+		for _, fb := range panel.SynthesisFallbacks {
+			if err := ValidateModelSpec(fb.Agent, fb.Model); err != nil {
+				errs = append(errs, fmt.Errorf("panel %q synthesis_fallbacks: %w", name, err))
+			}
 		}
 		if _, err := NormalizeReasoning(panel.SynthesisReasoning); err != nil {
 			errs = append(errs, fmt.Errorf("panel %q synthesis_reasoning: %w", name, err))

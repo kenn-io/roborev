@@ -858,6 +858,9 @@ func (c *Config) ValidateValues() error {
 	if err := c.validateReasoningSettings(); err != nil {
 		return err
 	}
+	if err := c.validateModelSpecs(); err != nil {
+		return err
+	}
 	return validateMinSeverityValues(
 		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
 		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
@@ -1178,6 +1181,9 @@ func (c *RepoConfig) Validate() (err error) {
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
 	if err := validateReasoningValues(reasoning...); err != nil {
+		return err
+	}
+	if err := c.validateModelSpecs(); err != nil {
 		return err
 	}
 	return validateMinSeverityValues(

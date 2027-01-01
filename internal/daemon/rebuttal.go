@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -113,6 +114,9 @@ User explanation: %q
 		Source: storage.JobSourceRebuttal, ParentJobID: parent.ID, WorktreePath: parent.WorktreePath,
 	})
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("explanation saved but enqueue failed: %v", err))
 	}
 	job.RepoPath = parent.RepoPath

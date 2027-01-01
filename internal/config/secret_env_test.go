@@ -76,4 +76,17 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 		},
 	}
 	assert.Equal(t, []string{"MY_INLINE_PEM"}, inlinePemCfg.DaemonSecretEnvKeys())
+
+	// Shared AI provider credentials (such as OPENAI_API_KEY) referenced by
+	// search.embeddings.api_key must NOT be stripped so coding agents keep their login.
+	for _, providerVar := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"} {
+		sharedCfg := &Config{
+			Search: SearchConfig{
+				Embeddings: &embedconfig.Embedder{
+					APIKey: secretref.Ref{Env: providerVar},
+				},
+			},
+		}
+		assert.Empty(t, sharedCfg.DaemonSecretEnvKeys(), "%s must not be stripped from agent launches", providerVar)
+	}
 }

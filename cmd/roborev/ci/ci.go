@@ -258,7 +258,6 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// its relative custom-review files come from the trusted side of the
 	// reviewed range, never from the checkout under review.
 	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
-	ctx = launch.WithDaemonSecretEnvKeys(ctx, globalCfg.DaemonSecretEnvKeys())
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
 	gitRef, refErr := git.FreezeRef(ctx, root, gitRef)
 	if refErr == nil && repoCfgRef == "" {

@@ -346,25 +346,24 @@ func TestDaemonSecretEnvKeysAreStrippedFromSubprocessAndProbes(t *testing.T) {
 	t.Setenv("AGENTSVIEW_SERVER_TOKEN", "av-secret")
 	t.Setenv("OPENAI_API_KEY", "provider-secret")
 
-	// Context-scoped keys (used by workers, CI reviews, and local reviews).
-	ctx := WithDaemonSecretEnvKeys(t.Context(), []string{"ROBOREV_PG_PASS"})
-	cmd := exec.CommandContext(ctx, "does-not-run")
-	ConfigureSubprocess(ctx, cmd)
+	SetDaemonSecretEnvKeys([]string{"ROBOREV_PG_PASS", "VOYAGE_API_KEY"})
+	t.Cleanup(func() { SetDaemonSecretEnvKeys(nil) })
+
+	cmd := exec.CommandContext(t.Context(), "does-not-run")
+	ConfigureSubprocess(t.Context(), cmd)
 	assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_PG_PASS")
+	assert.NotContains(t, envKeys(cmd.Env), "VOYAGE_API_KEY")
 	assert.NotContains(t, envKeys(cmd.Env), "AGENTSVIEW_SERVER_TOKEN")
 	assert.Contains(t, envKeys(cmd.Env), "OPENAI_API_KEY")
 
-	// Process-registered keys (set on daemon startup and config reload).
-	SetDaemonSecretEnvKeys([]string{"VOYAGE_API_KEY"})
-	t.Cleanup(func() { SetDaemonSecretEnvKeys(nil) })
-
 	probe := exec.CommandContext(t.Context(), "does-not-run")
 	ConfigureCapabilityProbe(t.Context(), probe)
+	assert.NotContains(t, envKeys(probe.Env), "ROBOREV_PG_PASS")
 	assert.NotContains(t, envKeys(probe.Env), "VOYAGE_API_KEY")
 	assert.NotContains(t, envKeys(probe.Env), "AGENTSVIEW_SERVER_TOKEN")
 	assert.Contains(t, envKeys(probe.Env), "OPENAI_API_KEY")
 
-	acpEnv := StripUntrustedEnvLoggedContext(ctx, []string{
+	acpEnv := StripUntrustedEnvLogged([]string{
 		"PATH=/usr/bin",
 		"ROBOREV_PG_PASS=pg-secret",
 		"VOYAGE_API_KEY=embed-secret",

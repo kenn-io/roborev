@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -284,6 +285,9 @@ func JobTypeForEnqueue(opts EnqueueOpts) string {
 // ReviewJob. The caller supplies uid/machineID/now so a multi-row panel
 // transaction shares one timestamp/machine id and assigns one uuid per row.
 func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
+	if err := validateEnqueueOptsModels(opts); err != nil {
+		return nil, err
+	}
 	reasoning := opts.Reasoning
 	if reasoning == "" {
 		reasoning = "thorough"
@@ -1912,17 +1916,44 @@ func (db *DB) ReenqueueJobWithRequest(
 		return 0, false, sql.ErrNoRows
 	}
 	var previousEnqueuedAt, jobType, jobStatus string
+	var curAgent, curBackupAgent, curBackupModel string
+	var budgetOrigAgent, budgetOrigBackupAgent, budgetOrigBackupModel string
 	var hasReview bool
 	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
+		j.agent, COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
+		COALESCE(j.budget_original_agent, ''), COALESCE(j.budget_original_backup_agent, ''), COALESCE(j.budget_original_backup_model, ''),
 		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
 		FROM review_jobs j
-		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &hasReview); err != nil {
+		WHERE j.id=?`, jobID).Scan(
+		&previousEnqueuedAt, &jobType, &jobStatus,
+		&curAgent, &curBackupAgent, &curBackupModel,
+		&budgetOrigAgent, &budgetOrigBackupAgent, &budgetOrigBackupModel,
+		&hasReview,
+	); err != nil {
 		return 0, false, err
 	}
 	// Reject under the same transaction lock as deletion/reset, including direct
 	// storage callers.
 	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
+	}
+	effectiveAgent := curAgent
+	if opts.RestorePlan || opts.Agent != "" {
+		effectiveAgent = opts.Agent
+	} else if budgetOrigAgent != "" {
+		effectiveAgent = budgetOrigAgent
+	}
+	effectiveBackupAgent, effectiveBackupModel := curBackupAgent, curBackupModel
+	if opts.RestorePlan {
+		effectiveBackupAgent, effectiveBackupModel = opts.BackupAgent, opts.BackupModel
+	} else if budgetOrigAgent != "" {
+		effectiveBackupAgent, effectiveBackupModel = budgetOrigBackupAgent, budgetOrigBackupModel
+	}
+	if err := config.ValidateModelSpec(effectiveAgent, opts.Model); err != nil {
+		return 0, false, err
+	}
+	if err := config.ValidateModelSpec(effectiveBackupAgent, effectiveBackupModel); err != nil {
+		return 0, false, err
 	}
 	// Delete any existing review for this job (for done jobs being rerun)
 	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)

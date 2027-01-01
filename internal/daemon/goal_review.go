@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -63,9 +63,6 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.
 			return bad(err)
 		}
 	}
-	if err := agent.ValidateModelSpec(req.Agent, req.Model); err != nil {
-		return bad(err)
-	}
 	cfg := s.configWatcher.Config()
 	a, reasoning, err := goalreview.ResolveAgent(configRoot, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
 	if err != nil {
@@ -94,18 +91,11 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {
 		worktree = root
 	}
-	model := resolution.ModelForSelectedAgent(a.Name(), req.Model)
-	if err := agent.ValidateModelSpec(a.Name(), model); err != nil {
-		return bad(err)
-	}
-	backupAgent, backupModel := cipoll.BackupExecutionForSelectedAgent(
-		resolution, a.Name(), resolution.RepoConfig, cfg.ForRepoCtx(ctx, configRoot),
-	)
-	if err := agent.ValidateModelSpec(backupAgent, backupModel); err != nil {
-		return bad(err)
-	}
-	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: model, Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
+	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return bad(err)
+		}
 		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
 	job.RepoPath = repo.RootPath

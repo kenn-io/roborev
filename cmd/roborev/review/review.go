@@ -23,7 +23,6 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
@@ -671,9 +670,8 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	}
 	defer toolCleanup()
 
-	ctx = launch.WithDaemonSecretEnvKeys(ctx, cfg.DaemonSecretEnvKeys())
 	result, err := reviewpkg.RunAgentReview(
-		ctx, a, repoPath, gitRef, reviewPrompt, reviewType,
+		cmd.Context(), a, repoPath, gitRef, reviewPrompt, reviewType,
 		resolvedMinSev, settings.Tools, out,
 	)
 	if err != nil {

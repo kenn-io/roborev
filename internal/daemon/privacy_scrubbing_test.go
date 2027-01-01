@@ -124,13 +124,14 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 	require.NoError(t, err)
 
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:         dbRepo.ID,
-		CommitID:       commit.ID,
-		GitRef:         sha,
-		Agent:          "claude-code",
-		Model:          "sonnet@",
-		RequestedModel: "sonnet@",
+		RepoID:   dbRepo.ID,
+		CommitID: commit.ID,
+		GitRef:   sha,
+		Agent:    "claude-code",
 	})
+	require.NoError(t, err)
+	// Simulate a pre-existing legacy DB row stored before model validation.
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'sonnet@', requested_model = 'sonnet@' WHERE id = ?`, job.ID)
 	require.NoError(t, err)
 	claimed, err := db.ClaimJob("w1")
 	require.NoError(t, err)
@@ -156,8 +157,9 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 		CommitID: commit.ID,
 		GitRef:   sha,
 		Agent:    "test",
-		Model:    "sonnet@",
 	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'sonnet@' WHERE id = ?`, clearedJob.ID)
 	require.NoError(t, err)
 	claimed2, err := db.ClaimJob("w1")
 	require.NoError(t, err)

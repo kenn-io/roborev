@@ -460,6 +460,9 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemo
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("enqueue panel run: %v", err)), nil
+		}
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue panel run: %v", err)), nil
 	}
 	if duplicate {
@@ -533,12 +536,6 @@ func panelMemberOpts(
 ) ([]storage.EnqueueOpts, error) {
 	out := make([]storage.EnqueueOpts, len(members))
 	for i, m := range members {
-		if err := agent.ValidateModelSpec(agent.StorageNameFromConfig(m.Agent, repoCfg, cfg), m.Model); err != nil {
-			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
-		}
-		if err := agent.ValidateModelSpec(agent.StorageNameFromConfig(m.BackupAgent, repoCfg, cfg), m.BackupModel); err != nil {
-			return nil, fmt.Errorf("panel member %q backup: %w", m.Name, err)
-		}
 		o := descriptor.BaseOpts()
 		cfgJSON, _ := json.Marshal(m)
 		var err error
@@ -547,18 +544,6 @@ func panelMemberOpts(
 		)
 		if err != nil {
 			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
-		}
-		if err := agent.ValidateModelSpec(o.Agent, o.Model); err != nil {
-			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
-		}
-		if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
-			return nil, fmt.Errorf("panel member %q backup: %w", m.Name, err)
-		}
-		for _, fb := range m.Fallbacks {
-			fbAgent := agent.StorageNameFromConfig(fb.Agent, repoCfg, cfg)
-			if err := agent.ValidateModelSpec(fbAgent, fb.Model); err != nil {
-				return nil, fmt.Errorf("panel member %q fallback: %w", m.Name, err)
-			}
 		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
@@ -601,18 +586,6 @@ func panelSynthesisOpts(
 	o.Model, o.Reasoning = synth.Model, synth.Reasoning
 	o.BackupAgent = agent.StorageNameFromConfig(synth.BackupAgent, repoCfg, cfg)
 	o.BackupModel = synth.BackupModel
-	if err := agent.ValidateModelSpec(o.Agent, o.Model); err != nil {
-		return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis: %w", err)
-	}
-	if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
-		return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis backup: %w", err)
-	}
-	for _, fb := range synth.Fallbacks {
-		fbAgent := agent.StorageNameFromConfig(fb.Agent, repoCfg, cfg)
-		if err := agent.ValidateModelSpec(fbAgent, fb.Model); err != nil {
-			return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis fallback: %w", err)
-		}
-	}
 	o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleSynthesis
 	o.PanelName, o.ClaimBlocked = panelName, true
 	o.PanelMemberConfigJSON = snapshot

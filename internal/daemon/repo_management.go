@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -185,7 +186,7 @@ func (s *Server) humaDeleteRepo(ctx context.Context, input *DeleteRepoInput) (*s
 			}
 		}
 		if err := joblog.RemoveJobLogs(jobIDs); err != nil {
-			return nil, huma.Error500InternalServerError(fmt.Sprintf("delete repo job logs: %v", err))
+			log.Printf("Warning: deleted repo %d, but failed to remove job logs: %v", input.Body.RepoID, err)
 		}
 	}
 	return &struct{}{}, nil

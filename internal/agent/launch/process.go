@@ -85,7 +85,7 @@ func ConfigureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...SubprocessO
 	// that error points at roborev having removed the token.
 	cmd.Env = logRemovedUntrustedEnv(
 		cmd.Env,
-		stripUntrustedEnv(ctx, cmd.Env, cfg.keepGitHubCredentials && !IsCIReview(ctx)),
+		stripUntrustedEnv(cmd.Env, cfg.keepGitHubCredentials && !IsCIReview(ctx)),
 		"agent "+filepath.Base(cmd.Path))
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", HookSuppressEnvEntry)
 	if IsCIReview(ctx) {
@@ -125,7 +125,7 @@ func ConfigureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
 	}
 	cmd.Env = logRemovedUntrustedEnv(
 		cmd.Env,
-		stripUntrustedEnv(ctx, cmd.Env, false),
+		stripUntrustedEnv(cmd.Env, false),
 		"agent probe "+filepath.Base(cmd.Path))
 	if cmd.Path != "" &&
 		!filepath.IsAbs(cmd.Path) &&
