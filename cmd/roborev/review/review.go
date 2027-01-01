@@ -380,11 +380,11 @@ Examples:
 				// Generate dirty diff (includes untracked files).
 				// Use working-tree repo config (not default branch) for
 				// dirty reviews so local exclude_patterns changes apply.
-				// When a panel includes a security member, capture without
-				// repository exclude patterns or .gitattributes overrides
-				// so the security reviewer sees every modified file.
+				// When the selected panel includes a security member, capture
+				// without repository exclude patterns or .gitattributes
+				// overrides so the security reviewer sees every modified file.
 				globalCfg, _ := cli.LoadConfig()
-				diffType := dirtyDiffReviewType(ctx, root, globalCfg, reviewType, panel, local)
+				diffType := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, diffType,
 				)
@@ -697,67 +697,67 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 }
 
 // dirtyDiffReviewType returns "security" when the dirty review itself or any
-// assignable panel configuration (including review experiment arms) has a
-// security member, so the captured diff does not drop repository-excluded files
-// before the security member sees them.
+// member of the selected panel is a security review, so the captured diff does
+// not drop repository-excluded files before the security member sees them.
 func dirtyDiffReviewType(
-	ctx context.Context, root string, globalCfg *config.Config, reviewType, panel string, local bool,
+	ctx context.Context, root, branchName string, globalCfg *config.Config, reviewType, panel string, local bool,
 ) string {
 	if strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		return "security"
 	}
-	panel = strings.TrimSpace(panel)
-	if local || strings.EqualFold(panel, config.PanelNone) {
+	if local || panel == config.PanelNone {
 		return reviewType
 	}
-	// Explicit --type without --panel disables panels in the daemon.
+	// Match daemon enqueue (server.go): an explicit --type without an explicit
+	// --panel disables default_panel so the requested review type runs alone.
 	if strings.TrimSpace(reviewType) != "" && panel == "" {
 		return reviewType
 	}
 	cfg := globalCfg.ForRepoCtx(ctx, root)
 	repoCfg, rawRepoCfg, _ := config.LoadRepoConfigWithRaw(root)
-	armConfigs := []*config.RepoConfig{repoCfg}
-	if arms, err := config.WorkflowExperimentArms(
-		config.ExperimentWorkflowReview, cfg, repoCfg, rawRepoCfg,
-	); err == nil {
-		armConfigs = armConfigs[:0]
-		for _, arm := range arms {
-			if arm.Assignable {
-				armConfigs = append(armConfigs, arm.RepoConfig)
+	hasExperiments := (cfg != nil && len(cfg.Experiments) > 0) || (repoCfg != nil && len(repoCfg.Experiments) > 0)
+	if hasExperiments {
+		if branchName == "" {
+			if sha, err := git.ResolveCommitCtx(ctx, root, "HEAD"); err == nil {
+				branchName = git.InferBranchForCommit(ctx, root, sha)
 			}
 		}
+		repoRoot, err := gitrepo.MainRoot(ctx, root)
+		if err != nil {
+			repoRoot = root
+		}
+		repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
+		if repo, err := session.RegisteredRepo(ctx, lifecycle.GetDaemonEndpoint(), repoRoot); err == nil && repo != nil && repo.Identity != nil && *repo.Identity != "" {
+			repoIdentity = *repo.Identity
+		}
+		if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+			Workflow: config.ExperimentWorkflowReview,
+			Subject: config.ExperimentSubject{
+				Repository: repoIdentity,
+				Branch:     branchName,
+			},
+			Global:  cfg,
+			Repo:    repoCfg,
+			RawRepo: rawRepoCfg,
+		}); err == nil {
+			repoCfg = selection.RepoConfig
+		}
 	}
-	for _, rc := range armConfigs {
-		if repoConfigHasSecurityPanel(rc, cfg, panel) {
+	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
+	panelName := config.SelectPanelName(panel, "", merged)
+	if panelName == "" {
+		return reviewType
+	}
+	members, _, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
+	if err != nil {
+		return reviewType
+	}
+	for _, m := range members {
+		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
 			return "security"
 		}
 	}
 	return reviewType
-}
-
-func repoConfigHasSecurityPanel(repoCfg *config.RepoConfig, globalCfg *config.Config, explicitPanel string) bool {
-	panelHasSecurity := func(name string) bool {
-		members, _, err := config.ResolveCIPanel(name, repoCfg, globalCfg)
-		if err != nil {
-			return false
-		}
-		for _, m := range members {
-			if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
-				return true
-			}
-		}
-		return false
-	}
-	if explicitPanel != "" {
-		return panelHasSecurity(explicitPanel)
-	}
-	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
-	for name := range merged.Panels {
-		if panelHasSecurity(name) {
-			return true
-		}
-	}
-	return false
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.
