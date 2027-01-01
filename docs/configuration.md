@@ -1697,7 +1697,6 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `tab_width` | int | 2 | Tab expansion width for code blocks in TUI (1-16) | N/A |
 | `column_borders` | bool | false | Show `▕` separators between TUI columns | N/A |
 | `column_order` | array | | Custom queue column display order | N/A |
-| `task_column_order` | array | | Custom task column display order | N/A |
 | `claude_code_cmd` | string | `claude` | Custom path or name for the Claude Code binary | Yes |
 | `codex_cmd` | string | `codex` | Custom path or name for the Codex binary | Yes |
 | `gemini_cmd` | string | unset | Custom path or name for the Gemini-compatible binary; unset auto-prefers `agy` then `gemini` | Yes |

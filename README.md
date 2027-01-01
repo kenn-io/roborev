@@ -353,7 +353,7 @@ Project-specific review instructions here.
 # Optional: use repo guidelines instead of appending global review_guidelines.
 review_guidelines_supersede_global = false
 
-# Optional: metadata for roborev-owned fix commits and prompt hints for agent-owned fix commits.
+# Optional: author and co-authors for commits that `roborev analyze --fix` makes.
 fix_commit_author = "Your Name <you@example.com>"
 fix_commit_co_authored_by = ["Pair Reviewer <pair@example.com>"]
 ```
@@ -513,8 +513,8 @@ from the operator's shell).
 
 roborev delegates code review and fix tasks to AI coding agents that
 have shell access. Review agents may execute read-only git and shell
-commands to inspect diffs; fix agents run in isolated worktrees with
-full tool access. A custom review type with a strict tool policy runs
+commands to inspect diffs. `roborev analyze --fix` runs its agent in
+your checkout with full tool access. A custom review type with a strict tool policy runs
 Claude Code in a locked-down session with only read tools and the MCP
 tools the operator allows.
 

@@ -79,9 +79,9 @@ review.
 Panel reviews appear as one synthesis parent row by default. The parent row
 shows live progress while member reviewers run and a compact member summary
 after completion. Expand the row to inspect individual member jobs. Close,
-cancel, rerun, or fix the panel from the parent row, not from a member row.
-Panel reruns keep their configured members, so use `r` on the synthesis parent.
-The alternate-agent picker does not open for panel rows or experiment-attributed
+cancel, or rerun the panel from the parent row, not from a member row. Panel
+reruns keep their configured members, so use `r` on the synthesis parent. The
+alternate-agent picker does not open for panel rows or experiment-attributed
 jobs.
 
 When a newer Roborev version is available, the queue banner points to the
@@ -91,10 +91,10 @@ refresh. Roborev caches the notes in its local SQLite database. It checks GitHub
 again after one hour and uses GitHub's cache validator so edited notes replace
 the saved copy.
 
-Navigation shortcuts also work in the review, prompt, commit message, help, log,
-patch, release-notes and task views. `Ctrl-P`/`Ctrl-N` match the up/down arrows,
-`u`/`d` move one visible page, `g` or `gg` jumps to the top, and `G` jumps to
-the bottom. In the queue, bottom means the last currently loaded visible row;
+Navigation shortcuts also work in the review, prompt, commit message, help, log
+and release-notes views. `Ctrl-P`/`Ctrl-N` match the up/down arrows, `u`/`d`
+move one visible page, `g` or `gg` jumps to the top, and `G` jumps to the
+bottom. In the queue, bottom means the last currently loaded visible row;
 reaching it can fetch another page of older jobs. Text inputs keep printable
 shortcuts as text. In the filter tree, use `Ctrl-P`/`Ctrl-N` to navigate while
 typing a search. Existing `j`/`k` review and prompt shortcuts continue to move
@@ -130,11 +130,11 @@ because mouse capture is released there for text selection.
 Press `L` to lock the stacked or split preference for the TUI session. To start
 every session with one, set `[tui] layout` to `stacked` or `split` in
 `~/.roborev/config.toml`. A split preference falls back to stacked when the
-terminal is too small and returns when it grows again. Prompt, comment, help,
-log, and task screens remain full-screen. When the side-by-side queue is too
-narrow for every column, it drops the rightmost ones first but keeps Status and
-P/F, so you can still see which reviews failed. If you change the column order,
-Status and P/F can drop too.
+terminal is too small and returns when it grows again. Prompt, comment, help and
+log screens remain full-screen. When the side-by-side queue is too narrow for
+every column, it drops the rightmost ones first but keeps Status and P/F, so you
+can still see which reviews failed. If you change the column order, Status and
+P/F can drop too.
 
 ## Queue Pause
 
