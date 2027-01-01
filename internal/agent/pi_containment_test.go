@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
@@ -258,4 +260,52 @@ func TestAllowlistAffectsPiDataDirAndSignInProbe(t *testing.T) {
 	for _, entry := range envFiltered {
 		assert.False(t, strings.HasPrefix(entry, "ANTHROPIC_API_KEY="), "unallowlisted key must not reach signInProbe")
 	}
+
+	// When HOME is excluded by the allowlist, piDataDirForEnv must not read an
+	// excluded custom HOME from the parent environment.
+	excludedHome := t.TempDir()
+	t.Setenv("HOME", excludedHome)
+	ctxNoHome := launch.WithEnvAllowlist(t.Context(), []string{"PATH"})
+	assert.NotEqual(t, filepath.Join(excludedHome, ".pi", "agent"), piDataDirForEnv(ctxNoHome))
+
+	// ompDataDirForEnv and ompSessionFileForEnv must ignore excluded
+	// PI_CODING_AGENT_DIR and XDG_DATA_HOME values and locate sessions under the
+	// effective home directory.
+	excludedXDG := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(excludedXDG, "omp"), 0o700))
+	t.Setenv("XDG_DATA_HOME", excludedXDG)
+	ompHome := t.TempDir()
+	t.Setenv("HOME", ompHome)
+	ctxOmpFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	assert.Equal(t, filepath.Join(ompHome, ".omp", "agent"), ompDataDirForEnv(ctxOmpFiltered))
+}
+
+func TestACPCreateTerminalEnforcesAgentEnvAllowlist(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	t.Setenv("DAEMON_SECRET_VAR", "secret-val")
+	t.Setenv("ALLOWED_VAR", "allowed-val")
+
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
+printf 'secret=[%s] allowed=[%s]\n' "${DAEMON_SECRET_VAR:-}" "${ALLOWED_VAR:-}"
+`)
+	client := newTerminalTestClient(t, t.TempDir())
+	client.envAllowlist = []string{"PATH", "ALLOWED_VAR"}
+
+	created, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
+		SessionId: acp.SessionId("session-1"),
+		Command:   cmdPath,
+	})
+	require.NoError(t, err)
+	_, err = client.WaitForTerminalExit(t.Context(), acp.WaitForTerminalExitRequest{
+		SessionId:  acp.SessionId("session-1"),
+		TerminalId: created.TerminalId,
+	})
+	require.NoError(t, err)
+	out, err := client.TerminalOutput(t.Context(), acp.TerminalOutputRequest{
+		SessionId:  acp.SessionId("session-1"),
+		TerminalId: created.TerminalId,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out.Output, "secret=[]")
+	assert.Contains(t, out.Output, "allowed=[allowed-val]")
 }

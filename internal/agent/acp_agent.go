@@ -333,6 +333,7 @@ func (a *ACPAgent) runPrompt(
 	// Create a client that handles agent responses
 	client := &acpClient{
 		ciReviewDir:    launch.CIReviewDir(ctx),
+		envAllowlist:   launch.EffectiveEnvAllowlist(ctx),
 		agent:          a,
 		output:         output,
 		result:         &bytes.Buffer{},

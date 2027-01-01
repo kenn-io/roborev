@@ -572,14 +572,7 @@ func piDataDirForEnv(ctx context.Context) string {
 	if dir := launch.EnvValue(ctx, "PI_CODING_AGENT_DIR"); dir != "" {
 		return dir
 	}
-	if home := launch.EnvValue(ctx, "HOME"); home != "" {
-		return filepath.Join(home, ".pi", "agent")
-	}
-	if home := launch.EnvValue(ctx, "USERPROFILE"); home != "" {
-		return filepath.Join(home, ".pi", "agent")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".pi", "agent")
+	return filepath.Join(launch.EffectiveHomeDir(ctx), ".pi", "agent")
 }
 
 func resolvePiSessionPath(sessionID string) string {

@@ -50,4 +50,17 @@ func TestAgentEnvAllowlistRestrictsInheritedEnvironment(t *testing.T) {
 	assert.NotContains(t, envKeys(base), "MY_SHELL_SECRET")
 	assert.Equal(t, "allowed-value", EnvValue(t.Context(), "MY_ALLOWED_VAR"))
 	assert.Empty(t, EnvValue(t.Context(), "MY_SHELL_SECRET"))
+
+	// An all-blank allowlist must fail closed instead of restoring unrestricted inheritance.
+	blankCtx := WithEnvAllowlist(t.Context(), []string{"   "})
+	assert.Empty(t, ApplyEnvAllowlist(blankCtx, []string{"MY_SHELL_SECRET=shell-token"}))
+
+	// When HOME is excluded by the allowlist, EffectiveHomeDir must not return
+	// an excluded custom parent HOME.
+	customHome := t.TempDir()
+	t.Setenv("HOME", customHome)
+	noHomeCtx := WithEnvAllowlist(t.Context(), []string{"PATH"})
+	assert.NotEqual(t, customHome, EffectiveHomeDir(noHomeCtx))
+	withHomeCtx := WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	assert.Equal(t, customHome, EffectiveHomeDir(withHomeCtx))
 }

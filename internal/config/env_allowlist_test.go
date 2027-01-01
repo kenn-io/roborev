@@ -37,11 +37,19 @@ func TestAgentEnvAllowlistValidationAndScope(t *testing.T) {
 		require.Error(t, cfg.Validate(), "expected error for %q", bad)
 	}
 
-	// LoadGlobalFrom (used by hot reload as well as startup) rejects invalid allowlists.
-	badCfgPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(badCfgPath, []byte("agent_env_allowlist = [\"FOO=bar\"]\n"), 0o600))
-	_, err := LoadGlobalFrom(badCfgPath)
-	require.ErrorContains(t, err, "agent_env_allowlist")
+	// Both LoadGlobalClientFrom (local/CI) and LoadGlobalFrom (daemon/hot reload)
+	// reject invalid or blank allowlist entries.
+	for _, content := range []string{
+		"agent_env_allowlist = [\"FOO=bar\"]\n",
+		"agent_env_allowlist = [\"   \"]\n",
+	} {
+		badCfgPath := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(badCfgPath, []byte(content), 0o600))
+		_, err := LoadGlobalClientFrom(badCfgPath)
+		require.ErrorContains(t, err, "agent_env_allowlist")
+		_, err = LoadGlobalFrom(badCfgPath)
+		require.ErrorContains(t, err, "agent_env_allowlist")
+	}
 
 	// Repository configs must not be allowed to set agent_env_allowlist.
 	repoDir := t.TempDir()
@@ -50,6 +58,6 @@ func TestAgentEnvAllowlistValidationAndScope(t *testing.T) {
 		[]byte("agent_env_allowlist = [\"PATH\"]\n"),
 		0o600,
 	))
-	_, err = LoadRepoConfig(repoDir)
+	_, err := LoadRepoConfig(repoDir)
 	require.ErrorContains(t, err, "global-only")
 }

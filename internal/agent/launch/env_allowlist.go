@@ -3,6 +3,8 @@ package launch
 import (
 	"context"
 	"os"
+	"os/user"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +39,12 @@ func WithEnvAllowlist(ctx context.Context, keys []string) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, envAllowlistContextKey{}, slices.Clone(keys))
+}
+
+// EffectiveEnvAllowlist returns a copy of the active allowlist for ctx (or the
+// globally registered allowlist if ctx has none).
+func EffectiveEnvAllowlist(ctx context.Context) []string {
+	return slices.Clone(effectiveEnvAllowlist(ctx))
 }
 
 func effectiveEnvAllowlist(ctx context.Context) []string {
@@ -78,8 +86,36 @@ func EnvValue(ctx context.Context, key string) string {
 	return ""
 }
 
+// EffectiveHomeDir returns the home directory an agent subprocess launched
+// under ctx will observe. When HOME (or USERPROFILE on Windows) is in the
+// effective allowlisted environment, it returns that value; otherwise it falls
+// back to the OS account home directory so an excluded parent HOME is not used.
+func EffectiveHomeDir(ctx context.Context) string {
+	if runtime.GOOS == "windows" {
+		if home := EnvValue(ctx, "USERPROFILE"); home != "" {
+			return home
+		}
+		if drive, p := EnvValue(ctx, "HOMEDRIVE"), EnvValue(ctx, "HOMEPATH"); drive != "" && p != "" {
+			return drive + p
+		}
+	} else {
+		if home := EnvValue(ctx, "HOME"); home != "" {
+			return home
+		}
+	}
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		return u.HomeDir
+	}
+	if len(effectiveEnvAllowlist(ctx)) == 0 {
+		home, _ := os.UserHomeDir()
+		return home
+	}
+	return ""
+}
+
 // ApplyEnvAllowlist filters env to only the keys named in the active
 // allowlist. When no allowlist is configured, env is returned unchanged.
+// A non-empty allowlist containing only blank entries fails closed.
 func ApplyEnvAllowlist(ctx context.Context, env []string) []string {
 	allowlist := effectiveEnvAllowlist(ctx)
 	if len(allowlist) == 0 {
@@ -97,7 +133,7 @@ func ApplyEnvAllowlist(ctx context.Context, env []string) []string {
 		allowed[key] = struct{}{}
 	}
 	if len(allowed) == 0 {
-		return env
+		return []string{}
 	}
 	filtered := make([]string, 0, len(allowed))
 	for _, entry := range env {

@@ -153,7 +153,11 @@ func (a *OmpAgent) PlanningCommandLine() string {
 // file checked here; omp treats an argument containing a path separator as a
 // path.
 func ompSessionFile(sessionID, workDir string) (string, error) {
-	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
+	return ompSessionFileForEnv(context.Background(), sessionID, workDir)
+}
+
+func ompSessionFileForEnv(ctx context.Context, sessionID, workDir string) (string, error) {
+	matches, err := filepath.Glob(filepath.Join(ompDataDirForEnv(ctx), "sessions", "*", "*_"+sessionID+".jsonl"))
 	if err != nil || len(matches) == 0 {
 		return "", errors.New("the session is not in omp's default session store")
 	}
@@ -189,22 +193,21 @@ func resolveOmpDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-// ompDataDir is the directory holding the sessions directory of omp's default
-// profile: PI_CODING_AGENT_DIR when set, otherwise $XDG_DATA_HOME/omp on Linux
-// and macOS once that directory exists (omp config migrate moves the data
-// there), otherwise ~/.omp/agent (omp 19.4.6 packages/utils/src/dirs.ts,
-// DirResolver).
-func ompDataDir() string {
-	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
+// ompDataDirForEnv is the directory holding the sessions directory of omp's
+// default profile under the effective agent environment: PI_CODING_AGENT_DIR
+// when allowlisted and set, otherwise $XDG_DATA_HOME/omp on Linux and macOS
+// once that directory exists (omp config migrate moves the data there),
+// otherwise ~/.omp/agent (omp 19.4.6 packages/utils/src/dirs.ts, DirResolver).
+func ompDataDirForEnv(ctx context.Context) string {
+	if dir := launch.EnvValue(ctx, "PI_CODING_AGENT_DIR"); dir != "" {
 		return dir
 	}
-	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+	if xdg := launch.EnvValue(ctx, "XDG_DATA_HOME"); xdg != "" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
 		if _, err := os.Stat(filepath.Join(xdg, "omp")); err == nil {
 			return filepath.Join(xdg, "omp")
 		}
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".omp", "agent")
+	return filepath.Join(launch.EffectiveHomeDir(ctx), ".omp", "agent")
 }
 
 // ompSessionHeader returns the id and directory recorded in the session
@@ -308,7 +311,7 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 	}
 	var resumeArgs []string
 	if a.SessionID != "" && !classify {
-		sessionPath, reason := ompSessionFile(a.SessionID, workDir)
+		sessionPath, reason := ompSessionFileForEnv(ctx, a.SessionID, workDir)
 		if reason == nil {
 			resumeArgs = []string{"--resume", sessionPath}
 		} else if planningReadOnly(ctx) {
