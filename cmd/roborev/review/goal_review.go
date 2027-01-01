@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/goalreview"
@@ -92,7 +93,8 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 	if err != nil {
 		return err
 	}
-	findings, err := runner(cmd.Context(), a, root, snapshot, prepared, io.Discard)
+	runCtx := launch.WithEnvAllowlist(cmd.Context(), cfg.AgentEnvAllowlist)
+	findings, err := runner(runCtx, a, root, snapshot, prepared, io.Discard)
 	if err != nil {
 		return err
 	}

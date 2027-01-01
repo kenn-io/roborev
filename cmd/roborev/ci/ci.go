@@ -301,7 +301,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		cfgAnthropicKey = globalCfg.AnthropicAPIKey
 	}
 	agent.SetAnthropicAPIKey(
-		resolveCIAnthropicAPIKey(cfgAnthropicKey))
+		resolveCIAnthropicAPIKey(ctx, cfgAnthropicKey))
 
 	matrix, err := ciReviewMatrix(opts, repoCfg, repoConfig.Raw, globalCfg)
 	if err != nil {
@@ -561,11 +561,11 @@ func resolveCIUpsert(
 	return config.ResolveCIUpsertComments(repoCfg, globalCfg)
 }
 
-func resolveCIAnthropicAPIKey(configKey string) string {
+func resolveCIAnthropicAPIKey(ctx context.Context, configKey string) string {
 	if key := strings.TrimSpace(configKey); key != "" {
 		return key
 	}
-	return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	return strings.TrimSpace(launch.EnvValue(ctx, "ANTHROPIC_API_KEY"))
 }
 
 func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]any, global *config.Config) ([]config.AgentReviewType, error) {

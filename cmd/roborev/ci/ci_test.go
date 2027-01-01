@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	glpkg "go.kenn.io/roborev/internal/gitlab"
 	"go.kenn.io/roborev/internal/prompt"
@@ -1599,18 +1600,22 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		name      string
 		configKey string
 		envKey    string
+		allowlist []string
 		want      string
 	}{
 		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
 		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
 		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
 		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
+		{name: "excluded env key is not reinjected", configKey: "", envKey: "sk-env", allowlist: []string{"PATH"}, want: ""},
+		{name: "explicit config key survives allowlist", configKey: "sk-config", envKey: "sk-env", allowlist: []string{"PATH"}, want: "sk-config"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("ANTHROPIC_API_KEY", tt.envKey)
+			ctx := launch.WithEnvAllowlist(t.Context(), tt.allowlist)
 			assert.Equal(t, tt.want,
-				resolveCIAnthropicAPIKey(tt.configKey))
+				resolveCIAnthropicAPIKey(ctx, tt.configKey))
 		})
 	}
 }
