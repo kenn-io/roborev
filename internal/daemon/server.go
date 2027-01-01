@@ -3255,6 +3255,11 @@ func (s *Server) humaEnqueue(
 	}
 
 	requestedModel := strings.TrimSpace(req.Model)
+	if requestedModel != "" {
+		if err := config.ValidateModelSpec(req.Agent, requestedModel); err != nil {
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
+		}
+	}
 	requestedProvider := strings.TrimSpace(req.Provider)
 
 	var rawRepoCfg map[string]any

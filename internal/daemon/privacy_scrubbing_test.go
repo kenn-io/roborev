@@ -277,7 +277,17 @@ members = ["general"]
 	require.Equal(t, http.StatusBadRequest, rec3.Code, rec3.Body.String())
 	assert.NotContains(t, rec3.Body.String(), "leakedpass")
 
-	// Leading @http:// proxy URL with credentials must reject AND redact credentials.
+	// Panel member whose unavailable primary has a credential-bearing model must
+	// not persist that model into PanelMemberConfigJSON even when top-level
+	// review_backup_agent falls back to an available agent.
+	unavailDB, _ := testutil.OpenTestDBWithDir(t)
+	unavailCfg := config.DefaultConfig()
+	unavailCfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude-binary")
+	unavailServer := newServerWithLogs(unavailDB, unavailCfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
+	t.Cleanup(func() { _ = unavailServer.Close() })
+
+	// Leading @http:// proxy URL with credentials must reject with HTTP 400 and
+	// redact credentials even when the requested agent binary is not installed.
 	missingModelPayload, err := json.Marshal(daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   sha,
@@ -288,18 +298,9 @@ members = ["general"]
 	req4 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(missingModelPayload))
 	req4.Header.Set("Content-Type", "application/json")
 	rec4 := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(rec4, req4)
+	unavailServer.httpServer.Handler.ServeHTTP(rec4, req4)
 	require.Equal(t, http.StatusBadRequest, rec4.Code, rec4.Body.String())
 	assert.NotContains(t, rec4.Body.String(), "leakedpass2")
-
-	// Panel member whose unavailable primary has a credential-bearing model must
-	// not persist that model into PanelMemberConfigJSON even when top-level
-	// review_backup_agent falls back to an available agent.
-	unavailDB, _ := testutil.OpenTestDBWithDir(t)
-	unavailCfg := config.DefaultConfig()
-	unavailCfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude-binary")
-	unavailServer := newServerWithLogs(unavailDB, unavailCfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
-	t.Cleanup(func() { _ = unavailServer.Close() })
 
 	repo.CommitFile(".roborev.toml", `
 review_backup_agent = "test"
