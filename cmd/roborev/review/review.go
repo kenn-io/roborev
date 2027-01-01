@@ -34,7 +34,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
-	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 // describeEnqueue formats the post-enqueue confirmation line. The
@@ -725,12 +724,11 @@ func dirtyDiffReviewType(
 	if err != nil {
 		repoRoot = root
 	}
-	if cfg != nil && len(cfg.Experiments) > 0 {
+	hasExperiments := (cfg != nil && len(cfg.Experiments) > 0) || (repoCfg != nil && len(repoCfg.Experiments) > 0)
+	if hasExperiments {
 		repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
-		if resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
-			Query: &generated.ResolveRepoQuery{Path: new(repoRoot)},
-		}); err == nil && resp.Tracked && resp.Repo != nil && resp.Repo.Identity != "" {
-			repoIdentity = resp.Repo.Identity
+		if repo, err := session.RegisteredRepo(ctx, lifecycle.GetDaemonEndpoint(), repoRoot); err == nil && repo != nil && repo.Identity != nil && *repo.Identity != "" {
+			repoIdentity = *repo.Identity
 		}
 		if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
 			Workflow: config.ExperimentWorkflowReview,

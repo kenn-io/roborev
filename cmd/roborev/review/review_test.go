@@ -1009,11 +1009,12 @@ workflows = ["review"]
 [experiments.partial_sec.config.review]
 default_panel = "with_sec"
 `), 0o600))
-	mux.HandleFunc("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/repos/detail", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "true", r.URL.Query().Get("by_path"))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tracked": true,
 			"repo": map[string]any{
+				"id":        1,
 				"root_path": repo.Dir,
 				"identity":  storedIdentity,
 				"name":      "test-repo",
@@ -1026,6 +1027,43 @@ default_panel = "with_sec"
 	require.Len(t, captured, 1)
 	req2 := <-captured
 	assert.Contains(t, req2.DiffContent, "+safe = False", "dirty capture must follow daemon's stored repo identity for experiment bucketing")
+
+	// Experiments defined solely in repository configuration (.roborev.toml)
+	// must also be evaluated when global config defines no experiments.
+	require.NoError(t, os.WriteFile(cfgPath, []byte(""), 0o600))
+	repo.WriteFile(".roborev.toml", `
+exclude_patterns = ["hide.py"]
+
+[experiments.repo_only_sec]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.repo_only_sec.config.review]
+default_panel = "with_sec"
+
+[review]
+default_panel = "no_sec"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.sec]
+agent = "test"
+review_type = "security"
+
+[review.panels.with_sec]
+members = ["general", "sec"]
+
+[review.panels.no_sec]
+members = ["general"]
+`)
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.NoError(t, err)
+	require.Len(t, captured, 1)
+	req3 := <-captured
+	assert.Contains(t, req3.DiffContent, "+safe = False", "repo-only experiment selecting security panel must include excluded files")
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {
