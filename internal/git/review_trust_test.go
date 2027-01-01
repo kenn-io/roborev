@@ -139,7 +139,7 @@ func TestReviewDiffsIgnoreSubmoduleIgnoreAll(t *testing.T) {
 	assert.Contains(t, paths, "deps/sub")
 
 	// Dirty submodule-only change under .gitmodules ignore = all must still
-	// appear in GetDirtyFilesChanged and HasReviewableDirtyChanges.
+	// appear in GetDirtyFilesChanged, HasReviewableDirtyChanges, and dirty security diff.
 	runSub("checkout", subV1)
 	dirtyFiles, err := GetDirtyFilesChangedCtx(ctx, repo.Dir)
 	require.NoError(t, err)
@@ -147,6 +147,19 @@ func TestReviewDiffsIgnoreSubmoduleIgnoreAll(t *testing.T) {
 	hasReviewable, err := HasReviewableDirtyChanges(repo.Dir)
 	require.NoError(t, err)
 	assert.True(t, hasReviewable)
+
+	dirtySecDiff, err := GetDirtyDiffWithOptions(repo.Dir, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, dirtySecDiff, "-Subproject commit "+subV2)
+	assert.Contains(t, dirtySecDiff, "+Subproject commit "+subV1)
+
+	// Dirty worktree inside the submodule (without advancing commit) must also
+	// report the -dirty marker in dirty security diffs.
+	runSub("checkout", subV2)
+	require.NoError(t, os.WriteFile(filepath.Join(subDir, "lib.txt"), []byte("dirty\n"), 0o600))
+	dirtySubWorktreeDiff, err := GetDirtyDiffWithOptions(repo.Dir, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, dirtySubWorktreeDiff, "+Subproject commit "+subV2+"-dirty")
 }
 
 func TestAttrSourceCheckDoesNotCacheCanceledContext(t *testing.T) {
@@ -199,6 +212,41 @@ func TestDirtySecurityDiffPreservesCleanFiltersAndEOLWhileIgnoringDiffSuppressio
 	assert.Contains(t, diff, "ENCRYPTED_UNTRACKED_SECRET", "cleaned untracked blob diff should still appear")
 	assert.Contains(t, diff, "+x = 2", "-diff attribute must still be ignored for security reviews")
 	assert.NotContains(t, diff, "crlf.txt", "unchanged CRLF file must not show as rewritten")
+
+	// Ordinary dirty reviews must also honor newly added clean filters in the
+	// working-tree .gitattributes (not yet committed in HEAD).
+	repo2 := NewTestRepo(t)
+	repo2.Run("config", "filter.crypt.clean", "sed 's/PLAINTEXT/ENCRYPTED/g'")
+	repo2.WriteFile("base.txt", "ok\n")
+	repo2.Run("add", "-A")
+	repo2.Run("commit", "-m", "base")
+	repo2.WriteFile(".gitattributes", "new_secret.txt filter=crypt\n")
+	repo2.WriteFile("new_secret.txt", "PLAINTEXT_NEW_RULE\n")
+	ordinaryDiff, err := GetDirtyDiff(repo2.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, ordinaryDiff, "PLAINTEXT_NEW_RULE")
+	assert.Contains(t, ordinaryDiff, "ENCRYPTED_NEW_RULE")
+
+	// Staged deletion of the last tracked file (empty index) must succeed.
+	repo3 := NewTestRepo(t)
+	repo3.WriteFile("only.txt", "bye\n")
+	repo3.Run("add", "-A")
+	repo3.Run("commit", "-m", "only")
+	repo3.Run("rm", "only.txt")
+	rmDiff, err := GetDirtyDiffWithOptions(repo3.Dir, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, rmDiff, "-bye")
+
+	// Unborn HEAD: staged file deleted from working tree preserves both staged
+	// addition and unstaged deletion.
+	repo4 := NewTestRepo(t)
+	repo4.WriteFile("ephemeral.txt", "staged-body\n")
+	repo4.Run("add", "ephemeral.txt")
+	require.NoError(t, os.Remove(filepath.Join(repo4.Dir, "ephemeral.txt")))
+	unbornDiff, err := GetDirtyDiffWithOptions(repo4.Dir, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, unbornDiff, "+staged-body")
+	assert.Contains(t, unbornDiff, "-staged-body")
 }
 
 func TestChangedBinaryFilesIncludesRootCommitWhenShowRootDisabled(t *testing.T) {

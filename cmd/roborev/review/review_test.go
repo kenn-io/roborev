@@ -951,6 +951,42 @@ members = ["general"]
 	// --panel none explicitly disables panels, so excluded files stay excluded.
 	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty", "--panel", "none")
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
+
+	// An experiment arm that overrides an existing member's review_type to
+	// "security" must also preserve excluded files for dirty capture.
+	repo2, mux2 := clitest.SetupTestEnvironment(t)
+	cfgPath := filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`
+[experiments.promote_sec]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.promote_sec.config.review.subagents.general]
+review_type = "security"
+`), 0o600))
+	repo2.CommitFile(".roborev.toml", `
+exclude_patterns = ["hide.py"]
+
+[review]
+default_panel = "only_general"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.panels.only_general]
+members = ["general"]
+`, "base non-security panel")
+	repo2.CommitFile("hide.py", "safe = True\n", "add hide.py")
+	repo2.WriteFile("hide.py", "safe = False\n")
+
+	captured2 := clitest.CaptureEnqueue(t, mux2)
+	_, _, err = executeReviewCmd("--repo", repo2.Dir, "--dirty")
+	require.NoError(t, err)
+	require.Len(t, captured2, 1)
+	req2 := <-captured2
+	assert.Contains(t, req2.DiffContent, "+safe = False")
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {

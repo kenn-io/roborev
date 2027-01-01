@@ -696,9 +696,10 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	return nil
 }
 
-// dirtyDiffReviewType returns "security" when the dirty review itself or a
-// panel it may run has a security member, so the captured diff does not drop
-// repository-excluded files before the security member sees them.
+// dirtyDiffReviewType returns "security" when the dirty review itself or any
+// assignable panel configuration (including review experiment arms) has a
+// security member, so the captured diff does not drop repository-excluded files
+// before the security member sees them.
 func dirtyDiffReviewType(
 	ctx context.Context, root string, globalCfg *config.Config, reviewType, panel string, local bool,
 ) string {
@@ -714,10 +715,29 @@ func dirtyDiffReviewType(
 		return reviewType
 	}
 	cfg := globalCfg.ForRepoCtx(ctx, root)
-	repoCfg, _ := config.LoadRepoConfig(root)
-	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
+	repoCfg, rawRepoCfg, _ := config.LoadRepoConfigWithRaw(root)
+	armConfigs := []*config.RepoConfig{repoCfg}
+	if arms, err := config.WorkflowExperimentArms(
+		config.ExperimentWorkflowReview, cfg, repoCfg, rawRepoCfg,
+	); err == nil {
+		armConfigs = armConfigs[:0]
+		for _, arm := range arms {
+			if arm.Assignable {
+				armConfigs = append(armConfigs, arm.RepoConfig)
+			}
+		}
+	}
+	for _, rc := range armConfigs {
+		if repoConfigHasSecurityPanel(rc, cfg, panel) {
+			return "security"
+		}
+	}
+	return reviewType
+}
+
+func repoConfigHasSecurityPanel(repoCfg *config.RepoConfig, globalCfg *config.Config, explicitPanel string) bool {
 	panelHasSecurity := func(name string) bool {
-		members, _, err := config.ResolveCIPanel(name, repoCfg, cfg)
+		members, _, err := config.ResolveCIPanel(name, repoCfg, globalCfg)
 		if err != nil {
 			return false
 		}
@@ -728,21 +748,16 @@ func dirtyDiffReviewType(
 		}
 		return false
 	}
-	if panel != "" {
-		if panelHasSecurity(panel) {
-			return "security"
-		}
-		return reviewType
+	if explicitPanel != "" {
+		return panelHasSecurity(explicitPanel)
 	}
-	// When no explicit panel was named, experiments or default_panel may select
-	// any configured panel; preserve excluded files if any panel has a security
-	// member rather than guessing experiment assignment client-side.
+	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
 	for name := range merged.Panels {
 		if panelHasSecurity(name) {
-			return "security"
+			return true
 		}
 	}
-	return reviewType
+	return false
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.

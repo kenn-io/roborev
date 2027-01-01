@@ -1726,8 +1726,8 @@ func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
 	}
 	repo := NewTestRepoWithCommit(t)
 	repo.WriteFile("new.txt", "content\n")
-	// git add --intent-to-add writes the empty blob e69de29 into this folder,
-	// which another object in the repo may already have created.
+	// Staging uses a temporary object directory backed by alternates, so a
+	// read-only .git/objects directory never blocks dirty diffs or gets written.
 	objects := filepath.Join(repo.Dir, ".git", "objects", "e6")
 	require.NoError(t, os.MkdirAll(objects, 0o755))
 	require.NoError(t, os.Chmod(objects, 0o555))
@@ -1738,8 +1738,9 @@ func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
 		t.Skip("current user can write to read-only directories")
 	}
 
-	_, err := GetDirtyDiff(repo.Dir)
-	require.ErrorContains(t, err, "git add --intent-to-add")
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+content")
 }
 
 func TestGetDirtyDiffModes(t *testing.T) {

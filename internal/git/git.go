@@ -2097,13 +2097,13 @@ func GetDirtyDiffWithOptions(
 		}
 		return ""
 	})
-	if opts.IgnoreAttributes && attrSource != "" {
+	if attrSource != "" {
 		// Stage working-tree edits into a disposable index + object directory
-		// with normal .gitattributes first so clean filters (such as git-crypt)
-		// and line-ending normalization run before diffing --cached with
-		// attributes ignored. Diffing the working tree directly with an empty
-		// --attr-source would bypass clean filters and leak plaintext.
-		stagedDiff, err := dirtyTrackedDiffViaTempIndex(ctx, repoPath, attrSource, hasHEAD, diffArgs)
+		// with normal .gitattributes first so clean filters (such as git-crypt,
+		// including newly staged rules) and line-ending normalization run
+		// before diffing --cached with attrSource. Diffing the working tree
+		// directly with --attr-source would bypass clean filters and leak plaintext.
+		stagedDiff, err := dirtyTrackedDiffViaTempIndex(ctx, repoPath, attrSource, hasHEAD, extra, diffArgs)
 		if err != nil {
 			return "", err
 		}
@@ -2158,7 +2158,7 @@ func GetDirtyDiffWithOptions(
 	}
 
 	// 3. Let git write the "new file" entries for the untracked files.
-	patch, err := untrackedDiff(ctx, repoPath, attrSource, opts.IgnoreAttributes, string(untrackedOut))
+	patch, err := untrackedDiff(ctx, repoPath, attrSource, string(untrackedOut))
 	if err != nil {
 		return "", err
 	}
@@ -2167,14 +2167,44 @@ func GetDirtyDiffWithOptions(
 	return result.String(), nil
 }
 
+// inspectStagedIndex reports whether the index in stageEnv has any entries and
+// lists any tracked submodule (gitlink, mode 160000) paths in it.
+func inspectStagedIndex(ctx context.Context, repoPath string, stageEnv []string) (hasEntries bool, submodules []string, err error) {
+	cmd := newGitCmdContext(ctx, "ls-files", "--stage", "-z")
+	cmd.Dir = repoPath
+	cmd.Env = append(cmd.Environ(), stageEnv...)
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return false, nil, fmt.Errorf("git ls-files --stage: %w", err)
+	}
+	seen := make(map[string]struct{})
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		if entry == "" {
+			continue
+		}
+		hasEntries = true
+		meta, p, ok := strings.Cut(entry, "\t")
+		if ok && strings.HasPrefix(meta, "160000 ") && p != "" {
+			if _, dup := seen[p]; !dup {
+				seen[p] = struct{}{}
+				submodules = append(submodules, p)
+			}
+		}
+	}
+	return hasEntries, submodules, nil
+}
+
 // dirtyTrackedDiffViaTempIndex stages tracked working-tree changes into a
 // disposable index and temporary object directory using normal .gitattributes
 // (preserving clean filters and EOL normalization), then diffs --cached using
-// attrSource so -diff attributes cannot hide text changes.
+// attrSource so -diff attributes cannot hide text changes. Tracked submodules
+// are diffed directly with --ignore-submodules=none because clean filters do
+// not apply to gitlinks and --cached cannot report dirty submodule worktrees.
 func dirtyTrackedDiffViaTempIndex(
 	ctx context.Context,
 	repoPath, attrSource string,
 	hasHEAD bool,
+	extra []string,
 	diffArgs func(baseArgs ...string) []string,
 ) ([]byte, error) {
 	stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, true)
@@ -2183,25 +2213,101 @@ func dirtyTrackedDiffViaTempIndex(
 	}
 	defer cleanup()
 
-	add := newGitCmdContext(ctx, diffArgs("add", "-u", "--sparse")...)
-	add.Dir = repoPath
-	add.Env = append(add.Environ(), stageEnv...)
-	if _, err := gitOutput(add); err != nil {
-		return nil, fmt.Errorf("git add -u: %w", err)
+	hasEntries, submodules, err := inspectStagedIndex(ctx, repoPath, stageEnv)
+	if err != nil {
+		return nil, err
 	}
 
+	regularDiffArgs := func(baseArgs ...string) []string {
+		args := diffArgs(baseArgs...)
+		for _, sub := range submodules {
+			args = append(args, ":(exclude,literal)"+sub)
+		}
+		return args
+	}
+
+	var buf bytes.Buffer
 	if hasHEAD {
-		out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached", "HEAD"), stageEnv...)
+		if hasEntries {
+			add := newGitCmdContext(ctx, regularDiffArgs("add", "-u", "--sparse")...)
+			add.Dir = repoPath
+			add.Env = append(add.Environ(), stageEnv...)
+			if _, err := gitOutput(add); err != nil {
+				return nil, fmt.Errorf("git add -u: %w", err)
+			}
+		}
+		out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, regularDiffArgs("diff", "--cached", "HEAD"), stageEnv...)
 		if err != nil {
 			return nil, fmt.Errorf("git diff --cached HEAD: %w", err)
 		}
-		return out, nil
+		buf.Write(out)
+	} else if hasEntries {
+		// Unborn HEAD: capture staged content vs empty tree first, then update
+		// the temporary index from the working tree and diff against the staged
+		// tree so staged-then-deleted files retain both diffs.
+		emptyTree, err := EmptyTree(ctx, repoPath)
+		if err != nil {
+			return nil, err
+		}
+		wtCmd := newGitCmdContext(ctx, "write-tree")
+		wtCmd.Dir = repoPath
+		wtCmd.Env = append(wtCmd.Environ(), stageEnv...)
+		wtOut, err := gitOutput(wtCmd)
+		if err != nil {
+			return nil, fmt.Errorf("git write-tree: %w", err)
+		}
+		stagedTree := strings.TrimSpace(string(wtOut))
+
+		stagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, regularDiffArgs("diff", "--cached", emptyTree), stageEnv...)
+		if err != nil {
+			return nil, fmt.Errorf("git diff --cached: %w", err)
+		}
+		buf.Write(stagedOut)
+
+		add := newGitCmdContext(ctx, regularDiffArgs("add", "-u", "--sparse")...)
+		add.Dir = repoPath
+		add.Env = append(add.Environ(), stageEnv...)
+		if _, err := gitOutput(add); err != nil {
+			return nil, fmt.Errorf("git add -u: %w", err)
+		}
+		unstagedOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, regularDiffArgs("diff", "--cached", stagedTree), stageEnv...)
+		if err != nil {
+			return nil, fmt.Errorf("git diff: %w", err)
+		}
+		buf.Write(unstagedOut)
 	}
-	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, diffArgs("diff", "--cached"), stageEnv...)
-	if err != nil {
-		return nil, fmt.Errorf("git diff --cached: %w", err)
+
+	if len(submodules) > 0 {
+		subArgs := func(baseArgs ...string) []string {
+			args := append(baseArgs, "--")
+			for _, sub := range submodules {
+				args = append(args, ":(literal)"+sub)
+			}
+			args = append(args, excludedPathPatterns...)
+			args = append(args, extra...)
+			return args
+		}
+		if hasHEAD {
+			subOut, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, subArgs("diff", "HEAD"))
+			if err != nil {
+				return nil, fmt.Errorf("git diff submodules: %w", err)
+			}
+			buf.Write(subOut)
+		} else {
+			subStaged, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, subArgs("diff", "--cached"))
+			if err != nil {
+				return nil, fmt.Errorf("git diff --cached submodules: %w", err)
+			}
+			buf.Write(subStaged)
+			subUnstaged, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, subArgs("diff"))
+			if err != nil {
+				return nil, fmt.Errorf("git diff submodules: %w", err)
+			}
+			buf.Write(subUnstaged)
+		}
 	}
-	return out, nil
+
+	return buf.Bytes(), nil
 }
 
 // tempStagingEnv creates a temporary index and temporary object directory
@@ -2261,11 +2367,11 @@ func tempStagingEnv(ctx context.Context, repoPath string, copyRealIndex bool) ([
 }
 
 // untrackedDiff returns new-file patches for the NUL-separated paths that
-// ls-files reported. When ignoreAttrs is true, files are staged into a
+// ls-files reported. When attrSource is non-empty, files are staged into a
 // disposable index + object directory with normal .gitattributes first so clean
-// filters (such as git-crypt) run before diffing --cached with attributes
-// ignored. Otherwise it uses --intent-to-add in an empty temporary index.
-func untrackedDiff(ctx context.Context, repoPath, attrSource string, ignoreAttrs bool, list string) ([]byte, error) {
+// filters (such as git-crypt) run before diffing --cached against the empty
+// tree with attrSource.
+func untrackedDiff(ctx context.Context, repoPath, attrSource, list string) ([]byte, error) {
 	var paths strings.Builder
 	for file := range strings.SplitSeq(list, "\x00") {
 		// A trailing slash marks a nested repository.
@@ -2286,7 +2392,7 @@ func untrackedDiff(ctx context.Context, repoPath, attrSource string, ignoreAttrs
 		return nil, nil
 	}
 
-	if ignoreAttrs && attrSource != "" {
+	if attrSource != "" {
 		stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, false)
 		if err != nil {
 			return nil, err
