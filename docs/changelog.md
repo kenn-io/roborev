@@ -17,10 +17,10 @@ All notable changes to roborev, grouped by minor release.
     your agent. `roborev analyze --fix` still works.
     - Apply or save any finished background patch before you upgrade; no command
         shows it afterwards. A fix job that is still queued fails.
-    - Run `roborev agent skills update --replace` once. Older copies of the
-        `roborev-fix` skill find open reviews with `roborev fix --list`, which no
-        longer exists, and `roborev update` keeps installed skills that differ
-        from the release.
+    - If you edited the `roborev-fix` skill, `roborev update` keeps your copy,
+        which finds open reviews with `roborev fix --list`. That command no longer
+        exists, so move your edits to the new version. Run
+        `roborev agent skills update --replace` to install it.
     - `refine_*`, `fix_min_severity`, `task_column_order`, and
         `advanced.tasks_enabled` are now unknown settings: roborev ignores them,
         and `roborev doctor` lists them. The other `fix_*` settings still apply to
@@ -42,8 +42,8 @@ All notable changes to roborev, grouped by minor release.
     [Daemon authentication](/docs/configuration/#daemon-authentication).
 - Installing or updating bundled skills (`roborev agent skills install`,
     `roborev agent skills update`, `roborev agent setup`,
-    `roborev agent hook install`, and `roborev update`) now keeps installed
-    skills that differ from the release, and hook setup now preserves hooks
+    `roborev agent hook install`, and `roborev update`) now keeps skills that
+    you edited and replaces older ones, and hook setup now preserves hooks
     managed by another tool by default. Pass `--replace` to
     `roborev agent skills install` or `update` to overwrite kept skills, or to
     `roborev agent hook install --agent <profile>` (one explicit Kit profile,

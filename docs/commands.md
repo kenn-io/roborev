@@ -2207,13 +2207,13 @@ check does not exercise the plain prompt path that `roborev run` uses.
 
 ```bash
 roborev agent skills install            # Install skills for agents
-roborev agent skills install --replace  # Replace skills that differ from this release
+roborev agent skills install --replace  # Also replace skills that you edited
 roborev agent skills update             # Update installed skills
-roborev agent skills update --replace   # Replace skills that differ from this release
+roborev agent skills update --replace   # Also replace skills that you edited
 ```
 
-Installed skills that differ from this release are kept by default; the command
-lists the kept skills and exits with an error until you rerun with `--replace`.
+Skills from an older release are replaced. Skills that you edited are kept: the
+command lists them and exits with an error until you rerun with `--replace`.
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
 

@@ -11,8 +11,8 @@ directly:
 roborev agent skills install
 ```
 
-Installed skills that differ from this release are kept by default; the command
-lists them and the `--replace` command to overwrite them.
+Skills from an older release are replaced. Skills that you edited are kept: the
+command lists them and the `--replace` command to overwrite them.
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
 Cursor, Gemini, Hermes, omp, Pi, Qwen, and ZCode. Each agent uses its user
@@ -402,8 +402,8 @@ Skills are updated automatically when you run:
 roborev update
 ```
 
-Skills that differ from the bundled version are kept. The command lists them and
-the `--replace` command that overwrites them.
+Skills that you edited are kept. The command lists them and the `--replace`
+command that overwrites them.
 
 ## How It Works
 

@@ -303,10 +303,10 @@ errors after preserving successful installs. `--dry-run` plans the same changes
 without writing.
 
 For every supported agent, installation also creates or updates that profile's
-bundled roborev skills before activating the hook. Skills that differ from this
-release are kept, and the output prints the `--replace` command to overwrite
-them. Pass `--mcp` to install MCP configuration and MCP skill instructions
-together. The default transport is stdio; use
+bundled roborev skills before activating the hook. Skills that you edited are
+kept, and the output prints the `--replace` command to overwrite them. Pass
+`--mcp` to install MCP configuration and MCP skill instructions together. The
+default transport is stdio; use
 `--mcp-transport http --mcp-url <daemon URL>/mcp` for an existing daemon
 endpoint. See [MCP setup](integrations/mcp.md).
 

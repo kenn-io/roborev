@@ -525,7 +525,13 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemonapi.Da
 			jobIDs[i] = info.ID
 		}
 		cmd.Printf("\nCreated %d jobs: %v\n", len(jobIDs), jobIDs)
-		cmd.Println("Use the roborev-fix skill with a job ID in your coding agent to fix individual jobs.")
+		if !opts.fix {
+			where := ""
+			if opts.branch != "" && opts.branch != "HEAD" {
+				where = ", in a checkout of " + cli.SanitizeLine(opts.branch)
+			}
+			cmd.Printf("Use the roborev-fix skill with a job ID in your coding agent to fix individual jobs%s.\n", where)
+		}
 	}
 
 	// If --fix with per-file, run fixes sequentially

@@ -8,7 +8,8 @@ If a required MCP tool is unavailable, report the connection error and stop.
    call `roborev_get_review` with `job_id`, then `roborev_list_comments` with
    the same `job_id`. An Agent Hook invocation is limited to its exact IDs.
 2. For a direct invocation without IDs, identify the current repository and
-   branch using Git. Call `roborev_list_repos` to find its tracked `root_path`,
+   branch using Git. If no branch is checked out, ask for job IDs and stop: the
+   job list would include reviews of other branches. Call `roborev_list_repos` to find its tracked `root_path`,
    then `roborev_list_jobs` with `repo_path`, `branch`, and `closed: false`.
    Follow `next_cursor` until all pages are read. Select completed failing
    review, range, dirty, or compact jobs, plus completed `task` jobs that may be

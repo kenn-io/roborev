@@ -1526,10 +1526,16 @@ func TestHuskyWrapperSelection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, hooks)
 
+	require.NoError(t, os.WriteFile(wrapper, []byte(GeneratePostCommit()), 0o755))
+	assert.True(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+
+	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+"exit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
+	assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+
 	if runtime.GOOS != "windows" {
 		repo.Run("config", "core.hooksPath", ".husky")
 		require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "$(dirname "$0")/h"`), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
 		assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
 	}
 }

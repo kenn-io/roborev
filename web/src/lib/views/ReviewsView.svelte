@@ -5,6 +5,7 @@
     IconButton,
     LoadError,
     StatusBar,
+    whileVisible,
   } from "@kenn-io/kit-ui";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getReviewStores } from "../stores/context";
@@ -308,11 +309,12 @@
     if (!jobsStore || !stores.roborevDaemon?.isAvailable()) {
       return;
     }
-    const eventOwner = jobsStore.connectEventStream("/");
-
-    return () => {
-      jobsStore.disconnectEventStream(eventOwner);
-    };
+    let resuming = document.hidden;
+    return whileVisible(() => {
+      const eventOwner = jobsStore.connectEventStream("/", resuming);
+      resuming = true;
+      return () => jobsStore.disconnectEventStream(eventOwner);
+    });
   });
 </script>
 

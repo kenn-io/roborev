@@ -1599,6 +1599,24 @@ func TestAnalyzeSkipped(t *testing.T) {
 	})
 }
 
+func TestPerFileAnalysisNamesTheBranchToFixOn(t *testing.T) {
+	server, _ := clitest.NewMockServer(t, clitest.MockServerOpts{OnEnqueue: func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"id":42,"agent":"test"}`)
+	}})
+	ep := clitest.MustParseEndpoint(t, server.URL)
+	files := map[string]string{"a.go": "package a"}
+	for branch, want := range map[string]string{
+		"HEAD":  "to fix individual jobs.\n",
+		"other": "to fix individual jobs, in a checkout of other.\n",
+	} {
+		cmd, out := clitest.NewTestCmd(t)
+		opts := analyzeOptions{perFile: true, branch: branch}
+		require.NoError(t, runPerFileAnalysis(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize))
+		assert.Contains(t, out.String(), want)
+	}
+}
+
 func TestAnalyzeJSONOutput(t *testing.T) {
 	t.Run("invalid UTF-8 filename", func(t *testing.T) {
 		ts, _ := clitest.NewMockServer(t, clitest.MockServerOpts{Agent: "test-agent"})

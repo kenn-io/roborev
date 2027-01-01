@@ -171,7 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -221,7 +221,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -486,14 +486,14 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -o pipefail
-          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.25.0
+          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.28.0
           test -x "$RUNNER_TEMP/kata-bin/kata"
           export PATH="$RUNNER_TEMP/kata-bin:$PATH"
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \
@@ -762,7 +762,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Start PostgreSQL
         run: |
@@ -836,7 +836,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go
