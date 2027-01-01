@@ -358,6 +358,12 @@ each worktree's root, so every linked worktree runs the hooks on its own branch.
 To have roborev's hooks run on other branches, commit the changes roborev makes
 to that directory.
 
+If Git tracks files in `.husky`, roborev also leaves Husky's `.husky/_` path
+relative. Commit the `roborev post-commit` line in `.husky/post-commit` and
+include it on each branch you want reviewed. Install Husky in each worktree. A
+worktree without it runs no hooks, so its commits get no reviews and nothing
+warns you.
+
 Older roborev versions also rewrote tracked directories to an absolute path. To
 restore per-branch hooks, set the relative value again, for example
 `git config core.hooksPath .githooks`.
