@@ -1338,8 +1338,13 @@ func resolveRerunOpts(
 	}
 
 	backupAgent := resolution.BackupAgent
+	backupModel := resolution.BackupModel()
 	if strings.TrimSpace(job.BackupAgent) != "" {
 		backupAgent = job.BackupAgent
+		backupModel = job.BackupModel
+	}
+	if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
+		return storage.ReenqueueOpts{}, err
 	}
 	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
 		return storage.ReenqueueOpts{}, err

@@ -2241,6 +2241,12 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 	if backupAgent == "" {
 		return false, nil
 	}
+	if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
+		return false, err
+	}
+	if err := validateSnapshotModels(snapshot); err != nil {
+		return false, err
+	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
 		SET agent = ?, budget_routing_locked = 1,

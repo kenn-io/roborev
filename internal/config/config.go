@@ -858,9 +858,6 @@ func (c *Config) ValidateValues() error {
 	if err := c.validateReasoningSettings(); err != nil {
 		return err
 	}
-	if err := c.validateModelSpecs(); err != nil {
-		return err
-	}
 	return validateMinSeverityValues(
 		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
 		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
@@ -1183,9 +1180,6 @@ func (c *RepoConfig) Validate() (err error) {
 	if err := validateReasoningValues(reasoning...); err != nil {
 		return err
 	}
-	if err := c.validateModelSpecs(); err != nil {
-		return err
-	}
 	return validateMinSeverityValues(
 		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
 		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
@@ -1304,7 +1298,7 @@ func LoadGlobalClientFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(normalizeClientConfig(cfg), cfg.validateModelSpecs()); err != nil {
+	if err := normalizeClientConfig(cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)

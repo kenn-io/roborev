@@ -1,7 +1,6 @@
 package config
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,18 +11,23 @@ import (
 // proxy URL specification.
 var ErrInvalidModelSpec = errors.New("invalid model spec")
 
+func hasHTTPPrefix(s string) bool {
+	return (len(s) >= len("http://") && strings.EqualFold(s[:len("http://")], "http://")) ||
+		(len(s) >= len("https://") && strings.EqualFold(s[:len("https://")], "https://"))
+}
+
 // ParseClaudeModelSpec parses a Claude Code model specification of the form
 // "<model>" or "<model>@http(s)://<host>[:port][/path]". All returned errors
 // wrap ErrInvalidModelSpec and redact embedded proxy URL credentials.
 func ParseClaudeModelSpec(spec string) (model, baseURL string, err error) {
-	if strings.HasPrefix(spec, "@http://") || strings.HasPrefix(spec, "@https://") {
+	if strings.HasPrefix(spec, "@") && hasHTTPPrefix(spec[1:]) {
 		if err := ValidateProxyURL(spec[1:]); err != nil {
 			return "", "", err
 		}
 		safe := RedactProxyURL(spec[1:])
 		return "", "", fmt.Errorf("%w: %q has proxy URL but no model; use '<model>@%s'", ErrInvalidModelSpec, "@"+safe, safe)
 	}
-	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
+	if hasHTTPPrefix(spec) {
 		if err := ValidateProxyURL(spec); err != nil {
 			return "", "", err
 		}
@@ -38,7 +42,7 @@ func ParseClaudeModelSpec(spec string) (model, baseURL string, err error) {
 			continue
 		}
 		suffix := spec[i+1:]
-		if strings.HasPrefix(suffix, "http://") || strings.HasPrefix(suffix, "https://") {
+		if hasHTTPPrefix(suffix) {
 			if err := ValidateProxyURL(suffix); err != nil {
 				return "", "", err
 			}
@@ -59,18 +63,19 @@ func ParseClaudeModelSpec(spec string) (model, baseURL string, err error) {
 // model specification. For Claude Code ("claude" / "claude-code"), full
 // model@proxy syntax is validated; for any other (or unspecified) agent, any
 // proxy URL or bare HTTP(S) URL is still validated so credentials cannot be
-// stored in config or SQLite.
+// stored in SQLite. URL schemes are matched case-insensitively.
 func ValidateModelSpec(agentName, spec string) error {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return nil
 	}
 	lowerAgent := strings.ToLower(strings.TrimSpace(agentName))
+	lowerSpec := strings.ToLower(spec)
 	if lowerAgent == "claude" || lowerAgent == "claude-code" ||
-		strings.Contains(spec, "@http://") ||
-		strings.Contains(spec, "@https://") ||
-		strings.HasPrefix(spec, "http://") ||
-		strings.HasPrefix(spec, "https://") {
+		strings.Contains(lowerSpec, "@http://") ||
+		strings.Contains(lowerSpec, "@https://") ||
+		strings.HasPrefix(lowerSpec, "http://") ||
+		strings.HasPrefix(lowerSpec, "https://") {
 		_, _, err := ParseClaudeModelSpec(spec)
 		return err
 	}
@@ -118,114 +123,8 @@ func ValidateProxyURL(raw string) error {
 	if u.Fragment != "" || strings.Contains(raw, "#") {
 		return fmt.Errorf("%w: proxy URL %q must not contain a fragment", ErrInvalidModelSpec, safe)
 	}
-	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+	if strings.EqualFold(u.Scheme, "http") && !isLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("%w: proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", ErrInvalidModelSpec, safe)
 	}
 	return nil
-}
-
-type namedModelSpec struct {
-	key   string
-	agent string
-	model string
-}
-
-func validateNamedModelSpecs(specs ...namedModelSpec) error {
-	for _, s := range specs {
-		if err := ValidateModelSpec(s.agent, s.model); err != nil {
-			return fmt.Errorf("%s: %w", s.key, err)
-		}
-	}
-	return nil
-}
-
-var (
-	validatedWorkflows = []string{"review", "refine", "fix", "security", "design"}
-	validatedLevels    = []string{"", "fast", "low", "standard", "medium", "thorough", "high", "xhigh", "maximum", "max"}
-)
-
-func (c *Config) validateModelSpecs() error {
-	specs := []namedModelSpec{
-		{"default_model", c.DefaultAgent, c.DefaultModel},
-		{"default_backup_model", c.DefaultBackupAgent, c.DefaultBackupModel},
-		{"analyze_model", cmp.Or(c.AnalyzeAgent, c.DefaultAgent), c.AnalyzeModel},
-		{"classify_model", cmp.Or(c.ClassifyAgent, c.DefaultAgent), c.ClassifyModel},
-		{"classify_backup_model", cmp.Or(c.ClassifyBackupAgent, c.DefaultBackupAgent), c.ClassifyBackupModel},
-		{"review_backup_model", cmp.Or(c.ReviewBackupAgent, c.DefaultBackupAgent), c.ReviewBackupModel},
-		{"refine_backup_model", cmp.Or(c.RefineBackupAgent, c.DefaultBackupAgent), c.RefineBackupModel},
-		{"fix_backup_model", cmp.Or(c.FixBackupAgent, c.DefaultBackupAgent), c.FixBackupModel},
-		{"security_backup_model", cmp.Or(c.SecurityBackupAgent, c.DefaultBackupAgent), c.SecurityBackupModel},
-		{"design_backup_model", cmp.Or(c.DesignBackupAgent, c.DefaultBackupAgent), c.DesignBackupModel},
-		{"ci.model", c.DefaultAgent, c.CI.Model},
-		{"ci.synthesis_model", cmp.Or(c.CI.SynthesisAgent, c.DefaultAgent), c.CI.SynthesisModel},
-		{"ci.check_model", "", c.CI.CheckModel},
-		{"ci.label_model", "", c.CI.LabelModel},
-	}
-	for _, workflow := range validatedWorkflows {
-		for _, level := range validatedLevels {
-			model := globalWorkflowField(c, workflow, level, false)
-			if model == "" {
-				continue
-			}
-			specs = append(specs, namedModelSpec{
-				key:   workflowFieldKey(workflow, level, false),
-				agent: getWorkflowValue(nil, c, workflow, level, true),
-				model: model,
-			})
-		}
-	}
-	for name, rt := range c.Review.Types {
-		specs = append(specs, namedModelSpec{"review.types." + name + ".model", cmp.Or(rt.Agent, c.DefaultAgent), rt.Model})
-	}
-	for name, at := range c.Analyze {
-		specs = append(specs, namedModelSpec{"analyze." + name + ".model", cmp.Or(at.Agent, c.AnalyzeAgent, c.DefaultAgent), at.Model})
-	}
-	for name, proj := range c.Projects {
-		specs = append(specs,
-			namedModelSpec{"projects." + name + ".review_model", "", proj.ReviewModel},
-			namedModelSpec{"projects." + name + ".synthesis_model", "", proj.SynthesisModel},
-		)
-	}
-	for name, acp := range c.ACP {
-		specs = append(specs, namedModelSpec{"acp." + name + ".model", "", acp.Model})
-	}
-	return validateNamedModelSpecs(specs...)
-}
-
-func (c *RepoConfig) validateModelSpecs() error {
-	specs := []namedModelSpec{
-		{"model", c.Agent, c.Model},
-		{"backup_model", c.BackupAgent, c.BackupModel},
-		{"analyze_model", cmp.Or(c.AnalyzeAgent, c.Agent), c.AnalyzeModel},
-		{"classify_model", cmp.Or(c.ClassifyAgent, c.Agent), c.ClassifyModel},
-		{"classify_backup_model", cmp.Or(c.ClassifyBackupAgent, c.BackupAgent), c.ClassifyBackupModel},
-		{"review_backup_model", cmp.Or(c.ReviewBackupAgent, c.BackupAgent), c.ReviewBackupModel},
-		{"refine_backup_model", cmp.Or(c.RefineBackupAgent, c.BackupAgent), c.RefineBackupModel},
-		{"fix_backup_model", cmp.Or(c.FixBackupAgent, c.BackupAgent), c.FixBackupModel},
-		{"security_backup_model", cmp.Or(c.SecurityBackupAgent, c.BackupAgent), c.SecurityBackupModel},
-		{"design_backup_model", cmp.Or(c.DesignBackupAgent, c.BackupAgent), c.DesignBackupModel},
-	}
-	for _, workflow := range validatedWorkflows {
-		for _, level := range validatedLevels {
-			model := repoWorkflowField(c, workflow, level, false)
-			if model == "" {
-				continue
-			}
-			specs = append(specs, namedModelSpec{
-				key:   workflowFieldKey(workflow, level, false),
-				agent: getWorkflowValue(c, nil, workflow, level, true),
-				model: model,
-			})
-		}
-	}
-	for name, rt := range c.Review.Types {
-		specs = append(specs, namedModelSpec{"review.types." + name + ".model", cmp.Or(rt.Agent, c.Agent), rt.Model})
-	}
-	for name, at := range c.Analyze {
-		specs = append(specs, namedModelSpec{"analyze." + name + ".model", cmp.Or(at.Agent, c.AnalyzeAgent, c.Agent), at.Model})
-	}
-	for name, acp := range c.ACP {
-		specs = append(specs, namedModelSpec{"acp." + name + ".model", "", acp.Model})
-	}
-	return validateNamedModelSpecs(specs...)
 }

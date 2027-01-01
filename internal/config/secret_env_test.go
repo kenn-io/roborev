@@ -33,7 +33,6 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 		"ROBOREV_PG_PASS",
 		"PG_HOST",
 		"GH_APP_PEM_KEY",
-		"VOYAGE_API_KEY",
 	}, keys)
 
 	var nilCfg *Config
@@ -80,9 +79,9 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	}
 	assert.Equal(t, []string{"MY_INLINE_PEM"}, inlinePemCfg.DaemonSecretEnvKeys())
 
-	// Shared AI provider credentials (such as OPENAI_API_KEY) referenced by
-	// search.embeddings.api_key must NOT be stripped so coding agents keep their login.
-	for _, providerVar := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"} {
+	// Embeddings provider keys (including Azure/OAuth/custom vars) must NOT be
+	// stripped so coding agents keep their provider credentials.
+	for _, providerVar := range []string{"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "VOYAGE_API_KEY"} {
 		sharedCfg := &Config{
 			Search: SearchConfig{
 				Embeddings: &embedconfig.Embedder{
@@ -94,30 +93,47 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	}
 }
 
-func TestConfigLoadRejectsInvalidBackupAndReasoningModels(t *testing.T) {
-	// Global loader (startup and hot reload) rejects invalid backup and reasoning models.
-	for _, body := range []string{
-		"review_backup_agent = \"claude-code\"\nreview_backup_model = \"sonnet@\"\n",
-		"review_agent = \"claude-code\"\nreview_model_high = \"sonnet@http://user:pw@127.0.0.1:1\"\n",
-		"review_agent = \"codex\"\nreview_agent_high = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
-		"review_agent = \"codex\"\nreview_agent_thorough = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
+func TestConfigLoadAllowsUnusedInvalidModelSpecs(t *testing.T) {
+	// An unused invalid proxy model in global or repo config must not prevent
+	// loading the rest of the configuration; validation runs at job storage.
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(
+		"review_model_fast = \"sonnet@http://proxy.example:8080\"\n",
+	), 0o600))
+	cfg, err := LoadGlobalFrom(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, "sonnet@http://proxy.example:8080", cfg.ReviewModelFast)
+
+	clientCfg, err := LoadGlobalClientFrom(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, "sonnet@http://proxy.example:8080", clientCfg.ReviewModelFast)
+
+	repoDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(
+		"review_model_fast = \"sonnet@http://proxy.example:8080\"\n",
+	), 0o600))
+	repoCfg, err := LoadRepoConfig(repoDir)
+	require.NoError(t, err)
+	assert.Equal(t, "sonnet@http://proxy.example:8080", repoCfg.ReviewModelFast)
+}
+
+func TestValidateModelSpecCaseInsensitiveSchemes(t *testing.T) {
+	for _, tc := range []struct {
+		agent string
+		spec  string
+	}{
+		{"test", "sonnet@HTTP://user:secretpass@127.0.0.1:1"},
+		{"test", "sonnet@HTTPS://user:secretpass@proxy.example"},
+		{"test", "sonnet@HtTp://proxy.example:8080"},
+		{"test", "@HTTP://user:secretpass@127.0.0.1:1"},
+		{"test", "HTTP://user:secretpass@127.0.0.1:1"},
+		{"claude-code", "sonnet@HTTP://proxy.example:8080"},
 	} {
-		cfgPath := filepath.Join(t.TempDir(), "config.toml")
-		require.NoError(t, os.WriteFile(cfgPath, []byte(body), 0o600))
-		_, err := LoadGlobalFrom(cfgPath)
-		require.ErrorIs(t, err, ErrInvalidModelSpec, "global config: %s", body)
+		err := ValidateModelSpec(tc.agent, tc.spec)
+		require.ErrorIs(t, err, ErrInvalidModelSpec, "agent=%q spec=%q", tc.agent, tc.spec)
+		assert.NotContains(t, err.Error(), "secretpass")
 	}
 
-	// Repo config loader rejects invalid reasoning models too, including when
-	// only the level-specific agent (or its legacy alias) is Claude.
-	for _, body := range []string{
-		"review_agent = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
-		"review_agent = \"codex\"\nreview_agent_high = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
-		"review_agent = \"codex\"\nreview_agent_thorough = \"claude-code\"\nreview_model_high = \"sonnet@\"\n",
-	} {
-		repoDir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(body), 0o600))
-		_, err := LoadRepoConfig(repoDir)
-		require.ErrorIs(t, err, ErrInvalidModelSpec, "repo config: %s", body)
-	}
+	require.NoError(t, ValidateModelSpec("claude-code", "sonnet@HTTPS://proxy.example:8443"))
+	require.NoError(t, ValidateModelSpec("claude-code", "sonnet@HTTP://127.0.0.1:8080"))
 }

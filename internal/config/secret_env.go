@@ -5,50 +5,36 @@ import (
 	"strings"
 )
 
-// nonDaemonEnvKeys are system/path variables and shared AI provider credential
-// variables that must never be stripped as daemon-only secrets (for example
-// "$HOME/.config/review/app.pem" or search.embeddings.api_key referencing
-// OPENAI_API_KEY, which coding agents also use to authenticate).
+// nonDaemonEnvKeys are system/path variables that must never be stripped even
+// when referenced inside daemon settings (for example "$HOME/.config/app.pem").
 var nonDaemonEnvKeys = map[string]struct{}{
-	"HOME":                           {},
-	"USERPROFILE":                    {},
-	"PATH":                           {},
-	"TMPDIR":                         {},
-	"TEMP":                           {},
-	"TMP":                            {},
-	"XDG_CONFIG_HOME":                {},
-	"XDG_DATA_HOME":                  {},
-	"XDG_STATE_HOME":                 {},
-	"XDG_CACHE_HOME":                 {},
-	"PWD":                            {},
-	"USER":                           {},
-	"USERNAME":                       {},
-	"SHELL":                          {},
-	"LANG":                           {},
-	"TERM":                           {},
-	"ROBOREV_DATA_DIR":               {},
-	"OPENAI_API_KEY":                 {},
-	"ANTHROPIC_API_KEY":              {},
-	"GEMINI_API_KEY":                 {},
-	"GOOGLE_API_KEY":                 {},
-	"GOOGLE_APPLICATION_CREDENTIALS": {},
-	"CODEX_API_KEY":                  {},
-	"OPENROUTER_API_KEY":             {},
-	"XAI_API_KEY":                    {},
-	"DEEPSEEK_API_KEY":               {},
-	"MISTRAL_API_KEY":                {},
-	"COHERE_API_KEY":                 {},
-	"GROQ_API_KEY":                   {},
-	"COPILOT_GITHUB_TOKEN":           {},
-	"TOGETHER_API_KEY":               {},
-	"FIREWORKS_API_KEY":              {},
+	"HOME":             {},
+	"USERPROFILE":      {},
+	"PATH":             {},
+	"TMPDIR":           {},
+	"TEMP":             {},
+	"TMP":              {},
+	"XDG_CONFIG_HOME":  {},
+	"XDG_DATA_HOME":    {},
+	"XDG_STATE_HOME":   {},
+	"XDG_CACHE_HOME":   {},
+	"PWD":              {},
+	"USER":             {},
+	"USERNAME":         {},
+	"SHELL":            {},
+	"LANG":             {},
+	"TERM":             {},
+	"ROBOREV_DATA_DIR": {},
 }
 
 // DaemonSecretEnvKeys returns the names of environment variables referenced by
-// daemon-only secret settings (PostgreSQL sync URL, inline GitHub App private
-// key, search embeddings API key). Agent subprocesses strip these variables so
-// reviews of untrusted code cannot read daemon credentials from the inherited
-// environment.
+// daemon-only secret settings (PostgreSQL sync URL and inline GitHub App
+// private key). Agent subprocesses strip these variables so reviews of
+// untrusted code cannot read daemon credentials from the inherited environment.
+// Search embeddings API keys (search.embeddings.api_key) are intentionally left
+// intact because users commonly share provider credentials (such as
+// OPENAI_API_KEY, AZURE_OPENAI_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN) with
+// coding agents.
 func (c *Config) DaemonSecretEnvKeys() []string {
 	if c == nil {
 		return nil
@@ -93,9 +79,6 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		if strings.HasPrefix(expanded, "-----BEGIN") || (expanded == "" && !looksLikePath) {
 			collectExpanded(rawKey, false)
 		}
-	}
-	if c.Search.Embeddings != nil {
-		add(c.Search.Embeddings.APIKey.Env)
 	}
 	return keys
 }

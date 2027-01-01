@@ -343,3 +343,35 @@ members = ["unavail"]
 	require.NoError(t, err)
 	assert.Empty(t, jobs, "invalid supplied backup and panel fallback jobs must not be stored")
 }
+
+func TestFailoverJobToTargetRejectsInvalidBackupModelAndSnapshot(t *testing.T) {
+	_, db, dir := newTestServer(t)
+	job := createTestJob(t, db, dir, "failover-model-check", "test")
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	// Invalid backup model (including uppercase URL scheme) must be rejected before updating review_jobs.
+	ok, err := db.FailoverJobToTarget(
+		t.Context(), job.ID, "worker-1", "claude-code",
+		"sonnet@HTTP://user:failoversecret@127.0.0.1:1", "", "",
+	)
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.False(t, ok)
+	assert.NotContains(t, err.Error(), "failoversecret")
+
+	// Invalid snapshot fallback model must also be rejected before updating review_jobs.
+	ok, err = db.FailoverJobToTarget(
+		t.Context(), job.ID, "worker-1", "test", "", "",
+		`{"fallbacks":[{"agent":"claude-code","model":"sonnet@HTTP://proxy.example:8080"}]}`,
+	)
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+	assert.False(t, ok)
+
+	// The running job must remain untouched.
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusRunning, stored.Status)
+	assert.Equal(t, "test", stored.Agent)
+	assert.Empty(t, stored.Model)
+}
