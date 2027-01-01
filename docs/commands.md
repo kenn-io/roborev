@@ -964,8 +964,10 @@ stored log. Compaction leaves live rendering and invocation capture unchanged.
 For a daemon using a custom database, select that daemon with `--server`; the
 CLI does not open SQLite.
 
-To remove old logs automatically, set
-[`job_log_retention_days`](/docs/configuration/#stored-prompts-and-retention).
+The daemon automatically deletes job logs older than 30 days by default on
+startup and hourly; configure or disable this with
+[`job_log_retention_days`](/docs/configuration/#stored-prompts-and-retention)
+(set `0` before upgrading or restarting if you need to keep older logs).
 
 The `clean` subcommand asks the selected daemon to remove log files older than
 the specified number of days (default: 7).
