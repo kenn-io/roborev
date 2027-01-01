@@ -1,9 +1,12 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/secretref"
 )
@@ -89,4 +92,27 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 		}
 		assert.Empty(t, sharedCfg.DaemonSecretEnvKeys(), "%s must not be stripped from agent launches", providerVar)
 	}
+}
+
+func TestConfigLoadRejectsInvalidBackupAndReasoningModels(t *testing.T) {
+	// Global loader (startup and hot reload) rejects invalid backup and reasoning models.
+	for _, body := range []string{
+		"review_backup_agent = \"claude-code\"\nreview_backup_model = \"sonnet@\"\n",
+		"review_agent = \"claude-code\"\nreview_model_high = \"sonnet@http://user:pw@127.0.0.1:1\"\n",
+	} {
+		cfgPath := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(body), 0o600))
+		_, err := LoadGlobalFrom(cfgPath)
+		require.ErrorIs(t, err, ErrInvalidModelSpec, "global config: %s", body)
+	}
+
+	// Repo config loader rejects invalid reasoning models too.
+	repoDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(repoDir, ".roborev.toml"),
+		[]byte("review_agent = \"claude-code\"\nreview_model_high = \"sonnet@\"\n"),
+		0o600,
+	))
+	_, err := LoadRepoConfig(repoDir)
+	require.ErrorIs(t, err, ErrInvalidModelSpec)
 }

@@ -281,10 +281,13 @@ func newServerWithLogs(
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.CaptureSetupFinished = s.captureSetupFinishedTelemetry
-	launch.SetDaemonSecretEnvKeys(cfg.DaemonSecretEnvKeys())
-	configWatcher.OnReload(func(cfg *config.Config) {
-		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
-		launch.SetDaemonSecretEnvKeys(cfg.DaemonSecretEnvKeys())
+	// Sync credentials loaded at startup remain active in the sync worker until
+	// restart, so keep startup secret keys stripped even after a config reload.
+	startupSecretKeys := cfg.DaemonSecretEnvKeys()
+	launch.SetDaemonSecretEnvKeys(startupSecretKeys)
+	configWatcher.OnReload(func(reloaded *config.Config) {
+		s.workerPool.SetMaxWorkers(reloaded.MaxWorkers)
+		launch.SetDaemonSecretEnvKeys(slices.Concat(startupSecretKeys, reloaded.DaemonSecretEnvKeys()))
 	})
 	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(

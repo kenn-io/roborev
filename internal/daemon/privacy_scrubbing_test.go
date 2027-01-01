@@ -328,6 +328,16 @@ members = ["unavail"]
 	require.NoError(t, err)
 	assert.Empty(t, unavailJobs, "unavailable panel member with credentialed model must not be stored")
 
+	// Supplied synthesis checker/label models in PanelMemberConfigJSON must be rejected before write.
+	_, err = db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:                1,
+		GitRef:                sha,
+		Agent:                 "test",
+		JobType:               storage.JobTypeSynthesis,
+		PanelMemberConfigJSON: `{"check":{"model":"sonnet@http://user:pw@127.0.0.1:1"}}`,
+	})
+	require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+
 	jobs, err := listing.ListJobs(db, "", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs, "invalid supplied backup and panel fallback jobs must not be stored")

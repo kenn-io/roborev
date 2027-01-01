@@ -1304,7 +1304,7 @@ func LoadGlobalClientFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := normalizeClientConfig(cfg); err != nil {
+	if err := errors.Join(normalizeClientConfig(cfg), cfg.validateModelSpecs()); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)
