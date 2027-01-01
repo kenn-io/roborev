@@ -477,7 +477,19 @@ use Pi's default tools, including `bash`, `edit`, and `write`.
 
 Roborev appends the managed allowlist after `[agent.pi].launch_args`, so a
 duplicate `--tools` option in global configuration does not replace the review
-restriction.
+restriction. Non-agentic Pi reviews also load a temporary containment extension
+(`--extension`) that rejects `read`, `grep`, `find`, and `ls` calls whose paths
+or symlinks resolve outside the review checkout.
+
+### Agent environment inheritance
+
+Agent subprocesses inherit the environment of the process that started the
+daemon (such as an interactive shell when a command auto-starts the daemon),
+minus stripped forge tokens, daemon secrets, and preload variables. To limit
+inherited variables explicitly, set global `agent_env_allowlist` in
+`~/.roborev/config.toml` (for example
+`agent_env_allowlist = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "TERM"]`
+plus any provider API key variable your agent requires).
 
 ## Muse Code
 

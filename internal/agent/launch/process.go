@@ -74,7 +74,7 @@ func ConfigureSubprocess(ctx context.Context, cmd *exec.Cmd, opts ...SubprocessO
 	// processes running in the background contend with the user's own
 	// git operations (staging, committing, etc.).
 	if cmd.Env == nil {
-		cmd.Env = cmd.Environ()
+		cmd.Env = ApplyEnvAllowlist(ctx, cmd.Environ())
 	}
 	// Single choke point for forge credential removal: agents process
 	// untrusted PR/MR content and must not be able to read the tokens
@@ -121,7 +121,7 @@ func ConfigureCapabilityProbe(ctx context.Context, cmd *exec.Cmd) {
 	// subprocess. Skipping it left the forge tokens readable to anything a
 	// preload hook injected into that binary, ahead of the sanitized run.
 	if cmd.Env == nil {
-		cmd.Env = cmd.Environ()
+		cmd.Env = ApplyEnvAllowlist(ctx, cmd.Environ())
 	}
 	cmd.Env = logRemovedUntrustedEnv(
 		cmd.Env,

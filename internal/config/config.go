@@ -312,7 +312,8 @@ type Config struct {
 	PostCommitQuietPeriod      string                          `toml:"post_commit_quiet_period" comment:"Enqueue pending post-commit reviews after this long without a new commit, such as 5m. Empty or 0 disables the timer."`
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
 	PromptRetentionDays        int                             `toml:"prompt_retention_days" comment:"Delete stored prompts of finished review and range jobs after this many days; reviews are kept. 0 or negative keeps prompts forever."`
-	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days. 0 or negative keeps logs forever."`
+	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days (default: 30). 0 or negative keeps logs forever."`
+	AgentEnvAllowlist          []string                        `toml:"agent_env_allowlist" comment:"Optional list of environment variable names agents may inherit from the daemon. Empty inherits all except stripped credentials."`
 	AgentQuotaCooldown         string                          `toml:"agent_quota_cooldown" comment:"Maximum daemon-wide cooldown after an agent quota error, as a Go duration such as 30m."`
 	ReviewReasoning            string                          `toml:"review_reasoning" comment:"Default reasoning for reviews. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
 	RefineReasoning            string                          `toml:"refine_reasoning" comment:"Default reasoning for refine. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
@@ -877,7 +878,23 @@ func (c *Config) validateDaemonValues() error {
 	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
 		return err
 	}
+	if err := validateAgentEnvAllowlist(c.AgentEnvAllowlist); err != nil {
+		return err
+	}
 	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
+}
+
+func validateAgentEnvAllowlist(keys []string) error {
+	for _, raw := range keys {
+		key := strings.TrimSpace(raw)
+		if key == "" {
+			return fmt.Errorf("agent_env_allowlist entries must not be empty")
+		}
+		if strings.ContainsAny(key, "=\r\n\x00") {
+			return fmt.Errorf("agent_env_allowlist entry %q must be an environment variable name", raw)
+		}
+	}
+	return nil
 }
 
 // validateServerAddr rejects an address that neither the daemon nor its
@@ -1209,17 +1226,21 @@ const (
 	// handler's sequential git calls can exceed the non-Windows budget before
 	// it can reply. The default is raised 10x to absorb that overhead. See #916.
 	DefaultHookTimeoutWindows = 30 * time.Second
+	// DefaultJobLogRetentionDays is the default number of days to retain raw
+	// per-job agent output logs before automatic cleanup removes them.
+	DefaultJobLogRetentionDays = 30
 )
 
 // DefaultConfig returns the default configuration
 func DefaultConfig() *Config {
 	cfg := &Config{
-		ServerAddr:         "127.0.0.1:7373",
-		MaxWorkers:         4,
-		ReviewContextCount: DefaultReviewContextCount,
-		DefaultAgent:       "codex",
-		JobTimeoutMinutes:  30,
-		AgentQuotaCooldown: DefaultAgentQuotaCooldown.String(),
+		ServerAddr:          "127.0.0.1:7373",
+		MaxWorkers:          4,
+		ReviewContextCount:  DefaultReviewContextCount,
+		DefaultAgent:        "codex",
+		JobTimeoutMinutes:   30,
+		JobLogRetentionDays: DefaultJobLogRetentionDays,
+		AgentQuotaCooldown:  DefaultAgentQuotaCooldown.String(),
 		CodexCmd:           "codex",
 		ClaudeCodeCmd:      "claude",
 		CursorCmd:          "agent",
@@ -1871,7 +1892,7 @@ func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 }
 
 func validateRepoConfigScope(md toml.MetaData) error {
-	for _, key := range []string{"agentsview", "search", "review_mcp_config", "review_mcp_allowed_tools"} {
+	for _, key := range []string{"agentsview", "search", "review_mcp_config", "review_mcp_allowed_tools", "agent_env_allowlist"} {
 		if md.IsDefined(key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",

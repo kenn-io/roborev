@@ -52,7 +52,7 @@ func museBuildArgs(a *cliAgent, agentic bool, promptFile string) []string {
 func museReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
 	// Muse requires a real file for prompts that exceed argv limits.
 	agentic := effectiveAgentic(ctx, a.Agentic)
-	promptPath, env, cleanup, err := prepareMuseRun(prompt, agentic)
+	promptPath, env, cleanup, err := prepareMuseRun(ctx, prompt, agentic)
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +83,7 @@ func museReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, ou
 // temp directories, to exclude saved workspace trust and installed user
 // plugins. The private temp directory keeps Muse's runtime files out of the
 // system temp directory that holds planning worktrees.
-func prepareMuseRun(prompt string, agentic bool) (string, []string, func(), error) {
+func prepareMuseRun(ctx context.Context, prompt string, agentic bool) (string, []string, func(), error) {
 	promptPath, cleanupPrompt, err := createPromptFile("muse", prompt)
 	if err != nil || agentic {
 		return promptPath, nil, cleanupPrompt, err
@@ -135,7 +135,7 @@ func prepareMuseRun(prompt string, agentic bool) (string, []string, func(), erro
 		cleanup()
 		return "", nil, nil, fmt.Errorf("copy muse config: %w", err)
 	}
-	return promptPath, append(os.Environ(), "HOME="+dir, "USERPROFILE="+dir, "XDG_CONFIG_HOME="+configDir, "XDG_DATA_HOME="+dataDir, "XDG_CACHE_HOME="+cacheDir, "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir), cleanup, nil
+	return promptPath, append(launch.BaseEnv(ctx), "HOME="+dir, "USERPROFILE="+dir, "XDG_CONFIG_HOME="+configDir, "XDG_DATA_HOME="+dataDir, "XDG_CACHE_HOME="+cacheDir, "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir), cleanup, nil
 }
 
 // writeBackMuseAuth saves a login Muse renewed in the private home, unless

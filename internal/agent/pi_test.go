@@ -207,8 +207,8 @@ func TestPiLaunchArgsPrecedeManagedArgsForEveryInvocation(t *testing.T) {
 		},
 		{
 			name:          "structured review",
-			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false),
-			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false),
+			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false, ""),
+			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "", false, ""),
 			managed: []string{
 				"--mode", "json", "--extension", config.DefaultPiJSONSchemaExtension,
 				"--json-schema", string(schema), "--json-output", "result.json",
@@ -220,8 +220,8 @@ func TestPiLaunchArgsPrecedeManagedArgsForEveryInvocation(t *testing.T) {
 		},
 		{
 			name:          "structured resumed review",
-			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false),
-			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false),
+			withoutLaunch: base.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false, ""),
+			withLaunch:    configured.structuredReviewArgs("prompt.md", "result.json", schema, false, "/tmp/pi-session.jsonl", false, ""),
 			managed: []string{
 				"--mode", "json", "--session", "/tmp/pi-session.jsonl", "--extension", config.DefaultPiJSONSchemaExtension,
 				"--json-schema", string(schema), "--json-output", "result.json",
@@ -309,6 +309,7 @@ func TestPiStructuredReviewToolPermissions(t *testing.T) {
 				tt.agenticMode,
 				"",
 				false,
+				"",
 			)
 			assert.Equal(t, tt.wantTools, argAfter(args, "--tools"))
 		})
@@ -529,7 +530,7 @@ done
 			if tt.wantExplicit {
 				assert.Equal(t, config.DefaultPiJSONSchemaExtension, argAfter(args, "--extension"))
 			} else {
-				assert.NotContains(t, args, "--extension", "a second copy of an installed extension makes pi exit with a flag conflict")
+				assert.NotContains(t, args, config.DefaultPiJSONSchemaExtension, "a second copy of an installed extension makes pi exit with a flag conflict")
 			}
 		})
 	}

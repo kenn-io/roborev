@@ -373,7 +373,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 
 	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
-	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, cmd.Environ()), model, baseURL)
 	if err != nil {
 		return "", err
 	}
@@ -788,7 +788,7 @@ func (a *ClaudeAgent) schemaEnv(ctx context.Context, baseEnv []string, isolated 
 			return nil, fmt.Errorf("claude goal review requires a configured Anthropic API key or proxy model; OAuth is unavailable in isolated bare mode")
 		}
 	}
-	env, err := buildClaudeEnv(baseEnv, model, baseURL)
+	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, baseEnv), model, baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -886,7 +886,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
+	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, repoEnviron(repoPath)), model, baseURL)
 	if err != nil {
 		return nil, err
 	}

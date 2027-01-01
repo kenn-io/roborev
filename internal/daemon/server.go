@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/backfill"
@@ -280,8 +281,10 @@ func newServerWithLogs(
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.CaptureSetupFinished = s.captureSetupFinishedTelemetry
+	launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
+		launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 	})
 	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(

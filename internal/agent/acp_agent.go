@@ -256,7 +256,7 @@ func (a *ACPAgent) runPrompt(
 	// ACP agents do not go through ConfigureSubprocess, so strip forge
 	// credentials here too (see launch/forge_env.go). There is no opt-out, so log
 	// what was removed to keep a resulting auth failure diagnosable.
-	cmd.Env = append(launch.StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command), launch.HookSuppressEnvEntry)
+	cmd.Env = append(launch.StripUntrustedEnvLogged(launch.ApplyEnvAllowlist(ctx, cmd.Environ()), "acp agent "+a.Command), launch.HookSuppressEnvEntry)
 	if launch.IsCIReview(ctx) {
 		cmd.Env = launch.CIReviewEnv(cmd.Env, launch.CIReviewDir(ctx), repoPath)
 	}

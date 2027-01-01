@@ -48,7 +48,7 @@ func cursorReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, 
 	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
 	args := cursorBuildArgs(a, agenticMode)
-	env := os.Environ()
+	env := launch.BaseEnv(ctx)
 	if launch.UntrustedCheckout(ctx) {
 		// Cursor keeps workspace trust grants in its data directory, and a
 		// grant for a parent directory also trusts the checkout. A trusted
