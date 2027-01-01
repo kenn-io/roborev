@@ -134,8 +134,6 @@ func TestListFetchRequestOptions(t *testing.T) {
 				switch {
 				case r.URL.Query().Get("panel_run") != "":
 					key = "panel"
-				case r.URL.Query().Get("job_type") == "fix":
-					key = "fix"
 				case r.URL.Query().Get("offset") != "":
 					key = "more"
 				}
@@ -157,14 +155,12 @@ func TestListFetchRequestOptions(t *testing.T) {
 	m.jobs = []storage.ReviewJob{{ID: 1}}
 	_, ok = m.fetchMoreJobs()().(jobsMsg)
 	require.True(t, ok)
-	_, ok = m.fetchFixJobs()().(fixJobsMsg)
-	require.True(t, ok)
 	_, ok = m.fetchPanelMembers(testUUID("panel-run-uuid"))().(panelMembersMsg)
 	require.True(t, ok)
 
 	mu.Lock()
 	defer mu.Unlock()
-	for _, key := range []string{"list", "more", "fix", "panel"} {
+	for _, key := range []string{"list", "more", "panel"} {
 		require.Contains(t, queries, key, "%s fetch should have hit /api/jobs", key)
 		assert.Equal("true", queries[key].Get("omit_prompt"),
 			"%s fetch must request metadata-only rows", key)
@@ -172,9 +168,7 @@ func TestListFetchRequestOptions(t *testing.T) {
 	assert.Equal("true", queries["list"].Get("include_findings"))
 	assert.Equal("true", queries["more"].Get("include_findings"))
 	assert.Equal("true", queries["panel"].Get("include_findings"))
-	assert.Empty(queries["fix"].Get("include_findings"))
 	assert.Equal("true", queries["more"].Get("omit_stats"))
-	assert.Equal("true", queries["fix"].Get("omit_stats"))
 	assert.Empty(queries["list"].Get("omit_stats"))
 }
 

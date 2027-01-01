@@ -34,6 +34,7 @@ export function isTerminalStatus(status: string): boolean {
 export function canRerunJob(job: ReviewJob): boolean {
   return (
     job.panel_role !== "member" &&
+    job.job_type !== "fix" &&
     !(job.status === "skipped" && job.source === "auto_design") &&
     RERUNNABLE_STATUSES.has(job.status)
   );

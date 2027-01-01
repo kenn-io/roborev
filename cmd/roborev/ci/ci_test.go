@@ -1684,7 +1684,6 @@ exclude_patterns = ["app.go"]
 	require.NoError(t, runErr)
 	assert.Contains(t, capturedPrompt, "func Insecure()")
 	assert.NotContains(t, capturedPrompt, "## Project Guidelines")
-	assert.NotContains(t, capturedPrompt, config.SeverityInstruction("critical"))
 	assert.Contains(t, output, "Review Complete")
 	assert.NotContains(t, output, "Review Passed")
 }

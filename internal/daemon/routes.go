@@ -83,7 +83,8 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 		daemonapi.PanelEnqueueResponse{},
 		daemonapi.EnqueueSkippedResponse{},
 	)
-	jobSchema := jsonSchema(api, storage.ReviewJob{})
+	// Registers the ReviewJob component edited below.
+	jsonSchema(api, storage.ReviewJob{})
 	cursorConflict := problemResponse(api, "409", "Cursor database_id does not match this local database")
 	problemDefault := problemResponse(api, "default", "Error")
 	drainConflict := problemResponse(api, "409", "Update drain conflict")
@@ -348,37 +349,11 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Errors = []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict}
 		})
 
-	huma.Post(api, "/api/job/fix", s.humaFixJob, op("create-fix-job", "Create a background fix job", "jobs"),
-		func(o *huma.Operation) {
-			o.DefaultStatus = 201
-			o.SkipValidateBody = true
-			o.MaxBodyBytes = 50 << 20
-			o.Responses = jsonResponses(map[string]*huma.Schema{
-				"201": jobSchema,
-				"400": errorSchema,
-				"404": errorSchema,
-				"500": errorSchema,
-				"503": errorSchema,
-			})
-		})
-
-	huma.Post(api, "/api/job/applied", s.humaMarkJobApplied, op("mark-job-applied", "Mark a fix job as applied", "jobs"),
-		func(o *huma.Operation) {
-			o.SkipValidateBody = true
-		})
-
-	huma.Post(api, "/api/job/rebased", s.humaMarkJobRebased, op("mark-job-rebased", "Mark a fix job as rebased", "jobs"),
-		func(o *huma.Operation) {
-			o.SkipValidateBody = true
-		})
-
 	huma.Get(api, "/api/job/output", s.humaJobOutput, op("get-job-output", "Get or stream in-memory job output", "jobs"))
 
 	huma.Get(api, "/api/job/invocations", s.humaJobInvocations, op("get-job-invocations", "Get locally recorded agent invocations for a supplied review", "jobs"))
 
 	huma.Get(api, "/api/job/log", s.humaJobLog, op("get-job-log", "Get raw job log bytes", "jobs"))
-
-	huma.Get(api, "/api/job/patch", s.humaJobPatch, op("get-job-patch", "Get a stored fix patch", "jobs"))
 
 	huma.Get(api, "/api/stream/events", s.humaStreamEvents, op("stream-events", "Stream daemon events", "daemon"))
 

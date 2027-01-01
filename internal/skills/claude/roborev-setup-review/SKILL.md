@@ -245,7 +245,7 @@ Rules that matter:
 - Type names start with a lowercase letter, use lowercase letters, digits,
     and hyphens, and are at most 64 characters. These names are reserved:
     `default`, `review`, `general`, `security`, `design`, `lookahead`,
-    `test-value`, `goal`, `fix`, `refine`, and `classify`.
+    `test-value`, `goal`, `fix`, and `classify`.
 - Keep rubrics and sources outside the snapshot directory (`.roborev/` by
     default). It is ignored by Git, and `roborev init` refuses to run while
     tracked files sit under it. Use a committed directory such as
@@ -291,7 +291,7 @@ Rules that matter:
 - When the material is not code, say so in `review_guidelines` so every
     reviewer reads it that way, and in each rubric so trial reviews read it
     that way before the guidelines take effect.
-- `fix` and `refine` are writable, code-framed workflows. For non-code
+- `/roborev-fix` and `/roborev-refine` are code-framed workflows. For non-code
     material, the user or a writing agent corrects findings. Say so before the
     user turns on the Agent Hook, which hands findings to `/roborev-fix`.
 - Local reviews read custom types, panels, hook settings, and rubrics from the
@@ -647,6 +647,6 @@ Finish with a short summary:
 | "I'll pick the agent I know best" | Keep the agent they run, or ask among the agents that support custom types. |
 | "The reviewer can look that up online" | Reviewers read only the repository and their prompt. Commit the source text. |
 | "Rubrics can live under `.roborev/`" | That directory is ignored and blocks `roborev init`. |
-| "`roborev fix` can apply the findings" | Fix and refine are code-framed. Prose is corrected by the user or a writing agent. |
+| "`/roborev-fix` can apply the findings" | It is code-framed. Prose is corrected by the user or a writing agent. |
 | "They said it sounds good" | Approval covers what you showed. Show the files before writing them. |
 | "The source is missing, so return `unable_to_review`" | That counts as an agent failure. Report a finding that names the missing source. |

@@ -29,8 +29,6 @@ var CLIUseCommands = map[string]bool{
 	"roborev respond":                true,
 	"roborev close":                  true,
 	"roborev cancel":                 true,
-	"roborev fix":                    true,
-	"roborev refine":                 true,
 	"roborev run":                    true,
 	"roborev prompt":                 true,
 	"roborev analyze":                true,

@@ -12,8 +12,8 @@ import (
 var droidDriver = &cliDriver{
 	name:           "droid",
 	defaultCommand: "droid",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		return a.Command + " " + strings.Join(droidBuildArgs(a, agentic, planning), " ")
+	commandLine: func(a *cliAgent, agentic bool) string {
+		return a.Command + " " + strings.Join(droidBuildArgs(a, agentic, false), " ")
 	},
 	review: droidReview,
 }

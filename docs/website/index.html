@@ -167,11 +167,6 @@
             <h3>Fix once, or refine until everything passes.</h3>
             <p>Run <code>/roborev-fix</code> inside your agent to pull every open failing review on the branch, fix valid issues, explain false positives, and close each review. Run <code>/roborev-refine</code> to review, fix, commit, and re-review the whole branch until every check passes.</p>
           </article>
-          <article class="proof">
-            <p class="proof-tag">Headless</p>
-            <h3>Run fixes without an open chat session.</h3>
-            <p><code>roborev fix</code> hands open findings to an agent that edits the code and commits the fix. <code>roborev refine</code> repeats that fix-and-re-review cycle in an isolated git worktree, bounded by <code>--max-iterations</code> and <code>--min-severity</code>.</p>
-          </article>
         </div>
       </section>
 
@@ -356,7 +351,7 @@
             <h2 id="own-title">Local by default. Shared when your team needs it.</h2>
             <p class="lede">The daemon runs locally, reads your repositories, and stores history in SQLite under <code>~/.roborev</code>. Enable PostgreSQL sync to merge review history across machines while every laptop keeps its own fast local database.</p>
             <ul class="interface-list">
-              <li><strong>CLI</strong><span><code>review</code>, <code>job show</code>, <code>fix</code>, <code>refine</code>, <code>analyze</code>, <code>job search</code>, and <code>--json</code> for scripts.</span></li>
+              <li><strong>CLI</strong><span><code>review</code>, <code>job show</code>, <code>analyze</code>, <code>job search</code>, and <code>--json</code> for scripts.</span></li>
               <li><strong>TUI</strong><span>Live review queue in the terminal, with split-screen review reading.</span></li>
               <li><strong>Browser UI</strong><span>Review queue, logs, analytics, and settings served on loopback by the daemon.</span></li>
               <li><strong>HTTP API</strong><span>Queue jobs, query history, and stream live agent output over SSE.</span></li>

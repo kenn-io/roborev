@@ -285,11 +285,6 @@ func (a *GrokAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(args, " ")
 }
 
-// PlanningCommandLine returns Grok's representative read-only planning command.
-func (a *GrokAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.buildPlanningArgs(""), " ")
-}
-
 // errGrokSandboxRefused marks a Grok run that exited before doing any
 // work because Grok could not apply the requested sandbox profile.
 var errGrokSandboxRefused = errors.New("grok refused to start its sandbox")

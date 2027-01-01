@@ -162,7 +162,6 @@ func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
 		"refactor":                 {Model: "refactor-analysis"},
 		config.ReviewTypeLookahead: {Agent: "claude", Model: "lookahead-review"},
 	}
-	cfg.RefineAgentHigh, cfg.RefineModelHigh = "codex", "refine-high"
 	cfg.DesignAgent, cfg.DesignModel = "codex", "design-default"
 	cfg.ClassifyModel = "classification"
 	cfg.ClassifyBackupAgent, cfg.ClassifyBackupModel = "codex", "classify-backup"
@@ -182,7 +181,7 @@ func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
 	}
 
 	models := webModelSuggestions(cfg, nil)
-	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "refine-high", "style-review"}, models["codex"])
+	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "style-review"}, models["codex"])
 	assert.Equal(t, []string{"classification", "lookahead-review", "panel-backup", "review-base"}, models["claude-code"])
 	assert.Equal(t, []string{"panel-member", "refactor-analysis", "review-base", "shared-analysis"}, models["gemini"])
 	assert.Equal(t, "gemini", commonWebAnalysisAgent(cfg))

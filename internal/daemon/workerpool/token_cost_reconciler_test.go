@@ -279,13 +279,10 @@ func TestTokenCostReconcilerPreservesExpectedSessionsFromPlannerOnlyLog(t *testi
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	job := tc.createAndClaimJobWithAgent(t, sha, jobtest.TestWorkerID, "codex")
-	saved, err := tc.DB.SaveRunningJobTokenUsage(
-		job.ID, jobtest.TestWorkerID, job.StartedAtRaw,
-		`{"thread_id":"planner-session","provider_session_ids":["planner-session"],`+
-			`"expected_provider_sessions":2}`,
-	)
+	// An older release saved the planner's usage while the job ran.
+	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ? WHERE id = ?`,
+		`{"thread_id":"planner-session","provider_session_ids":["planner-session"],"expected_provider_sessions":2}`, job.ID)
 	require.NoError(t, err)
-	assert.True(t, saved)
 	require.NoError(t, tc.DB.CancelJob(job.ID))
 	released, err := tc.DB.ReleaseCanceledJob(job.ID, jobtest.TestWorkerID)
 	require.NoError(t, err)

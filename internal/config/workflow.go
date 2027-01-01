@@ -149,18 +149,8 @@ func NormalizeMinSeverity(value string) (string, error) {
 	}
 }
 
-// severityAbove maps a minimum severity to the instruction
-// describing which levels to include.
-var severityAbove = map[string]string{
-	"critical": "Only include Critical findings.",
-	"high":     "Only include High and Critical findings.",
-	"medium":   "Only include Medium, High, and Critical findings.",
-}
-
 // SeverityThresholdMarker is output by agents when all findings in a
-// review are below the configured minimum severity. The refine loop
-// checks for this marker to distinguish "nothing above threshold"
-// from "agent couldn't fix it."
+// review are below the configured minimum severity.
 const SeverityThresholdMarker = "SEVERITY_THRESHOLD_MET"
 
 const (
@@ -257,23 +247,6 @@ func IsMarkerOnlyOutput(output string) bool {
 	return sNoSpace == SeverityThresholdMarker
 }
 
-// SeverityInstruction returns a fix prompt instruction telling the agent
-// to address only findings at or above minSeverity. Returns "" for
-// empty, "low", or unrecognized input (no filtering needed).
-func SeverityInstruction(minSeverity string) string {
-	instruction, ok := severityAbove[minSeverity]
-	if !ok {
-		return ""
-	}
-	return "Severity filter: " + instruction +
-		" Ignore any findings below " + minSeverity +
-		" severity." +
-		" If ALL findings in the review are below " +
-		minSeverity + " severity, output the exact text " +
-		SeverityThresholdMarker +
-		" and make no code changes.\n"
-}
-
 func resolveWorkflowReasoning(
 	explicit, repoPath string,
 	repoField func(*RepoConfig) string,
@@ -353,27 +326,6 @@ func ResolveReviewReasoningFromConfig(
 	)
 }
 
-// ResolveRefineReasoning determines reasoning level for refine.
-// Priority: explicit > per-repo config > global config > default (standard)
-func ResolveRefineReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	return resolveWorkflowReasoning(explicit, repoPath,
-		func(cfg *RepoConfig) string { return cfg.RefineReasoning },
-		func(repoCfg *RepoConfig) (string, error) {
-			var repoVal, globalVal string
-			if repoCfg != nil {
-				repoVal = repoCfg.RefineReasoning
-			}
-			if globalCfg != nil {
-				globalVal = globalCfg.RefineReasoning
-			}
-			return resolveReasoningFromConfig("", "standard", repoCfg,
-				func(cfg *RepoConfig) string { return cfg.RefineReasoning },
-				repoVal, globalVal,
-			)
-		},
-	)
-}
-
 // ResolveFixReasoning determines reasoning level for fix.
 // Priority: explicit > per-repo config > global config > default (standard)
 func ResolveFixReasoning(explicit string, repoPath string, globalCfg *Config) (string, error) {
@@ -446,49 +398,6 @@ func validateRepoReasoningOverrideValue(
 	}
 	_, err := NormalizeReasoning(reasoning)
 	return err
-}
-
-func resolveWorkflowMinSeverity(
-	explicit, repoPath string,
-	repoField func(*RepoConfig) string,
-	globalVal string,
-) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		return NormalizeMinSeverity(explicit)
-	}
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		return "", err
-	}
-	if repoCfg != nil && strings.TrimSpace(repoField(repoCfg)) != "" {
-		return NormalizeMinSeverity(repoField(repoCfg))
-	}
-	if strings.TrimSpace(globalVal) != "" {
-		return NormalizeMinSeverity(globalVal)
-	}
-	return "", nil
-}
-
-// ResolveFixMinSeverity determines minimum severity for fix.
-// Priority: explicit > per-repo config > global config > "" (no filter)
-func ResolveFixMinSeverity(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	var globalVal string
-	if globalCfg != nil {
-		globalVal = globalCfg.FixMinSeverity
-	}
-	return resolveWorkflowMinSeverity(explicit, repoPath,
-		func(cfg *RepoConfig) string { return cfg.FixMinSeverity }, globalVal)
-}
-
-// ResolveRefineMinSeverity determines minimum severity for refine.
-// Priority: explicit > per-repo config > global config > "" (no filter)
-func ResolveRefineMinSeverity(explicit string, repoPath string, globalCfg *Config) (string, error) {
-	var globalVal string
-	if globalCfg != nil {
-		globalVal = globalCfg.RefineMinSeverity
-	}
-	return resolveWorkflowMinSeverity(explicit, repoPath,
-		func(cfg *RepoConfig) string { return cfg.RefineMinSeverity }, globalVal)
 }
 
 // ResolveReviewMinSeverity determines minimum severity for review.

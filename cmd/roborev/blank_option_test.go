@@ -14,7 +14,7 @@ import (
 func TestBlankOptionsAreRefused(t *testing.T) {
 	// Keep a command that gets past its check away from the real repository
 	// and daemon.
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{})
 	t.Chdir(testutil.NewTestRepo(t).Root)
 	clitest.IsolateCLIErrorGlobals(t)
 
@@ -24,11 +24,6 @@ func TestBlankOptionsAreRefused(t *testing.T) {
 	}{
 		{[]string{"insights"}, "branch"},
 		{[]string{"insights"}, "since"},
-		{[]string{"fix"}, "min-severity"},
-		{[]string{"refine"}, "branch"},
-		{[]string{"refine"}, "since"},
-		{[]string{"refine"}, "min-severity"},
-		{[]string{"refine", "--plan-only"}, "min-severity"},
 		{[]string{"mcp", "install"}, "agent"},
 		{[]string{"mcp", "install", "--agent", "codex"}, "config"},
 		{[]string{"init", "gh-action"}, "agent"},

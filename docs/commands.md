@@ -19,7 +19,7 @@ Use `job` to find and read review jobs, wait for results, and resolve findings.
 `report` summarizes activity and costs. `daemon` controls the process and queue;
 `hook` manages Git hooks, while `agent` manages provider checks, skills and
 coding-agent harness hooks. `storage` holds repair and migration commands. The
-main workflows remain `review`, `fix`, `refine`, `analyze`, and `run`.
+main workflows remain `review`, `analyze`, and `run`.
 
 | Previous command | Preferred command |
 | --- | --- |
@@ -97,21 +97,26 @@ roborev init
 roborev review HEAD
 roborev job wait --job 42
 roborev job show --job 42
-roborev fix 42
+```
+
+Fix the findings, verify the result and commit it. Only then record what you did
+and close the job:
+
+```bash
 roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and requests a
-review of the fix commit. `fix --list` previews work, and `refine` automates
-repeated review and fix cycles.
+The
+[`roborev-fix` skill](/docs/guides/agent-skills/#fix-all-open-reviews-at-once)
+does all of this from your coding agent.
 
 ### IDs, repositories and servers
 
 Job IDs are positive integers scoped to the selected daemon. `show`, `wait`, and
 `comment` try a local git ref first, then a numeric job ID; add `--job` to force
-a job ID. `show` and `wait` default to `HEAD`. `fix`, `close`, and `cancel` take
-job IDs; `review` takes git refs.
+a job ID. `show` and `wait` default to `HEAD`. `close` and `cancel` take job
+IDs; `review` takes git refs.
 
 Start in the repository checkout. Where supported, `--repo` chooses a path,
 stored repository identity, or filter as described by that command. Outside a
@@ -213,7 +218,6 @@ roborev.
 ```bash
 roborev init --agent codex    # Initialize repo + daemon + hook
                                  # --no-daemon: skip auto-starting daemon
-roborev fix                      # Fix open reviews
 roborev daemon status            # Check daemon, web UI, and queue
 roborev job search "query"           # Search completed review history
 roborev daemon pause                    # Pause queue processing
@@ -419,6 +423,8 @@ roborev job list --open              # List open reviews; failed and canceled
                                  # jobs are excluded unless --status
                                  # selects them
 roborev job list --closed            # List only closed reviews
+roborev job list --fixable           # List every open failing review or analysis
+                                 # that applies to this checkout
 roborev job list --analysis-type refactor # List recorded refactor analyses
 roborev job list --file pkg/a.go     # List analyses that recorded this file
 roborev tui                      # Interactive terminal UI
@@ -501,8 +507,8 @@ reconnect notices.
 When the daemon measured the review input, review details report the reviewed
 and excluded file counts. The counts describe change-set paths supplied to and
 filtered out of the review input, and a rename counts as two paths. Older
-reviews, dirty reviews, prebuilt CI prompts, prompt-native jobs, fix jobs, and
-panel synthesis records have no coverage. The prompt sent to the agent remains
+reviews, dirty reviews, prebuilt CI prompts, prompt-native jobs, and panel
+synthesis records have no coverage. The prompt sent to the agent remains
 unchanged.
 
 `roborev ui` starts the daemon when needed, reads the browser origin and path
@@ -993,234 +999,17 @@ roborev job close 42 --reopen      # Reopen a closed review
 
 See: [Responding to Reviews](/docs/guides/responding-to-reviews/)
 
-## Auto-Fix Agentic Loop
-
-`refine` and `refine --list` skip automatic design reviews. Design reviews you
-request yourself remain eligible.
-
-```bash
-roborev refine                   # Fix failed reviews on branch
-roborev refine --max-iterations 5
-roborev refine --since HEAD~3    # Refine specific range
-roborev refine --quiet           # Show elapsed time only
-roborev refine --stop-on-stall   # Stop on either stall advisory
-roborev refine --plan            # Plan each fix before editing
-roborev refine --plan-only       # Print plans for existing failures
-roborev refine --list            # Preview what would be refined
-roborev refine --all-branches    # Refine all branches with failures
-roborev refine --branch feature  # Validate branch before refining
-roborev refine --min-severity high  # Only fix high and critical findings
-```
-
-| Flag | Description |
-|------|-------------|
-| `--agent <name>` | Use specific agent |
-| `-m, --model <model>` | Model to use (format varies by agent) |
-| `--reasoning <level>` | Set reasoning depth |
-| `--fast` | Shorthand for `--reasoning fast` |
-| `--max-iterations <n>` | Limit fix attempts (default: 10) |
-| `--skip-trivial-rereview` | Do not wait for re-reviews of documentation/test-only fixes (default: off) |
-| `--stop-on-stall` | Return an error at either stall advisory, leaving the new review open |
-| `--plan` | Produce and store a plan before each fix |
-| `--plan-only` | Print and store plans for existing failed reviews, without edits, commits, or new reviews |
-| `--since <commit>` | Refine commits since specific commit |
-| `--branch <name>` | Validate current branch before refining |
-| `--all-branches` | Discover and refine all branches with failed reviews (implies `--open`) |
-| `--list` | List failed reviews that would be refined without running |
-| `--newest-first` | Process newest first (requires `--all-branches` or `--list`) |
-| `--quiet` | Only show progress/elapsed time |
-| `--allow-unsafe-agents` | Allow agents without sandboxing |
-| `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
-
-`--skip-trivial-rereview` stops refine from waiting for the individual re-review
-of a fix that changes only documentation and tests. See
-[skipping trivial re-reviews](/docs/guides/auto-fixing/#skipping-trivial-re-reviews).
-
-`refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
-across clones of the same repository. Branch discovery checks that the local
-branch contains the reviewed commit or range endpoint. `roborev fix` skips
-uncommitted and compacted reviews from other checkouts.
-
-`--plan-only` snapshots completed failed reviews in the selected branch or
-`--since` range, including range reviews. Single-branch selection uses commit
-ancestry, so reviews remain eligible after a branch rename or when a side branch
-is merged after `--since`. It skips passing and pending reviews and does not
-queue re-reviews. With `--all-branches`, it analyzes local branch heads in
-detached worktrees without switching your checkout. Plans are printed even with
-`--quiet`. `--list` cannot be combined with either planning flag.
-
-Refine planning requires a clean working tree with no rebase in progress. Commit
-or stash changes, and finish or abort any rebase before planning. If the
-caller's working tree, HEAD, or branch changes during planning, refine stops
-even when the planning agent fails.
-
-During the same refine run, later fixes receive earlier implementation results,
-trusted comments, and any stored plans as context, with or without `--plan`.
-This history follows the fix chain only while the new review covers the latest
-fix commit. Comments remain attached to their original reviews. Oversized
-prompts use complete prompt files in the disposable worktree. When an agent
-leaves findings unresolved without changes, refine stores its full output as a
-comment and leaves the review open.
-
-Three consecutive completed fix/re-review rounds trigger an advisory when
-located finding files stay within the preceding review's files, or when the
-positive High plus Medium finding count does not decrease. The severity signal
-needs no locations and excludes Low and Critical findings. The original review
-is baseline zero. Each signal advises once per streak, even with `--quiet` or on
-the final iteration; simultaneous signals produce one advisory. It names located
-files when available and suggests changing the plan or splitting the change into
-smaller reviewable pieces.
-
-Refine continues by default; `--stop-on-stall` exits before the next fix or
-whole-branch fallback. With `--all-branches`, other branches still run and the
-original branch is restored. The flag has no effect with `--list` or
-`--plan-only`. See
-[Repeated finding files](/docs/guides/auto-fixing/#repeated-finding-files) for
-location matching and independent streak resets.
-
-Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
-If the daemon stays unreachable for 10 minutes, refine stops, including with
-`--all-branches`, and restores the original branch.
-
-`refine` creates its own fix commits, so `fix_commit_author` and
-`fix_commit_co_authored_by` are applied directly with Git's `--author` and
-`--trailer` options. See
-[Fix Commit Metadata](/docs/configuration/#fix-commit-metadata).
-
-See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
-
 ## Fixing Reviews
 
-`roborev fix` queues a review of the fix commit if it doesn't already have one.
-A hook review of a range ending at the fix commit counts. If the hook batches
-commits or waits for a quiet period and hasn't queued that review yet, the fix
-commit also gets its own review.
+Fix findings from your coding agent with the bundled
+[skills](/docs/guides/agent-skills/): `/roborev-fix` handles open reviews in one
+pass, and `/roborev-refine` re-reviews and fixes the branch until it passes. To
+have reviews handed to your agent as they fail, install the
+[Agent Hook](/docs/agent-hook/).
 
-Without job IDs, `roborev fix` skips a review that you close before its turn.
-
-`roborev fix` closes a review after the agent makes changes for it. If the agent
-changes nothing, the review stays open with a comment containing the agent's
-report, unless the agent reports that every finding is below the minimum
-severity. A commit, a change to a tracked file (even one with uncommitted
-edits), or adding or removing an untracked file that Git doesn't ignore counts
-as a change. Edits to existing untracked files count, too.
-
-The fix prompt tells an agent that changed nothing to end its report with
-`NO_CHANGES_MADE`. `fix` and `analyze --fix` then leave the job open, even if
-HEAD moved or files changed during the run, and don't commit those edits.
-
-With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
-the agent changes anything, roborev closes every review in that batch, including
-ones whose findings the agent skipped.
-
-If `fix` can't queue a review of the fix commit, it leaves the original reviews
-open and comments on each with the commit ID. If the fix commit is excluded from
-reviews, or reviews are paused for the repository, no review is queued and the
-original reviews still close.
-
-```bash
-roborev fix                        # Fix all open reviews on this branch
-roborev fix 123                    # Fix a specific review by job ID
-roborev fix 123 --agent codex --goal # Continue until Codex completes the goal
-roborev fix 42 43 44               # Fix multiple reviews sequentially
-roborev fix --batch                # Batch all open into one agent prompt
-roborev fix --plan                 # Plan, then implement
-roborev fix --plan-only --batch    # Print a joint plan without edits
-roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
-roborev fix --batch-size 5         # Pack up to 5 reviews per agent invocation
-roborev fix --resume               # Reuse agent session across calls
-roborev fix 123 --agent codex --resume-session SESSION_ID
-roborev fix --branch main          # Fix all open on a specific branch
-roborev fix --all-branches         # Fix all open across all branches
-roborev fix --list                 # List open reviews without fixing
-roborev fix --min-severity medium  # Skip low-severity findings
-```
-
-| Flag | Description |
-|------|-------------|
-| `--agent <name>` | Use specific agent |
-| `-m, --model <model>` | Model to use |
-| `--reasoning <level>` | Set reasoning depth |
-| `--quiet` | Suppress agent output |
-| `--branch <name>` | Filter by branch (default: current branch) |
-| `--all-branches` | Include open jobs from all branches |
-| `--plan` | Produce and store a plan before each fix or batch |
-| `--plan-only` | Print and store plans without editing, committing, enqueueing, or closing reviews |
-| `--goal` | Run implementation in Codex Goal mode until Codex completes the goal |
-| `--batch` | Concatenate multiple reviews into a single agent prompt instead of fixing one at a time |
-| `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
-| `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
-| `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
-| `--list` | List open reviews with details (job ID, ref or analysis type and files, branch, agent, verdict) without running any fixes |
-| `--newest-first` | Process jobs newest first instead of oldest first |
-| `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
-
-For `--resume-session`, use the session ID from the agent that created it. Pass
-`--agent` if that agent differs from your configured fix agent. The selected
-agent must support session resume. Availability and checkout requirements depend
-on the agent. If the adapter reports that the supplied session cannot resume,
-the fix exits with an error.
-
-`fix` refuses a job recorded for another repository. When a job fails or its
-review can't be closed, `fix` prints a warning, continues with the remaining
-jobs, and exits 1 at the end. With listed job IDs and no `--batch` or
-`--batch-size`, it stops at the first failed job instead. A failed goal stops
-the run. An invalid `--min-severity` or `--reasoning` exits 4 before any job
-runs.
-
-Planned fixes require a clean working tree. Each planning call uses a fresh
-session in a disposable worktree using the agent's planning or read-only
-controls. For example, Claude uses plan permission mode with only Read, Glob,
-and Grep tools and MCP tools disabled; Droid runs without an `--auto` permission
-level. These controls depend on the agent. The worktree and Git state checks do
-not provide filesystem isolation for writes outside the worktree or changes to
-shared Git metadata.
-
-The plan covers root causes, file/function changes, their order, and
-verification risks. It is stored as a `roborev-plan` comment and included before
-the findings during implementation. Later fix prompts list stored plans under
-**Previous Plans**, separately from implementation attempts. Batch mode shares
-one plan across the batch's reviews. `--plan-only` takes one snapshot of open
-jobs and exits; plans still print with `--quiet`. Plan-only processing stops at
-the first job or planning error; remaining reviews stay open. Planning errors
-stop implementation. Both phases use the complete prompt file transport when
-their context exceeds the configured inline threshold. `--list` is incompatible
-with either planning flag and with `--resume-session`. `--resume` and
-`--resume-session` are incompatible with `--plan-only`. With `--plan`, only
-implementation resumes a session.
-
-`--goal` requires the Codex CLI with App Server Goal support. Codex can continue
-the fix across turns. RoboRev waits for goal completion before closing the
-review. A blocked, interrupted, or failed goal leaves its reviews open. Reviews
-that already passed are skipped and stay open. Each job or batch gets its own
-goal. With `--resume`, those goals share the Codex session. With `--plan`, the
-read-only planning step runs before the goal starts. `--goal` is incompatible
-with `--list` and `--plan-only`.
-
-Planning adds Superpowers guidance when it finds both `brainstorming` and
-`writing-plans` skills in immediate subdirectories of the repository's
-`.agents/skills`, `.claude/skills`, or `.pi/skills`. Each subdirectory must
-contain a `SKILL.md` declaring the skill name; flat namespaced directories and
-symlinks work. Discovery does not search nested namespace directories or
-user-level plugin installations. Superpowers is optional, and discovering it
-does not enable planning by itself.
-
-For reviews of uncommitted changes, run `roborev fix <job-id>` in your checkout.
-Background fixes need a Git revision to create a separate worktree.
-
-For background fixes, set `plan_first: true` on `POST /api/job/fix`. In the TUI,
-press `F` to open the fix panel and `Ctrl+P` to toggle **Plan first** before
-submitting. Completed fix results show separate Plan and Implementation sections
-alongside the patch. Queued phase requests survive daemon restarts, and retries
-run a fresh planning pass. The worker deadline includes an additional planning
-budget equal to the resolved per-job timeout.
-
-For foreground `fix` and `analyze --fix` flows, the selected agent owns the
-commit. `fix_commit_author` and `fix_commit_co_authored_by` are included as
-prompt instructions only, so agent-level Git config can still add its own
-trailers. See [Fix Commit Metadata](/docs/configuration/#fix-commit-metadata).
-
-See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
+For analysis jobs, `roborev analyze --fix` runs an agent that edits your
+checkout and commits. See
+[Assisted Refactoring](/docs/guides/assisted-refactoring/#inline-with-fix).
 
 ## Consolidating Reviews
 
@@ -1255,8 +1044,8 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 
 Compact discovers open completed reviews, including earlier compact reviews, and
 asks an agent to check each of their findings against their branch's code. This
-adds a quality layer between `review` and `fix` to reduce false positives. Each
-original finding gets one outcome:
+adds a quality layer between reviewing and fixing to reduce false positives.
+Each original finding gets one outcome:
 
 | Outcome | Meaning | Kept in the compact review |
 |---------|---------|----------------------------|
@@ -1280,9 +1069,9 @@ that keeps every original finding's full problem and fix text, with its outcome,
 reason and quoted evidence, so a dismissed finding survives even if its source
 review is later rerun.
 
-`roborev fix` reads the Markdown review. Its findings section holds only the
-kept findings. `fix` also reads the whole summary, with the audit lines and the
-agent's commentary and reasons, including those for dismissed findings. The
+`/roborev-fix` reads the Markdown review. Its findings section holds only the
+kept findings. The skill also reads the whole summary, with the audit lines and
+the agent's commentary and reasons, including those for dismissed findings. The
 prompt asks the agent not to repeat dismissed finding text there; roborev does
 not filter what it writes.
 
@@ -1311,8 +1100,7 @@ original jobs. When the duplicate's wording differs, its problem and fix are
 appended under "Also reported (job N)".
 
 Each compact review lists every kept finding whatever your review severity
-threshold, so `roborev fix` can find it after its source closes; `fix` still
-applies its own threshold when it runs.
+threshold, so `/roborev-fix` can find it after its source closes.
 
 `--limit` counts reviews with usable findings, newest first. Reviews that are
 skipped do not count against it. Compact then creates compact jobs for the
@@ -1326,11 +1114,12 @@ selected reviews:
 - From a detached HEAD, a default run creates one branchless compact job.
 
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
-appears in shared history. In its own clone, `roborev fix` finds it from any
-branch or detached HEAD, including a branch that lacks its original commits, but
-not with `fix --branch`. Compact prints every job it creates; with `--wait` it
-waits for each in turn and prints how to fix it. If one fails, compact keeps
-waiting for the rest and reports every failure at the end.
+appears in shared history. In its own clone, `/roborev-fix` finds it from any
+branch or detached HEAD, including a branch that lacks its original commits.
+Skills installed with `--mcp` can miss a branchless compact review, so give them
+its job ID: `/roborev-fix 42`. Compact prints every job it creates; with
+`--wait` it waits for each in turn and prints how to fix it. If one fails,
+compact keeps waiting for the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
@@ -1347,8 +1136,8 @@ checking evidence against the main checkout. Run `roborev compact` again from a
 valid checkout.
 
 Your comments on the sources go to the agent that checks the findings. They are
-also copied to the compact review, so `roborev fix` still sees that you asked to
-keep something as it is.
+also copied to the compact review, so `/roborev-fix` still sees that you asked
+to keep something as it is.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
@@ -1834,13 +1623,6 @@ default-visible "Cost" column with the per-job estimate. The cost column stays
 blank for unpriced models and for jobs whose usage has not yet been fetched. The
 tilde marks the value as a model-pricing estimate rather than a billed amount.
 AgentsView versions without cost support still provide token counts.
-
-Background fixes with **Plan first** track separate planning and implementation
-sessions. The job's usage combines both phases. Cost remains unpriced until all
-expected sessions have pricing data; the daemon's reconciliation and
-`backfill-tokens` fetch every recorded session. Session IDs alone do not produce
-a usage summary. This accounting also preserves usage for a failed or canceled
-attempt when a phase has already run.
 
 Fresh agent sessions can finish before agentsview has indexed their final usage.
 roborev briefly retries a missing session lookup before storing the job-log
@@ -2419,19 +2201,19 @@ or wrapper that roborev uses.
 
 Agents with structured output (Codex, Claude Code, Pi, omp, Grok, Gemini on agy)
 are checked through the JSON Schema mode their reviews use. For those agents the
-check does not exercise the plain prompt path that fix and refine use.
+check does not exercise the plain prompt path that `roborev run` uses.
 
 ## Agent Skills
 
 ```bash
 roborev agent skills install            # Install skills for agents
-roborev agent skills install --replace  # Replace skills that differ from this release
+roborev agent skills install --replace  # Also replace skills that you edited
 roborev agent skills update             # Update installed skills
-roborev agent skills update --replace   # Replace skills that differ from this release
+roborev agent skills update --replace   # Also replace skills that you edited
 ```
 
-Installed skills that differ from this release are kept by default; the command
-lists the kept skills and exits with an error until you rerun with `--replace`.
+Skills from an older release are replaced. Skills that you edited are kept: the
+command lists them and exits with an error until you rerun with `--replace`.
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
 
@@ -2498,11 +2280,11 @@ See: [PostgreSQL Sync](/docs/advanced/postgres-sync/),
 `roborev job list` lists jobs for repos anywhere under the current directory, so
 you can run it from a parent directory that contains multiple repos. When no
 jobs match, a hint points to jobs outside the directory or on other branches.
-Outside a repository, `roborev fix` and `roborev job compact` also point to
-repos with completed, unclosed jobs when no jobs match the current directory.
-Use `roborev repo list`, then `roborev job list --repo <path> --all-branches` to
-inspect those jobs. `roborev review` suggests repo-level review commands when
-run from a workspace root, making it easy to review across projects.
+Outside a repository, `roborev job compact` also points to repos with completed,
+unclosed jobs when no jobs match the current directory. Use `roborev repo list`,
+then `roborev job list --repo <path> --all-branches` to inspect those jobs.
+`roborev review` suggests repo-level review commands when run from a workspace
+root, making it easy to review across projects.
 
 ## Global Flags
 

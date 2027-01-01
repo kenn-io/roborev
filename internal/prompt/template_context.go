@@ -1,9 +1,8 @@
 package prompt
 
 type TemplateContext struct {
-	Review  *ReviewTemplateContext
-	Address *AddressTemplateContext
-	System  *SystemTemplateContext
+	Review *ReviewTemplateContext
+	System *SystemTemplateContext
 }
 
 type ReviewTemplateContext struct {
@@ -71,18 +70,6 @@ type DiffContext struct {
 	Body    string
 }
 
-type AddressTemplateContext struct {
-	ProjectGuidelines *MarkdownSection
-	PreviousPlans     string
-	ToolAttempts      []AddressAttemptTemplateContext
-	UserComments      []AddressAttemptTemplateContext
-	KataDiscussion    string
-	SeverityFilter    string
-	ReviewFindings    string
-	OriginalDiff      string
-	JobID             int64
-}
-
 type SystemTemplateContext struct {
 	// ReviewSubject is "commit", "range", or "dirty" for general code
 	// reviews, and empty for every other prompt type.
@@ -127,10 +114,4 @@ type ReviewAttemptTemplateContext struct {
 	Output         string
 	Comments       []ReviewCommentTemplateContext
 	KataDiscussion string
-}
-
-type AddressAttemptTemplateContext struct {
-	Responder string
-	Response  string
-	When      string
 }

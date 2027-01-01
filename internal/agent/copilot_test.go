@@ -39,7 +39,7 @@ func TestCopilotHelpFlags(t *testing.T) {
 	}
 }
 
-func TestCopilotPlanningRestrictsTools(t *testing.T) {
+func TestCopilotReadOnlyReviewRestrictsTools(t *testing.T) {
 	agenttest.SkipIfWindows(t)
 	withUnsafeAgents(t, true)
 	assert := assert.New(t)
@@ -67,10 +67,10 @@ printf 'Read-only plan\n'
 	command := agenttest.WriteTempCommand(t, script)
 	a := NewCopilotAgent(command).WithAgentic(true)
 
-	result, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
+	result, err := a.Review(WithReadOnlyReview(t.Context()), repoPath, "HEAD", "plan", io.Discard)
 
 	require.NoError(t, err)
-	assert.Equal("Read-only plan", result)
+	assert.Equal("Read-only plan\n", result)
 	_, statErr := os.Stat(writeAttemptPath)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 	args := readFileContent(t, argsPath)

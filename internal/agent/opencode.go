@@ -15,7 +15,7 @@ import (
 var openCodeDriver = &cliDriver{
 	name:           "opencode",
 	defaultCommand: "opencode",
-	commandLine: func(a *cliAgent, agentic, _ bool) string {
+	commandLine: func(a *cliAgent, agentic bool) string {
 		args := openCodeBuildArgs(a)
 		if !agentic {
 			args = append(args, "--agent", "plan")

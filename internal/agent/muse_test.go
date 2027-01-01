@@ -354,7 +354,7 @@ exec "$MUSE_BINARY" "$@" --provider echo
 			var result string
 			var output bytes.Buffer
 			if mode == "plan" {
-				result, err = RunPlan(t.Context(), a, repo, "HEAD", "contract prompt", &output, nil)
+				result, err = a.Review(WithReadOnlyReview(t.Context()), repo, "HEAD", "contract prompt", &output)
 			} else {
 				result, err = a.Review(t.Context(), repo, "HEAD", "contract prompt", &output)
 			}

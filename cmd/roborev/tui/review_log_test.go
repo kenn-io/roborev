@@ -123,120 +123,6 @@ func TestTUILogErrorDroppedOutsideLogView(t *testing.T) {
 	assert.False(t, m2.logLoading)
 }
 
-func TestTUILogViewLookupFixJob(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.fullLog.jobID = 42
-	m.logFromView = viewTasks
-	m.fullLog.streaming = true
-	m.height = 30
-	m.width = 80
-
-	m.fixJobs = []storage.ReviewJob{
-		{
-			ID:     42,
-			Status: storage.JobStatusRunning,
-			Agent:  "codex",
-			GitRef: "abc1234",
-		},
-	}
-	m.fullLog.lines = []logLine{{text: "output"}}
-
-	view := m.View().Content
-	assert.Contains(t, view, "#42")
-	assert.Contains(t, view, "codex")
-}
-
-func TestTUILogCancelFixJob(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.fullLog.jobID = 42
-	m.logFromView = viewTasks
-	m.fullLog.streaming = true
-	m.height = 30
-
-	m.fixJobs = []storage.ReviewJob{
-		{
-			ID:     42,
-			Status: storage.JobStatusRunning,
-			Agent:  "codex",
-		},
-	}
-
-	m2, cmd := pressKey(m, 'x')
-
-	assert.False(t, m2.fullLog.streaming)
-	assert.Equal(t, storage.JobStatusCanceled, m2.fixJobs[0].Status, "fix job status should be canceled, got %s", m2.fixJobs[0].Status)
-
-	assert.NotNil(t, cmd, "expected command from cancel action")
-}
-
-func TestTUILogVisibleLinesFixJob(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.fullLog.jobID = 42
-	m.logFromView = viewTasks
-	m.height = 30
-
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 42, Status: storage.JobStatusRunning, Agent: "test"},
-	}
-
-	m.jobs = nil
-
-	visWithCmd := m.logVisibleLines()
-
-	m.fullLog.lines = []logLine{{text: "output"}}
-	m.width = 80
-	view := m.View().Content
-	hasCmd := strings.Contains(view, "Command:")
-
-	if !hasCmd {
-		assert.Contains(t, view, "Command:", "expected Command: header in rendered view")
-	}
-
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 42, Status: storage.JobStatusRunning},
-	}
-	visWithout := m.logVisibleLines()
-	assert.Equal(t, visWithout-1, visWithCmd, "logVisibleLines mismatch: with cmd=%d, without=%d (expected difference of 1)", visWithCmd, visWithout)
-}
-
-func TestTUILogNavFromTasks(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.fullLog.jobID = 20
-	m.logFromView = viewTasks
-	m.fullLog.streaming = false
-	m.height = 30
-	m.fixSelectedIdx = 1
-
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 10, Status: storage.JobStatusDone},
-		{ID: 20, Status: storage.JobStatusRunning},
-		{ID: 30, Status: storage.JobStatusFailed},
-	}
-
-	m.jobs = []storage.ReviewJob{
-		{ID: 100, Status: storage.JobStatusDone},
-		{ID: 200, Status: storage.JobStatusDone},
-	}
-	m.selectedIdx = 0
-
-	m2, cmd := pressSpecial(m, tea.KeyLeft)
-	require.NotNil(t, cmd, "expected command from left arrow nav")
-	assert.Equal(t, 2, m2.fixSelectedIdx, "fixSelectedIdx should be 2, got %d", m2.fixSelectedIdx)
-	assert.Equal(t, 0, m2.selectedIdx, "selectedIdx should remain 0, got %d", m2.selectedIdx)
-
-	m3, cmd := pressSpecial(m, tea.KeyRight)
-	require.NotNil(t, cmd, "expected command from right arrow nav")
-	assert.Equal(t, 0, m3.fixSelectedIdx, "fixSelectedIdx should be 0, got %d", m3.fixSelectedIdx)
-}
-
 func TestTUILogOutputTable(t *testing.T) {
 	t.Parallel()
 	dummyFmtr := &streamfmt.Formatter{}
@@ -482,7 +368,6 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 	contentViews := []struct {
 		name     string
 		view     viewKind
-		exitTo   viewKind
 		enterKey rune
 		exitKey  rune
 		setup    func(m *model)
@@ -515,15 +400,6 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 					Output:      "test review",
 					Job:         &m.jobs[0],
 				}
-			},
-		},
-		{
-			name:   "patch view",
-			view:   viewPatch,
-			exitTo: viewTasks,
-			setup: func(m *model) {
-				m.patchText = "diff --git a/f.go b/f.go"
-				m.patchJobID = 1
 			},
 		},
 		{
@@ -571,9 +447,6 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 				m.fullLog.jobID = 1
 				m.logFromView = viewQueue
 			}
-			if tc.view == viewReview {
-				m.reviewFromView = viewQueue
-			}
 
 			var updated model
 			var cmd tea.Cmd
@@ -583,11 +456,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 				updated, cmd = pressSpecial(m, tea.KeyEscape)
 			}
 
-			expectedView := tc.exitTo
-			if expectedView == 0 {
-				expectedView = viewQueue
-			}
-			assert.Equal(t, expectedView, updated.currentView)
+			assert.Equal(t, viewQueue, updated.currentView)
 
 			_ = cmd
 			assert.Equal(t, tea.MouseModeCellMotion, updated.View().MouseMode)

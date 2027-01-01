@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/kit/tui/splitlayout"
@@ -37,7 +36,6 @@ func (m model) handlePromptKey() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	} else if m.currentView == viewReview && m.currentReview != nil && m.currentReview.Prompt != "" {
-		m.closeFixPanel()
 		m.currentView = viewKindPrompt
 		m.promptScroll = 0
 		m.promptFromQueue = false
@@ -314,7 +312,7 @@ func (m model) handleLogKey2() (tea.Model, tea.Cmd) {
 	// From prompt view: view log for the job being viewed
 	if m.currentView == viewKindPrompt && m.currentReview != nil && m.currentReview.Job != nil {
 		job := m.currentReview.Job
-		return m.openLogView(*job, m.reviewFromView)
+		return m.openLogView(*job, viewQueue)
 	}
 
 	job, ok := m.selectedJob()
@@ -397,126 +395,8 @@ func (m model) handleCommitMsgKey() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// handleFixKey opens the fix prompt modal for the currently selected job.
-func (m model) handleFixKey() (tea.Model, tea.Cmd) {
-	if m.currentView != viewQueue && m.currentView != viewReview {
-		return m, nil
-	}
-	if !m.tasksWorkflowEnabled() {
-		m.setFlash(m.tasksDisabledMessage(), 3*time.Second, m.currentView)
-		return m, nil
-	}
-
-	// Get the selected job
-	var job storage.ReviewJob
-	if m.currentView == viewReview {
-		if m.currentReview == nil || m.currentReview.Job == nil {
-			return m, nil
-		}
-		job = *m.currentReview.Job
-	} else if sel, ok := m.selectedJob(); ok {
-		job = *sel
-	} else {
-		return m, nil
-	}
-
-	// Only allow fix on completed review jobs (not fix jobs —
-	// fix-of-fix chains are not supported).
-	if job.IsFixJob() {
-		m.setFlash("Cannot fix a fix job", 2*time.Second, m.currentView)
-		return m, nil
-	}
-	if job.Status != storage.JobStatusDone {
-		m.setFlash("Can only fix completed reviews", 2*time.Second, m.currentView)
-		return m, nil
-	}
-	if job.IncompletePanel() || (m.currentView == viewReview && m.currentReview.IncompletePanel()) {
-		m.setFlash("No findings to fix. Rerun this panel with r in the queue", 2*time.Second, m.currentView)
-		return m, nil
-	}
-
-	if job.GitRef == "dirty" {
-		m.setFlash(daemonapi.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
-		return m, nil
-	}
-
-	// Saves the text of a panel that is still open before restoring this job's.
-	m.closeFixPanel()
-	m.fixPromptJobID = job.ID
-	m.fixPromptText = m.fixPromptDrafts[job.ID]
-
-	if m.currentView == viewReview {
-		// Open inline fix panel within review view
-		m.reviewFixPanelOpen = true
-		m.reviewFixPanelFocused = true
-		return m, nil
-	}
-
-	// Fetch the review and open the inline fix panel when it loads
-	m.reviewFixPanelPending = true
-	// The origin of this fix REQUEST, for the consume-time view-switch
-	// decision -- recorded rather than assumed, since the response that
-	// eventually serves it may come from an entirely different dispatcher
-	// (see fixPromptOrigin's doc comment, tui.go).
-	m.fixPromptOrigin = m.currentView
-	m.reviewFromView = viewQueue
-	m.selectedJobID = job.ID
-	cmd := m.dispatchReviewFetch(job.ID)
-	// This request's own identity (see fixPromptSeq's doc
-	// comment, tui.go): read AFTER dispatchReviewFetch, which is what just
-	// bumped m.reviewFetchSeq to the value stamped on this dispatch.
-	m.fixPromptSeq = m.reviewFetchSeq
-	return m, cmd
-}
-
-// handleReviewFixPanelKey handles key input when the inline fix panel is focused.
-func (m model) handleReviewFixPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "ctrl+p":
-		m.fixPlanFirst = !m.fixPlanFirst
-		return m, nil
-	case "ctrl+c":
-		return m, tea.Quit
-	case "esc":
-		m.closeFixPanel()
-		return m, nil
-	case "tab":
-		m.reviewFixPanelFocused = false
-		return m, nil
-	case "enter":
-		if !m.tasksWorkflowEnabled() {
-			m.closeFixPanel()
-			m.setFlash(m.tasksDisabledMessage(), 3*time.Second, viewReview)
-			return m, nil
-		}
-		jobID := m.fixPromptJobID
-		prompt := m.fixPromptText
-		planFirst := m.fixPlanFirst
-		m.closeFixPanel()
-		m.fixPromptDrafts.save(jobID, "") // restored if the request fails
-		m.currentView = viewTasks
-		return m, m.triggerFix(jobID, prompt, "", planFirst)
-	case "backspace":
-		if len(m.fixPromptText) > 0 {
-			runes := []rune(m.fixPromptText)
-			m.fixPromptText = string(runes[:len(runes)-1])
-		}
-		return m, nil
-	default:
-		if len(keyRunes(msg)) > 0 {
-			for _, r := range keyRunes(msg) {
-				if unicode.IsPrint(r) {
-					m.fixPromptText += string(r)
-				}
-			}
-		}
-		return m, nil
-	}
-}
-
-// handleTabKey shifts focus to the fix panel when it is open in review view.
-// In split layout, tab from the list pane (with a review loaded) moves
-// focus to the detail pane instead.
+// handleTabKey moves focus from the list pane to the detail pane in split
+// layout when a review is loaded.
 func (m model) handleTabKey() (tea.Model, tea.Cmd) {
 	if m.layout == splitlayout.Split && m.currentView == viewQueue {
 		if !m.selectedReviewLoaded() {
@@ -524,53 +404,16 @@ func (m model) handleTabKey() (tea.Model, tea.Cmd) {
 			// job other than the one currently highlighted (e.g. the
 			// cursor moved to a running/queued job before the follow-fetch
 			// for it landed) -- entering detail focus would hand review
-			// actions (close/comment/fix) to the wrong job.
+			// actions (close/comment) to the wrong job.
 			return m, nil
 		}
-		// This transition (unlike handleReviewMsg's guarded switch) doesn't
-		// go through a fresh fetchReview dispatch -- m.currentReview here
-		// was already loaded by the split's background follow-fetch
-		// (fetchReviewFollow, which never touches reviewFromView). Stamp
-		// it explicitly so splitActive()'s tasks-origin exclusion can't
-		// misfire on a stale value left over from a previously-viewed
-		// tasks-origin review.
-		m.reviewFromView = viewQueue
 		m.focus = focusDetail
 		m.currentView = viewReview
 		return m, nil
 	}
-	if m.currentView == viewReview && m.reviewFixPanelOpen && !m.reviewFixPanelFocused {
-		m.reviewFixPanelFocused = true
-	}
 	return m, nil
 }
 
-// handleToggleTasksKey switches between queue and tasks view.
-func (m model) handleToggleTasksKey() (tea.Model, tea.Cmd) {
-	if !m.tasksWorkflowEnabled() {
-		m.setFlash(m.tasksDisabledMessage(), 3*time.Second, m.currentView)
-		return m, nil
-	}
-	if m.currentView == viewTasks {
-		return m.exitTasksToQueue()
-	}
-	if m.currentView == viewQueue {
-		m.currentView = viewTasks
-		return m, m.startFetchFixJobs()
-	}
-	return m, nil
-}
-
-// closeFixPanelIfJobChanged drops an open or pending inline fix panel that
-// is bound to a job other than the currently selected one. The panel is
-// keyed to fixPromptJobID, so it does not follow the pane's content the way
-// currentReview does -- left alone over a different job, submitting would
-// start a fix for the job the user is no longer looking at. Shared by
-// scheduleDetailFollow (the selection-change transition) and handleJobsMsg
-// (whose vanished/hidden-selection reassignment doesn't go through it,
-// since splitReconcileDetail is the content authority on that path).
-// A panel still on the selected job -- including a same-job no-op "move" --
-// is left alone.
 // markPanelRerunInFlight records that a panel rerun has been dispatched for
 // jobID, so a second dispatch for the same job is suppressed until its
 // result lands. See panelRerunInFlight's doc comment (tui.go) -- including
@@ -581,37 +424,4 @@ func (m *model) markPanelRerunInFlight(jobID int64) {
 		m.panelRerunInFlight = make(map[int64]bool)
 	}
 	m.panelRerunInFlight[jobID] = true
-}
-
-func (m *model) closeFixPanelIfJobChanged() {
-	if (m.reviewFixPanelOpen || m.reviewFixPanelPending) && m.fixPromptJobID != m.selectedJobID {
-		m.closeFixPanel()
-	}
-}
-
-// closeFixPanel resets all inline fix panel state. Call this when
-// leaving review view or navigating to a different review. The typed text is
-// kept as the job's draft, which handleFixKey restores.
-func (m *model) closeFixPanel() {
-	m.fixPromptDrafts.save(m.fixPromptJobID, m.fixPromptText)
-	m.reviewFixPanelOpen = false
-	m.reviewFixPanelFocused = false
-	m.reviewFixPanelPending = false
-	m.fixPromptText = ""
-	m.fixPlanFirst = false
-	m.fixPromptJobID = 0
-	m.fixPromptOrigin = 0
-	m.fixPromptFollowRetried = false
-	m.fixPromptSeq = 0
-}
-
-// restoreFailedFixPrompt puts back the instructions of a fix request that
-// failed. Text typed for the same job since then takes precedence.
-func (m *model) restoreFailedFixPrompt(jobID int64, prompt string) {
-	if m.fixPromptDrafts[jobID] == "" {
-		m.fixPromptDrafts.save(jobID, prompt)
-	}
-	if m.fixPromptJobID == jobID && m.fixPromptText == "" {
-		m.fixPromptText = m.fixPromptDrafts[jobID]
-	}
 }
