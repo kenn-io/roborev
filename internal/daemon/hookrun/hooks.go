@@ -408,7 +408,7 @@ func beadsCommand(event daemonapi.Event) string {
 		title := fmt.Sprintf("Review failed for %s (%s): run roborev show %d", repoName, shortSHA, event.JobID)
 		return fmt.Sprintf("bd create %s -p 1", daemonapi.ShellEscape(title))
 	}
-	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / fix with the roborev-fix skill", repoName, shortSHA, event.JobID)
+	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / fix with the roborev-fix skill on job %d", repoName, shortSHA, event.JobID, event.JobID)
 	return fmt.Sprintf("bd create %s -p 2", daemonapi.ShellEscape(title))
 }
 

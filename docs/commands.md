@@ -97,13 +97,19 @@ roborev init
 roborev review HEAD
 roborev job wait --job 42
 roborev job show --job 42
+```
+
+Fix the findings, verify the result and commit it. Only then record what you did
+and close the job:
+
+```bash
 roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-Fix the findings before you record the comment and close the job. The
+The
 [`roborev-fix` skill](/docs/guides/agent-skills/#fix-all-open-reviews-at-once)
-does this from your coding agent.
+does all of this from your coding agent.
 
 ### IDs, repositories and servers
 
@@ -1110,9 +1116,10 @@ selected reviews:
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
 appears in shared history. In its own clone, `/roborev-fix` finds it from any
 branch or detached HEAD, including a branch that lacks its original commits.
-Compact prints every job it creates; with `--wait` it waits for each in turn and
-prints how to fix it. If one fails, compact keeps waiting for the rest and
-reports every failure at the end.
+Skills installed with `--mcp` can miss a branchless compact review, so give them
+its job ID: `/roborev-fix 42`. Compact prints every job it creates; with
+`--wait` it waits for each in turn and prints how to fix it. If one fails,
+compact keeps waiting for the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.

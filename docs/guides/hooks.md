@@ -237,7 +237,7 @@ What the `type = "beads"` hook does for each event:
 | Event | Verdict | Action |
 |-------|---------|--------|
 | `review.failed` | n/a | Creates a **priority-1** issue: "Review failed for \{repo\} (\{sha\}): run roborev show \{job_id\}" |
-| `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / fix with /roborev-fix \{job_id\}" |
+| `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / fix with the roborev-fix skill on job \{job_id\}" |
 | `review.completed` | `P` (pass) | No action |
 
 A panel review creates at most one issue, for the combined result, even when
