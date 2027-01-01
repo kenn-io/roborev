@@ -67,11 +67,19 @@ func BaseEnv(ctx context.Context) []string {
 // (after applying any configured agent_env_allowlist). Probes and helper
 // lookups use this so they agree with what the agent subprocess receives.
 func EnvValue(ctx context.Context, key string) string {
+	return EnvValueFrom(BaseEnv(ctx), key)
+}
+
+// EnvValueFrom returns the value of key from env, respecting platform
+// environment variable name case sensitivity. When key appears more than once,
+// the last entry wins to match process environment precedence.
+func EnvValueFrom(env []string, key string) string {
 	want := key
 	if envKeysAreCaseInsensitive {
 		want = strings.ToUpper(want)
 	}
-	for _, entry := range BaseEnv(ctx) {
+	val := ""
+	for _, entry := range env {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
@@ -80,10 +88,10 @@ func EnvValue(ctx context.Context, key string) string {
 			k = strings.ToUpper(k)
 		}
 		if k == want {
-			return v
+			val = v
 		}
 	}
-	return ""
+	return val
 }
 
 // EffectiveHomeDir returns the home directory an agent subprocess launched

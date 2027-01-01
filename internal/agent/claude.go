@@ -574,9 +574,10 @@ func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
 		// Route Claude Code to an OpenAI/Anthropic-compatible proxy
 		// (Ollama, LiteLLM, etc.). Pin all tier aliases to the same
 		// model so Claude's internal tier-switching stays on the proxy
-		// target. Proxy auth is opt-in via ROBOREV_CLAUDE_PROXY_TOKEN.
-		// Trim whitespace; reject embedded control characters.
-		authToken := strings.TrimSpace(os.Getenv("ROBOREV_CLAUDE_PROXY_TOKEN"))
+		// target. Proxy auth is opt-in via ROBOREV_CLAUDE_PROXY_TOKEN, read
+		// from the already-filtered baseEnv so agent_env_allowlist exclusions
+		// are honored. Trim whitespace; reject embedded control characters.
+		authToken := strings.TrimSpace(launch.EnvValueFrom(baseEnv, "ROBOREV_CLAUDE_PROXY_TOKEN"))
 		if strings.ContainsAny(authToken, "\n\r\x00") {
 			return nil, fmt.Errorf("ROBOREV_CLAUDE_PROXY_TOKEN must not contain control characters (newline, carriage return, or NUL)")
 		}
