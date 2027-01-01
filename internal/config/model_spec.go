@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -142,39 +143,39 @@ func (c *Config) validateModelSpecs() error {
 	specs := []namedModelSpec{
 		{"default_model", c.DefaultAgent, c.DefaultModel},
 		{"default_backup_model", c.DefaultBackupAgent, c.DefaultBackupModel},
-		{"analyze_model", c.AnalyzeAgent, c.AnalyzeModel},
-		{"classify_model", c.ClassifyAgent, c.ClassifyModel},
-		{"classify_backup_model", c.ClassifyBackupAgent, c.ClassifyBackupModel},
-		{"review_backup_model", c.ReviewBackupAgent, c.ReviewBackupModel},
-		{"refine_backup_model", c.RefineBackupAgent, c.RefineBackupModel},
-		{"fix_backup_model", c.FixBackupAgent, c.FixBackupModel},
-		{"security_backup_model", c.SecurityBackupAgent, c.SecurityBackupModel},
-		{"design_backup_model", c.DesignBackupAgent, c.DesignBackupModel},
-		{"ci.model", "", c.CI.Model},
-		{"ci.synthesis_model", c.CI.SynthesisAgent, c.CI.SynthesisModel},
+		{"analyze_model", cmp.Or(c.AnalyzeAgent, c.DefaultAgent), c.AnalyzeModel},
+		{"classify_model", cmp.Or(c.ClassifyAgent, c.DefaultAgent), c.ClassifyModel},
+		{"classify_backup_model", cmp.Or(c.ClassifyBackupAgent, c.DefaultBackupAgent), c.ClassifyBackupModel},
+		{"review_backup_model", cmp.Or(c.ReviewBackupAgent, c.DefaultBackupAgent), c.ReviewBackupModel},
+		{"refine_backup_model", cmp.Or(c.RefineBackupAgent, c.DefaultBackupAgent), c.RefineBackupModel},
+		{"fix_backup_model", cmp.Or(c.FixBackupAgent, c.DefaultBackupAgent), c.FixBackupModel},
+		{"security_backup_model", cmp.Or(c.SecurityBackupAgent, c.DefaultBackupAgent), c.SecurityBackupModel},
+		{"design_backup_model", cmp.Or(c.DesignBackupAgent, c.DefaultBackupAgent), c.DesignBackupModel},
+		{"ci.model", c.DefaultAgent, c.CI.Model},
+		{"ci.synthesis_model", cmp.Or(c.CI.SynthesisAgent, c.DefaultAgent), c.CI.SynthesisModel},
 		{"ci.check_model", "", c.CI.CheckModel},
 		{"ci.label_model", "", c.CI.LabelModel},
 	}
-	specs = appendWorkflowModelSpecs(specs, "review", c.ReviewAgent,
-		c.ReviewModel, c.ReviewModelFast, c.ReviewModelLow, c.ReviewModelStandard, c.ReviewModelMedium,
-		c.ReviewModelThorough, c.ReviewModelHigh, c.ReviewModelXHigh, c.ReviewModelMaximum, c.ReviewModelMax)
-	specs = appendWorkflowModelSpecs(specs, "refine", c.RefineAgent,
-		c.RefineModel, c.RefineModelFast, c.RefineModelLow, c.RefineModelStandard, c.RefineModelMedium,
-		c.RefineModelThorough, c.RefineModelHigh, c.RefineModelXHigh, c.RefineModelMaximum, c.RefineModelMax)
-	specs = appendWorkflowModelSpecs(specs, "fix", c.FixAgent,
-		c.FixModel, c.FixModelFast, c.FixModelLow, c.FixModelStandard, c.FixModelMedium,
-		c.FixModelThorough, c.FixModelHigh, c.FixModelXHigh, c.FixModelMaximum, c.FixModelMax)
-	specs = appendWorkflowModelSpecs(specs, "security", c.SecurityAgent,
-		c.SecurityModel, c.SecurityModelFast, c.SecurityModelLow, c.SecurityModelStandard, c.SecurityModelMedium,
-		c.SecurityModelThorough, c.SecurityModelHigh, c.SecurityModelXHigh, c.SecurityModelMaximum, c.SecurityModelMax)
-	specs = appendWorkflowModelSpecs(specs, "design", c.DesignAgent,
-		c.DesignModel, c.DesignModelFast, c.DesignModelLow, c.DesignModelStandard, c.DesignModelMedium,
-		c.DesignModelThorough, c.DesignModelHigh, c.DesignModelXHigh, c.DesignModelMaximum, c.DesignModelMax)
+	specs = appendWorkflowModelSpecs(specs, "review", c.DefaultAgent,
+		workflowLevelStrings{c.ReviewAgent, c.ReviewAgentFast, c.ReviewAgentLow, c.ReviewAgentStandard, c.ReviewAgentMedium, c.ReviewAgentThorough, c.ReviewAgentHigh, c.ReviewAgentXHigh, c.ReviewAgentMaximum, c.ReviewAgentMax},
+		workflowLevelStrings{c.ReviewModel, c.ReviewModelFast, c.ReviewModelLow, c.ReviewModelStandard, c.ReviewModelMedium, c.ReviewModelThorough, c.ReviewModelHigh, c.ReviewModelXHigh, c.ReviewModelMaximum, c.ReviewModelMax})
+	specs = appendWorkflowModelSpecs(specs, "refine", c.DefaultAgent,
+		workflowLevelStrings{c.RefineAgent, c.RefineAgentFast, c.RefineAgentLow, c.RefineAgentStandard, c.RefineAgentMedium, c.RefineAgentThorough, c.RefineAgentHigh, c.RefineAgentXHigh, c.RefineAgentMaximum, c.RefineAgentMax},
+		workflowLevelStrings{c.RefineModel, c.RefineModelFast, c.RefineModelLow, c.RefineModelStandard, c.RefineModelMedium, c.RefineModelThorough, c.RefineModelHigh, c.RefineModelXHigh, c.RefineModelMaximum, c.RefineModelMax})
+	specs = appendWorkflowModelSpecs(specs, "fix", c.DefaultAgent,
+		workflowLevelStrings{c.FixAgent, c.FixAgentFast, c.FixAgentLow, c.FixAgentStandard, c.FixAgentMedium, c.FixAgentThorough, c.FixAgentHigh, c.FixAgentXHigh, c.FixAgentMaximum, c.FixAgentMax},
+		workflowLevelStrings{c.FixModel, c.FixModelFast, c.FixModelLow, c.FixModelStandard, c.FixModelMedium, c.FixModelThorough, c.FixModelHigh, c.FixModelXHigh, c.FixModelMaximum, c.FixModelMax})
+	specs = appendWorkflowModelSpecs(specs, "security", c.DefaultAgent,
+		workflowLevelStrings{c.SecurityAgent, c.SecurityAgentFast, c.SecurityAgentLow, c.SecurityAgentStandard, c.SecurityAgentMedium, c.SecurityAgentThorough, c.SecurityAgentHigh, c.SecurityAgentXHigh, c.SecurityAgentMaximum, c.SecurityAgentMax},
+		workflowLevelStrings{c.SecurityModel, c.SecurityModelFast, c.SecurityModelLow, c.SecurityModelStandard, c.SecurityModelMedium, c.SecurityModelThorough, c.SecurityModelHigh, c.SecurityModelXHigh, c.SecurityModelMaximum, c.SecurityModelMax})
+	specs = appendWorkflowModelSpecs(specs, "design", c.DefaultAgent,
+		workflowLevelStrings{c.DesignAgent, c.DesignAgentFast, c.DesignAgentLow, c.DesignAgentStandard, c.DesignAgentMedium, c.DesignAgentThorough, c.DesignAgentHigh, c.DesignAgentXHigh, c.DesignAgentMaximum, c.DesignAgentMax},
+		workflowLevelStrings{c.DesignModel, c.DesignModelFast, c.DesignModelLow, c.DesignModelStandard, c.DesignModelMedium, c.DesignModelThorough, c.DesignModelHigh, c.DesignModelXHigh, c.DesignModelMaximum, c.DesignModelMax})
 	for name, rt := range c.Review.Types {
-		specs = append(specs, namedModelSpec{"review.types." + name + ".model", rt.Agent, rt.Model})
+		specs = append(specs, namedModelSpec{"review.types." + name + ".model", cmp.Or(rt.Agent, c.DefaultAgent), rt.Model})
 	}
 	for name, at := range c.Analyze {
-		specs = append(specs, namedModelSpec{"analyze." + name + ".model", at.Agent, at.Model})
+		specs = append(specs, namedModelSpec{"analyze." + name + ".model", cmp.Or(at.Agent, c.AnalyzeAgent, c.DefaultAgent), at.Model})
 	}
 	for name, proj := range c.Projects {
 		specs = append(specs,
@@ -192,35 +193,35 @@ func (c *RepoConfig) validateModelSpecs() error {
 	specs := []namedModelSpec{
 		{"model", c.Agent, c.Model},
 		{"backup_model", c.BackupAgent, c.BackupModel},
-		{"analyze_model", c.AnalyzeAgent, c.AnalyzeModel},
-		{"classify_model", c.ClassifyAgent, c.ClassifyModel},
-		{"classify_backup_model", c.ClassifyBackupAgent, c.ClassifyBackupModel},
-		{"review_backup_model", c.ReviewBackupAgent, c.ReviewBackupModel},
-		{"refine_backup_model", c.RefineBackupAgent, c.RefineBackupModel},
-		{"fix_backup_model", c.FixBackupAgent, c.FixBackupModel},
-		{"security_backup_model", c.SecurityBackupAgent, c.SecurityBackupModel},
-		{"design_backup_model", c.DesignBackupAgent, c.DesignBackupModel},
+		{"analyze_model", cmp.Or(c.AnalyzeAgent, c.Agent), c.AnalyzeModel},
+		{"classify_model", cmp.Or(c.ClassifyAgent, c.Agent), c.ClassifyModel},
+		{"classify_backup_model", cmp.Or(c.ClassifyBackupAgent, c.BackupAgent), c.ClassifyBackupModel},
+		{"review_backup_model", cmp.Or(c.ReviewBackupAgent, c.BackupAgent), c.ReviewBackupModel},
+		{"refine_backup_model", cmp.Or(c.RefineBackupAgent, c.BackupAgent), c.RefineBackupModel},
+		{"fix_backup_model", cmp.Or(c.FixBackupAgent, c.BackupAgent), c.FixBackupModel},
+		{"security_backup_model", cmp.Or(c.SecurityBackupAgent, c.BackupAgent), c.SecurityBackupModel},
+		{"design_backup_model", cmp.Or(c.DesignBackupAgent, c.BackupAgent), c.DesignBackupModel},
 	}
-	specs = appendWorkflowModelSpecs(specs, "review", c.ReviewAgent,
-		c.ReviewModel, c.ReviewModelFast, c.ReviewModelLow, c.ReviewModelStandard, c.ReviewModelMedium,
-		c.ReviewModelThorough, c.ReviewModelHigh, c.ReviewModelXHigh, c.ReviewModelMaximum, c.ReviewModelMax)
-	specs = appendWorkflowModelSpecs(specs, "refine", c.RefineAgent,
-		c.RefineModel, c.RefineModelFast, c.RefineModelLow, c.RefineModelStandard, c.RefineModelMedium,
-		c.RefineModelThorough, c.RefineModelHigh, c.RefineModelXHigh, c.RefineModelMaximum, c.RefineModelMax)
-	specs = appendWorkflowModelSpecs(specs, "fix", c.FixAgent,
-		c.FixModel, c.FixModelFast, c.FixModelLow, c.FixModelStandard, c.FixModelMedium,
-		c.FixModelThorough, c.FixModelHigh, c.FixModelXHigh, c.FixModelMaximum, c.FixModelMax)
-	specs = appendWorkflowModelSpecs(specs, "security", c.SecurityAgent,
-		c.SecurityModel, c.SecurityModelFast, c.SecurityModelLow, c.SecurityModelStandard, c.SecurityModelMedium,
-		c.SecurityModelThorough, c.SecurityModelHigh, c.SecurityModelXHigh, c.SecurityModelMaximum, c.SecurityModelMax)
-	specs = appendWorkflowModelSpecs(specs, "design", c.DesignAgent,
-		c.DesignModel, c.DesignModelFast, c.DesignModelLow, c.DesignModelStandard, c.DesignModelMedium,
-		c.DesignModelThorough, c.DesignModelHigh, c.DesignModelXHigh, c.DesignModelMaximum, c.DesignModelMax)
+	specs = appendWorkflowModelSpecs(specs, "review", c.Agent,
+		workflowLevelStrings{c.ReviewAgent, c.ReviewAgentFast, c.ReviewAgentLow, c.ReviewAgentStandard, c.ReviewAgentMedium, c.ReviewAgentThorough, c.ReviewAgentHigh, c.ReviewAgentXHigh, c.ReviewAgentMaximum, c.ReviewAgentMax},
+		workflowLevelStrings{c.ReviewModel, c.ReviewModelFast, c.ReviewModelLow, c.ReviewModelStandard, c.ReviewModelMedium, c.ReviewModelThorough, c.ReviewModelHigh, c.ReviewModelXHigh, c.ReviewModelMaximum, c.ReviewModelMax})
+	specs = appendWorkflowModelSpecs(specs, "refine", c.Agent,
+		workflowLevelStrings{c.RefineAgent, c.RefineAgentFast, c.RefineAgentLow, c.RefineAgentStandard, c.RefineAgentMedium, c.RefineAgentThorough, c.RefineAgentHigh, c.RefineAgentXHigh, c.RefineAgentMaximum, c.RefineAgentMax},
+		workflowLevelStrings{c.RefineModel, c.RefineModelFast, c.RefineModelLow, c.RefineModelStandard, c.RefineModelMedium, c.RefineModelThorough, c.RefineModelHigh, c.RefineModelXHigh, c.RefineModelMaximum, c.RefineModelMax})
+	specs = appendWorkflowModelSpecs(specs, "fix", c.Agent,
+		workflowLevelStrings{c.FixAgent, c.FixAgentFast, c.FixAgentLow, c.FixAgentStandard, c.FixAgentMedium, c.FixAgentThorough, c.FixAgentHigh, c.FixAgentXHigh, c.FixAgentMaximum, c.FixAgentMax},
+		workflowLevelStrings{c.FixModel, c.FixModelFast, c.FixModelLow, c.FixModelStandard, c.FixModelMedium, c.FixModelThorough, c.FixModelHigh, c.FixModelXHigh, c.FixModelMaximum, c.FixModelMax})
+	specs = appendWorkflowModelSpecs(specs, "security", c.Agent,
+		workflowLevelStrings{c.SecurityAgent, c.SecurityAgentFast, c.SecurityAgentLow, c.SecurityAgentStandard, c.SecurityAgentMedium, c.SecurityAgentThorough, c.SecurityAgentHigh, c.SecurityAgentXHigh, c.SecurityAgentMaximum, c.SecurityAgentMax},
+		workflowLevelStrings{c.SecurityModel, c.SecurityModelFast, c.SecurityModelLow, c.SecurityModelStandard, c.SecurityModelMedium, c.SecurityModelThorough, c.SecurityModelHigh, c.SecurityModelXHigh, c.SecurityModelMaximum, c.SecurityModelMax})
+	specs = appendWorkflowModelSpecs(specs, "design", c.Agent,
+		workflowLevelStrings{c.DesignAgent, c.DesignAgentFast, c.DesignAgentLow, c.DesignAgentStandard, c.DesignAgentMedium, c.DesignAgentThorough, c.DesignAgentHigh, c.DesignAgentXHigh, c.DesignAgentMaximum, c.DesignAgentMax},
+		workflowLevelStrings{c.DesignModel, c.DesignModelFast, c.DesignModelLow, c.DesignModelStandard, c.DesignModelMedium, c.DesignModelThorough, c.DesignModelHigh, c.DesignModelXHigh, c.DesignModelMaximum, c.DesignModelMax})
 	for name, rt := range c.Review.Types {
-		specs = append(specs, namedModelSpec{"review.types." + name + ".model", rt.Agent, rt.Model})
+		specs = append(specs, namedModelSpec{"review.types." + name + ".model", cmp.Or(rt.Agent, c.Agent), rt.Model})
 	}
 	for name, at := range c.Analyze {
-		specs = append(specs, namedModelSpec{"analyze." + name + ".model", at.Agent, at.Model})
+		specs = append(specs, namedModelSpec{"analyze." + name + ".model", cmp.Or(at.Agent, c.AnalyzeAgent, c.Agent), at.Model})
 	}
 	for name, acp := range c.ACP {
 		specs = append(specs, namedModelSpec{"acp." + name + ".model", "", acp.Model})
@@ -228,20 +229,25 @@ func (c *RepoConfig) validateModelSpecs() error {
 	return validateNamedModelSpecs(specs...)
 }
 
+type workflowLevelStrings struct {
+	base, fast, low, standard, medium, thorough, high, xhigh, maximum, maxLevel string
+}
+
 func appendWorkflowModelSpecs(
-	specs []namedModelSpec, workflow, agentName string,
-	base, fast, low, standard, medium, thorough, high, xhigh, maximum, maxLevel string,
+	specs []namedModelSpec, workflow, defaultAgent string,
+	agents, models workflowLevelStrings,
 ) []namedModelSpec {
+	baseAgent := cmp.Or(agents.base, defaultAgent)
 	return append(specs,
-		namedModelSpec{workflow + "_model", agentName, base},
-		namedModelSpec{workflow + "_model_fast", agentName, fast},
-		namedModelSpec{workflow + "_model_low", agentName, low},
-		namedModelSpec{workflow + "_model_standard", agentName, standard},
-		namedModelSpec{workflow + "_model_medium", agentName, medium},
-		namedModelSpec{workflow + "_model_thorough", agentName, thorough},
-		namedModelSpec{workflow + "_model_high", agentName, high},
-		namedModelSpec{workflow + "_model_xhigh", agentName, xhigh},
-		namedModelSpec{workflow + "_model_maximum", agentName, maximum},
-		namedModelSpec{workflow + "_model_max", agentName, maxLevel},
+		namedModelSpec{workflow + "_model", baseAgent, models.base},
+		namedModelSpec{workflow + "_model_fast", cmp.Or(agents.fast, baseAgent), models.fast},
+		namedModelSpec{workflow + "_model_low", cmp.Or(agents.low, baseAgent), models.low},
+		namedModelSpec{workflow + "_model_standard", cmp.Or(agents.standard, baseAgent), models.standard},
+		namedModelSpec{workflow + "_model_medium", cmp.Or(agents.medium, baseAgent), models.medium},
+		namedModelSpec{workflow + "_model_thorough", cmp.Or(agents.thorough, baseAgent), models.thorough},
+		namedModelSpec{workflow + "_model_high", cmp.Or(agents.high, baseAgent), models.high},
+		namedModelSpec{workflow + "_model_xhigh", cmp.Or(agents.xhigh, baseAgent), models.xhigh},
+		namedModelSpec{workflow + "_model_maximum", cmp.Or(agents.maximum, baseAgent), models.maximum},
+		namedModelSpec{workflow + "_model_max", cmp.Or(agents.maxLevel, baseAgent), models.maxLevel},
 	)
 }
