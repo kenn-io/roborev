@@ -24,8 +24,8 @@ All notable changes to roborev, grouped by minor release.
     [Daemon authentication](/docs/configuration/#daemon-authentication).
 - Installing or updating bundled skills (`roborev agent skills install`,
     `roborev agent skills update`, `roborev agent setup`,
-    `roborev agent hook install`, and `roborev update`) now keeps installed
-    skills that differ from the release, and hook setup now preserves hooks
+    `roborev agent hook install`, and `roborev update`) now keeps skills that
+    you edited and replaces older ones, and hook setup now preserves hooks
     managed by another tool by default. Pass `--replace` to
     `roborev agent skills install` or `update` to overwrite kept skills, or to
     `roborev agent hook install --agent <profile>` (one explicit Kit profile,
