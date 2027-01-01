@@ -56,7 +56,7 @@ Examples:
   roborev list --status done          # Only completed jobs
   roborev list --open                 # Only open (unresolved) reviews
   roborev list --closed               # Only closed reviews
-  roborev list --fixable              # Open reviews with findings to fix in this checkout
+  roborev list --fixable              # Open failing reviews that apply to this checkout
   roborev list --limit 5              # Show at most 5 jobs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -268,7 +268,7 @@ Examples:
 	cmd.Flags().BoolVar(&open, "open", false, "show only open reviews")
 	cmd.Flags().BoolVar(&open, "unaddressed", false, "show only open reviews")
 	_ = cmd.Flags().MarkHidden("unaddressed")
-	cmd.Flags().BoolVar(&fixable, "fixable", false, "show every open review with findings to fix in this checkout")
+	cmd.Flags().BoolVar(&fixable, "fixable", false, "show every open failing review or analysis that applies to this checkout")
 	for _, other := range []string{"branch", "all-branches", "repo", "limit", "status", "closed"} {
 		cmd.MarkFlagsMutuallyExclusive("fixable", other)
 	}

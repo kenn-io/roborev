@@ -19,8 +19,10 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-// filterFixable keeps the open reviews whose findings can be fixed in this
-// checkout. It says how many default-branch reviews need a pull first.
+// filterFixable keeps the open failing reviews and analyses that apply to this
+// checkout. It keeps failed panels without findings, so that the roborev-fix
+// skill can say they need a rerun. It says how many default-branch reviews need
+// a pull first.
 func filterFixable(ctx context.Context, roots cli.RepoRoots, jobs []storage.ReviewJob, notices io.Writer) ([]storage.ReviewJob, error) {
 	for i := range jobs {
 		if jobs[i].Branch == "(none)" {

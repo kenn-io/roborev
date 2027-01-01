@@ -9,15 +9,21 @@ roborev init
 roborev review HEAD
 roborev job wait --job 42
 roborev job show --job 42
+```
+
+Fix the findings, verify the result and commit it. Only then record what you did
+and close the job:
+
+```bash
 roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
 `doctor` may start the MCP server and daemon it checks. `init` configures the
 repository and git hooks. Reviews run in the background; `wait` follows an
-existing job. Fix the findings before you record the comment and close the job,
-then re-review the resulting commit for fresh verification. The `roborev-fix`
-and `roborev-refine` skills below do this from your coding agent.
+existing job. Review the fix commit too. From your coding agent, the `roborev-fix`
+skill below fixes open reviews in one pass, and `roborev-refine` also re-reviews
+until the branch passes.
 
 Job IDs are positive integers scoped to the selected daemon. `show`, `wait`,
 and `comment` try local git refs first; `--job` forces a numeric job ID.
