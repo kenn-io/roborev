@@ -1021,6 +1021,30 @@ members = ["general"]
 	repo.WriteFile("hide.py", "safe = False\n")
 
 	captured := clitest.CaptureEnqueue(t, mux)
+	repoDetailStatus := http.StatusNotFound
+	var storedIdentity string
+	mux.HandleFunc("/api/repos/detail", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "true", r.URL.Query().Get("by_path"))
+		w.Header().Set("Content-Type", "application/json")
+		switch repoDetailStatus {
+		case http.StatusNotFound:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "repository not found"})
+		case http.StatusOK:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"repo": map[string]any{
+					"id":        1,
+					"root_path": repo.Dir,
+					"identity":  storedIdentity,
+					"name":      "test-repo",
+				},
+			})
+		default:
+			w.WriteHeader(repoDetailStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "internal server error"})
+		}
+	})
+
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.NoError(t, err)
 	require.Len(t, captured, 1)
@@ -1074,25 +1098,22 @@ workflows = ["review"]
 [experiments.partial_sec.config.review]
 default_panel = "with_sec"
 `), 0o600))
-	storedIdentity := expIdentity
-	mux.HandleFunc("/api/repos/detail", func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "true", r.URL.Query().Get("by_path"))
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"repo": map[string]any{
-				"id":        1,
-				"root_path": repo.Dir,
-				"identity":  storedIdentity,
-				"name":      "test-repo",
-			},
-		})
-	})
+	storedIdentity = expIdentity
+	repoDetailStatus = http.StatusOK
 
 	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.NoError(t, err)
 	require.Len(t, captured, 1)
 	req2 := <-captured
 	assert.Contains(t, req2.DiffContent, "+safe = False", "dirty capture must follow daemon's stored repo identity for experiment bucketing")
+
+	// A daemon lookup error on /api/repos/detail must fail before diff capture
+	// instead of silently bucketing with the local remote identity.
+	repoDetailStatus = http.StatusInternalServerError
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.Error(t, err)
+	assert.Empty(t, captured)
+	repoDetailStatus = http.StatusOK
 
 	// When the stored identity buckets into the default (non-security) arm,
 	// exclude_patterns must remain enforced.

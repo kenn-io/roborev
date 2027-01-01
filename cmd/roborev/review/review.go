@@ -384,7 +384,10 @@ Examples:
 				// without repository exclude patterns or .gitattributes
 				// overrides so the security reviewer sees every modified file.
 				globalCfg, _ := cli.LoadConfig()
-				diffType := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
+				diffType, err := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
+				if err != nil {
+					return err
+				}
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, diffType,
 				)
@@ -701,17 +704,17 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 // not drop repository-excluded files before the security member sees them.
 func dirtyDiffReviewType(
 	ctx context.Context, root, branchName string, globalCfg *config.Config, reviewType, panel string, local bool,
-) string {
+) (string, error) {
 	if strings.EqualFold(strings.TrimSpace(reviewType), "security") {
-		return "security"
+		return "security", nil
 	}
 	if local || panel == config.PanelNone {
-		return reviewType
+		return reviewType, nil
 	}
 	// Match daemon enqueue (server.go): an explicit --type without an explicit
 	// --panel disables default_panel so the requested review type runs alone.
 	if strings.TrimSpace(reviewType) != "" && panel == "" {
-		return reviewType
+		return reviewType, nil
 	}
 	cfg := globalCfg.ForRepoCtx(ctx, root)
 	repoCfg, rawRepoCfg, _ := config.LoadRepoConfigWithRaw(root)
@@ -727,7 +730,11 @@ func dirtyDiffReviewType(
 			repoRoot = root
 		}
 		repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
-		if repo, err := session.RegisteredRepo(ctx, lifecycle.GetDaemonEndpoint(), repoRoot); err == nil && repo != nil && repo.Identity != nil && *repo.Identity != "" {
+		repo, err := session.RegisteredRepo(ctx, lifecycle.GetDaemonEndpoint(), repoRoot)
+		if err != nil {
+			return "", err
+		}
+		if repo != nil && repo.Identity != nil && *repo.Identity != "" {
 			repoIdentity = *repo.Identity
 		}
 		if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
@@ -746,18 +753,18 @@ func dirtyDiffReviewType(
 	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
 	panelName := config.SelectPanelName(panel, "", merged)
 	if panelName == "" {
-		return reviewType
+		return reviewType, nil
 	}
 	members, _, err := config.ResolveCIPanel(panelName, repoCfg, cfg)
 	if err != nil {
-		return reviewType
+		return reviewType, nil
 	}
 	for _, m := range members {
 		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
-			return "security"
+			return "security", nil
 		}
 	}
-	return reviewType
+	return reviewType, nil
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.
