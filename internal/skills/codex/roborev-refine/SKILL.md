@@ -201,8 +201,12 @@ Now run the explicit full-scope review. If refining with `--since`, use the
 `Refine start` SHA from step 2, not the value the user gave:
 
 ```bash
+git merge-base --is-ancestor <refine_start_sha> HEAD || exit 1
 roborev review --from-skill --since <refine_start_sha> --wait
 ```
+
+If the ancestor check fails, the branch was rebased or reset. Stop and ask the
+user for a new `--since`.
 
 If refining without `--since`:
 

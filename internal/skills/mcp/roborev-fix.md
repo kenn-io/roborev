@@ -11,7 +11,7 @@ If a required MCP tool is unavailable, report the connection error and stop.
    branch using Git. Call `roborev_list_repos` to find its tracked `root_path`,
    then `roborev_list_jobs` with `repo_path`, `branch`, and `closed: false`.
    Follow `next_cursor` until all pages are read. Select completed failing
-   review, range, or dirty jobs, plus completed `task` jobs that may be
+   review, range, dirty, or compact jobs, plus completed `task` jobs that may be
    analysis jobs. Use synthesis parents for panels, excluding member jobs. Fetch
    each candidate with `roborev_get_review` and `roborev_list_comments`.
 3. MCP verdicts are `pass`, `fail`, or empty. A completed analysis job is

@@ -64,8 +64,8 @@ A default run creates one compact job on the current branch, or on the branch
 named by --branch. --all-branches creates one per source branch plus one for
 reviews with no branch, and a detached HEAD creates a single branchless job. A
 branchless compact belongs to the whole repository, so the skill finds it
-from any branch or detached HEAD. --limit counts reviews with usable findings
-across all of these jobs.
+from any branch or detached HEAD. A skill installed with --mcp needs its job ID.
+--limit counts reviews with usable findings across all of these jobs.
 
 Each branch's findings are checked against that branch's code. If you run compact
 in a checkout of that branch, it uses the code there, including uncommitted
