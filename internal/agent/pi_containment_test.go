@@ -243,15 +243,20 @@ func TestAllowlistAffectsPiDataDirAndSignInProbe(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", customDir)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test-secret")
 
+	homeKey := "HOME"
+	if runtime.GOOS == "windows" {
+		homeKey = "USERPROFILE"
+	}
+
 	// With PI_CODING_AGENT_DIR allowlisted, piSettingsInstallPackage sees customDir.
-	ctxAllowed := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME", "PI_CODING_AGENT_DIR"})
+	ctxAllowed := launch.WithEnvAllowlist(t.Context(), []string{"PATH", homeKey, "PI_CODING_AGENT_DIR"})
 	assert.True(t, piSettingsInstallPackage(ctxAllowed, "", config.DefaultPiJSONSchemaExtension))
 
-	// With PI_CODING_AGENT_DIR excluded from the allowlist (and HOME pointing to an empty dir),
+	// With PI_CODING_AGENT_DIR excluded from the allowlist (and home pointing to an empty dir),
 	// piSettingsInstallPackage does not read the unallowlisted directory.
 	emptyHome := t.TempDir()
-	t.Setenv("HOME", emptyHome)
-	ctxFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	t.Setenv(homeKey, emptyHome)
+	ctxFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", homeKey})
 	assert.False(t, piSettingsInstallPackage(ctxFiltered, "", config.DefaultPiJSONSchemaExtension))
 
 	// Claude sign-in probe uses the same allowlisted environment as reviews.
@@ -261,10 +266,10 @@ func TestAllowlistAffectsPiDataDirAndSignInProbe(t *testing.T) {
 		assert.False(t, strings.HasPrefix(entry, "ANTHROPIC_API_KEY="), "unallowlisted key must not reach signInProbe")
 	}
 
-	// When HOME is excluded by the allowlist, piDataDirForEnv must not read an
-	// excluded custom HOME from the parent environment.
+	// When the home variable is excluded by the allowlist, piDataDirForEnv must
+	// not read an excluded custom home directory from the parent environment.
 	excludedHome := t.TempDir()
-	t.Setenv("HOME", excludedHome)
+	t.Setenv(homeKey, excludedHome)
 	ctxNoHome := launch.WithEnvAllowlist(t.Context(), []string{"PATH"})
 	assert.NotEqual(t, filepath.Join(excludedHome, ".pi", "agent"), piDataDirForEnv(ctxNoHome))
 
@@ -275,8 +280,8 @@ func TestAllowlistAffectsPiDataDirAndSignInProbe(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(excludedXDG, "omp"), 0o700))
 	t.Setenv("XDG_DATA_HOME", excludedXDG)
 	ompHome := t.TempDir()
-	t.Setenv("HOME", ompHome)
-	ctxOmpFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	t.Setenv(homeKey, ompHome)
+	ctxOmpFiltered := launch.WithEnvAllowlist(t.Context(), []string{"PATH", homeKey})
 	assert.Equal(t, filepath.Join(ompHome, ".omp", "agent"), ompDataDirForEnv(ctxOmpFiltered))
 }
 

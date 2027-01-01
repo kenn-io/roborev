@@ -884,14 +884,17 @@ func (c *Config) validateDaemonValues() error {
 	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
 }
 
+// ErrInvalidAgentEnvAllowlist indicates an invalid agent_env_allowlist entry.
+var ErrInvalidAgentEnvAllowlist = errors.New("invalid agent_env_allowlist")
+
 func validateAgentEnvAllowlist(keys []string) error {
 	for _, raw := range keys {
 		key := strings.TrimSpace(raw)
 		if key == "" {
-			return fmt.Errorf("agent_env_allowlist entries must not be empty")
+			return fmt.Errorf("%w: entries must not be empty", ErrInvalidAgentEnvAllowlist)
 		}
 		if strings.ContainsAny(key, "=\r\n\x00") {
-			return fmt.Errorf("agent_env_allowlist entry %q must be an environment variable name", raw)
+			return fmt.Errorf("%w: entry %q must be an environment variable name", ErrInvalidAgentEnvAllowlist, raw)
 		}
 	}
 	return nil

@@ -257,7 +257,11 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Load configs (warn on error, don't fail). Repository configuration and
 	// its relative custom-review files come from the trusted side of the
 	// reviewed range, never from the checkout under review.
-	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
+	rawGlobalCfg, cfgErr := loadCIGlobalConfig(root)
+	if cfgErr != nil {
+		return cfgErr
+	}
+	globalCfg := rawGlobalCfg.ForRepo(root)
 	if globalCfg != nil {
 		ctx = launch.WithEnvAllowlist(ctx, globalCfg.AgentEnvAllowlist)
 	}
@@ -500,21 +504,24 @@ func resolveCIReviewMinSeverity(
 // naming the checkout, and a symlink such as /proc/self/cwd that is absolute
 // but resolves inside it. Symlinks are resolved on both sides before the
 // comparison for that reason.
-func loadCIGlobalConfig(root string) *config.Config {
+func loadCIGlobalConfig(root string) (*config.Config, error) {
 	path := config.GlobalConfigPath()
 	if insideRepo(root, path) {
 		log.Printf(
 			"ci review: ignoring global config at %s: it resolves inside "+
 				"the repository under review, whose contents are not "+
 				"trusted (using defaults)", path)
-		return nil
+		return nil, nil
 	}
 	cfg, err := cli.LoadConfig()
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidAgentEnvAllowlist) {
+			return nil, fmt.Errorf("ci review: load global config: %w", err)
+		}
 		log.Printf(
 			"ci review: load global config: %v (using defaults)", err)
 	}
-	return cfg
+	return cfg, nil
 }
 
 // insideRepo reports whether path lands inside root once both are resolved.

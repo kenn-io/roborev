@@ -2001,7 +2001,8 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, dataDir)
 		t.Setenv("ROBOREV_DATA_DIR", dataDir)
 
-		cfg := loadCIGlobalConfig(repo.Path())
+		cfg, err := loadCIGlobalConfig(repo.Path())
+		require.NoError(t, err)
 		require.NotNil(t, cfg)
 		assert.Equal(t, "./payload", cfg.CodexCmd)
 	})
@@ -2011,7 +2012,9 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, filepath.Join(repo.Path(), "ci-data"))
 		t.Setenv("ROBOREV_DATA_DIR", filepath.Join(repo.Path(), "ci-data"))
 
-		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
+		cfg, err := loadCIGlobalConfig(repo.Path())
+		require.NoError(t, err)
+		assert.Nil(t, cfg,
 			"config committed to the reviewed tree must not be trusted")
 	})
 
@@ -2020,7 +2023,9 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, repo.Path())
 		t.Setenv("ROBOREV_DATA_DIR", repo.Path())
 
-		assert.Nil(t, loadCIGlobalConfig(repo.Path()))
+		cfg, err := loadCIGlobalConfig(repo.Path())
+		require.NoError(t, err)
+		assert.Nil(t, cfg)
 	})
 
 	// A symlink that is absolute but resolves into the checkout, which is what
@@ -2035,8 +2040,24 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		require.NoError(t, os.Symlink(repo.Path(), link))
 		t.Setenv("ROBOREV_DATA_DIR", link)
 
-		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
+		cfg, err := loadCIGlobalConfig(repo.Path())
+		require.NoError(t, err)
+		assert.Nil(t, cfg,
 			"an absolute path that resolves into the checkout is still the checkout")
+	})
+
+	t.Run("InvalidAgentEnvAllowlistFailsClosed", func(t *testing.T) {
+		repo := testutil.NewTestRepoWithCommit(t)
+		dataDir := t.TempDir()
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dataDir, "config.toml"),
+			[]byte("agent_env_allowlist = [\"   \"]\n"),
+			0o600,
+		))
+		t.Setenv("ROBOREV_DATA_DIR", dataDir)
+
+		_, err := loadCIGlobalConfig(repo.Path())
+		require.ErrorIs(t, err, config.ErrInvalidAgentEnvAllowlist)
 	})
 }
 

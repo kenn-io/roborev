@@ -2,6 +2,7 @@ package launch
 
 import (
 	"os/exec"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,12 +56,16 @@ func TestAgentEnvAllowlistRestrictsInheritedEnvironment(t *testing.T) {
 	blankCtx := WithEnvAllowlist(t.Context(), []string{"   "})
 	assert.Empty(t, ApplyEnvAllowlist(blankCtx, []string{"MY_SHELL_SECRET=shell-token"}))
 
-	// When HOME is excluded by the allowlist, EffectiveHomeDir must not return
-	// an excluded custom parent HOME.
+	// When the home variable is excluded by the allowlist, EffectiveHomeDir must
+	// not return an excluded custom parent home directory.
+	homeKey := "HOME"
+	if runtime.GOOS == "windows" {
+		homeKey = "USERPROFILE"
+	}
 	customHome := t.TempDir()
-	t.Setenv("HOME", customHome)
+	t.Setenv(homeKey, customHome)
 	noHomeCtx := WithEnvAllowlist(t.Context(), []string{"PATH"})
 	assert.NotEqual(t, customHome, EffectiveHomeDir(noHomeCtx))
-	withHomeCtx := WithEnvAllowlist(t.Context(), []string{"PATH", "HOME"})
+	withHomeCtx := WithEnvAllowlist(t.Context(), []string{"PATH", homeKey})
 	assert.Equal(t, customHome, EffectiveHomeDir(withHomeCtx))
 }
