@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -15,6 +16,7 @@ func LoadConfig() (*config.Config, error) {
 	cfg, err := config.LoadGlobal()
 	if err == nil {
 		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
+		launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 		for _, warning := range cfg.DaemonConfigWarnings() {
 			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
 			if _, loaded := ConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {

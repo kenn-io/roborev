@@ -2,7 +2,9 @@ package review
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 func TestCheckAgentsRejectsUnknownAgent(t *testing.T) {
@@ -45,4 +48,31 @@ func TestCheckAgentsOmittedAgent(t *testing.T) {
 	for _, name := range []string{"codex", "acp.goose"} {
 		assert.Contains(t, output, "  - "+name+" ")
 	}
+}
+
+func TestCheckAgentsHonorsAgentEnvAllowlist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+	t.Cleanup(func() { launch.SetAgentEnvAllowlist(nil) })
+
+	envLog := filepath.Join(t.TempDir(), "probe-env.txt")
+	fakePi := filepath.Join(t.TempDir(), "fake-pi")
+	script := fmt.Sprintf("#!/bin/sh\nenv > %q\necho 'OK'\n", envLog)
+	require.NoError(t, os.WriteFile(fakePi, []byte(script), 0o700))
+
+	t.Setenv("ALLOWED_CHECK_VAR", "keep-me")
+	t.Setenv("BLOCKED_CHECK_VAR", "hide-me")
+
+	cfg := fmt.Sprintf("pi_cmd = %q\nagent_env_allowlist = [\"ALLOWED_CHECK_VAR\"]\n", fakePi)
+	clitest.SetupConfigEnv(t, cfg+missingGooseConfig(t), "")
+
+	cmd := CheckAgentsCmd()
+	cmd.SetArgs([]string{"--agent", "pi", "--timeout", "10"})
+	_ = clitest.CaptureOutput(t, cmd.Execute)
+
+	got, err := os.ReadFile(envLog)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "ALLOWED_CHECK_VAR=keep-me")
+	assert.NotContains(t, string(got), "BLOCKED_CHECK_VAR")
 }
