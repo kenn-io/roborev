@@ -939,16 +939,16 @@ func HooksDir(ctx context.Context, root string) (string, error) {
 }
 
 func isHuskyWrapperDir(dir string) bool {
-	return filepath.Base(dir) == "_" && isHuskyDir(filepath.Dir(dir))
-}
-
-func isHuskyDir(dir string) bool {
-	return filepath.Base(dir) == ".husky"
+	if filepath.Base(dir) != "_" || filepath.Base(filepath.Dir(dir)) != ".husky" {
+		return false
+	}
+	wrapper, err := os.ReadFile(filepath.Join(dir, "post-commit"))
+	return err == nil && strings.HasSuffix(strings.TrimSpace(string(wrapper)), `/h"`)
 }
 
 func shellHookInDir(dir, content string) bool {
 	// Husky invokes user scripts with sh, even without a shebang.
-	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir) && !strings.ContainsRune(content, 0))
+	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyWrapperDir(filepath.Join(dir, "_")))
 }
 
 func referencesRoborev(content string) bool {
