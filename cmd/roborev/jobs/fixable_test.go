@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func TestListFixable(t *testing.T) {
 	}
 	compact := func(j *storage.ReviewJob) { j.JobType = storage.JobTypeCompact }
 	fromClone := func(j *storage.ReviewJob) { j.RepoPath = otherClone }
-	clitest.NewMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+	jobs := []storage.ReviewJob{
 		job(rebased, "feature", missingSHA, nil),
 		job(branchlessOther, "", otherSHA, nil),
 		job(branchlessHere, "(none)", featureSHA, nil),
@@ -66,6 +67,11 @@ func TestListFixable(t *testing.T) {
 		job(unpulled, "feature", unpulledSHA, func(j *storage.ReviewJob) { j.Source = storage.JobSourceCIBranch }),
 		job(cloneMissing, "feature", missingSHA, fromClone),
 		job(cloneHere, "feature", "HEAD~1..."+featureSHA, fromClone),
+	}
+	var query url.Values
+	clitest.NewMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		clitest.WriteJobs(w, jobs)
 	}).Build()
 
 	list := func(t *testing.T) (ids []int64, stderr string) {
@@ -96,6 +102,11 @@ func TestListFixable(t *testing.T) {
 	}
 
 	ids, stderr := list(t)
+	assert.Equal(t, "done", query.Get("status"))
+	assert.Equal(t, "false", query.Get("closed"))
+	assert.Equal(t, "true", query.Get("shared_history"))
+	assert.Equal(t, "0", query.Get("limit"))
+	assert.Empty(t, query.Get("branch"))
 	assert.ElementsMatch(t, []int64{rebased, branchlessHere, branchlessDirty, compactHere, cloneHere}, ids)
 	assert.Contains(t, stderr, "Skipped 1 default-branch review")
 

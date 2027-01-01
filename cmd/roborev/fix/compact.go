@@ -283,7 +283,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 }
 
 // waitForConsolidation waits for a consolidation job to complete.
-func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, opts compactOptions) error {
+func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, opts compactOptions) (*storage.Review, error) {
 	timeout := opts.timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -303,16 +303,16 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 			if output != nil {
 				fmt.Fprintln(output)
 			}
-			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", session.FollowupCommand(ep), jobID)
+			return nil, fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", session.FollowupCommand(ep), jobID)
 		}
-		return fmt.Errorf("verification failed: %w", err)
+		return nil, fmt.Errorf("verification failed: %w", err)
 	}
 
 	if output != nil && review.Output != "" && review.Job != nil && review.Job.IsReadableReview() {
 		session.ReportActionOutput(output, telemetry.EventReviewViewed)
 	}
 
-	return nil
+	return review, nil
 }
 
 // runCompact verifies and consolidates open review findings.
@@ -522,13 +522,18 @@ func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, op
 	}
 	var errs []error
 	for _, id := range ids {
-		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {
+		review, err := waitForConsolidation(ctx, cmd, id, opts)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("job %d: %w", id, err))
 			continue
 		}
 		if !opts.quiet {
 			cmd.Printf("\nConsolidated review created: job %d\n", id)
-			cmd.Printf("Fix with: the roborev-fix skill on job %d in your coding agent\n", id)
+			where := ""
+			if review.Job != nil && review.Job.Branch != "" {
+				where = ", in a checkout of " + cli.SanitizeLine(review.Job.Branch)
+			}
+			cmd.Printf("Fix with: the roborev-fix skill on job %d in your coding agent%s\n", id, where)
 		}
 	}
 	return errors.Join(errs...)

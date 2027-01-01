@@ -33,7 +33,8 @@ func TestCoreActionCompactWait(t *testing.T) {
 			cmd.SetContext(t.Context())
 			cmd.SetOut(&out)
 			session.CLIOutputIsTerminal = func(w io.Writer) bool { return w == nil || w == &out }
-			require.NoError(t, waitForConsolidation(t.Context(), cmd, 1, compactOptions{quiet: mode == "quiet"}))
+			_, err := waitForConsolidation(t.Context(), cmd, 1, compactOptions{quiet: mode == "quiet"})
+			require.NoError(t, err)
 			if mode == "quiet" {
 				assert.Empty(t, out.String())
 			} else {
