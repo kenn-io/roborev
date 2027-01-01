@@ -71,6 +71,20 @@ var SchemaMigrations = []schemaMigration{
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
 	{32, "review close timestamps", migrateReviewCloseTimestamps},
 	{33, "cross-machine sync push indexes", migrateCrossMachineSyncPushIndexes},
+	{34, "local rebase sync preservation", migrateLocalRebaseMarker},
+}
+
+func migrateLocalRebaseMarker(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "remapped_locally")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN remapped_locally INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateCrossMachineSyncPushIndexes(ctx context.Context, db *DB) error {

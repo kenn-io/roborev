@@ -499,6 +499,7 @@ type JobSyncMark struct {
 	SourceMachineID uuid.UUID
 	ID              int64
 	GitRef          string // git_ref from the pushed snapshot
+	Branch          string // branch from the pushed snapshot ("" when NULL)
 	UpdatedAt       string // raw updated_at string from the pushed snapshot
 	TokenUsage      string // token_usage from the pushed snapshot ("" when NULL)
 	Status          string // status from the pushed snapshot (always terminal)
@@ -523,6 +524,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 		SourceMachineID: j.SourceMachineID,
 		ID:              j.ID,
 		GitRef:          j.GitRef,
+		Branch:          j.Branch,
 		UpdatedAt:       j.UpdatedAtRaw,
 		TokenUsage:      j.TokenUsage,
 		Status:          j.Status,
@@ -579,13 +581,15 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(
-		`UPDATE review_jobs SET synced_at = ?
+		`UPDATE review_jobs
+		 SET synced_at = ?,
+		     remapped_locally = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id') THEN 0 ELSE remapped_locally END
 		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
 		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ? AND attempt_dropped = ?
 		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
 		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
 		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
-		   AND rubric_sha256 IS ? AND git_ref = ?`)
+		   AND rubric_sha256 IS ? AND git_ref = ? AND COALESCE(branch, '') = ?`)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
@@ -598,7 +602,7 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 		}
 		if _, err := stmt.Exec(
 			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked, m.AttemptDropped,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256, m.GitRef,
+			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256, m.GitRef, m.Branch,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
 		}
@@ -979,6 +983,7 @@ var pulledJobUpdates = []struct{ col, expr string }{
 	{"panel_member_config_json", "excluded.panel_member_config_json"},
 	{"non_voting", "excluded.non_voting"},
 	{"rubric_sha256", "excluded.rubric_sha256"},
+	{"remapped_locally", "excluded.remapped_locally"},
 	{"updated_at", "excluded.updated_at"},
 }
 
@@ -994,16 +999,21 @@ var upsertPulledJobSQL = func() string {
 			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
 			worktree_path, source, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
-			source_machine_id, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			source_machine_id, remapped_locally, updated_at, synced_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			` + strings.Join(set, ",\n\t\t\t") + `,
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
 			synced_at = ?
-		WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
-			OR ` + storage.SqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + storage.SqliteNormalizedTimestampExpr("excluded.updated_at") + `)
-		AND NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
+		WHERE NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
 }()
+
+func shouldKeepLocalRemap(attemptOrder int, localRemapped bool, localPatchID, incomingPatchID string) bool {
+	if attemptOrder != 0 || !localRemapped {
+		return false
+	}
+	return localPatchID == "" || incomingPatchID == "" || localPatchID == incomingPatchID
+}
 
 func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID int64, commitID *int64) (bool, error) {
 	now := storage.PreciseTimestampAt(time.Now())
@@ -1011,21 +1021,55 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	if err != nil {
 		return false, err
 	}
-	var enqueuedAt string
+	var enqueuedAt, localGitRef, localPatchID, localBranch, localStatus string
 	var localID int64
+	var localCommitID sql.NullInt64
 	var sourceMachineID uuid.UUID
 	var localReviewUUID sql.NullString
-	var pendingReview bool
+	var pendingReview, localRemapped bool
 	err = s.queryRow(ctx, `SELECT j.id, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'), rv.uuid,
-		COALESCE(rv.id IS NOT NULL AND rv.synced_at IS NULL, 0)
+		COALESCE(rv.id IS NOT NULL AND rv.synced_at IS NULL, 0),
+		COALESCE(j.git_ref, ''), j.commit_id, COALESCE(j.patch_id, ''), COALESCE(j.branch, ''), j.remapped_locally, COALESCE(j.status, '')
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`, j.UUID).
-		Scan(&localID, &enqueuedAt, &sourceMachineID, &localReviewUUID, &pendingReview)
+		Scan(&localID, &enqueuedAt, &sourceMachineID, &localReviewUUID, &pendingReview,
+			&localGitRef, &localCommitID, &localPatchID, &localBranch, &localRemapped, &localStatus)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("find pulled job attempt: %w", err)
 	}
 	attemptOrder := compareJobAttempts(storage.ParseSQLiteTime(enqueuedAt), sourceMachineID, j.EnqueuedAt, j.SourceMachineID)
 	if err == nil && attemptOrder > 0 {
 		return false, nil
+	}
+	effectiveGitRef := j.GitRef
+	effectiveCommitID := commitID
+	effectivePatchID := j.PatchID
+	effectiveBranch := j.Branch
+	effectiveStatus := j.Status
+	effectiveRemapped := false
+	if localID != 0 && attemptOrder == 0 {
+		if effectiveBranch == "" && localBranch != "" {
+			effectiveBranch = localBranch
+		}
+		// applied and rebased are local-only fix states; PostgreSQL stores done.
+		// Preserve them across same-attempt metadata updates (such as branch or
+		// token-usage backfills), while still allowing a newer attempt to replace them.
+		if (localStatus == string(storage.JobStatusApplied) || localStatus == string(storage.JobStatusRebased)) &&
+			j.Status == string(storage.JobStatusDone) {
+			effectiveStatus = localStatus
+		}
+		if shouldKeepLocalRemap(attemptOrder, localRemapped, localPatchID, j.PatchID) {
+			effectiveGitRef = localGitRef
+			if localCommitID.Valid {
+				cid := localCommitID.Int64
+				effectiveCommitID = &cid
+			} else {
+				effectiveCommitID = nil
+			}
+			if localPatchID != "" {
+				effectivePatchID = localPatchID
+			}
+			effectiveRemapped = true
+		}
 	}
 	keepReview := false
 	if localID != 0 && attemptOrder < 0 && (j.Status == "done" || j.Status == "applied" || j.Status == "rebased") {
@@ -1037,13 +1081,13 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		}
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
 	}
-	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, commitID, j.GitRef, storage.NullString(j.Branch), storage.NullString(j.SessionID), storage.NullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, storage.NullString(j.Model), storage.NullString(j.Provider), storage.NullString(j.RequestedModel), storage.NullString(j.RequestedProvider), j.Reasoning, j.JobType,
-		j.ReviewType, storage.NullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.AttemptDropped, j.EnqueuedAt.Format(time.RFC3339Nano),
+	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, effectiveCommitID, effectiveGitRef, storage.NullString(effectiveBranch), storage.NullString(j.SessionID), storage.NullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, storage.NullString(j.Model), storage.NullString(j.Provider), storage.NullString(j.RequestedModel), storage.NullString(j.RequestedProvider), j.Reasoning, j.JobType,
+		j.ReviewType, storage.NullString(effectivePatchID), effectiveStatus, j.Agentic, j.AgentInvoked, j.AttemptDropped, j.EnqueuedAt.Format(time.RFC3339Nano),
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
 		storage.NullString(dirtyFilesJSON), storage.NullString(j.Error), storage.NullString(j.TokenUsage),
 		storage.NullString(j.WorktreePath), storage.NullString(j.Source), storage.NormalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
 		j.PanelRunUUID, storage.NullString(j.PanelRole), storage.NullString(j.PanelName), storage.NullString(j.PanelMemberName), j.PanelMemberIndex, storage.NullString(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
-		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.Attempts.Active[localID] != nil, now, attemptOrder < 0)
+		j.SourceMachineID, effectiveRemapped, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.Attempts.Active[localID] != nil, now)
 	if err != nil {
 		return false, err
 	}

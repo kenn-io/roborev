@@ -617,3 +617,28 @@ func TestReviewCloseTimestampsMigrationBackfill(t *testing.T) {
 	check(jobs[4].ID, "2026-06-01T10:12:00Z", machineID)
 	check(jobs[5].ID, "2026-06-01 10:09:01", machineID)
 }
+
+func TestLocalRebaseMarkerMigration(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openDBAtVersion(t, 33)
+	peerID := testUUID("v34-peer")
+
+	repo := createLegacyRepo(t, db, "/synthetic/v34-rebase")
+	c1 := createCommit(t, db, repo.ID, "v34-sha-1")
+	res, err := db.ExecContext(t.Context(), `
+		INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, status, job_type, patch_id, uuid, source_machine_id, synced_at, updated_at)
+		VALUES (?, ?, 'v34-sha-1', 'test', 'done', 'review', 'patch-1', ?, ?, '2026-06-01T10:00:00Z', '2026-06-01T10:05:00Z')
+	`, repo.ID, c1.ID, testUUID("v34-sha-1"), peerID)
+	require.NoError(t, err)
+	jobID, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+	// Rerunning the migration helper must be idempotent.
+	require.NoError(t, migrateLocalRebaseMarker(t.Context(), db))
+
+	var got bool
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT remapped_locally FROM review_jobs WHERE id = ?`, jobID).Scan(&got))
+	assert.False(got, "pre-upgrade rows must default to 0 to avoid clock-skew false positives")
+}

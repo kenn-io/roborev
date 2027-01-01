@@ -219,3 +219,201 @@ func TestMovingAReviewKeepsItsCommentsSyncable(t *testing.T) {
 		})
 	}
 }
+
+func TestUpsertPulledJobPreservesLocalRebaseForSameAttemptAndPatch(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	h := newSyncTestHelper(t)
+
+	owner := storagetest.TestUUID("owner-machine")
+	enqueued := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	jobUUID := storagetest.TestUUID("rebased-foreign-job")
+	origCommit := storagetest.CreateCommit(t, h.db, h.repo.ID, "sha-orig")
+
+	pulled := PulledJob{
+		UUID:            jobUUID,
+		RepoIdentity:    h.repo.Identity,
+		CommitSHA:       "sha-orig",
+		GitRef:          "sha-orig",
+		PatchID:         "patch-abc",
+		Agent:           "test",
+		JobType:         storage.JobTypeReview,
+		Status:          "done",
+		EnqueuedAt:      enqueued,
+		UpdatedAt:       enqueued,
+		SourceMachineID: owner,
+	}
+	require.NoError(t, UpsertPulledJob(h.db, pulled, h.repo.ID, &origCommit.ID))
+
+	// Locally rebase the imported job on this machine.
+	moved, _, err := h.db.RemapJob(h.repo.ID, "sha-orig", "sha-local-rebased", "patch-abc", "Alice", "Rebased", enqueued.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, 1, moved)
+
+	var localCommitID int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT commit_id FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&localCommitID))
+	require.NotEqual(t, origCommit.ID, localCommitID)
+
+	// Unchanged replay with the same server timestamp is a no-op and keeps the local rebase.
+	changed, err := upsertPulledJob(h.db, pulled, h.repo.ID, &origCommit.ID)
+	require.NoError(t, err)
+	assert.False(changed, "unchanged replay after local rebase must not report a pull change")
+
+	// A prompt-only server correction with a newer server timestamp (even if older
+	// than local wall clock) still applies while keeping the local rebase.
+	promptFix := pulled
+	promptFix.Prompt = "corrected prompt"
+	promptFix.UpdatedAt = enqueued.Add(2 * time.Minute)
+	changed, err = upsertPulledJob(h.db, promptFix, h.repo.ID, &origCommit.ID)
+	require.NoError(t, err)
+	assert.True(changed)
+	var jobID int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&jobID))
+	reloaded, err := h.db.GetJobByID(jobID)
+	require.NoError(t, err)
+	assert.Equal("corrected prompt", reloaded.Prompt)
+	assert.Equal("sha-local-rebased", reloaded.GitRef)
+
+	// Same-attempt metadata update (token_usage) applies while keeping the local rebase.
+	withCost := promptFix
+	withCost.TokenUsage = `{"cost_usd":1.25,"has_cost":true}`
+	withCost.UpdatedAt = enqueued.Add(3 * time.Minute)
+	changed, err = upsertPulledJob(h.db, withCost, h.repo.ID, &origCommit.ID)
+	require.NoError(t, err)
+	assert.True(changed)
+
+	var gotRef, gotCost string
+	var gotCommitID int64
+	var gotRemapped bool
+	require.NoError(t, h.db.QueryRowContext(t.Context(),
+		`SELECT git_ref, commit_id, COALESCE(token_usage, ''), remapped_locally FROM review_jobs WHERE uuid = ?`, jobUUID).
+		Scan(&gotRef, &gotCommitID, &gotCost, &gotRemapped))
+	assert.Equal("sha-local-rebased", gotRef)
+	assert.Equal(localCommitID, gotCommitID)
+	assert.JSONEq(withCost.TokenUsage, gotCost)
+	assert.True(gotRemapped)
+
+	// A newer attempt from the owner replaces the local rebase and clears remapped_locally.
+	rerunCommit := storagetest.CreateCommit(t, h.db, h.repo.ID, "sha-rerun")
+	rerun := withCost
+	rerun.GitRef = "sha-rerun"
+	rerun.CommitSHA = "sha-rerun"
+	rerun.EnqueuedAt = enqueued.Add(10 * time.Minute)
+	rerun.UpdatedAt = enqueued.Add(10 * time.Minute)
+	changed, err = upsertPulledJob(h.db, rerun, h.repo.ID, &rerunCommit.ID)
+	require.NoError(t, err)
+	assert.True(changed)
+
+	require.NoError(t, h.db.QueryRowContext(t.Context(),
+		`SELECT git_ref, commit_id, remapped_locally FROM review_jobs WHERE uuid = ?`, jobUUID).
+		Scan(&gotRef, &gotCommitID, &gotRemapped))
+	assert.Equal("sha-rerun", gotRef)
+	assert.Equal(rerunCommit.ID, gotCommitID)
+	assert.False(gotRemapped)
+}
+
+func TestUpdateJobBranchMarksOwnedJobForSync(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	h := newSyncTestHelper(t)
+
+	// Owned job with empty branch: UpdateJobBranch marks it pending for sync.
+	owned := h.createCompletedJob("branch-owned-sha")
+	_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = NULL WHERE id = ?`, owned.ID)
+	require.NoError(t, err)
+	require.NoError(t, MarkJobSynced(h.db, owned.ID))
+
+	pending, err := GetJobsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	assert.Empty(pending)
+
+	affected, err := h.db.UpdateJobBranch(owned.ID, "feat/backfilled")
+	require.NoError(t, err)
+	assert.Equal(int64(1), affected)
+
+	pending, err = GetJobsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal("feat/backfilled", pending[0].Branch)
+
+	// Concurrent branch backfill must prevent a stale empty-branch snapshot from marking synced.
+	staleMark := NewJobSyncMark(pending[0])
+	staleMark.Branch = ""
+	require.NoError(t, MarkJobsSynced(h.db, []JobSyncMark{staleMark}))
+	stillPending, err := GetJobsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	assert.Len(stillPending, 1)
+
+	// Imported job with empty branch: UpdateJobBranch keeps synced_at intact
+	// and a subsequent same-attempt pull with empty branch preserves it.
+	owner := storagetest.TestUUID("branch-remote-owner")
+	enqueued := time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC)
+	foreignUUID := storagetest.TestUUID("branch-foreign-job")
+	pulled := PulledJob{
+		UUID:            foreignUUID,
+		RepoIdentity:    h.repo.Identity,
+		GitRef:          "branch-foreign-sha",
+		Agent:           "test",
+		JobType:         storage.JobTypeReview,
+		Status:          "done",
+		EnqueuedAt:      enqueued,
+		UpdatedAt:       enqueued,
+		SourceMachineID: owner,
+	}
+	require.NoError(t, UpsertPulledJob(h.db, pulled, h.repo.ID, nil))
+	var foreignID int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, foreignUUID).Scan(&foreignID))
+
+	affected, err = h.db.UpdateJobBranch(foreignID, "feat/local-branch")
+	require.NoError(t, err)
+	assert.Equal(int64(1), affected)
+
+	pulled.TokenUsage = `{"cost_usd":0.5,"has_cost":true}`
+	pulled.UpdatedAt = enqueued.Add(time.Minute)
+	changed, err := upsertPulledJob(h.db, pulled, h.repo.ID, nil)
+	require.NoError(t, err)
+	assert.True(changed)
+
+	var gotBranch string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT COALESCE(branch, '') FROM review_jobs WHERE id = ?`, foreignID).Scan(&gotBranch))
+	assert.Equal("feat/local-branch", gotBranch, "empty incoming branch must not erase local branch on same-attempt pull")
+
+	// Same-attempt branch backfill from the owner must apply to locally
+	// applied/rebased fix jobs without downgrading their local status to done.
+	for _, localState := range []storage.JobStatus{storage.JobStatusApplied, storage.JobStatusRebased} {
+		t.Run("preserves_"+string(localState), func(t *testing.T) {
+			fixUUID := storagetest.TestUUID("fix-" + string(localState))
+			fixPull := PulledJob{
+				UUID:            fixUUID,
+				RepoIdentity:    h.repo.Identity,
+				GitRef:          "fix-sha-" + string(localState),
+				Agent:           "test",
+				JobType:         storage.JobTypeFix,
+				Status:          string(storage.JobStatusDone),
+				EnqueuedAt:      enqueued,
+				UpdatedAt:       enqueued,
+				SourceMachineID: owner,
+			}
+			require.NoError(t, UpsertPulledJob(h.db, fixPull, h.repo.ID, nil))
+			var fixID int64
+			require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, fixUUID).Scan(&fixID))
+			if localState == storage.JobStatusApplied {
+				require.NoError(t, h.db.MarkJobApplied(fixID))
+			} else {
+				require.NoError(t, h.db.MarkJobRebased(fixID))
+			}
+
+			// Branch backfill arrives both in a later second and with status=done.
+			fixPull.Branch = "feat/fix-branch"
+			fixPull.UpdatedAt = time.Now().UTC().Add(2 * time.Second)
+			changed, err := upsertPulledJob(h.db, fixPull, h.repo.ID, nil)
+			require.NoError(t, err)
+			assert.True(changed)
+
+			gotJob, err := h.db.GetJobByID(fixID)
+			require.NoError(t, err)
+			assert.Equal(localState, gotJob.Status, "same-attempt metadata backfill must not reset local fix status")
+			assert.Equal("feat/fix-branch", gotJob.Branch)
+		})
+	}
+}

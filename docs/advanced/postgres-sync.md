@@ -104,7 +104,8 @@ without exposing the host, user, password, or database.
 
 ## What Gets Synced
 
-- Completed jobs (done, failed, canceled)
+- Completed jobs (done, failed, canceled), preserving locally rebased commit
+    mappings across same-attempt pulls and syncing backfilled branch names
 - Reviews with closed/open state, resolved by the newest change timestamp so a
     late offline close does not undo a newer reopen from another machine
 - Responses/notes

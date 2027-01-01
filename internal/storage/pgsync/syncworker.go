@@ -1840,18 +1840,30 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 		return err
 	}
 	var owner int64
-	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&owner)
+	var enqueuedAt, localPatchID string
+	var sourceMachineID uuid.UUID
+	var localRemapped bool
+	err := s.queryRow(ctx, `
+		SELECT repo_id, enqueued_at, COALESCE(source_machine_id, '00000000-0000-0000-0000-000000000000'),
+		       COALESCE(patch_id, ''), remapped_locally
+		FROM review_jobs WHERE uuid = ?`, j.UUID).
+		Scan(&owner, &enqueuedAt, &sourceMachineID, &localPatchID, &localRemapped)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return s.finishRow(false, fmt.Errorf("find job owner: %w", err))
 	}
+	keepLocalRemap := err == nil && shouldKeepLocalRemap(
+		compareJobAttempts(storage.ParseSQLiteTime(enqueuedAt), sourceMachineID, j.EnqueuedAt, j.SourceMachineID),
+		localRemapped, localPatchID, j.PatchID,
+	)
 	repoID, err := s.resolvePulledRepo(ctx, storage.NewRepoIdentity(j.RepoIdentity, j.RepoIdentitySource), owner)
 	if err != nil {
 		return s.finishRow(false, fmt.Errorf("get or create repo: %w", err))
 	}
 
-	// Get or create commit if we have one
+	// Get or create commit unless this pull preserves a local rebase mapping
+	// for the same attempt and patch, avoiding orphan commit rows.
 	var commitID *int64
-	if j.CommitSHA != "" {
+	if j.CommitSHA != "" && !keepLocalRemap {
 		id, changed, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp)
 		if err != nil {
 			return s.finishRow(false, fmt.Errorf("get or create commit: %w", err))
