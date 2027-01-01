@@ -3,6 +3,7 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,7 +16,9 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -958,6 +961,71 @@ members = ["general"]
 	require.Len(t, captured, 1)
 	req := <-captured
 	assert.Contains(t, req.DiffContent, "+safe = False")
+
+	// When an experiment uses a partial rollout and the daemon stores a
+	// different repository identity than the current remote, dirty diff capture
+	// must use the daemon's stored identity so it matches panel assignment.
+	branchName := git.GetCurrentBranch(repo.Dir)
+	repoCfg, rawRepoCfg, err := config.LoadRepoConfigWithRaw(repo.Dir)
+	require.NoError(t, err)
+	var storedIdentity, localIdentity string
+	for i := range 200 {
+		cand := fmt.Sprintf("https://example.com/org/repo-%d", i)
+		sel, selErr := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+			Workflow: config.ExperimentWorkflowReview,
+			Subject:  config.ExperimentSubject{Repository: cand, Branch: branchName},
+			Global: &config.Config{Experiments: map[string]config.ExperimentDefinition{
+				"partial_sec": {
+					Enabled:   new(true),
+					Ratio:     new(0.5),
+					Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+					Config:    map[string]any{"review": map[string]any{"default_panel": "with_sec"}},
+				},
+			}},
+			Repo:    repoCfg,
+			RawRepo: rawRepoCfg,
+		})
+		require.NoError(t, selErr)
+		if sel.Assignment != nil && sel.Assignment.Arm == "experiment" && storedIdentity == "" {
+			storedIdentity = cand
+		}
+		if sel.Assignment != nil && sel.Assignment.Arm == "default" && localIdentity == "" {
+			localIdentity = cand
+		}
+		if storedIdentity != "" && localIdentity != "" {
+			break
+		}
+	}
+	require.NotEmpty(t, storedIdentity)
+	require.NotEmpty(t, localIdentity)
+
+	repo.RunGit("remote", "add", "origin", localIdentity)
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`
+[experiments.partial_sec]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.partial_sec.config.review]
+default_panel = "with_sec"
+`), 0o600))
+	mux.HandleFunc("/api/repos/resolve", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tracked": true,
+			"repo": map[string]any{
+				"root_path": repo.Dir,
+				"identity":  storedIdentity,
+				"name":      "test-repo",
+			},
+		})
+	})
+
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.NoError(t, err)
+	require.Len(t, captured, 1)
+	req2 := <-captured
+	assert.Contains(t, req2.DiffContent, "+safe = False", "dirty capture must follow daemon's stored repo identity for experiment bucketing")
 }
 
 func TestReviewDirtyExcludedLocalKataFile(t *testing.T) {

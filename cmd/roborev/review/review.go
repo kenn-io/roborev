@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 // describeEnqueue formats the post-enqueue confirmation line. The
@@ -724,18 +725,25 @@ func dirtyDiffReviewType(
 	if err != nil {
 		repoRoot = root
 	}
-	repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
-	if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
-		Workflow: config.ExperimentWorkflowReview,
-		Subject: config.ExperimentSubject{
-			Repository: repoIdentity,
-			Branch:     branchName,
-		},
-		Global:  cfg,
-		Repo:    repoCfg,
-		RawRepo: rawRepoCfg,
-	}); err == nil {
-		repoCfg = selection.RepoConfig
+	if cfg != nil && len(cfg.Experiments) > 0 {
+		repoIdentity, _ := config.ResolveRepoIdentitySource(repoRoot, nil)
+		if resp, err := lifecycle.GetDaemonEndpoint().APIClient(5*time.Second).ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
+			Query: &generated.ResolveRepoQuery{Path: new(repoRoot)},
+		}); err == nil && resp.Tracked && resp.Repo != nil && resp.Repo.Identity != "" {
+			repoIdentity = resp.Repo.Identity
+		}
+		if selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+			Workflow: config.ExperimentWorkflowReview,
+			Subject: config.ExperimentSubject{
+				Repository: repoIdentity,
+				Branch:     branchName,
+			},
+			Global:  cfg,
+			Repo:    repoCfg,
+			RawRepo: rawRepoCfg,
+		}); err == nil {
+			repoCfg = selection.RepoConfig
+		}
 	}
 	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
 	panelName := config.SelectPanelName(panel, "", merged)
