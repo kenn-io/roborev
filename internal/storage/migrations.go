@@ -69,6 +69,49 @@ var SchemaMigrations = []schemaMigration{
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
+	{32, "review close timestamps", migrateReviewCloseTimestamps},
+}
+
+func migrateReviewCloseTimestamps(ctx context.Context, db *DB) error {
+	for _, col := range []string{"closed_updated_at", "closed_updated_by_machine_id"} {
+		exists, err := hasColumn(ctx, db, "reviews", col)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE reviews ADD COLUMN "+col+" TEXT"); err != nil {
+				return err
+			}
+		}
+	}
+	var hasLegacyReviews bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_reviews')`).Scan(&hasLegacyReviews); err != nil {
+		return err
+	}
+	// Backfill every pre-upgrade review so pre-upgrade reopens (including
+	// already-synced owner reopens) retain their causal timestamp against older
+	// cached closes. Keep resolved legacy conversions on open reviews at
+	// created_at so a conversion does not masquerade as a newer reopen.
+	closeAtExpr := `COALESCE(updated_at, created_at)`
+	if hasLegacyReviews {
+		closeAtExpr = `CASE
+			WHEN closed = 0 AND EXISTS (
+				SELECT 1 FROM legacy_reviews l
+				WHERE l.uuid = reviews.uuid
+				  AND l.resolved_at IS NOT NULL
+				  AND ` + SqliteNormalizedTimestampExpr("reviews.updated_at") + ` <= ` + SqliteNormalizedTimestampExpr("l.resolved_at") + `
+			)
+			THEN created_at
+			ELSE COALESCE(updated_at, created_at)
+		END`
+	}
+	_, err := db.ExecContext(ctx, `
+		UPDATE reviews
+		SET closed_updated_at = `+closeAtExpr+`,
+		    closed_updated_by_machine_id = updated_by_machine_id
+		WHERE closed_updated_at IS NULL
+	`)
+	return err
 }
 
 func migrateMissingLookupIndexes(ctx context.Context, db *DB) error {

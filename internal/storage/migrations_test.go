@@ -524,3 +524,62 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.False(t, ParseSQLiteTime(next).After(time.Now()))
 	}
 }
+
+func TestReviewCloseTimestampsMigrationBackfill(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openDBAtVersion(t, 31)
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/close-v32", 4)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+
+	// Create legacy_reviews table as an upgraded pre-v32 DB would have.
+	_, err = db.ExecContext(t.Context(), `
+		CREATE TABLE IF NOT EXISTS legacy_reviews (
+			archive_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			uuid TEXT UNIQUE,
+			resolved_at TEXT
+		)`)
+	require.NoError(t, err)
+
+	closedUUID := testUUID("v32-closed")
+	reopenedUUID := testUUID("v32-owner-reopened")
+	convertedUUID := testUUID("v32-converted")
+	reopenedAfterConvUUID := testUUID("v32-reopened-after-conv")
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO reviews (job_id, agent, output, closed, uuid, updated_at, updated_by_machine_id, created_at, synced_at)
+		VALUES
+			(?, 'test', 'closed', 1, ?, '2026-06-01T10:05:00Z', ?, '2026-06-01 10:00:00', '2026-06-01T10:05:01Z'),
+			(?, 'test', 'reopened by owner', 0, ?, '2026-06-01T10:08:00Z', ?, '2026-06-01 10:00:00', '2026-06-01T10:08:01Z'),
+			(?, 'test', 'converted legacy', 0, ?, '2026-06-01T10:09:00Z', ?, '2026-06-01 10:00:00', '2026-06-01T10:09:01Z'),
+			(?, 'test', 'reopened after conversion', 0, ?, '2026-06-01T10:12:00Z', ?, '2026-06-01 10:00:00', '2026-06-01T10:12:01Z')
+	`, jobs[0].ID, closedUUID, machineID,
+		jobs[1].ID, reopenedUUID, machineID,
+		jobs[2].ID, convertedUUID, machineID,
+		jobs[3].ID, reopenedAfterConvUUID, machineID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO legacy_reviews (uuid, resolved_at)
+		VALUES (?, '2026-06-01T10:09:00Z'), (?, '2026-06-01T10:09:00Z')
+	`, convertedUUID, reopenedAfterConvUUID)
+	require.NoError(t, err)
+
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+	require.NoError(t, migrateReviewCloseTimestamps(t.Context(), db))
+
+	check := func(jobID int64, wantAt string) {
+		t.Helper()
+		var gotAt, gotBy sql.NullString
+		require.NoError(t, db.QueryRowContext(t.Context(),
+			`SELECT closed_updated_at, closed_updated_by_machine_id FROM reviews WHERE job_id = ?`, jobID,
+		).Scan(&gotAt, &gotBy))
+		assert.True(gotAt.Valid)
+		assert.Equal(wantAt, gotAt.String)
+		assert.True(gotBy.Valid)
+		assert.Equal(machineID.String(), gotBy.String)
+	}
+	check(jobs[0].ID, "2026-06-01T10:05:00Z")
+	check(jobs[1].ID, "2026-06-01T10:08:00Z")
+	check(jobs[2].ID, "2026-06-01 10:00:00")
+	check(jobs[3].ID, "2026-06-01T10:12:00Z")
+}
