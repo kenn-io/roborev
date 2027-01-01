@@ -943,11 +943,7 @@ func isHuskyWrapperDir(dir string) bool {
 }
 
 func isHuskyDir(dir string) bool {
-	if filepath.Base(dir) != ".husky" {
-		return false
-	}
-	wrapper, err := os.ReadFile(filepath.Join(dir, "_", "post-commit"))
-	return err == nil && strings.HasSuffix(strings.TrimSpace(string(wrapper)), `/h"`)
+	return filepath.Base(dir) == ".husky"
 }
 
 func shellHookInDir(dir, content string) bool {
