@@ -179,7 +179,9 @@ func (s *Server) humaDeleteRepo(ctx context.Context, input *DeleteRepoInput) (*s
 		return nil, repoManagementError(err)
 	}
 	if input.Body.Cascade {
-		joblog.RemoveJobLogs(jobIDs)
+		if err := joblog.RemoveJobLogs(jobIDs); err != nil {
+			return nil, huma.Error500InternalServerError(fmt.Sprintf("delete repo job logs: %v", err))
+		}
 	}
 	return &struct{}{}, nil
 }

@@ -2841,6 +2841,16 @@ func (s *Server) humaRerunJob(
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	effectiveAgent := cmp.Or(rerunOpts.Agent, job.Agent)
+	effectiveModel := cmp.Or(rerunOpts.Model, job.Model, job.RequestedModel)
+	if err := agent.ValidateModelSpec(effectiveAgent, effectiveModel); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	effectiveBackupAgent := cmp.Or(rerunOpts.BackupAgent, job.BackupAgent)
+	effectiveBackupModel := cmp.Or(rerunOpts.BackupModel, job.BackupModel)
+	if err := agent.ValidateModelSpec(effectiveBackupAgent, effectiveBackupModel); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
 		// Keep the scheduler from overwriting the watch added by the rerun.
 		s.scheduleRetryMu.Lock()
@@ -3546,6 +3556,12 @@ func (s *Server) resolveSingleAgent(
 	model := resolution.ModelForSelectedAgent(agentName, in.requestedModel)
 	if override := config.ResolveAnalyzeModelOverrideFromConfig(in.repoCfg, in.cfg, in.descriptor.AnalysisType, in.workflow, in.reasoning); in.analysisAgent != "" && resolution.AgentMatches(agentName, in.analysisAgent) && override != "" && in.requestedModel == "" {
 		model = override
+	}
+	if err := agent.ValidateModelSpec(agentName, model); err != nil {
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
+	}
+	if err := agent.ValidateModelSpec(backupAgent, backupModel); err != nil {
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
 	return resolvedSingleAgent{
 		Agent:       agentName,

@@ -277,6 +277,9 @@ func suppliedPanelJobOpts(descriptor cipoll.TargetDescriptor, req daemonapi.Enqu
 	if err := agent.ValidateModelSpec(execution.Agent, execution.Model); err != nil {
 		return storage.EnqueueOpts{}, err
 	}
+	if err := agent.ValidateModelSpec(execution.BackupAgent, execution.BackupModel); err != nil {
+		return storage.EnqueueOpts{}, err
+	}
 	opts := descriptor.BaseOpts()
 	opts.Agent, opts.Model, opts.Provider, opts.Reasoning = execution.Agent, execution.Model, strings.TrimSpace(req.Provider), reasoning
 	opts.RequestedModel, opts.RequestedProvider = strings.TrimSpace(req.Model), opts.Provider

@@ -35,4 +35,23 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 
 	var nilCfg *Config
 	assert.Empty(t, nilCfg.DaemonSecretEnvKeys())
+
+	// Path-based github_app_private_key must not strip HOME or directory vars.
+	pathCfg := &Config{
+		CI: CIConfig{
+			GitHubAppConfig: GitHubAppConfig{
+				GitHubAppPrivateKey: "$HOME/.config/review/app.pem",
+			},
+		},
+	}
+	assert.Empty(t, pathCfg.DaemonSecretEnvKeys())
+
+	customPathCfg := &Config{
+		CI: CIConfig{
+			GitHubAppConfig: GitHubAppConfig{
+				GitHubAppPrivateKey: "${SECRETS_DIR}/app.pem",
+			},
+		},
+	}
+	assert.Empty(t, customPathCfg.DaemonSecretEnvKeys())
 }

@@ -57,3 +57,30 @@ func TestReviewDiffsDisableTextconvDrivers(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewDiffsDisableWorkingTextconvWithoutFailingDriver(t *testing.T) {
+	ctx := t.Context()
+	repo, base := newTextconvTestRepo(t)
+	// Modify ONLY notes.txt (which uses a working textconv driver) without
+	// touching report.pdf, so an exit-128 fallback could not mask textconv.
+	repo.WriteFile("notes.txt", "ciphertext-v2\n")
+
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, dirty, "+ciphertext-v2")
+	assert.NotContains(t, dirty, "DECRYPTED:")
+
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "change notes only")
+	head := repo.HeadSHA()
+
+	commit, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	assert.Contains(t, commit, "+ciphertext-v2")
+	assert.NotContains(t, commit, "DECRYPTED:")
+
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+	assert.Contains(t, rangeDiff, "+ciphertext-v2")
+	assert.NotContains(t, rangeDiff, "DECRYPTED:")
+}

@@ -542,6 +542,12 @@ func panelMemberOpts(
 		if err != nil {
 			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
 		}
+		if err := agent.ValidateModelSpec(o.Agent, o.Model); err != nil {
+			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
+		}
+		if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
+			return nil, fmt.Errorf("panel member %q backup: %w", m.Name, err)
+		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
 		o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleMember
@@ -583,6 +589,12 @@ func panelSynthesisOpts(
 	o.Model, o.Reasoning = synth.Model, synth.Reasoning
 	o.BackupAgent = agent.StorageNameFromConfig(synth.BackupAgent, repoCfg, cfg)
 	o.BackupModel = synth.BackupModel
+	if err := agent.ValidateModelSpec(o.Agent, o.Model); err != nil {
+		return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis: %w", err)
+	}
+	if err := agent.ValidateModelSpec(o.BackupAgent, o.BackupModel); err != nil {
+		return storage.EnqueueOpts{}, fmt.Errorf("panel synthesis backup: %w", err)
+	}
 	o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleSynthesis
 	o.PanelName, o.ClaimBlocked = panelName, true
 	o.PanelMemberConfigJSON = snapshot

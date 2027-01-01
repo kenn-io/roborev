@@ -5,9 +5,32 @@ import (
 	"strings"
 )
 
+// standardSystemEnvKeys are non-secret host/path variables that must never be
+// stripped from agent environments even if referenced in a config path such as
+// `$HOME/.config/review/app.pem`.
+var standardSystemEnvKeys = map[string]struct{}{
+	"HOME":            {},
+	"USERPROFILE":     {},
+	"PATH":            {},
+	"TMPDIR":          {},
+	"TEMP":            {},
+	"TMP":             {},
+	"XDG_CONFIG_HOME": {},
+	"XDG_DATA_HOME":   {},
+	"XDG_STATE_HOME":  {},
+	"XDG_CACHE_HOME":  {},
+	"PWD":             {},
+	"USER":            {},
+	"USERNAME":        {},
+	"SHELL":           {},
+	"LANG":            {},
+	"TERM":            {},
+	"ROBOREV_DATA_DIR": {},
+}
+
 // DaemonSecretEnvKeys returns the names of environment variables referenced by
-// daemon-only secret settings (PostgreSQL sync URL, GitHub App private key,
-// search embeddings API key). Agent subprocesses strip these variables so
+// daemon-only secret settings (PostgreSQL sync URL, inline GitHub App private
+// key, search embeddings API key). Agent subprocesses strip these variables so
 // reviews of untrusted code cannot read daemon credentials from the inherited
 // environment.
 func (c *Config) DaemonSecretEnvKeys() []string {
@@ -19,6 +42,9 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 	add := func(key string) {
 		key = strings.TrimSpace(key)
 		if key == "" {
+			return
+		}
+		if _, sys := standardSystemEnvKeys[strings.ToUpper(key)]; sys {
 			return
 		}
 		if _, ok := seen[key]; ok {
@@ -40,7 +66,16 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		})
 	}
 	collectExpanded(c.Sync.PostgresURL, true)
-	collectExpanded(c.CI.GitHubAppPrivateKey, false)
+	// github_app_private_key can be either a file path (e.g.,
+	// "$HOME/.config/review/app.pem") or an inline PEM / env var holding PEM
+	// content (e.g., "${GH_APP_PEM_KEY}"). Only treat referenced variables as
+	// secrets when the setting does not look like a path (or expands to PEM).
+	if rawKey := strings.TrimSpace(c.CI.GitHubAppPrivateKey); rawKey != "" {
+		looksLikePath := strings.ContainsAny(rawKey, `/\`) || strings.HasPrefix(rawKey, "~")
+		if !looksLikePath || strings.HasPrefix(strings.TrimSpace(os.ExpandEnv(rawKey)), "-----BEGIN") {
+			collectExpanded(rawKey, false)
+		}
+	}
 	if c.Search.Embeddings != nil {
 		add(c.Search.Embeddings.APIKey.Env)
 	}

@@ -33,8 +33,9 @@ var JobLogOpenRetryInterval = 5 * time.Second
 // writing to the deleted file and its log would be lost.
 var jobLogFiles = struct {
 	sync.Mutex
-	writers map[int64]int
-}{writers: map[int64]int{}}
+	writers       map[int64]int
+	pendingDelete map[int64]bool
+}{writers: map[int64]int{}, pendingDelete: map[int64]bool{}}
 
 const (
 	maxBufferedJobLogBytes     = 256 * 1024
@@ -184,23 +185,38 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 	return f, nil
 }
 
+// removeJobLogFilesLocked deletes on-disk log and metadata files for one job.
+// Callers must hold jobLogFiles.Lock().
+func removeJobLogFilesLocked(id int64) error {
+	var errs []error
+	for _, path := range []string{JobLogPath(id), jobLogAgentPath(id), jobLogAppendMarkerPath(id)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // RemoveJobLogs deletes on-disk log and metadata files for the given job IDs.
-// Used after a cascading repository deletion so deleted findings do not remain
-// readable via job log files.
-func RemoveJobLogs(jobIDs []int64) {
+// Any job with an active log writer is marked for deletion as soon as its last
+// writer closes so cascade deletion cannot leave logs behind.
+func RemoveJobLogs(jobIDs []int64) error {
 	if len(jobIDs) == 0 {
-		return
+		return nil
 	}
 	jobLogFiles.Lock()
 	defer jobLogFiles.Unlock()
+	var errs []error
 	for _, id := range jobIDs {
 		if jobLogFiles.writers[id] > 0 {
+			jobLogFiles.pendingDelete[id] = true
 			continue
 		}
-		_ = os.Remove(JobLogPath(id))
-		_ = os.Remove(jobLogAgentPath(id))
-		_ = os.Remove(jobLogAppendMarkerPath(id))
+		if err := removeJobLogFilesLocked(id); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // CleanJobLogs removes log files older than maxAge and returns the
@@ -369,6 +385,12 @@ func (w *JobLogWriter) unregisterLocked() {
 	defer jobLogFiles.Unlock()
 	if jobLogFiles.writers[w.jobID]--; jobLogFiles.writers[w.jobID] <= 0 {
 		delete(jobLogFiles.writers, w.jobID)
+		if jobLogFiles.pendingDelete[w.jobID] {
+			delete(jobLogFiles.pendingDelete, w.jobID)
+			if err := removeJobLogFilesLocked(w.jobID); err != nil {
+				log.Printf("joblog: deferred remove for deleted job %d failed: %v", w.jobID, err)
+			}
+		}
 	}
 }
 
