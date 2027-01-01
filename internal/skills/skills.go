@@ -527,7 +527,7 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 			if skill.OpenAIYAML != nil {
 				policies[name] = skill.OpenAIYAML
 			}
-			disable[name] = disable[name] || bytes.Contains(skill.Content, []byte("\ndisable-model-invocation: true\n"))
+			disable[name] = disable[name] || modelInvocationDisabled(skill.Content)
 		}
 	}
 	add(skills)
@@ -631,18 +631,20 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 	return result, nil
 }
 
-// customized reports whether someone edited a skill's files, which means that
-// no version of roborev wrote them; an unreadable file counts as edited.
+// customized reports whether someone edited a skill's files; an unreadable
+// file counts as edited. Codex's policy file only says whether agents may run
+// the skill on their own, so any policy but this release's counts as a choice.
 func customized(skillDir string, skill embeddedSkill) bool {
-	edited := func(path string) bool {
+	edited := func(path string, ours func(got []byte) bool) bool {
 		got, err := os.ReadFile(path)
 		if err != nil {
 			return !errors.Is(err, fs.ErrNotExist)
 		}
-		return !shipped(got)
+		return !ours(got)
 	}
-	return edited(filepath.Join(skillDir, "SKILL.md")) ||
-		skill.OpenAIYAML != nil && edited(filepath.Join(skillDir, "agents", "openai.yaml"))
+	return edited(filepath.Join(skillDir, "SKILL.md"), func(got []byte) bool { return shipped(got, skill) }) ||
+		skill.OpenAIYAML != nil && edited(filepath.Join(skillDir, "agents", "openai.yaml"),
+			func(got []byte) bool { return bytes.Equal(got, skill.OpenAIYAML) })
 }
 
 // SkillInfo describes an available skill.
