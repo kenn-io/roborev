@@ -88,6 +88,7 @@ type Builder struct {
 	globalCfg      *config.Config // optional global config for exclude patterns
 	repoCfg        *config.RepoConfig
 	repoCfgSet     bool
+	repoCfgInvalid bool
 	repoCfgRef     string
 	ctx            context.Context //nolint:containedctx // WithContext scopes one build, as http.Request.WithContext does
 	repoPath       string
@@ -227,6 +228,19 @@ func (b *Builder) WithRepoConfig(
 	next := *b
 	next.repoCfg = repoCfg
 	next.repoCfgSet = true
+	next.repoCfgInvalid = false
+	next.repoCfgRef = strings.TrimSpace(ref)
+	return &next
+}
+
+// WithInvalidRepoConfig marks the trusted ref's .roborev.toml as unparseable,
+// which suppresses REVIEW.md fallback while keeping global guidelines and
+// trusted-ref isolation intact.
+func (b *Builder) WithInvalidRepoConfig(ref string) *Builder {
+	next := *b
+	next.repoCfg = nil
+	next.repoCfgSet = true
+	next.repoCfgInvalid = true
 	next.repoCfgRef = strings.TrimSpace(ref)
 	return &next
 }
@@ -805,6 +819,9 @@ func (b *Builder) defaultOptionalSections(additionalContext string) ReviewOption
 
 func (b *Builder) loadGuidelines() string {
 	if b.repoCfgSet && b.repoCfgRef != "" {
+		if b.repoCfgInvalid {
+			return globalGuidelines(b.globalCfg)
+		}
 		var repo loadedGuidelines
 		if b.repoCfg != nil {
 			repo = loadedGuidelines{

@@ -708,6 +708,11 @@ func dirtyDiffReviewType(
 	if local {
 		return reviewType
 	}
+	// Match daemon enqueue (server.go): an explicit --type without an explicit
+	// --panel disables default_panel so the requested review type runs alone.
+	if strings.TrimSpace(reviewType) != "" && strings.TrimSpace(panel) == "" {
+		return reviewType
+	}
 	repoCfg, _ := config.LoadRepoConfig(root)
 	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
 	panelName := config.SelectPanelName(panel, "", merged)

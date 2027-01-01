@@ -879,6 +879,9 @@ func TestReviewDirtyPanelWithSecurityMemberIncludesExcludedFiles(t *testing.T) {
 	repo.CommitFile(".roborev.toml", `
 exclude_patterns = ["hide.py"]
 
+[review]
+default_panel = "with_sec"
+
 [review.subagents.general]
 agent = "test"
 review_type = "default"
@@ -905,6 +908,11 @@ members = ["general"]
 
 	// Pair deny with allow: a panel without a security member still excludes hide.py.
 	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty", "--panel", "no_sec")
+	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
+
+	// Explicit --type without --panel disables default_panel in the daemon, so
+	// a standalone design review must still exclude hide.py.
+	_, _, err = executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "design")
 	require.ErrorContains(t, err, "the only changed file is excluded from review by exclude_patterns")
 }
 

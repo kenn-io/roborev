@@ -2361,7 +2361,7 @@ func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExclu
 	} else {
 		// A merge commit is compared with its first parent: the changes the
 		// merge brought in, including binary conflict resolutions.
-		args = append([]string{"show", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
+		args = append([]string{"show", "--root", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
 		attrSource = resolveAttrSource(ctx, repoPath, DiffOptions{}, func() string {
 			base, err := CommitBaseCtx(ctx, repoPath, gitRef)
 			if err != nil {
@@ -2444,10 +2444,6 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 		err = run(slices.Concat(args[:1], []string{"--no-textconv"}, args[1:]))
 	}
 	return err
-}
-
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
-	return reviewDiffOutputWithAttrSource(ctx, repoPath, "", args, env...)
 }
 
 func reviewDiffOutputWithAttrSource(ctx context.Context, repoPath, attrSource string, args []string, env ...string) (out []byte, err error) {

@@ -33,6 +33,9 @@ type BatchConfig struct {
 	// RepoConfigRef is the trusted git ref used to read repository-relative
 	// custom templates and includes.
 	RepoConfigRef string
+	// RepoConfigInvalid records that .roborev.toml at RepoConfigRef failed to
+	// parse, so REVIEW.md fallback is suppressed (matching default-branch rules).
+	RepoConfigInvalid bool
 	// AgentRegistry is an optional registry for dependency injection in testing.
 	// If nil, the global agent registry is used.
 	AgentRegistry map[string]agent.Agent
@@ -182,10 +185,14 @@ func runSingle(
 	builder := prompt.NewBuilderWithConfig(nil, cfg.GlobalConfig).
 		WithContext(ctx).
 		ForRepo(cfg.RepoPath, 0).
-		WithRepoConfig(cfg.RepoConfig, cfg.RepoConfigRef).
 		WithBinaryEvidence(settings.BinaryEvidence).
 		WithStructuredOutput(true).
 		WithPullRequest(cfg.PullRequest)
+	if cfg.RepoConfigInvalid {
+		builder = builder.WithInvalidRepoConfig(cfg.RepoConfigRef)
+	} else {
+		builder = builder.WithRepoConfig(cfg.RepoConfig, cfg.RepoConfigRef)
+	}
 
 	// Normalize review type for prompt building
 	promptReviewType := reviewType

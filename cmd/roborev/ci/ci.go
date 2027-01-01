@@ -278,10 +278,12 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		return fmt.Errorf("resolve trusted CI config ref: %w", refErr)
 	}
 	repoCfg, repoRaw, err := config.LoadRepoConfigFromRefWithRaw(ctx, root, repoCfgRef)
+	repoCfgInvalid := false
 	if err != nil {
 		log.Printf(
 			"ci review: load repo config from %s: %v "+
 				"(using defaults)", repoCfgRef, err)
+		repoCfgInvalid = config.IsConfigParseError(err)
 		repoCfg, repoRaw = nil, nil
 	}
 
@@ -357,15 +359,16 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// they are not, so file context comes from the protected branch. See
 	// docs/integrations/gitlab.md for the operator-side workaround.
 	batchCfg := review.BatchConfig{
-		RepoPath:      root,
-		GitRef:        gitRef,
-		Matrix:        matrix,
-		Reasoning:     opts.reasoning,
-		GlobalConfig:  globalCfg,
-		RepoConfig:    repoCfg,
-		RepoConfigRef: repoCfgRef,
-		MinSeverity:   reviewMinSev,
-		PullRequest:   detectCIPullRequest(forge, opts),
+		RepoPath:          root,
+		GitRef:            gitRef,
+		Matrix:            matrix,
+		Reasoning:         opts.reasoning,
+		GlobalConfig:      globalCfg,
+		RepoConfig:        repoCfg,
+		RepoConfigRef:     repoCfgRef,
+		RepoConfigInvalid: repoCfgInvalid,
+		MinSeverity:       reviewMinSev,
+		PullRequest:       detectCIPullRequest(forge, opts),
 	}
 
 	results := review.RunBatch(ctx, batchCfg)

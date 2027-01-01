@@ -137,3 +137,17 @@ func TestReviewDiffsIgnoreSubmoduleIgnoreAll(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, paths, "deps/sub")
 }
+
+func TestChangedBinaryFilesIncludesRootCommitWhenShowRootDisabled(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "log.showRoot", "false")
+	repo.WriteFile("asset.bin", "PNG\x00\x01\x02")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "root with binary")
+
+	changes, err := ChangedBinaryFiles(t.Context(), repo.Dir, repo.HeadSHA())
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	assert.Equal(t, "asset.bin", changes[0].Path)
+	assert.Equal(t, "added", changes[0].Status)
+}
