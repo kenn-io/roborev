@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -304,4 +305,49 @@ func TestSnapshotFlow_PriorRangeReviews(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreparePrebuiltPromptUsesSecurityDiffAttributePolicy(t *testing.T) {
+	if exec.CommandContext(t.Context(), "git", "--attr-source="+gitpkg.EmptyTreeSHA, "--version").Run() != nil {
+		t.Skip("git binary lacks --attr-source (requires Git 2.42+)")
+	}
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.CommitFiles(map[string]string{
+		".gitattributes": "helper.py -diff\n",
+		"helper.py":      "safe = True\n",
+	}, "base")
+	sha := repo.CommitFile("helper.py", "safe = False\n", "edit hidden file")
+
+	prebuilt := "Review the diff in " + promptpkg.DiffFilePathPlaceholder
+
+	secPrompt, secCleanup, err := preparePrebuiltPrompt(
+		t.Context(), repo.Path(), promptpkg.SnapshotTarget{},
+		&storage.ReviewJob{GitRef: sha, ReviewType: "security"},
+		prebuilt, nil,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, secCleanup)
+	defer secCleanup()
+
+	secPath := strings.TrimPrefix(secPrompt, "Review the diff in ")
+	secData, err := os.ReadFile(secPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(secData), "+safe = False",
+		"prebuilt security prompt diff snapshot must ignore base -diff")
+
+	defPrompt, defCleanup, err := preparePrebuiltPrompt(
+		t.Context(), repo.Path(), promptpkg.SnapshotTarget{},
+		&storage.ReviewJob{GitRef: sha, ReviewType: ""},
+		prebuilt, nil,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, defCleanup)
+	defer defCleanup()
+
+	defPath := strings.TrimPrefix(defPrompt, "Review the diff in ")
+	defData, err := os.ReadFile(defPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(defData), "Binary files a/helper.py",
+		"prebuilt default prompt diff snapshot honors base -diff")
+	assert.NotContains(t, string(defData), "+safe = False")
 }

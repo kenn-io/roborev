@@ -73,7 +73,7 @@ func (wp *WorkerPool) skipUnreviewableCensus(
 	if census == nil {
 		return false
 	}
-	emptyErr := census.Reviewable(ctx, binaryEvidence)
+	emptyErr := census.Reviewable(ctx, binaryEvidence, job.ReviewType)
 	if emptyErr == nil {
 		return false
 	}

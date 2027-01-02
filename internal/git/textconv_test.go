@@ -1,6 +1,7 @@
 package git
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -177,7 +178,8 @@ func TestReviewDiffsDecodeUTF16WhenDriverSetsBinaryFalse(t *testing.T) {
 	repo := NewTestRepo(t)
 	// A diff driver with binary=false makes Git print raw text hunks filled
 	// with NUL bytes instead of "Binary files ... differ". roborev must still
-	// decode UTF-16 into clean UTF-8 hunks across dirty, commit, and range diffs.
+	// decode UTF-16 into clean UTF-8 hunks across dirty, commit, range, and
+	// security diffs.
 	repo.Run("config", "diff.u16.binary", "false")
 	repo.Run("config", "diff.u16.textconv", "sh -c 'echo RAN_GIT_TEXTCONV'")
 	repo.WriteFile(".gitattributes", "*.u16 diff=u16\n")
@@ -198,11 +200,14 @@ func TestReviewDiffsDecodeUTF16WhenDriverSetsBinaryFalse(t *testing.T) {
 	require.NoError(t, err)
 	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
 	require.NoError(t, err)
+	secDiff, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, DiffOptionsForReviewType("security"))
+	require.NoError(t, err)
 
 	for name, diff := range map[string]string{
-		"dirty":  dirty,
-		"commit": commitDiff,
-		"range":  rangeDiff,
+		"dirty":    dirty,
+		"commit":   commitDiff,
+		"range":    rangeDiff,
+		"security": secDiff,
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Contains(t, diff, "-line two")
@@ -263,7 +268,7 @@ func TestReviewDiffsWorkingTreeEncodingDoesNotGarbleCommittedUTF8(t *testing.T) 
 	repo.Run("add", ".gitattributes")
 	repo.Run("commit", "-m", "add gitattributes")
 
-	// Even-length ASCII content ("abcd12\n\n" -> 8 bytes in UTF-8) would decode
+	// Even-length ASCII content ("oldval!\n" -> 8 bytes in UTF-8) would decode
 	// as valid CJK code units if mistakenly fed through UTF-16LE decoding.
 	repo.WriteFile("tracked.u16", encodeUTF16LE("oldval!\n")[2:])
 	repo.Run("add", "tracked.u16")
@@ -292,6 +297,12 @@ func TestReviewDiffsWorkingTreeEncodingDoesNotGarbleCommittedUTF8(t *testing.T) 
 			assert.NotContains(t, diff, "@@ ", "committed UTF-8 blob must not be decoded as UTF-16")
 		})
 	}
+
+	// Security reviews ignore -diff so Git renders the stored UTF-8 text cleanly.
+	secDiff, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, DiffOptionsForReviewType("security"))
+	require.NoError(t, err)
+	assert.Contains(t, secDiff, "-oldval!")
+	assert.Contains(t, secDiff, "+newval!")
 
 	// An untracked BOM-less UTF-16LE file read straight from the working tree
 	// still decodes via working-tree-encoding in a dirty diff.
@@ -328,4 +339,48 @@ func TestDecodeUTF16(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = decodeUTF16([]byte("%PDF\x00v1"), "")
 	assert.False(t, ok)
+}
+
+func TestChangedBinaryFilesKeepsUTF16OnCleanMerge(t *testing.T) {
+	ctx := t.Context()
+	repo := NewTestRepo(t)
+	repo.WriteFile("README.md", "base\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base")
+	defaultBranch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+
+	// Add a UTF-16LE script on a side branch.
+	repo.Run("checkout", "-b", "feature")
+	repo.WriteFile("deploy.ps1", encodeUTF16LE("Write-Output 'hello'\n"))
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "add utf16 script")
+	featureCommit := repo.HeadSHA()
+
+	// Advance default branch without conflict, then perform a clean merge.
+	repo.Run("checkout", defaultBranch)
+	repo.WriteFile("other.txt", "main change\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "main change")
+	repo.Run("merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeCommit := repo.HeadSHA()
+
+	// On the non-merge feature commit, GetDiffWithOptionsCtx renders the
+	// decoded UTF-16 text inline, so ChangedBinaryFiles omits it.
+	featureDiff, err := GetDiffWithOptionsCtx(ctx, repo.Dir, featureCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Contains(t, featureDiff, "+Write-Output 'hello'")
+	featureBins, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, featureCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, featureBins)
+
+	// On the clean merge commit, GetDiffWithOptionsCtx emits no diff for
+	// deploy.ps1, so ChangedBinaryFiles must keep it as binary evidence.
+	mergeDiff, err := GetDiffWithOptionsCtx(ctx, repo.Dir, mergeCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(mergeDiff))
+	mergeBins, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, mergeCommit, DiffOptions{})
+	require.NoError(t, err)
+	require.Len(t, mergeBins, 1)
+	assert.Equal(t, "deploy.ps1", mergeBins[0].Path)
+	assert.Equal(t, "added", mergeBins[0].Status)
 }
