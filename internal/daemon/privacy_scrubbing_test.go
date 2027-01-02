@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -178,8 +179,9 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 func TestRerunRejectsInvalidDynamicBackupWithoutDiscardingReview(t *testing.T) {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
-	fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
-	require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Cleanup(testutil.MockExecutable(t, "fake-claude", 0))
+	fakeClaude, err := exec.LookPath("fake-claude")
+	require.NoError(t, err)
 	cfg.ClaudeCodeCmd = fakeClaude
 	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
@@ -284,8 +286,9 @@ review_backup_model = "sonnet@"
 	})
 
 	t.Run("supplied review settings without backup ignores dynamic backup", func(t *testing.T) {
-		fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
-		require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		t.Cleanup(testutil.MockExecutable(t, "fake-claude", 0))
+		fakeClaude, err := exec.LookPath("fake-claude")
+		require.NoError(t, err)
 		cfg.ClaudeCodeCmd = fakeClaude
 		t.Cleanup(func() { cfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude") })
 
