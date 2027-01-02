@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,6 +33,8 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	keys := cfg.DaemonSecretEnvKeys()
 	assert.ElementsMatch(t, []string{
 		"ROBOREV_PG_PASS",
+		"PG_DB",
+		"SSL_MODE",
 		"GH_APP_PEM_KEY",
 	}, keys)
 
@@ -45,41 +48,70 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	}
 	assert.Empty(t, disabledSyncCfg.DaemonSecretEnvKeys())
 
-	// Enabled sync supports whole-URL env vars, query-param passwords,
-	// userinfo env vars expanding to user:pass, and libpq key=value DSNs while
-	// keeping non-secret variables like AWS_REGION and PG_USER intact.
-	wholeURLCfg := &Config{
-		Sync: SyncConfig{
-			Enabled:     true,
-			PostgresURL: "${ROBOREV_POSTGRES_URL}",
+	// Every variable referenced anywhere in an enabled sync address is stripped
+	// regardless of URI or libpq syntax, except the fixed non-secret list
+	// agents need (and ${file:...} selectors).
+	syncAddressCases := []struct {
+		name string
+		url  string
+		want []string
+	}{
+		{
+			name: "whole URL var",
+			url:  "${ROBOREV_POSTGRES_URL}",
+			want: []string{"ROBOREV_POSTGRES_URL"},
+		},
+		{
+			name: "leading var with query param",
+			url:  "${DATABASE_URL}?sslmode=require",
+			want: []string{"DATABASE_URL"},
+		},
+		{
+			name: "leading var with quoted ampersand in libpq value and password",
+			url:  "${PG_DSN} application_name='R&D' password=${PASS}",
+			want: []string{"PG_DSN", "PASS"},
+		},
+		{
+			name: "leading var with query params",
+			url:  "$DATABASE_URL?sslmode=${SSL_MODE}&password=${EXTRA_PASS}",
+			want: []string{"DATABASE_URL", "SSL_MODE", "EXTRA_PASS"},
+		},
+		{
+			name: "URI with query and userinfo vars keeps AWS_REGION",
+			url:  "postgres://${PG_USER}@db.${AWS_REGION}.rds.amazonaws.com/db?password=${PG_QUERY_PASS}&sslpassword=${PG_SSL_PASS}&sslmode=${SSL_MODE}",
+			want: []string{"PG_USER", "PG_QUERY_PASS", "PG_SSL_PASS", "SSL_MODE"},
+		},
+		{
+			name: "libpq DSN keeps allowlisted vars and strips private key or passfile paths",
+			url:  "host=db.${AWS_DEFAULT_REGION}.rds.amazonaws.com port=${PG_PORT} user=${USER} password=${LIBPQ_PASS} sslrootcert=${SSL_CERT_FILE} sslkey=${PG_SSL_KEY} passfile=${PGPASSFILE} dbname=${PG_DB}",
+			want: []string{"PG_PORT", "LIBPQ_PASS", "PG_SSL_KEY", "PGPASSFILE", "PG_DB"},
+		},
+		{
+			name: "allowlisted non-secret and CA variables stay intact",
+			url:  "host=${AWS_REGION}.${AWS_DEFAULT_REGION} user=${USER} logname=${LOGNAME} home=${HOME} profile=${USERPROFILE} path=${PATH} tmp=${TMPDIR}:${TEMP}:${TMP} ca=${SSL_CERT_FILE}:${SSL_CERT_DIR}:${REQUESTS_CA_BUNDLE}:${NODE_EXTRA_CA_CERTS}:${CURL_CA_BUNDLE}",
+			want: nil,
 		},
 	}
-	assert.Equal(t, []string{"ROBOREV_POSTGRES_URL"}, wholeURLCfg.DaemonSecretEnvKeys())
+	for _, tc := range syncAddressCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Config{Sync: SyncConfig{Enabled: true, PostgresURL: tc.url}}
+			assert.ElementsMatch(t, tc.want, c.DaemonSecretEnvKeys())
+		})
+	}
 
-	queryPassCfg := &Config{
+	// Lowercase variable names matching allowlisted uppercase names are
+	// case-distinct on Unix and must still be stripped there.
+	lowercaseCfg := &Config{
 		Sync: SyncConfig{
 			Enabled:     true,
-			PostgresURL: "postgres://${PG_USER}@db.${AWS_REGION}.rds.amazonaws.com/db?password=${PG_QUERY_PASS}&sslpassword=${PG_SSL_PASS}&sslmode=${SSL_MODE}",
+			PostgresURL: "${tmp} user=${user} host=${aws_region} ca=${ssl_cert_file}",
 		},
 	}
-	assert.ElementsMatch(t, []string{"PG_QUERY_PASS", "PG_SSL_PASS"}, queryPassCfg.DaemonSecretEnvKeys())
-
-	libpqCfg := &Config{
-		Sync: SyncConfig{
-			Enabled:     true,
-			PostgresURL: "host=db.${AWS_REGION}.rds.amazonaws.com port=${PG_PORT} user=${PG_USER} password=${LIBPQ_PASS} sslpassword='${LIBPQ_SSL_PASS}' dbname=${PG_DB}",
-		},
+	if runtime.GOOS == "windows" {
+		assert.Empty(t, lowercaseCfg.DaemonSecretEnvKeys())
+	} else {
+		assert.ElementsMatch(t, []string{"tmp", "user", "aws_region", "ssl_cert_file"}, lowercaseCfg.DaemonSecretEnvKeys())
 	}
-	assert.ElementsMatch(t, []string{"LIBPQ_PASS", "LIBPQ_SSL_PASS"}, libpqCfg.DaemonSecretEnvKeys())
-
-	t.Setenv("PG_COMBINED_CREDS", "app:secretpw")
-	userinfoCfg := &Config{
-		Sync: SyncConfig{
-			Enabled:     true,
-			PostgresURL: "postgres://${PG_COMBINED_CREDS}@db.${AWS_REGION}.rds.amazonaws.com/db",
-		},
-	}
-	assert.Equal(t, []string{"PG_COMBINED_CREDS"}, userinfoCfg.DaemonSecretEnvKeys())
 
 	var nilCfg *Config
 	assert.Empty(t, nilCfg.DaemonSecretEnvKeys())
