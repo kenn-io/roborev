@@ -938,6 +938,7 @@ const pgRelayContentDiffers = `(` + pgRelayKeepsContent + ` AND (
  OR (EXCLUDED.reviewed_file_count IS NOT NULL AND reviews.reviewed_file_count IS DISTINCT FROM EXCLUDED.reviewed_file_count)
  OR (EXCLUDED.excluded_file_count IS NOT NULL AND reviews.excluded_file_count IS DISTINCT FROM EXCLUDED.excluded_file_count)
 ))`
+
 // pgUpsertReviewSQL merges a pushed review. A NULL verdict normally keeps the
 // central value so an older sender cannot wipe one. Two cases must end
 // unrated even if a legacy verdict was stored before: output that is not a
