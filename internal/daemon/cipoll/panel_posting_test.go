@@ -45,7 +45,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
-	assert.Contains(comment, "Reviewers: codex; 1 failed")
+	assert.Contains(comment, "Reviewers: codex; gemini failed")
 	assert.NotContains(comment, "Minor naming issue.")
 	assert.Equal("Original complete review.", rev.Output)
 	stored, err := json.Marshal(rev.StructuredOutput)
@@ -523,7 +523,12 @@ func TestSynthesisCanceledDoesNotPostRawFallback(t *testing.T) {
 	jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "canceled")
 
 	assert.Empty(*comments, "canceled synthesis must not post stale raw fallback")
-	assert.Empty(*statuses, "canceled synthesis must not set commit status")
+	assert.Equal([]jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "headsha-canceled",
+		State: "error",
+		Desc:  "Review canceled",
+	}}, *statuses, "direct cancellation must set error status so it cannot satisfy a required check")
 	assert.False(h.panelPostedAt(t, panel.ID), "canceled panel is not marked posted")
 	_, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 16, "headsha-canceled")
 	require.ErrorIs(t, err, sql.ErrNoRows, "canceled synthesis retires active panel mapping")
@@ -542,6 +547,7 @@ func TestPanelClosedPRPostsNothing(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Poller.IsPROpenFn = func(string, int) bool { return false }
 	comments := h.CaptureComments()
+	statuses := h.CaptureCommitStatuses()
 
 	_, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "headsha333", "base..headsha333",
 		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
@@ -550,6 +556,12 @@ func TestPanelClosedPRPostsNothing(t *testing.T) {
 	h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
 
 	assert.Empty(*comments, "no comment on a closed PR")
+	assert.Equal([]jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "headsha333",
+		State: "success",
+		Desc:  "Review canceled: pull request closed",
+	}}, *statuses, "closed PR replaces pending status with canceled status")
 	panel, err := cistore.GetCIPanelByPRSHA(h.DB, "acme/api", 7, "headsha333")
 	require.NoError(t, err)
 	assert.NotNil(panel.RetiredAt, "closed PR retains a non-postable delivery target")
@@ -587,7 +599,16 @@ func TestPanelUndeliverableTargetPostsNothing(t *testing.T) {
 			jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, tc.reason)
 
 			assert.Empty(*comments, "must not post a PR comment")
-			assert.Empty(*statuses, "must not set commit status")
+			if tc.reason == "stale_head" {
+				assert.Equal([]jobtest.CapturedStatus{{
+					Repo:  "acme/api",
+					SHA:   reviewedHead,
+					State: "success",
+					Desc:  "Review canceled: superseded by new commit",
+				}}, *statuses, "stale head replaces pending status with canceled status")
+			} else {
+				assert.Empty(*statuses, "repo mismatch must not set commit status")
+			}
 			assert.False(h.panelPostedAt(t, panel.ID), "panel is not marked posted")
 			assert.True(h.panelRetiredAt(t, panel.ID), "panel is retired")
 			attempt, err := cistore.GetReviewAttempt(h.DB, "acme/api", 18, reviewedHead)
@@ -911,7 +932,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
 		body := h.postCompletedSynthesis(t, synth.ID)
-		assert.Contains(t, body, "Reviewers: codex; 1 canceled")
+		assert.Contains(t, body, "Reviewers: codex; gemini (security) canceled")
 		assert.Contains(t, body, "Total: 5m46s, cost partial ~$0.11")
 		assert.NotContains(t, body, "codex/default")
 		assert.NotContains(t, body, "gemini/security")
@@ -928,28 +949,46 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
 		body := h.postCompletedSynthesis(t, synth.ID)
-		assert.Contains(t, body, "Reviewers: codex; 1 failed, 1 canceled")
+		assert.Contains(t, body, "Reviewers: codex; claude (security) failed, gemini (design) canceled")
 		assert.NotContains(t, body, "codex/default")
 		assert.NotContains(t, body, "claude/security")
 		assert.NotContains(t, body, "gemini/design")
 	})
 
-	t.Run("plain output footer counts quota timeout and outage members as skipped", func(t *testing.T) {
+	t.Run("plain output footer names quota timeout and outage members as skipped", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 24, "headsha4444", "base..headsha4444",
+		_, synth, members := h.seedCIPanelRun(t, "acme/api", 24, "headsha4444", "base..headsha4444",
 			[]jobtest.JobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
 				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: reviewpkg.QuotaErrorPrefix + "quota exhausted"},
 				{Agent: "claude", ReviewType: "default", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "batch expired"},
 				{Agent: "droid", ReviewType: "default", Status: "failed", Error: reviewpkg.OutageErrorPrefix + "503"},
 			})
+		_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET panel_member_name = ? WHERE id = ?`,
+			"internal_sec_role", members[1].ID)
+		require.NoError(t, err)
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
 		body := h.postCompletedSynthesis(t, synth.ID)
-		assert.Contains(t, body, "Reviewers: codex; 3 skipped")
+		assert.Contains(t, body, "Reviewers: codex; gemini (security) skipped, claude skipped, droid skipped")
+		assert.NotContains(t, body, "internal_sec_role")
 		assert.NotContains(t, body, "1 failed")
 		assert.NotContains(t, body, "1 canceled")
 		assert.NotContains(t, body, "gemini/security")
+	})
+
+	t.Run("plain output footer collapses duplicate unfinished reviewers", func(t *testing.T) {
+		h.Cfg.CI.IncludeCosts = false
+		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 25, "headsha5555", "base..headsha5555",
+			[]jobtest.JobSpec{
+				{Agent: "droid", ReviewType: "default", Status: "done", Output: "x"},
+				{Agent: "droid", ReviewType: "security", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "batch expired"},
+				{Agent: "droid", ReviewType: "security", Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "batch expired"},
+			})
+		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
+
+		body := h.postCompletedSynthesis(t, synth.ID)
+		assert.Contains(t, body, "Reviewers: droid; 2x droid (security) skipped")
 	})
 }
 

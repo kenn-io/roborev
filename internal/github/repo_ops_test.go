@@ -285,8 +285,9 @@ func TestEnsureSkippedCheckRunCreatesSkippedConclusionOnce(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/repos/acme/api/commits/head-sha/check-runs":
 			assert.Equal(t, "roborev", r.URL.Query().Get("check_name"))
-			assert.Equal(t, "completed", r.URL.Query().Get("status"))
-			assert.Equal(t, "latest", r.URL.Query().Get("filter"))
+			assert.Empty(t, r.URL.Query().Get("status"))
+			assert.Equal(t, "all", r.URL.Query().Get("filter"))
+			assert.Equal(t, "42", r.URL.Query().Get("app_id"))
 			if len(created) == 0 {
 				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"total_count": 0,
@@ -297,8 +298,11 @@ func TestEnsureSkippedCheckRunCreatesSkippedConclusionOnce(t *testing.T) {
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"total_count": 1,
 				"check_runs": []any{map[string]any{
+					"id":         1,
 					"name":       "roborev",
+					"status":     "completed",
 					"conclusion": "skipped",
+					"app":        map[string]any{"id": 42},
 					"output": map[string]any{
 						"summary": "Review skipped: label do-not-review",
 					},
@@ -320,7 +324,7 @@ func TestEnsureSkippedCheckRunCreatesSkippedConclusionOnce(t *testing.T) {
 	require.NoError(t, err)
 	for range 2 {
 		require.NoError(t, client.EnsureSkippedCheckRun(
-			t.Context(), "acme/api", "head-sha",
+			t.Context(), "acme/api", "head-sha", 42,
 			"Review skipped: label do-not-review",
 		))
 	}
@@ -333,6 +337,175 @@ func TestEnsureSkippedCheckRunCreatesSkippedConclusionOnce(t *testing.T) {
 	require.NotNil(t, created[0].CompletedAt)
 	assert.Equal(t, "Review skipped", created[0].Output.GetTitle())
 	assert.Equal(t, "Review skipped: label do-not-review", created[0].Output.GetSummary())
+}
+
+func TestSyncExistingCheckRunTransitionsSkippedCheckThroughReview(t *testing.T) {
+	type checkRunState struct {
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion,omitempty"`
+		App        struct {
+			ID int64 `json:"id"`
+		} `json:"app"`
+		Output struct {
+			Title   string `json:"title"`
+			Summary string `json:"summary"`
+		} `json:"output"`
+	}
+
+	var (
+		runs    []*checkRunState
+		nextID  int64 = 10
+		created []googlegithub.CreateCheckRunOptions
+		updated []struct {
+			id   string
+			opts googlegithub.UpdateCheckRunOptions
+		}
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/repos/acme/api/commits/head-sha/check-runs":
+			assert.Equal(t, "roborev", r.URL.Query().Get("check_name"))
+			assert.Equal(t, "all", r.URL.Query().Get("filter"))
+			assert.Equal(t, "99", r.URL.Query().Get("app_id"))
+			// Return check runs oldest-first (matching GitHub's order when an
+			// older completed run precedes a newer in_progress/queued run).
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				"total_count": len(runs),
+				"check_runs":  runs,
+			}))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/repos/acme/api/check-runs":
+			var opts googlegithub.CreateCheckRunOptions
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&opts))
+			created = append(created, opts)
+			nextID++
+			cr := &checkRunState{
+				ID:         nextID,
+				Name:       opts.Name,
+				Status:     opts.GetStatus(),
+				Conclusion: opts.GetConclusion(),
+			}
+			cr.App.ID = 99
+			if opts.Output != nil {
+				cr.Output.Title = opts.Output.GetTitle()
+				cr.Output.Summary = opts.Output.GetSummary()
+			}
+			runs = append(runs, cr)
+			w.WriteHeader(http.StatusCreated)
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": nextID}))
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v3/repos/acme/api/check-runs/"):
+			var opts googlegithub.UpdateCheckRunOptions
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&opts))
+			id := strings.TrimPrefix(r.URL.Path, "/api/v3/repos/acme/api/check-runs/")
+			updated = append(updated, struct {
+				id   string
+				opts googlegithub.UpdateCheckRunOptions
+			}{id: id, opts: opts})
+			for _, cr := range runs {
+				if fmt.Sprintf("%d", cr.ID) == id {
+					cr.Status = opts.GetStatus()
+					cr.Conclusion = opts.GetConclusion()
+					if opts.Output != nil {
+						cr.Output.Title = opts.Output.GetTitle()
+						cr.Output.Summary = opts.Output.GetSummary()
+					}
+				}
+			}
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": nextID}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient("token", WithBaseURL(server.URL+"/"))
+	require.NoError(t, err)
+
+	// 1. No existing check run on this commit: SyncExistingCheckRun is a no-op.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "pending", "Review in progress"))
+	assert.Empty(t, created)
+	assert.Empty(t, updated)
+
+	// 2. Draft PR skipped: creates a skipped check run (id 11).
+	require.NoError(t, client.EnsureSkippedCheckRun(t.Context(), "acme/api", "head-sha", 99, "Review skipped: draft"))
+	require.Len(t, created, 1)
+	assert.Equal(t, "skipped", runs[len(runs)-1].Conclusion)
+
+	// 3. Draft marked ready -> deferred creates a queued check run (id 12).
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "pending", "Review deferred — next eligible at 12:00 UTC"))
+	require.Len(t, created, 2)
+	assert.Equal(t, "queued", created[1].GetStatus())
+	assert.Nil(t, created[1].StartedAt)
+
+	// 4. Review starts -> updates the queued check run (id 12) to in_progress.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "pending", "Review in progress"))
+	require.Len(t, updated, 1)
+	assert.Equal(t, "12", updated[0].id)
+	assert.Equal(t, "in_progress", updated[0].opts.GetStatus())
+
+	// 5. Review finishes -> updates the in_progress check run (id 12) to completed/success.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "success", "Review complete"))
+	require.Len(t, updated, 2)
+	assert.Equal(t, "12", updated[1].id)
+	assert.Equal(t, "completed", updated[1].opts.GetStatus())
+	assert.Equal(t, "success", updated[1].opts.GetConclusion())
+	assert.Equal(t, "Review complete", updated[1].opts.Output.GetSummary())
+
+	// 6. Repeat of identical final state is an idempotent no-op.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "success", "Review complete"))
+	assert.Len(t, updated, 2)
+
+	// 7. Direct cancel ("error" + "Review canceled") maps to GitHub's cancelled conclusion.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "error", "Review canceled"))
+	require.Len(t, updated, 3)
+	assert.Equal(t, "completed", updated[2].opts.GetStatus())
+	assert.Equal(t, "cancelled", updated[2].opts.GetConclusion())
+	assert.Equal(t, "Review canceled", updated[2].opts.Output.GetTitle())
+
+	// 8. Error status maps to GitHub's failure conclusion.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "error", "Review failed"))
+	require.Len(t, updated, 4)
+	assert.Equal(t, "completed", updated[3].opts.GetStatus())
+	assert.Equal(t, "failure", updated[3].opts.GetConclusion())
+
+	// 9. Re-skipping while in_progress updates the newest running check (id 13) to skipped.
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "pending", "Review in progress"))
+	require.Len(t, created, 3)
+	require.NoError(t, client.EnsureSkippedCheckRun(t.Context(), "acme/api", "head-sha", 99, "Review skipped: draft"))
+	require.Len(t, updated, 5)
+	assert.Equal(t, "13", updated[4].id)
+	assert.Equal(t, "completed", updated[4].opts.GetStatus())
+	assert.Equal(t, "skipped", updated[4].opts.GetConclusion())
+}
+
+func TestSyncExistingCheckRunIgnoresOtherApps(t *testing.T) {
+	var mutated bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v3/repos/acme/api/commits/head-sha/check-runs" {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				"total_count": 1,
+				"check_runs": []any{map[string]any{
+					"id":         77,
+					"name":       "roborev",
+					"status":     "completed",
+					"conclusion": "skipped",
+					"app":        map[string]any{"id": 555},
+				}},
+			}))
+			return
+		}
+		mutated = true
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	client, err := NewClient("token", WithBaseURL(server.URL+"/"))
+	require.NoError(t, err)
+	require.NoError(t, client.SyncExistingCheckRun(t.Context(), "acme/api", "head-sha", 99, "pending", "Review in progress"))
+	assert.False(t, mutated, "must not update check runs owned by another GitHub App")
 }
 
 func TestNewClient_UsesCustomHTTPClient(t *testing.T) {

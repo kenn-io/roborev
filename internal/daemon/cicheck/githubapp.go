@@ -55,6 +55,14 @@ func NewGitHubAppTokenProvider(appID int64, pemData string) (*GitHubAppTokenProv
 	}, nil
 }
 
+// AppID returns the configured GitHub App ID.
+func (p *GitHubAppTokenProvider) AppID() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.appID
+}
+
 // TokenForInstallation returns a valid access token for the given installation,
 // refreshing if needed.
 func (p *GitHubAppTokenProvider) TokenForInstallation(ctx context.Context, installationID int64) (string, error) {

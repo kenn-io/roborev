@@ -577,7 +577,7 @@ func TestAgentEnvVar(t *testing.T) {
 		{"opencode", "ANTHROPIC_API_KEY"},
 		{"kiro", "GITHUB_TOKEN"},
 		{"kilo", "ANTHROPIC_API_KEY"},
-		{"droid", "OPENAI_API_KEY"},
+		{"droid", "FACTORY_API_KEY"},
 		{"pi", "OPENAI_API_KEY"},
 		{"grok", "XAI_API_KEY"},
 	}
@@ -596,6 +596,12 @@ func TestAgentSecrets(t *testing.T) {
 		wantLen  int
 		wantVars []string
 	}{
+		{
+			name:     "droid agent uses FACTORY_API_KEY",
+			agents:   []string{"droid"},
+			wantLen:  1,
+			wantVars: []string{"FACTORY_API_KEY"},
+		},
 		{
 			name:     "single agent",
 			agents:   []string{"codex"},
