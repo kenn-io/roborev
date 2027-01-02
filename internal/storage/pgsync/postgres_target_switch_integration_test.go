@@ -3,7 +3,6 @@
 package pgsync
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
@@ -136,14 +135,14 @@ func TestIntegration_ServerSwitchUploadsOnlyLocalUntilExplicitPushAll(t *testing
 	assert.Equal(t, 2, cJobs)
 }
 
-func TestIntegration_PushAllProtectsOwnerAndConvergesRejectedConversionAndUnratedVerdict(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+func TestIntegration_PushAllNeverModifiesExistingServerRows(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	ctx := t.Context()
-	repoIdentity := "https://example.com/org/push-all-owner-protect.git"
+	repoIdentity := "https://example.com/org/push-all-insert-only.git"
 
 	// Machine A creates two jobs:
-	// 1. jobOwned: has an authoritative converted review with finding "owner-finding".
-	// 2. jobLegacy: has a legacy envelope with old verdict_bool = true (pass).
+	// 1. jobOwned: has a structured review with finding "owner-finding".
+	// 2. jobLegacy: has a legacy envelope with verdict_bool = true (pass).
 	dbA := env.openDB("owner-a.db")
 	repoA, err := dbA.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
@@ -186,18 +185,18 @@ func TestIntegration_PushAllProtectsOwnerAndConvergesRejectedConversionAndUnrate
 	workerA.pgPool = env.Pool
 	require.NoError(t, workerA.doSync(ctx))
 
-	// Machine B pulls both from PostgreSQL.
+	// Machine B pulls both from PostgreSQL, then alters both locally (including
+	// a local legacy conversion and a newer rerun timestamp) and adds a brand-new
+	// missing job that PostgreSQL does not have yet.
 	dbB := env.openDB("relay-b.db")
-	_, err = dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
 	workerB := NewSyncWorker(dbB, config.SyncConfig{})
 	workerB.pgPool = env.Pool
 	require.NoError(t, workerB.doSync(ctx))
 
-	// Simulate Machine B holding:
-	// - stale cached job fields + conflicting local conversion for jobOwned (with clock ahead)
-	// - an unrated structured conversion (verdict_bool = NULL) for jobLegacy
-	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET git_ref = 'stale-relay-commit', branch = 'stale-branch', synced_at = NULL WHERE uuid = ?`, *jobOwned.UUID)
+	future := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano)
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET git_ref = 'stale-relay-commit', branch = 'stale-branch', enqueued_at = ?, synced_at = NULL WHERE uuid = ?`, future, *jobOwned.UUID)
 	require.NoError(t, err)
 	conflictingDoc := string(mustMarshalDoc(t, structuredreview.Document{
 		Summary: "Relay review",
@@ -206,10 +205,9 @@ func TestIntegration_PushAllProtectsOwnerAndConvergesRejectedConversionAndUnrate
 			{Severity: "low", Problem: "stale-relay-finding", Fix: "fix relay finding"},
 		},
 	}))
-	future := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano)
 	machineB, err := dbB.GetMachineID()
 	require.NoError(t, err)
-	_, err = dbB.ExecContext(ctx, `UPDATE reviews SET structured_output = ?, verdict_bool = 1, updated_at = ?, updated_by_machine_id = ?, synced_at = NULL WHERE uuid = ?`,
+	_, err = dbB.ExecContext(ctx, `UPDATE reviews SET structured_output = ?, verdict_bool = 1, closed = 1, updated_at = ?, updated_by_machine_id = ?, synced_at = NULL WHERE uuid = ?`,
 		conflictingDoc, future, machineB, revOwned.UUID)
 	require.NoError(t, err)
 
@@ -222,49 +220,51 @@ func TestIntegration_PushAllProtectsOwnerAndConvergesRejectedConversionAndUnrate
 	})
 	require.NoError(t, dbB.MigrateReview(bLegacyID, unratedDoc))
 
+	// Add a genuinely missing job/review on Machine B that Server does not have.
+	jobMissing := completeJob(dbB, repoB.ID, "missing-commit", "main", "missing output")
+
 	// Machine B runs explicit push-all.
 	workerB.running = true
-	_, err = workerB.PushAllCachedWithProgress(ctx, "", nil)
+	stats, err := workerB.PushAllCachedWithProgress(ctx, "", nil)
 	require.NoError(t, err)
+	assert.Equal(t, 1, stats.PushedJobs, "only the missing job is inserted")
+	assert.Equal(t, 1, stats.PushedReviews, "only the missing review is inserted")
 
-	// 1. PostgreSQL kept Machine A's authoritative job fields and converted review.
+	// 1. Existing jobOwned row on PostgreSQL is completely unchanged.
 	var pgGitRef, pgBranch string
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT git_ref, COALESCE(branch, '') FROM review_jobs WHERE uuid = $1`, *jobOwned.UUID).Scan(&pgGitRef, &pgBranch))
 	assert.Equal(t, "owner-commit-v2", pgGitRef)
 	assert.Equal(t, "owner-branch", pgBranch)
 
+	// 2. Existing revOwned row on PostgreSQL is completely unchanged.
 	var pgOwnedDoc string
-	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT structured_output::text FROM reviews WHERE uuid = $1`, revOwned.UUID).Scan(&pgOwnedDoc))
+	var pgOwnedClosed bool
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT structured_output::text, closed FROM reviews WHERE uuid = $1`, revOwned.UUID).Scan(&pgOwnedDoc, &pgOwnedClosed))
 	assert.Contains(t, pgOwnedDoc, "owner-finding")
 	assert.NotContains(t, pgOwnedDoc, "stale-relay-finding")
+	assert.False(t, pgOwnedClosed)
 
-	// 2. Machine B converged its rejected local conversion to Machine A's
-	// authoritative findings on the pull phase of push-all (no lingering conflict).
-	var bOwnedDoc string
-	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT structured_output FROM reviews WHERE uuid = ?`, revOwned.UUID).Scan(&bOwnedDoc))
-	assert.Contains(t, bOwnedDoc, "owner-finding")
-	assert.NotContains(t, bOwnedDoc, "stale-relay-finding")
-
-	// 3. Unrated conversion upgraded the legacy envelope on PostgreSQL AND cleared
-	// the old pass verdict (verdict_bool IS NULL), and Machine A sees NULL on pull.
+	// 3. Existing revLegacy row on PostgreSQL is also completely unchanged by push-all.
 	var pgLegacyVerdict *bool
 	var pgLegacyDoc string
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT verdict_bool, structured_output::text FROM reviews WHERE uuid = $1`, revLegacy.UUID).Scan(&pgLegacyVerdict, &pgLegacyDoc))
-	assert.Nil(t, pgLegacyVerdict, "unrated conversion must clear old legacy pass verdict on PostgreSQL")
-	assert.Contains(t, pgLegacyDoc, "converted-unrated")
+	require.NotNil(t, pgLegacyVerdict)
+	assert.True(t, *pgLegacyVerdict)
+	assert.Contains(t, pgLegacyDoc, `"legacy"`)
+	assert.NotContains(t, pgLegacyDoc, "converted-unrated")
 
-	require.NoError(t, workerA.doSync(ctx))
-	var aLegacyVerdict sql.NullBool
-	require.NoError(t, dbA.QueryRowContext(ctx, `SELECT verdict_bool FROM reviews WHERE uuid = ?`, revLegacy.UUID).Scan(&aLegacyVerdict))
-	assert.False(t, aLegacyVerdict.Valid, "owner pulling unrated conversion must clear old pass verdict locally")
+	// 4. The genuinely missing job was inserted on PostgreSQL.
+	var pgMissingRef string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT git_ref FROM review_jobs WHERE uuid = $1`, *jobMissing.UUID).Scan(&pgMissingRef))
+	assert.Equal(t, "missing-commit", pgMissingRef)
 }
 
-func TestIntegration_PushAllNeverChangesExistingClosedStateEvenOnRetry(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+func TestIntegration_PushAllNeverReclosesAfterSwitchAndReopen(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	ctx := t.Context()
 	repoIdentity := "https://example.com/org/push-all-preserve-closed.git"
 
-	// Machine A creates and syncs an open review.
+	// Machine A creates and syncs an open review to Server 1.
 	dbA := env.openDB("owner-close-a.db")
 	repoA, err := dbA.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
@@ -280,7 +280,7 @@ func TestIntegration_PushAllNeverChangesExistingClosedStateEvenOnRetry(t *testin
 	workerA.pgPool = env.Pool
 	require.NoError(t, workerA.doSync(ctx))
 
-	// Machine B pulls Machine A's open review into its local cache.
+	// Machine B pulls Machine A's review, closes it, and syncs to Server 1.
 	dbB := env.openDB("relay-close-b.db")
 	_, err = dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
@@ -288,64 +288,66 @@ func TestIntegration_PushAllNeverChangesExistingClosedStateEvenOnRetry(t *testin
 	workerB.pgPool = env.Pool
 	require.NoError(t, workerB.doSync(ctx))
 
-	// Machine A closes the review and syncs the closed state to PostgreSQL.
-	require.NoError(t, dbA.MarkReviewClosed(revA.ID, true))
-	require.NoError(t, workerA.doSync(ctx))
+	var bJobID int64
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT id FROM review_jobs WHERE uuid = ?`, *jobA.UUID).Scan(&bJobID))
+	require.NoError(t, dbB.MarkReviewClosedByJobID(bJobID, true))
+	require.NoError(t, workerB.doSync(ctx))
+
 	var pgClosed bool
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
 	require.True(t, pgClosed)
 
-	// Simulate Machine B holding an out-of-date open cached copy (synced_at cleared)
-	// and retrying push-all twice before pulling.
-	for attempt := range 2 {
-		require.NoError(t, ClearAllSyncedAt(dbB))
-		machineB, err := dbB.GetMachineID()
-		require.NoError(t, err)
-		// Mark parent job synced so reviewsToSyncAllMachines selects the cached open review.
-		_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET synced_at = datetime('now')`)
-		require.NoError(t, err)
-		revs, err := reviewsToSyncAllMachines(dbB, machineB, 0, 1000, 10)
-		require.NoError(t, err)
-		require.Len(t, revs, 1)
-		require.False(t, revs[0].Closed)
+	// Machine B switches to Server 2.
+	require.NoError(t, dbB.SetSyncState(SyncStateSyncTargetID, storagetest.TestUUID("other-server-2").String()))
 
-		ok, err := env.Pool.batchUpsertReviewsWithPusher(ctx, revs, machineB)
-		require.NoError(t, err)
-		require.Equal(t, []bool{true}, ok)
-
-		require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
-		assert.True(t, pgClosed, "out-of-date push-all attempt %d must never reopen a server-closed review", attempt+1)
-	}
-
-	// Full PushAllCachedWithProgress preserves closed=true on PostgreSQL AND
-	// converges Machine B's stale open cache back to closed=true on pull.
-	require.NoError(t, ClearAllSyncedAt(dbB))
-	workerB.running = true
-	_, err = workerB.PushAllCachedWithProgress(ctx, "", nil)
-	require.NoError(t, err)
-
-	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
-	assert.True(t, pgClosed)
-
-	var localClosed int
-	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT closed FROM reviews WHERE uuid = ?`, revA.UUID).Scan(&localClosed))
-	assert.Equal(t, 1, localClosed, "pull phase of push-all must converge stale local open cache to closed")
-
-	// Also verify the opposite direction: Machine A reopens the review on PostgreSQL,
-	// and a stale closed copy on Machine B must not re-close it via push-all.
+	// While Machine B is on Server 2, Machine A pulls B's close and reopens the review on Server 1.
+	require.NoError(t, workerA.doSync(ctx))
 	require.NoError(t, dbA.MarkReviewClosed(revA.ID, false))
 	require.NoError(t, workerA.doSync(ctx))
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
 	require.False(t, pgClosed)
 
-	require.NoError(t, ClearAllSyncedAt(dbB))
-	_, err = workerB.PushAllCachedWithProgress(ctx, "", nil)
-	require.NoError(t, err)
+	// Machine B switches back to Server 1 and runs preview + push-all (including a retry).
+	workerB2 := NewSyncWorker(dbB, config.SyncConfig{
+		Enabled:     true,
+		PostgresURL: env.pgURL,
+	})
+	workerB2.running = true
+	t.Cleanup(func() {
+		workerB2.mu.Lock()
+		p := workerB2.pgPool
+		workerB2.mu.Unlock()
+		if p != nil {
+			p.Close()
+		}
+	})
 
+	preview, err := workerB2.CrossMachinePushPreview(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, preview.OtherMachines)
+
+	stats, err := workerB2.PushAllCachedWithProgress(ctx, preview.TargetDatabaseID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, stats.PushedJobs)
+	assert.Equal(t, 0, stats.PushedReviews)
+
+	// Server 1 MUST remain open (push-all never modifies existing rows).
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
-	assert.False(t, pgClosed, "out-of-date push-all must never re-close a server-open review")
+	assert.False(t, pgClosed, "push-all after switching back must never re-close a review reopened on PostgreSQL")
+
+	// Machine B's pull phase converged its local cache back to open too.
+	var localClosed int
 	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT closed FROM reviews WHERE uuid = ?`, revA.UUID).Scan(&localClosed))
-	assert.Equal(t, 0, localClosed, "pull phase of push-all must converge stale local closed cache to open")
+	assert.Equal(t, 0, localClosed, "pull phase of push-all must converge local cache to server's reopened state")
+
+	// Retrying push-all after clearing synced_at still never changes Server 1's close state.
+	require.NoError(t, dbA.MarkReviewClosed(revA.ID, true))
+	require.NoError(t, workerA.doSync(ctx))
+	require.NoError(t, ClearAllSyncedAt(dbB))
+	_, err = workerB2.PushAllCachedWithProgress(ctx, preview.TargetDatabaseID, nil)
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
+	assert.True(t, pgClosed, "push-all must never reopen a closed server review either")
 }
 
 func TestIntegration_PushAllPreviewConnectsFirstAndRejectsTargetMismatch(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
@@ -413,12 +415,16 @@ func TestIntegration_PushAllPreviewConnectsFirstAndRejectsTargetMismatch(t *test
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "changed since preview")
 
-	// Confirming against the previewed server succeeds.
+	// Confirming against the previewed server succeeds without modifying rows
+	// Server 1 already has, and marks them synced locally.
 	stats, err := workerB2.PushAllCachedWithProgress(ctx, preview.TargetDatabaseID, nil)
 	require.NoError(t, err)
-	assert.Equal(t, 1, stats.PushedJobs)
-	assert.Equal(t, 1, stats.PushedReviews)
-	assert.Equal(t, 1, stats.PushedResponses)
+	assert.Equal(t, 0, stats.PushedJobs)
+	assert.Equal(t, 0, stats.PushedReviews)
+
+	previewAfter, err := workerB2.CrossMachinePushPreview(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, previewAfter.TotalRows())
 }
 
 func TestIntegration_PushAllPublishesOwnerCommitNotLocalRebase(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema

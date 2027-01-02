@@ -159,11 +159,11 @@ The command connects to the configured PostgreSQL server, reports how many
 cached rows from how many other machines would be uploaded to that server, and
 asks for confirmation on a terminal (pass `--yes` for non-interactive scripts or
 agents). If the server changes before confirmation, `push-all` aborts and asks
-you to re-run the preview. For records already on the server, `push-all` keeps
-existing same-attempt job rows, existing structured review content, and existing
-review close states rather than overwriting them with stale cached copies (a
-newer cached rerun attempt or a converted structured review replacing an
-unstructured legacy review can still advance the server row).
+you to re-run the preview. `push-all` only adds rows that the server does not
+already have and never changes a row that is already on PostgreSQL. Because of
+that, a close or reopen made while connected to another server is not carried
+back onto an existing review by `push-all`; repeat the close or reopen after
+switching back.
 
 This means you can safely:
 

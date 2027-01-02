@@ -91,6 +91,44 @@ func TestServerSwitchKeepsAutomaticPushLocalAndPreviewsOtherMachines(t *testing.
 	assert.Len(t, allJobs, 3)
 }
 
+func TestCrossMachinePushPreviewCountsReviewOwnerAfterLocalCloseAndComment(t *testing.T) {
+	t.Parallel()
+	db, repo := storagetest.SetupDBAndRepo(t, "preview-owner-count")
+	localMachine, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerA := storagetest.TestUUID("peer-review-owner")
+	now := time.Now().UTC()
+
+	// Peer A's job and review are already synced locally.
+	jobA := storagetest.TestUUID("peer-owner-job")
+	require.NoError(t, UpsertPulledJob(db, PulledJob{
+		UUID: jobA, RepoIdentity: repo.Identity, GitRef: "owner111", Agent: "test",
+		JobType: "review", Status: "done", EnqueuedAt: now, SourceMachineID: peerA, UpdatedAt: now,
+	}, repo.ID, nil))
+	revA := storagetest.TestUUID("peer-owner-rev")
+	require.NoError(t, UpsertPulledReview(db, PulledReview{
+		UUID: revA, JobUUID: jobA, Agent: "test", Output: "ok",
+		StructuredOutput:   mustMarshalDoc(t, structuredreview.Document{Summary: "ok", Verdict: structuredreview.VerdictPass}),
+		UpdatedByMachineID: peerA, CreatedAt: now, UpdatedAt: now,
+		JobEnqueuedAt: now, JobSourceMachineID: peerA,
+	}))
+
+	// Local machine closes and comments on Peer A's already-synced review.
+	var localJobID int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, jobA).Scan(&localJobID))
+	require.NoError(t, db.MarkReviewClosedByJobID(localJobID, true))
+	_, err = db.AddCommentToJob(localJobID, "reviewer", "local comment on peer review")
+	require.NoError(t, err)
+
+	preview, err := GetCrossMachinePushPreview(t.Context(), db, localMachine)
+	require.NoError(t, err)
+	assert.Equal(t, 0, preview.Jobs)
+	assert.Equal(t, 1, preview.Reviews)
+	assert.Equal(t, 1, preview.Comments)
+	assert.Equal(t, 2, preview.TotalRows())
+	assert.Equal(t, 1, preview.OtherMachines, "must count the review owner rather than reporting 0 machines")
+}
+
 func TestJobsToSyncAllMachinesUsesOwnerCommitMappingAfterLocalRebase(t *testing.T) {
 	t.Parallel()
 	db, repo := storagetest.SetupDBAndRepo(t, "push-all-owner-commit")

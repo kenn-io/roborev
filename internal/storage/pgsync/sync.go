@@ -428,7 +428,10 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 		  AND j.status IN ('done', 'applied', 'rebased')
 		  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
 		  AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
-		  AND (COALESCE(r.updated_by_machine_id, '') != ? OR COALESCE(j.source_machine_id, '') != ?)`,
+		  AND (
+		      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
+		      OR (r.updated_by_machine_id IS NOT NULL AND r.updated_by_machine_id != ?)
+		  )`,
 		machineID, machineID).Scan(&p.Reviews); err != nil {
 		return nil, fmt.Errorf("count cross-machine reviews: %w", err)
 	}
@@ -441,7 +444,10 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 		  AND j.uuid IS NOT NULL
 		  AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
 		  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-		  AND (COALESCE(r.source_machine_id, '') != ? OR COALESCE(j.source_machine_id, '') != ?)`,
+		  AND (
+		      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
+		      OR (r.source_machine_id IS NOT NULL AND r.source_machine_id != ?)
+		  )`,
 		machineID, machineID).Scan(&p.Comments); err != nil {
 		return nil, fmt.Errorf("count cross-machine comments: %w", err)
 	}
@@ -470,7 +476,10 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 			  AND COALESCE(source, '') != '`+storage.JobSourceScheduled+`'
 			  AND synced_at IS NULL
 			UNION
-			SELECT r.updated_by_machine_id AS machine_id
+			SELECT CASE
+				WHEN j.source_machine_id IS NOT NULL AND j.source_machine_id != ? THEN j.source_machine_id
+				ELSE r.updated_by_machine_id
+			END AS machine_id
 			FROM reviews r
 			JOIN review_jobs j ON r.job_id = j.id
 			WHERE r.uuid IS NOT NULL
@@ -479,10 +488,15 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 			  AND j.status IN ('done', 'applied', 'rebased')
 			  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
 			  AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
-			  AND r.updated_by_machine_id IS NOT NULL
-			  AND r.updated_by_machine_id != ?
+			  AND (
+			      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
+			      OR (r.updated_by_machine_id IS NOT NULL AND r.updated_by_machine_id != ?)
+			  )
 			UNION
-			SELECT r.source_machine_id AS machine_id
+			SELECT CASE
+				WHEN j.source_machine_id IS NOT NULL AND j.source_machine_id != ? THEN j.source_machine_id
+				ELSE r.source_machine_id
+			END AS machine_id
 			FROM responses r
 			JOIN review_jobs j ON r.job_id = j.id
 			WHERE r.uuid IS NOT NULL
@@ -490,8 +504,10 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 			  AND j.uuid IS NOT NULL
 			  AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
 			  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-			  AND r.source_machine_id IS NOT NULL
-			  AND r.source_machine_id != ?
+			  AND (
+			      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
+			      OR (r.source_machine_id IS NOT NULL AND r.source_machine_id != ?)
+			  )
 			UNION
 			SELECT source_machine_id AS machine_id
 			FROM experiment_definitions
@@ -502,7 +518,7 @@ func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID u
 			FROM experiment_assignments
 			WHERE synced_at IS NULL
 			  AND source_machine_id != ?
-		)`, machineID, machineID, machineID, machineID, machineID).Scan(&p.OtherMachines); err != nil {
+		)`, machineID, machineID, machineID, machineID, machineID, machineID, machineID, machineID, machineID).Scan(&p.OtherMachines); err != nil {
 		return nil, fmt.Errorf("count cross-machine sources: %w", err)
 	}
 	return p, nil

@@ -138,7 +138,7 @@ func syncPushAllCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push-all",
 		Short: "Upload cached history from other machines",
-		Long:  "Explicitly uploads cached history from other machines to the configured PostgreSQL server. Previews how many rows from how many other machines would be sent and asks for confirmation on a terminal; pass --yes for non-interactive scripts and agents.",
+		Long:  "Explicitly uploads missing cached history from other machines to the configured PostgreSQL server without modifying existing server rows. Previews how many rows from how many other machines would be sent and asks for confirmation on a terminal; pass --yes for non-interactive scripts and agents.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := lifecycle.EnsureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)

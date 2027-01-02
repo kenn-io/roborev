@@ -1388,7 +1388,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
-			success, err := pool.BatchUpsertJobs(ctx, preparedJobs)
+			var processed, inserted []bool
+			var err error
+			if cur.includeOtherMachines {
+				processed, inserted, err = pool.BatchInsertJobsIfMissing(ctx, preparedJobs)
+			} else {
+				processed, err = pool.BatchUpsertJobs(ctx, preparedJobs)
+				inserted = processed
+			}
 			if err != nil {
 				if !syncDataError(err) || w.passError == nil {
 					w.passError = &syncSourceError{err}
@@ -1401,11 +1408,13 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			// capture that lands after the job went terminal, or an attempt reset
 			// in the same second).
 			var syncedMarks []JobSyncMark
-			for i, ok := range success {
+			for i, ok := range processed {
 				if ok {
 					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
 					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
-					stats.Jobs++
+					if inserted[i] {
+						stats.Jobs++
+					}
 				}
 			}
 			if len(syncedMarks) > 0 {
@@ -1444,7 +1453,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
-		success, err := pool.batchUpsertReviewsWithPusher(ctx, reviews, machineID)
+		var processed, inserted []bool
+		var err error
+		if cur.includeOtherMachines {
+			processed, inserted, err = pool.BatchInsertReviewsIfMissing(ctx, reviews)
+		} else {
+			processed, err = pool.BatchUpsertReviews(ctx, reviews)
+			inserted = processed
+		}
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
@@ -1452,12 +1468,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		// Only mark successfully synced reviews
 		var syncedReviews []SyncableReview
 		var syncedReviewUUIDs []string
-		for i, ok := range success {
+		for i, ok := range processed {
 			if ok {
 				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
-				stats.Reviews++
+				if inserted[i] {
+					stats.Reviews++
+				}
 			}
 		}
 		if len(syncedReviews) > 0 {
@@ -1705,7 +1723,7 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 			}
 			commitID = &id
 		}
-		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID, PusherMachineID: machineID})
+		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
 	}
 	return prepared
 }
