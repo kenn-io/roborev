@@ -247,6 +247,13 @@ func applyAgentConfigOverrides(a Agent, cfg *config.Config) Agent {
 		clone := *agent
 		clone.ConfigOverrides = overrides
 		return &clone
+	case *CursorAgent:
+		if cfg.Agent.Cursor.Trust == agent.Trust {
+			return a
+		}
+		clone := *agent
+		clone.Trust = cfg.Agent.Cursor.Trust
+		return &clone
 	}
 	return a
 }

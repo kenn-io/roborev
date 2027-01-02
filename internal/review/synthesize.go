@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 // ErrAllFailed is returned by Synthesize when every review job
@@ -107,14 +108,14 @@ func Synthesize(
 	// Multiple results — synthesize with LLM
 	comment, err := runSynthesis(ctx, results, opts, commentConfig)
 	if err != nil && opts.BackupAgent != "" {
-		log.Printf("ci review: synthesis failed: %v (trying %s)", err, opts.BackupAgent)
+		log.Printf("ci review: synthesis failed: %s (trying %s)", streamfmt.SanitizeBlock(err.Error()), opts.BackupAgent)
 		opts.Agent, opts.Model = opts.BackupAgent, ""
 		comment, err = runSynthesis(ctx, results, opts, commentConfig)
 	}
 	if err != nil {
 		log.Printf(
-			"ci review: synthesis failed: %v "+
-				"(falling back to raw format)", err)
+			"ci review: synthesis failed: %s "+
+				"(falling back to raw format)", streamfmt.SanitizeBlock(err.Error()))
 		return SynthesisResult{
 			Output:        formatRawBatchOutput(results, opts.HeadSHA, nil),
 			GitHubComment: FormatRawBatchComment(commentConfig, results, opts.HeadSHA),

@@ -14,6 +14,7 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 	tests := []struct {
 		name        string
 		agentic     bool
+		trust       bool
 		model       string
 		wantArgs    []string
 		excludeArgs []string
@@ -27,15 +28,29 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 				"--model", "auto",
 				"--mode", "plan",
 			},
+			excludeArgs: []string{"--force", "--trust"},
+		},
+		{
+			name:    "Review Mode With Trust",
+			agentic: false,
+			trust:   true,
+			wantArgs: []string{
+				"-p",
+				"--output-format", "stream-json",
+				"--model", "auto",
+				"--mode", "plan",
+				"--trust",
+			},
 			excludeArgs: []string{"--force"},
 		},
 		{
 			name:    "Agentic Mode",
 			agentic: true,
+			trust:   true,
 			wantArgs: []string{
 				"--force",
 			},
-			excludeArgs: []string{"--mode", "plan"},
+			excludeArgs: []string{"--mode", "plan", "--trust"},
 		},
 		{
 			name:     "Custom Model",
@@ -48,14 +63,17 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := NewCursorAgent("agent")
+			if tt.trust {
+				a = a.WithTrust(true)
+			}
 			if tt.model != "" {
 				var ok bool
-				a, ok = a.WithModel(tt.model).(*cliAgent)
-				require.True(t, ok, "expected *cliAgent")
+				a, ok = a.WithModel(tt.model).(*CursorAgent)
+				require.True(t, ok, "expected *CursorAgent")
 
 			}
 
-			args := cursorBuildArgs(a, tt.agentic)
+			args := a.buildArgs(tt.agentic)
 
 			for _, want := range tt.wantArgs {
 				assertContainsArg(t, args, want)
@@ -106,9 +124,12 @@ func TestCursorReview(t *testing.T) {
 	tests := []struct {
 		name         string
 		model        string
+		trust        bool
 		prompt       string
 		mock         MockCLIOpts
 		wantArgPair  []string
+		wantArgs     []string
+		excludeArgs  []string
 		checkStdin   bool
 		wantResult   string
 		wantStreamed []string
@@ -119,7 +140,15 @@ func TestCursorReview(t *testing.T) {
 			model:       "test-model",
 			mock:        MockCLIOpts{CaptureArgs: true, StdoutLines: []string{`{"type":"result","result":"ok"}`}},
 			wantArgPair: []string{"--model", "test-model"},
+			excludeArgs: []string{"--trust"},
 			wantResult:  "ok",
+		},
+		{
+			name:       "passes trust flag when enabled",
+			trust:      true,
+			mock:       MockCLIOpts{CaptureArgs: true, StdoutLines: []string{`{"type":"result","result":"ok"}`}},
+			wantArgs:   []string{"--mode", "plan", "--trust"},
+			wantResult: "ok",
 		},
 		{
 			name:       "pipes prompt via stdin",
@@ -166,7 +195,11 @@ func TestCursorReview(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := mockAgentCLI(t, tt.mock)
-			var a Agent = NewCursorAgent(mock.CmdPath)
+			cursor := NewCursorAgent(mock.CmdPath)
+			if tt.trust {
+				cursor = cursor.WithTrust(true)
+			}
+			var a Agent = cursor
 			if tt.model != "" {
 				a = a.WithModel(tt.model)
 			}
@@ -200,6 +233,15 @@ func TestCursorReview(t *testing.T) {
 			}
 			if len(tt.wantArgPair) > 0 {
 				assertArgsContainContiguous(t, readMockArgs(t, mock.ArgsFile), tt.wantArgPair)
+			}
+			if len(tt.wantArgs) > 0 || len(tt.excludeArgs) > 0 {
+				gotArgs := readMockArgs(t, mock.ArgsFile)
+				for _, want := range tt.wantArgs {
+					assertContainsArg(t, gotArgs, want)
+				}
+				for _, exclude := range tt.excludeArgs {
+					assertNotContainsArg(t, gotArgs, exclude)
+				}
 			}
 			if tt.checkStdin {
 				assertFileContent(t, mock.StdinFile, prompt)

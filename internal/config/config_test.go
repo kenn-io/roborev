@@ -31,6 +31,7 @@ func TestDefaultConfig(t *testing.T) {
 	assert.True(t, cfg.MouseEnabled, "Expected MouseEnabled to default to true")
 	assert.True(t, cfg.Agent.Codex.DisableReviewSkills, "expected Codex review skills to be disabled by default")
 	assert.True(t, cfg.Agent.Codex.IgnoreReviewUserConfig, "expected Codex review user config to be ignored by default")
+	assert.False(t, cfg.Agent.Cursor.Trust, "expected Cursor workspace trust to default to false")
 	assert.Equal(t, "npm:@nqbao/pi-json-schema@0.1.1", cfg.Agent.Pi.JSONSchemaExtension)
 	assert.Empty(t, cfg.Cost.Endpoint)
 	assert.Equal(t, "10s", cfg.Cost.Timeout)
@@ -165,6 +166,9 @@ func TestLoadGlobalDecodesSections(t *testing.T) {
 default_agent = "codex"
 review_guidelines = "Prefer small, focused changes."
 
+[agent.cursor]
+trust = true
+
 [agent.pi]
 jsonschemaextension = "/opt/roborev/pi-json-schema/index.ts"
 launch_args = ["--extension", "npm:@example/pi-provider"]
@@ -182,6 +186,7 @@ connect_timeout = "10s"
 `)
 	assert := assert.New(t)
 	assert.Equal("Prefer small, focused changes.", cfg.ReviewGuidelines)
+	assert.True(cfg.Agent.Cursor.Trust)
 	assert.Equal("/opt/roborev/pi-json-schema/index.ts", cfg.Agent.Pi.JSONSchemaExtension)
 	assert.Equal([]string{"--extension", "npm:@example/pi-provider"}, cfg.Agent.Pi.LaunchArgs)
 	assert.Equal("https://usage.example.test/api/v1/sessions/{session_id}/usage", cfg.Cost.Endpoint)
@@ -194,6 +199,17 @@ connect_timeout = "10s"
 		MachineName:    "test-machine",
 		ConnectTimeout: "10s",
 	}, cfg.Sync)
+}
+
+func TestLoadRepoConfigRejectsAgentCursorTrust(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, ".roborev.toml"),
+		[]byte("[agent.cursor]\ntrust = true\n"),
+		0o600,
+	))
+	_, err := LoadRepoConfig(dir)
+	require.Error(t, err, "repo config must not accept global-only [agent.cursor] settings")
 }
 
 func TestCostConfigResolvedTimeoutFallsBackToDefault(t *testing.T) {

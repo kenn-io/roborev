@@ -3038,6 +3038,35 @@ This explicit choice takes precedence over roborev's Windows default. When
 roborev does not add the Windows default on other platforms or when the review
 bypasses the sandbox.
 
+### Cursor Workspace Trust
+
+In CI reviews (both `roborev ci review` and daemon CI reviews), roborev starts
+Cursor with an empty temporary `CURSOR_DATA_DIR` so saved workspace trust does
+not apply to an untrusted pull request checkout. Without workspace trust,
+non-agentic Cursor CLI reviews (`--mode plan`) exit with a trust error. (Agentic
+mode with `allow_unsafe_agents = true` passes `--force`, which already implies
+trust.)
+
+To pass `--trust` explicitly in non-agentic Cursor reviews, opt in under
+`[agent.cursor]` in your global `~/.roborev/config.toml`:
+
+```toml
+[agent.cursor]
+trust = true
+```
+
+`[agent.cursor]` is global-only, so a repository's `.roborev.toml` cannot enable
+it. When set, it applies to local non-agentic reviews, synthesis, and CI
+reviews.
+
+> **Security caveat:** Passing `--trust` allows Cursor to load `.cursor/` and
+> `.claude/` configuration (including hooks and MCP servers) from the reviewed
+> checkout. In `roborev ci review`, only enable `trust = true` if you trust the
+> pull request authors or remove untrusted `.cursor/` and `.claude/`
+> configuration before invoking `roborev ci review`. In daemon CI reviews (which
+> create their own detached worktree), only enable `trust = true` if you trust
+> every pull request author.
+
 ### Grok Sandbox Profile
 
 The `[agent.grok]` section sets the Grok sandbox profile for non-agentic reviews

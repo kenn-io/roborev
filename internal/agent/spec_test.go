@@ -183,6 +183,22 @@ func TestApplyAgentConfigOverridesCodexConfig(t *testing.T) {
 	assert.Empty(t, base.ConfigOverrides, "original agent must not be mutated")
 }
 
+func TestApplyAgentConfigOverridesCursorTrust(t *testing.T) {
+	t.Parallel()
+
+	base := NewCursorAgent("agent")
+	overridden := applyAgentConfigOverrides(base, &config.Config{
+		Agent: config.AgentConfig{
+			Cursor: config.CursorConfig{Trust: true},
+		},
+	})
+
+	cursor, ok := overridden.(*CursorAgent)
+	require.True(t, ok)
+	assert.True(t, cursor.Trust)
+	assert.False(t, base.Trust, "original agent must not be mutated")
+}
+
 func TestApplyAgentConfigOverridesGrokSandbox(t *testing.T) {
 	t.Parallel()
 

@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 // BatchConfig holds parameters for a parallel review batch.
@@ -68,11 +69,19 @@ func runSingle(
 	cfg BatchConfig,
 	agentName string,
 	reviewType string,
-) ReviewResult {
-	result := ReviewResult{
+) (result ReviewResult) {
+	result = ReviewResult{
 		Agent:      agentName,
 		ReviewType: reviewType,
 	}
+	defer func() {
+		if result.Status == ResultFailed && result.Error != "" {
+			log.Printf(
+				"ci review: failed agent=%s type=%s ref=%s: %s",
+				result.Agent, result.ReviewType, cfg.GitRef,
+				streamfmt.SanitizeBlock(result.Error))
+		}
+	}()
 	settings, err := config.ResolveReviewSettings(reviewType, nil, false, cfg.RepoConfig, cfg.GlobalConfig)
 	if err != nil {
 		result.Status = ResultFailed
