@@ -1365,9 +1365,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 }
 
 // pushExperimentAssignments uploads every unsynced assignment, oldest first.
-// Assignments belonging to a rejected experiment definition or rejected for
-// data conflicts are skipped for the rest of the pass so unrelated uploads
-// still proceed.
+// Assignments belonging to a rejected experiment definition are skipped for the
+// rest of the pass so unrelated uploads still proceed. Individual assignment
+// rejections stop at the refused row and return the error.
 func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool, cur *pushCursor, machineID uuid.UUID) error {
 	if cur.refusedExperimentAssignments == nil {
 		cur.refusedExperimentAssignments = make(map[experimentAssignmentKey]struct{})
@@ -1407,16 +1407,6 @@ func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool
 		}
 		if pushErr != nil {
 			refused := assignments[stored]
-			if syncDataError(pushErr) {
-				key := experimentAssignmentKey{refused.ReviewUnitKind, refused.ReviewUnitUUID, refused.ExperimentID}
-				cur.refusedExperimentAssignments[key] = struct{}{}
-				if w.passError == nil {
-					w.passError = &syncSourceError{pushErr}
-				}
-				log.Printf("Sync: experiment assignment %s/%s rejected: %v",
-					refused.ReviewUnitKind, refused.ReviewUnitUUID, pushErr)
-				continue
-			}
 			return fmt.Errorf("push experiment assignment %s/%s: %w",
 				refused.ReviewUnitKind, refused.ReviewUnitUUID, &syncSourceError{pushErr})
 		}
