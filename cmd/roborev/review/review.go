@@ -740,21 +740,24 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 func dirtyReviewMayRunPanel(
 	repoPath, requestedPanel, reviewType string, local bool, globalCfg *config.Config,
 ) bool {
-	if local || strings.EqualFold(strings.TrimSpace(requestedPanel), "none") {
+	if local {
 		return false
 	}
-	if strings.TrimSpace(requestedPanel) != "" {
+	effectivePanel := config.EffectivePanelRequest(
+		strings.TrimSpace(requestedPanel), strings.TrimSpace(reviewType), "",
+	)
+	if effectivePanel == config.PanelNone {
+		return false
+	}
+	if effectivePanel != "" {
 		return true
-	}
-	if !config.IsGeneralReviewType(reviewType) {
-		return false
 	}
 	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
 		return false
 	}
 	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
-	return strings.TrimSpace(merged.DefaultPanel) != ""
+	return strings.TrimSpace(config.SelectPanelName(effectivePanel, "", merged)) != ""
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.

@@ -3091,12 +3091,9 @@ func (s *Server) humaEnqueue(
 		return errorJSON(http.StatusBadRequest, "repo_path and git_ref (or commit_sha) are required"), nil
 	}
 
+	req.Panel = config.EffectivePanelRequest(req.Panel, req.ReviewType, req.Source)
 	if req.ReviewType == "" {
 		req.ReviewType = config.ReviewTypeDefault
-	} else if req.Panel == "" && req.Source == "" {
-		// default_panel members have their own types, so the panel could pass
-		// without running the review type the user asked for.
-		req.Panel = config.PanelNone
 	}
 
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)

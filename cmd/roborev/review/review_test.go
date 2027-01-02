@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -971,6 +972,16 @@ synthesis_agent = "test"
 		assert.NotContains(t, req.DiffContent, "gen/secret.go")
 		assert.Contains(t, req.SecurityDiffContent, "app.go")
 		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("explicit type suppresses default panel so excluded-only edits return an error", func(t *testing.T) {
+		repo.RunGit("checkout", "--", "app.go")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 5\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "exhaustive")
+		var noChanges *prompt.NoReviewableChangesError
+		require.ErrorAs(t, err, &noChanges)
+		assert.Empty(t, captured, "explicit --type without --panel must not trigger default_panel or enqueue excluded-only edits")
 	})
 }
 

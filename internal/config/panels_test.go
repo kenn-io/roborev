@@ -167,6 +167,18 @@ func TestReviewConfigValidate(t *testing.T) {
 	assert.NotContains(msg, `hook_review_panel "empty_panel" is not a defined panel`)
 }
 
+func TestEffectivePanelRequest(t *testing.T) {
+	assert := assert.New(t)
+	assert.Empty(EffectivePanelRequest("", "", ""))
+	assert.Equal(PanelNone, EffectivePanelRequest("", "exhaustive", ""))
+	assert.Equal(PanelNone, EffectivePanelRequest("", "default", ""))
+	assert.Equal(PanelNone, EffectivePanelRequest("", "security", ""))
+	assert.Equal("mixed", EffectivePanelRequest("mixed", "exhaustive", ""))
+	assert.Equal(PanelNone, EffectivePanelRequest(PanelNone, "", ""))
+	// Automatic hook reviews are not foreground requests; reviewType does not suppress hook_panel.
+	assert.Empty(EffectivePanelRequest("", "default", "post_commit"))
+}
+
 func TestSelectPanelName(t *testing.T) {
 	assert := assert.New(t)
 	merged := ReviewConfig{DefaultPanel: "branch_final", HookPanel: "quick"}
