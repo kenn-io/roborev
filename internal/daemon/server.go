@@ -3319,7 +3319,11 @@ func (s *Server) humaEnqueue(
 		if !isDirty && req.ReviewSettings == nil {
 			trustedCfg, trustErr := config.LoadTrustedRepoConfig(ctx, resolutionPath)
 			if trustErr != nil {
-				return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve trusted repo config: %v", trustErr)), nil
+				if normalizedMinSev != "" && config.IsConfigValidationError(trustErr) {
+					trustedCfg = nil
+				} else {
+					return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve trusted repo config: %v", trustErr)), nil
+				}
 			}
 			selectIn.ExperimentDefsRepo = trustedCfg
 			selectIn.OverrideExperimentDefs = true

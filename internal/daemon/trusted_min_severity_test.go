@@ -263,4 +263,42 @@ synthesis_agent = "test"
 		assert.Equal("test", members[0].Agent)
 		assert.Equal("low", members[0].MinSeverity)
 	})
+
+	t.Run("explicit min_severity succeeds when default branch has invalid review_min_severity", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		registerMediumAgent(t, "trusted-sev-invalid-default")
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", "review_min_severity = \"not-a-severity\"\n", "broken default threshold")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "low"
+
+[experiments.branch-critical]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.branch-critical.config]
+review_min_severity = "critical"
+`, "branch fixes threshold and adds experiment")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+
+		// Without explicit --min-severity, committed review still fails closed.
+		wFail := serve(server, testutil.MakeJSONRequest(t, "POST", "/api/enqueue", daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-invalid-default",
+		}))
+		require.Equal(t, 400, wFail.Code, wFail.Body.String())
+
+		// With explicit valid --min-severity, committed review succeeds and still
+		// ignores the feature branch's experiment definition.
+		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-invalid-default",
+			MinSeverity: "low",
+		})
+		stored, review := runJob(t, server, db, job.ID)
+		assert.Equal("low", stored.MinSeverity)
+		assert.Equal(0, *review.VerdictBool)
+	})
 }
