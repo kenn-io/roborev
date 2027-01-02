@@ -65,9 +65,21 @@ func TestAgentReferences(t *testing.T) {
 			Agents:  []string{"claude"},
 			Reviews: map[string][]string{"acp.goose": {"security"}},
 		},
-		Review: ReviewConfig{Subagents: map[string]SubagentSpec{
-			"sec": {Agent: "pi"},
-		}},
+		Review: ReviewConfig{
+			Subagents: map[string]SubagentSpec{
+				"sec": {
+					Agent:     "pi",
+					Fallbacks: []FallbackTarget{{Agent: "gemini"}, {Agent: "acp.goose"}},
+				},
+			},
+			Panels: map[string]PanelSpec{
+				"full": {
+					Members:            []string{"sec"},
+					SynthesisAgent:     "codex",
+					SynthesisFallbacks: []FallbackTarget{{Agent: "claude-code"}},
+				},
+			},
+		},
 	}
 
 	refs := AgentReferences(cfg)
@@ -78,6 +90,10 @@ func TestAgentReferences(t *testing.T) {
 		{Key: "ci.agents[0]", Name: "claude"},
 		{Key: "ci.reviews.acp.goose", Name: "acp.goose"},
 		{Key: "review.subagents.sec.agent", Name: "pi"},
+		{Key: "review.subagents.sec.fallbacks[0].agent", Name: "gemini"},
+		{Key: "review.subagents.sec.fallbacks[1].agent", Name: "acp.goose"},
+		{Key: "review.panels.full.synthesis_agent", Name: "codex"},
+		{Key: "review.panels.full.synthesis_fallbacks[0].agent", Name: "claude-code"},
 	}, refs)
 }
 

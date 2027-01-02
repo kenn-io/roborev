@@ -250,11 +250,11 @@ persistent failure stays unhealthy until that operation succeeds.
 ### Post-commit hook log
 
 Except during a rebase, roborev logs every post-commit hook invocation to
-`~/.roborev/post-commit.log` as JSONL. Each entry records a timestamp, the
-repository path, the outcome (`ok` or `error`), and a reason when the hook skips
-or fails. This is useful for diagnosing silent hook failures, especially in
-linked git worktrees where path resolution issues can prevent the hook from
-firing.
+`~/.roborev/post-commit.log` as JSONL. Each entry has four fields: `ts`
+(timestamp), `repo` (repository path), `outcome` (`ok`, `fail`, or `skip`), and
+`message` (what happened, including why the hook skipped or failed). This helps
+diagnose silent hook failures, especially in linked git worktrees where path
+resolution issues can prevent the hook from firing.
 
 When the hook cannot queue a commit, it also prints a warning after
 `git commit`, for example

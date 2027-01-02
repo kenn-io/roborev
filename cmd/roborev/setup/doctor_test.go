@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,7 @@ type fakeDoctorDaemon struct {
 	summaryCalls   *int
 	pingFn         func() (*daemonapi.PingInfo, error)
 	untracked      bool
+	reviewState    string
 	registered     *generated.Repo
 	registeredErr  error
 	registeredPath *string
@@ -88,8 +90,15 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 	return f.registered, f.registeredErr
 }
 
-func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
-	return !f.untracked, nil
+func (f fakeDoctorDaemon) ResolveRepo(context.Context, string) (*generated.ResolveRepoResponse, error) {
+	if f.untracked {
+		return &generated.ResolveRepoResponse{Tracked: false}, nil
+	}
+	var repo *generated.ResolvedRepo
+	if f.reviewState != "" {
+		repo = &generated.ResolvedRepo{ReviewState: new(f.reviewState)}
+	}
+	return &generated.ResolveRepoResponse{Tracked: true, Repo: repo}, nil
 }
 
 func TestDoctorNonExecutableHook(t *testing.T) {
@@ -936,4 +945,121 @@ func TestDoctorGlobalConfigAuthKeySource(t *testing.T) {
 	require.NotEmpty(t, checks)
 	assert.Equal(t, doctorFail, checks[0].Status)
 	assert.Contains(t, strings.Join(checks[0].Details, " "), "ROBOREV_AUTH_KEY")
+}
+
+func TestDoctorConfiguredAgentsChecksPanelFallbacks(t *testing.T) {
+	t.Setenv("PATH", clitest.WriteFakeAgentBinary(t, "codex"))
+	cfg := &config.Config{
+		DefaultAgent: "codex",
+		Review: config.ReviewConfig{
+			Subagents: map[string]config.SubagentSpec{
+				"bug": {
+					Agent:     "codex",
+					Fallbacks: []config.FallbackTarget{{Agent: "gemini"}},
+				},
+			},
+			Panels: map[string]config.PanelSpec{
+				"full": {
+					Members:            []string{"bug"},
+					SynthesisAgent:     "codex",
+					SynthesisFallbacks: []config.FallbackTarget{{Agent: "claude-code"}},
+				},
+			},
+		},
+	}
+	env := &doctorEnv{ctx: t.Context(), global: cfg}
+	names := doctorAgentNames(env)
+	assert.Contains(t, names, "gemini")
+	assert.Contains(t, names, "claude-code")
+
+	checks := checkDoctorConfiguredAgents(env, nil)
+	got := findDoctorCheck(t, checks, "agents.configured")
+	assert.Equal(t, doctorWarn, got.Status)
+	details := strings.Join(got.Details, "\n")
+	assert.Contains(t, details, "review.subagents.bug.fallbacks[0].agent")
+	assert.Contains(t, details, "review.panels.full.synthesis_fallbacks[0].agent")
+}
+
+func TestDoctorHungDaemonNamesProcessToStop(t *testing.T) {
+	t.Run("from live runtime record", func(t *testing.T) {
+		clitest.IsolateDaemonSelection(t)
+		require.NoError(t, daemonapi.WriteRuntime(
+			daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"},
+			nil, "test", nil,
+		))
+		env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(daemonapi.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}))
+		check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.running")
+		assert.Equal(t, doctorWarn, check.Status)
+		pidStr := strconv.Itoa(os.Getpid())
+		assert.Contains(t, check.Summary, "pid "+pidStr)
+		assert.Contains(t, check.Summary, "not answering")
+		assert.Contains(t, check.Fix, "stop pid "+pidStr)
+		assert.NotEqual(t, "roborev daemon start", check.Fix)
+	})
+
+	t.Run("multiple live runtimes", func(t *testing.T) {
+		env := &doctorEnv{
+			pingErr: errors.New("timeout"),
+			liveRuntimes: []*daemonapi.RuntimeInfo{
+				{PID: 4200},
+				{PID: 4100},
+			},
+		}
+		check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.running")
+		assert.Equal(t, doctorWarn, check.Status)
+		assert.Contains(t, check.Summary, "pids 4100, 4200")
+		assert.Contains(t, check.Fix, "pids 4100, 4200")
+	})
+}
+
+func TestDoctorRepoPausedOrRemoved(t *testing.T) {
+	for _, tc := range []struct {
+		state       string
+		wantSummary string
+		wantFix     string
+	}{
+		{
+			state:       storage.RepoReviewsPaused,
+			wantSummary: "automatic reviews are paused for this repository",
+			wantFix:     "Settings",
+		},
+		{
+			state:       storage.RepoReviewsRemoved,
+			wantSummary: "automatic reviews are off because this repository was removed in the web UI",
+			wantFix:     "Settings",
+		},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+			require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+			env := &doctorEnv{
+				ctx:      t.Context(),
+				repoPath: repo.Root,
+				ping:     &daemonapi.PingInfo{OK: true},
+				daemon:   fakeDoctorDaemon{reviewState: tc.state},
+			}
+			check := findDoctorCheck(t, checkDoctorRepo(env), "repo.reviews")
+			assert.Equal(t, doctorWarn, check.Status)
+			assert.Equal(t, tc.wantSummary, check.Summary)
+			assert.Contains(t, check.Fix, tc.wantFix)
+		})
+	}
+}
+
+func TestDoctorCommentedOutPostCommitHookWarns(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+	require.NoError(t, githook.InstallAllWithOptions(repo.HooksDir, githook.InstallOptions{}))
+	hookPath := filepath.Join(repo.HooksDir, "post-commit")
+	data, err := os.ReadFile(hookPath)
+	require.NoError(t, err)
+	disabled := strings.Replace(string(data), `"$ROBOREV" post-commit`, `# "$ROBOREV" post-commit`, 1)
+	require.NoError(t, os.WriteFile(hookPath, []byte(disabled), 0o755))
+
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Summary, "missing or doesn't run roborev")
+	assert.Contains(t, check.Fix, "roborev init")
 }

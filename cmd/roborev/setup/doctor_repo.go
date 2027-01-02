@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/hookrun"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func checkDoctorRepo(env *doctorEnv) []doctorCheck {
@@ -20,7 +21,7 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 	var out []doctorCheck
 
 	if env.daemonUp() {
-		tracked, err := env.daemon.RepoTracked(env.ctx, env.repoPath)
+		resolved, err := env.daemon.ResolveRepo(env.ctx, env.repoPath)
 		switch {
 		case err != nil:
 			out = append(out, doctorCheck{
@@ -28,11 +29,29 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 				Summary: "could not check whether the daemon knows this repository",
 				Details: []string{err.Error()},
 			})
-		case tracked:
+		case resolved != nil && resolved.Tracked:
 			out = append(out, doctorCheck{
 				ID: "repo.registered", Category: "repo", Status: doctorOK,
 				Summary: "repository is registered with the daemon",
 			})
+			var state string
+			if resolved.Repo != nil && resolved.Repo.ReviewState != nil {
+				state = *resolved.Repo.ReviewState
+			}
+			switch state {
+			case storage.RepoReviewsPaused:
+				out = append(out, doctorCheck{
+					ID: "repo.reviews", Category: "repo", Status: doctorWarn,
+					Summary: "automatic reviews are paused for this repository",
+					Fix:     "resume them in the web UI under Settings, or run 'roborev init'",
+				})
+			case storage.RepoReviewsRemoved:
+				out = append(out, doctorCheck{
+					ID: "repo.reviews", Category: "repo", Status: doctorWarn,
+					Summary: "automatic reviews are off because this repository was removed in the web UI",
+					Fix:     "add the repository again in the web UI under Settings, or run 'roborev init'",
+				})
+			}
 		default:
 			out = append(out, checkDoctorUntrackedRepo(env))
 		}

@@ -85,7 +85,7 @@ type doctorDaemon interface {
 	Health(ctx context.Context) (*generated.HealthStatus, error)
 	FailedJobs(ctx context.Context, since time.Time) ([]generated.ReviewJob, error)
 	Summary(ctx context.Context) (*generated.Summary, error)
-	RepoTracked(ctx context.Context, repo string) (bool, error)
+	ResolveRepo(ctx context.Context, repo string) (*generated.ResolveRepoResponse, error)
 	RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error)
 }
 
@@ -441,14 +441,14 @@ func (d liveDoctorDaemon) FailedJobs(ctx context.Context, since time.Time) ([]ge
 	}
 }
 
-func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, error) {
+func (d liveDoctorDaemon) ResolveRepo(ctx context.Context, repo string) (*generated.ResolveRepoResponse, error) {
 	resp, err := d.client().ResolveRepo(ctx, &generated.ResolveRepoRequestOptions{
 		Query: &generated.ResolveRepoQuery{Path: new(repo)},
 	})
 	if err != nil {
-		return false, session.DaemonRequestError("resolve repository", err)
+		return nil, session.DaemonRequestError("resolve repository", err)
 	}
-	return resp.Tracked, nil
+	return resp, nil
 }
 
 func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error) {

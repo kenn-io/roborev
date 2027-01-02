@@ -592,8 +592,10 @@ func checkAgentReferences(cfg any, reasoningOnly bool) error {
 }
 
 // walkAgentReferences calls visit for every agent name a config struct sets:
-// agent settings (including reasoning overrides), "agents" slices, and the keys of
-// "reviews" maps. The path is the dotted TOML key that holds the name.
+// agent settings (including reasoning overrides), "agents" slices, the keys of
+// "reviews" maps, and nested structs inside maps and slices (such as
+// "fallbacks" and "synthesis_fallbacks"). The path is the dotted TOML key that
+// holds the name.
 func walkAgentReferences(value reflect.Value, path string, visit func(path, name string, reasoning bool) error) error {
 	if !value.IsValid() {
 		return nil
@@ -628,9 +630,17 @@ func walkAgentReferences(value reflect.Value, path string, visit func(path, name
 			}
 			continue
 		}
-		if field.Kind() == reflect.Slice && tag == "agents" {
+		if field.Kind() == reflect.Slice {
+			if tag == "agents" {
+				for j := range field.Len() {
+					if err := visit(fmt.Sprintf("%s[%d]", fieldPath, j), field.Index(j).String(), false); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			for j := range field.Len() {
-				if err := visit(fmt.Sprintf("%s[%d]", fieldPath, j), field.Index(j).String(), false); err != nil {
+				if err := walkAgentReferences(field.Index(j), fmt.Sprintf("%s[%d]", fieldPath, j), visit); err != nil {
 					return err
 				}
 			}
