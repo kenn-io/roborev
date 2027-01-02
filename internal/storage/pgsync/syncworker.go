@@ -1318,17 +1318,17 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 
 		// Only mark successfully synced responses
-		var syncedResponseIDs []int64
+		var syncedResponses []SyncableResponse
 		for i, ok := range success {
 			if ok {
-				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
+				syncedResponses = append(syncedResponses, responses[i])
 				stats.Responses++
 			} else if syncDataError(err) {
 				cur.refusedComments[responses[i].ID] = struct{}{}
 			}
 		}
-		if len(syncedResponseIDs) > 0 {
-			if err := MarkCommentsSynced(w.db, syncedResponseIDs); err != nil {
+		if len(syncedResponses) > 0 {
+			if err := MarkCommentsSynced(w.db, syncedResponses); err != nil {
 				log.Printf("Sync: failed to mark comments synced: %v", err)
 			}
 		}
