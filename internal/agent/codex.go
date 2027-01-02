@@ -150,6 +150,24 @@ func (a *CodexAgent) CommandName() string {
 	return a.Command
 }
 
+func (a *CodexAgent) signInProbe() ([]string, []string, bool) {
+	// Skip when API-key auth or a custom sandbox proxy is active: `codex login
+	// status` only inspects stored ChatGPT/Codex credentials and reports "Not
+	// logged in" even when OPENAI_API_KEY is valid.
+	if a.sandbox != nil || strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
+		return nil, nil, false
+	}
+	var args []string
+	for _, override := range a.ConfigOverrides {
+		args = append(args, "-c", override)
+	}
+	for _, override := range a.userAuthOverrides {
+		args = append(args, "-c", override)
+	}
+	args = append(args, "login", "status")
+	return args, nil, true
+}
+
 func (a *CodexAgent) CommandLine() string {
 	agenticMode := a.Agentic || AllowUnsafeAgents()
 	return a.commandLine(agenticMode, CodexSandboxDisabled())
@@ -510,6 +528,7 @@ const codexDiagnosticClassificationChunk = 4096
 type codexDiagnosticCapture struct {
 	rendered       strings.Builder
 	tail           string
+	midLine        bool
 	classification LimitClassification
 }
 
@@ -531,9 +550,15 @@ func (c *codexDiagnosticCapture) Write(p []byte) (int, error) {
 
 func (c *codexDiagnosticCapture) classifyChunk(chunk string) {
 	window := c.tail + chunk
+	classifyInput := window
+	if c.midLine {
+		// Prevent a mid-line sliding-window tail from looking like start-of-line
+		// to line-anchored quota checks.
+		classifyInput = "x" + window
+	}
 	c.classification = preferLimitClassification(
 		c.classification,
-		ClassifyLimit("codex", window),
+		ClassifyLimit("codex", classifyInput),
 	)
 
 	overlap := maxLimitRuleSubstringLength("codex") - 1
@@ -541,7 +566,9 @@ func (c *codexDiagnosticCapture) classifyChunk(chunk string) {
 		c.tail = window
 		return
 	}
-	c.tail = window[len(window)-overlap:]
+	cut := len(window) - overlap
+	c.midLine = window[cut-1] != '\n'
+	c.tail = window[cut:]
 }
 
 func (c *codexDiagnosticCapture) String() string {

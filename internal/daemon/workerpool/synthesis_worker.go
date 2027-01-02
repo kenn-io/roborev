@@ -666,7 +666,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 			)
 			return reviewpkg.SynthesisDocument{}, agentName, collected, err
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentRunContext(ctx, workerID, job, a, agentName, err)
 		return reviewpkg.SynthesisDocument{}, agentName, collected, err
 	}
 	if wp.HandleUpdateInterruption(ctx, workerID, job) {

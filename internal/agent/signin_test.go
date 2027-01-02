@@ -17,11 +17,37 @@ func TestIsSignInError(t *testing.T) {
 		"401 Unauthorized: Missing bearer or basic authentication":                  false,
 		"Please set an Auth method in your settings.json or specify GEMINI_API_KEY": true,
 		"mcp proxy returned HTTP 401 unauthorized for tool":                         false,
-		"exit status 41":                                    false,
-		"You've hit your weekly limit":                      false,
-		"Access denied: web search is not authorized here.": false,
+		"exit status 41":                                                                              false,
+		"You've hit your weekly limit":                                                                false,
+		"Access denied: web search is not authorized here.":                                           false,
+		"cart shown when the user is not logged in":                                                   false,
+		"stderr: test_cart.go:42: cart shown when the user is not logged in":                          false,
+		"stderr: expected 'please sign in' banner":                                                    false,
+		"agent: claude-code failed\npartial output: Not logged in":                                    false,
+		"codex stream reported failure: Not logged in":                                                true,
+		"codex failed: exit status 1 (parse error: codex stream reported failure: Not logged in)":     true,
+		"upstream: not logged in":                                                                     false,
+		"downstream: please sign in":                                                                  false,
+		"stderr: stream: Not logged in":                                                               true,
+		"\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\npartial output: Not logged in": false,
+		"\u0130\u0130\u0130\u0130\npartial output: Not logged in":                                     false,
+		"codex failed: \xff\xfe\xfd\npartial output: Not logged in":                                   false,
+		"codex stream reported failure: Not logged in\npartial output: \u023a\u023a\xff":              true,
 	} {
 		assert.Equal(t, want, IsSignInError(msg), msg)
+	}
+}
+
+func TestStripPartialOutputPreservesUnicodeAndInvalidUTF8(t *testing.T) {
+	// U+023A expands from 2 to 3 UTF-8 bytes when lowercased; U+0130 expands
+	// from 2 to 3 bytes; invalid bytes must not shift offsets or panic.
+	for _, prefix := range []string{
+		"prefix \u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a",
+		"prefix \u0130\u0130\u0130\u0130",
+		"prefix \xff\xfe\xfd",
+	} {
+		got := stripPartialOutput(prefix + "\nPartial Output: body")
+		assert.Equal(t, prefix, got)
 	}
 }
 
@@ -124,4 +150,25 @@ exit 0
 `)
 	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
 	assert.False(t, SignInNeeded("gemini"))
+
+	t.Cleanup(func() { ClearSignInNeeded("codex") })
+	t.Setenv("OPENAI_API_KEY", "")
+	codex := write("codex", `if [ "$*" != "login status" ]; then echo unrelated; exit 2; fi
+echo 'Not logged in'; exit 1
+`)
+	ProbeSignIn(t.Context(), NewCodexAgent(codex))
+	require.True(t, SignInNeeded("codex"))
+	assert.Contains(t, SignInMessage("codex"), "codex login")
+
+	write("codex", `if [ "$*" != "login status" ]; then echo unrelated; exit 2; fi
+echo 'Logged in using ChatGPT'; exit 0
+`)
+	ProbeSignIn(t.Context(), NewCodexAgent(codex))
+	assert.False(t, SignInNeeded("codex"))
+
+	// OPENAI_API_KEY disables `codex login status` probing because Codex can
+	// authenticate via API key without stored ChatGPT credentials.
+	t.Setenv("OPENAI_API_KEY", "sk-test")
+	write("codex", `echo 'Not logged in'; exit 1`)
+	assert.Equal(t, SignInProbeUnsupported, ProbeSignInStatus(t.Context(), NewCodexAgent(codex)))
 }

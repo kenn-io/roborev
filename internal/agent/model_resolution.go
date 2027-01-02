@@ -94,42 +94,44 @@ func (w WorkflowConfig) BackupModel() string {
 	)
 }
 
-// acpBackupModelMispaired reports whether the resolved backup model is
-// paired with a different agent than the selected ACP backup agent. Backup
-// agent and model precedence resolve independently, so a model must be
-// applied only when the backup agent resolvable AT THE MODEL'S OWN LAYER is
-// the selected ACP agent:
+// backupModelMispaired reports whether the resolved backup model is paired
+// with a different agent than the selected backup agent. Backup agent and
+// model precedence resolve independently, so a model must be applied only when
+// the backup agent resolvable AT THE MODEL'S OWN LAYER is the selected agent:
 //
-//   - Repo-layer models (repo {workflow}_backup_model, repo backup_model)
-//     pair with the normally-resolved backup agent: the repo author wrote
-//     the model against whatever full resolution yields (an inherited global
-//     agent included), which is the selected agent on this path. Never
-//     mispaired.
-//   - A global {workflow}_backup_model pairs with the backup agent
-//     resolvable from global-layer fields only (global
-//     {workflow}_backup_agent, else default_backup_agent). A more specific
-//     repo-layer agent override must not capture the global model.
+//   - Repo-layer workflow models (repo {workflow}_backup_model) pair with the
+//     normally-resolved backup agent (the selected agent on this path).
+//   - Repo generic backup_model pairs with repo backup_agent when repo
+//     backup_agent is set; otherwise with the normally-resolved backup agent.
+//   - A global {workflow}_backup_model pairs with the backup agent resolvable
+//     from global-layer fields only (global {workflow}_backup_agent, else
+//     default_backup_agent). A more specific repo-layer agent override must not
+//     capture the global model.
 //   - A global default_backup_model pairs with default_backup_agent only. A
-//     more specific workflow- or repo-layer agent must not capture the
-//     generic model.
-//
-// A mispaired model would fail the ACP agent's exact-membership model
-// validation and break the backup handoff, which is why this is guarded for
-// ACP-selected backup agents only.
-func (w WorkflowConfig) acpBackupModelMispaired(selectedAgent string) bool {
-	if !w.isConfiguredACPAgentName(selectedAgent) {
-		return false
-	}
+//     more specific workflow- or repo-layer agent must not capture the generic
+//     model.
+func (w WorkflowConfig) backupModelMispaired(selectedAgent string) bool {
 	repoCfg := w.RepoConfig
 	if repoCfg == nil {
 		repoCfg, _ = config.LoadRepoConfig(w.RepoPath)
 	}
-	// Repo-layer model: pairs with the fully-resolved backup agent (the
-	// selected agent). Passing a nil global config scopes resolution to the
-	// repo-layer fields.
-	if config.ResolveWorkflowScopedBackupModelFromConfig(
+	// Repo-layer model: check whether it came from a workflow-specific field or
+	// the repo generic backup_model.
+	if repoCfg != nil && config.ResolveWorkflowScopedBackupModelFromConfig(
 		repoCfg, nil, w.Workflow,
 	) != "" {
+		// If the model came from repo generic backup_model (not a workflow-
+		// specific repo field) and repo backup_agent explicitly names a
+		// different agent, do not hand that model to a workflow override.
+		repoWithoutGeneric := *repoCfg
+		repoWithoutGeneric.BackupModel = ""
+		if config.ResolveWorkflowScopedBackupModelFromConfig(
+			&repoWithoutGeneric, nil, w.Workflow,
+		) == "" {
+			if pairedRepoAgent := strings.TrimSpace(repoCfg.BackupAgent); pairedRepoAgent != "" {
+				return !w.AgentMatches(selectedAgent, pairedRepoAgent)
+			}
+		}
 		return false
 	}
 	if w.GlobalConfig == nil {
@@ -162,25 +164,15 @@ func (w WorkflowConfig) ModelForSelectedAgent(
 	if w.UsesBackupAgent(selectedAgent) &&
 		strings.TrimSpace(cliModel) == "" {
 		// Backup models pair with backup agents layer by layer, mirroring the
-		// workflow-model pairing guard below. Workflow-scoped backup models
-		// (repo {workflow}_backup_model, repo backup_model, global
-		// {workflow}_backup_model) pair with the workflow's resolved backup
-		// agent — which is the selected agent on this path — so they always
-		// apply. A model inherited from the trailing global
-		// default_backup_model fallback pairs with default_backup_agent only:
-		// when the selected ACP backup agent was configured at a more specific
-		// layer (e.g. review_backup_agent), handing it the inherited model
-		// would fail ACP exact-membership validation and break the backup
-		// handoff — the last line of defense. Skip the foreign model and
-		// surface the agent's own [acp.<name>].model instead (when set) so persisted
-		// job metadata matches the model the ACP agent actually runs. Non-ACP
-		// backup agents keep legacy behavior: a foreign model on a native CLI
-		// surfaces as a visible agent-layer error or is ignored, never a
-		// silent failover break.
+		// workflow-model pairing guard below. Skip a backup model whose owning
+		// layer pairs it with a different agent so the selected backup agent
+		// runs with its own default (or [acp.<name>].model for ACP agents).
 		model := w.BackupModel()
-		if model != "" && w.acpBackupModelMispaired(selectedAgent) {
-			if acpCfg := w.resolveACPAgentConfig(selectedAgent); acpCfg != nil && acpCfg.Model != "" {
-				return acpCfg.Model
+		if model != "" && w.backupModelMispaired(selectedAgent) {
+			if w.isConfiguredACPAgentName(selectedAgent) {
+				if acpCfg := w.resolveACPAgentConfig(selectedAgent); acpCfg != nil && acpCfg.Model != "" {
+					return acpCfg.Model
+				}
 			}
 			return ""
 		}

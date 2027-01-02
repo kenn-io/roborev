@@ -1339,6 +1339,120 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Empty(t, updated.Provider)
 }
 
+func TestRerunAfterFailoverRestoresOriginalAgentAndBackup(t *testing.T) {
+	const primary, backup = "failover-primary", "failover-backup"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: primary})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup})
+
+	db := testutil.OpenTestDB(t)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = primary
+	cfg.DefaultModel = "primary-model"
+	cfg.DefaultBackupAgent = backup
+	cfg.DefaultBackupModel = "backup-model"
+	server := NewServer(db, cfg, "")
+
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha,
+		Agent: primary, Model: "primary-model",
+		BackupAgent: backup, BackupModel: "backup-model",
+	})
+	require.NoError(t, err)
+
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", backup, "backup-model", "", "")
+	require.NoError(t, err)
+	require.True(t, failedOver)
+
+	claimedBackup, err := db.ClaimJob("worker-2")
+	require.NoError(t, err)
+	require.Equal(t, backup, claimedBackup.Agent)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, backup, "prompt", "No issues found."))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	rerun, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+	assert.Equal(t, primary, rerun.Agent)
+	assert.Equal(t, "primary-model", rerun.Model)
+	assert.Equal(t, backup, rerun.BackupAgent)
+	assert.Equal(t, "backup-model", rerun.BackupModel)
+	assert.Empty(t, rerun.BudgetOriginalAgent)
+}
+
+func TestRerunAfterAgentChangeThenFailoverDoesNotReviveOldRequest(t *testing.T) {
+	const original, switched, backup = "failover-orig", "failover-switched", "failover-third"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: original})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: switched})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup})
+
+	db := testutil.OpenTestDB(t)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = original
+	cfg.DefaultBackupAgent = backup
+	server := NewServer(db, cfg, "")
+
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+
+	// 1. Original job requested original agent with explicit model/provider.
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha,
+		Agent: original, Model: "orig-model", Provider: "orig-provider",
+		RequestedModel: "orig-model", RequestedProvider: "orig-provider",
+		BackupAgent: backup,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+
+	// 2. Manual rerun switches to switched agent (leaves RequestedModel/Provider as provenance).
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{
+		JobID: job.ID, Agent: switched,
+	}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, switched, claimed.Agent)
+	require.Empty(t, claimed.Model)
+	require.Empty(t, claimed.Provider)
+
+	// 3. Switched agent fails over to backup via worker failover snapshot.
+	require.True(t, server.workerPool.TryFailoverLocked("worker-1", claimed, switched))
+	claimedBackup, err := db.ClaimJob("worker-2")
+	require.NoError(t, err)
+	require.Equal(t, backup, claimedBackup.Agent)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, backup, "prompt", "No issues found."))
+
+	// 4. Ordinary rerun must restore switched agent without reviving original's model/provider.
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	rerun, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+	assert.Equal(t, switched, rerun.Agent)
+	assert.Empty(t, rerun.Model, "must not revive original agent's RequestedModel")
+	assert.Empty(t, rerun.Provider, "must not revive original agent's RequestedProvider")
+	assert.Empty(t, rerun.PanelMemberConfigJSON, "fallback_progress should be stripped on rerun")
+}
+
 func TestResolveRerunAgentAfterFailure(t *testing.T) {
 	const stored, current = "rerun-kept", "rerun-current"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})

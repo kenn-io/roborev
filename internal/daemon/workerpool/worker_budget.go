@@ -57,7 +57,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 				return job.BackupModel
 			}
 		} else if resolution.UsesBackupAgent(name) {
-			return budgetBackupModel(resolution, name)
+			return resolution.ModelForSelectedAgent(name, "")
 		}
 		return ""
 	}
@@ -117,23 +117,4 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 	job.SessionID = ""
 	job.BudgetRoutingLocked = true
 	return selected, true
-}
-
-// budgetBackupModel applies a model only to the agent paired at its source
-// layer. Native substitutions need the same protection as ACP substitutions.
-func budgetBackupModel(w agent.WorkflowConfig, selected string) string {
-	if config.ResolveWorkflowScopedBackupModelFromConfig(w.RepoConfig, nil, w.Workflow) != "" {
-		return w.BackupModel()
-	}
-	if w.GlobalConfig == nil {
-		return ""
-	}
-	paired := w.GlobalConfig.DefaultBackupAgent
-	if config.ResolveWorkflowScopedBackupModelFromConfig(nil, w.GlobalConfig, w.Workflow) != "" {
-		paired = config.ResolveBackupAgentForWorkflowFromConfig(nil, w.GlobalConfig, w.Workflow)
-	}
-	if paired == "" || !w.AgentMatches(selected, paired) {
-		return ""
-	}
-	return w.BackupModel()
 }

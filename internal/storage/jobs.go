@@ -1697,16 +1697,24 @@ func (db *DB) CancelJob(jobID int64) error {
 }
 
 type ReenqueueOpts struct {
-	Agent         string
-	Model         string
-	Provider      string
-	Reasoning     string
-	ReviewType    string
-	MinSeverity   string
-	BackupAgent   string
-	BackupModel   string
-	RestorePlan   bool
-	ScheduleRetry *AnalysisScheduleEntry
+	Agent                 string
+	Model                 string
+	Provider              string
+	Reasoning             string
+	ReviewType            string
+	MinSeverity           string
+	BackupAgent           string
+	BackupModel           string
+	RestorePlan           bool
+	PanelMemberConfigJSON *string
+	ScheduleRetry         *AnalysisScheduleEntry
+}
+
+func derefOptionalString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1862,6 +1870,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
 		    backup_model = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_model ELSE backup_model END,
 		    budget_original_agent = '', budget_original_backup_agent = '', budget_original_backup_model = '',
+		    panel_member_config_json = CASE WHEN ? THEN NULLIF(?, '') ELSE panel_member_config_json END,
 		    prompt_prebuilt = CASE WHEN source = ? THEN 1 ELSE 0 END,
 		    skip_reason = NULL,
 		    updated_at = ?
@@ -1878,6 +1887,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
 		opts.RestorePlan, opts.BackupAgent,
 		opts.RestorePlan, opts.BackupModel,
+		opts.PanelMemberConfigJSON != nil, derefOptionalString(opts.PanelMemberConfigJSON),
 		JobSourceReviewPrompt,
 		updatedAt, jobID)
 	if err != nil {
@@ -2104,7 +2114,10 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET agent = ?, budget_routing_locked = 1,
+		SET budget_original_agent = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN agent ELSE budget_original_agent END,
+		    budget_original_backup_agent = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN COALESCE(backup_agent, '') ELSE budget_original_backup_agent END,
+		    budget_original_backup_model = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN COALESCE(backup_model, '') ELSE budget_original_backup_model END,
+		    agent = ?, budget_routing_locked = 1,
 		    model = ?,
 		    provider = CASE WHEN ? THEN ? ELSE provider END,
 		    panel_member_config_json = COALESCE(?, panel_member_config_json),
