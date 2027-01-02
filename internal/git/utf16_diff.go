@@ -15,10 +15,11 @@ import (
 )
 
 // decodeUTF16 decodes UTF-16 bytes into UTF-8 text. It recognizes UTF-16LE and
-// UTF-16BE byte order marks automatically, and falls back to Git's
+// UTF-16BE byte order marks automatically, and optionally falls back to Git's
 // working-tree-encoding attribute (UTF-16LE, UTF-16BE, UTF-16LE-BOM,
-// UTF-16BE-BOM) for BOM-less files. Non-UTF-16 or binary inputs (odd byte
-// length, UTF-32 BOM, or embedded NUL code units) return ("", false).
+// UTF-16BE-BOM) for BOM-less files read directly from the working tree.
+// Non-UTF-16 or binary inputs (odd byte length, UTF-32 BOM, or embedded NUL
+// code units) return ("", false).
 func decodeUTF16(data []byte, workingTreeEncoding string) (string, bool) {
 	if len(data) == 0 {
 		return "", true
@@ -76,24 +77,21 @@ func hasUTF16BOM(data []byte) bool {
 	return data[0] == 0xfe && data[1] == 0xff
 }
 
-func decodeUTF16Pair(ctx context.Context, repoPath, attrSource, oldPath, newPath string, oldBytes, newBytes []byte) (string, string, bool) {
+func decodeUTF16Pair(ctx context.Context, repoPath, attrSource, newPath string, newFromWorktree bool, oldBytes, newBytes []byte) (string, string, bool) {
 	if len(oldBytes) == 0 && len(newBytes) == 0 {
 		return "", "", false
 	}
 
-	var oldEnc, newEnc string
-	if len(oldBytes) > 0 && !hasUTF16BOM(oldBytes) && oldPath != "" {
-		oldEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, oldPath)
-	}
-	if len(newBytes) > 0 && !hasUTF16BOM(newBytes) && newPath != "" {
-		if newPath == oldPath && oldEnc != "" {
-			newEnc = oldEnc
-		} else {
-			newEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, newPath)
-		}
+	// Git's clean filter stores working-tree-encoding files as UTF-8 in the
+	// object database, so committed blobs must be detected strictly from their
+	// stored bytes (BOM). Only consult working-tree-encoding for files read
+	// directly from the working tree.
+	var newEnc string
+	if newFromWorktree && len(newBytes) > 0 && !hasUTF16BOM(newBytes) && newPath != "" {
+		newEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, newPath)
 	}
 
-	oldText, oldUTF16 := decodeUTF16(oldBytes, oldEnc)
+	oldText, oldUTF16 := decodeUTF16(oldBytes, "")
 	newText, newUTF16 := decodeUTF16(newBytes, newEnc)
 	anyUTF16 := (len(oldBytes) > 0 && oldUTF16) || (len(newBytes) > 0 && newUTF16)
 	if !anyUTF16 {
@@ -119,7 +117,7 @@ func decodeUTF16Pair(ctx context.Context, repoPath, attrSource, oldPath, newPath
 	return oldText, newText, true
 }
 
-func isUTF16DecodedBlobPair(ctx context.Context, repoPath, attrSource, oldPath, newPath, oldOID, newOID string) bool {
+func isUTF16DecodedBlobPair(ctx context.Context, repoPath, oldOID, newOID string) bool {
 	var oldBytes, newBytes []byte
 	var err error
 	if !isZeroGitOID(oldOID) {
@@ -134,16 +132,24 @@ func isUTF16DecodedBlobPair(ctx context.Context, repoPath, attrSource, oldPath, 
 			return false
 		}
 	}
-	_, _, ok := decodeUTF16Pair(ctx, repoPath, attrSource, oldPath, newPath, oldBytes, newBytes)
+	_, _, ok := decodeUTF16Pair(ctx, repoPath, "", "", false, oldBytes, newBytes)
 	return ok
 }
 
-// expandUTF16BinaryDiffs replaces "Binary files ... differ" markers in a Git
-// unified diff with readable UTF-8 unified diff hunks when the compared files
-// decode as UTF-16 (via BOM or working-tree-encoding). Non-UTF-16 binary files
+func hasUTF16TextMarkers(data []byte) bool {
+	return bytes.IndexByte(data, 0) >= 0 ||
+		bytes.Contains(data, []byte{0xff, 0xfe}) ||
+		bytes.Contains(data, []byte{0xfe, 0xff})
+}
+
+// expandUTF16BinaryDiffs replaces binary diff markers and raw NUL-containing
+// text hunks (for example from diff.<driver>.binary=false) with readable UTF-8
+// unified diff hunks when the compared files decode as UTF-16. Committed blobs
+// are detected strictly from their stored bytes (BOM), while files read straight
+// from the working tree may also use working-tree-encoding. Non-UTF-16 files
 // remain unchanged.
 func expandUTF16BinaryDiffs(ctx context.Context, repoPath, attrSource string, allowWorktree bool, diffOut []byte) []byte {
-	if !bytes.Contains(diffOut, []byte("Binary files ")) {
+	if !bytes.Contains(diffOut, []byte("Binary files ")) && !hasUTF16TextMarkers(diffOut) {
 		return diffOut
 	}
 
@@ -179,10 +185,12 @@ func splitDiffSections(diffOut []byte) [][]byte {
 
 func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, allowWorktree bool, sec []byte) ([]byte, bool) {
 	lines := strings.Split(string(sec), "\n")
-	binIdx := -1
+	bodyStart := -1
+	var isBinary bool
 	var oldPath, newPath, oldOID, newOID string
 	var isNew, isDeleted bool
 
+	offset := 0
 	for i, line := range lines {
 		switch {
 		case i == 0 && strings.HasPrefix(line, "diff --git "):
@@ -204,10 +212,17 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 			if len(fields) >= 2 {
 				oldOID, newOID, _ = strings.Cut(fields[1], "..")
 			}
-		case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "@@ "):
-			return nil, false
+		case strings.HasPrefix(line, "--- "):
+			bodyStart = offset
+			if line == "--- /dev/null" {
+				isNew = true
+			}
+			if i+1 < len(lines) && lines[i+1] == "+++ /dev/null" {
+				isDeleted = true
+			}
 		case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ"):
-			binIdx = i
+			bodyStart = offset
+			isBinary = true
 			if strings.HasPrefix(line, "Binary files /dev/null ") {
 				isNew = true
 			}
@@ -215,12 +230,20 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 				isDeleted = true
 			}
 		}
+		if bodyStart >= 0 {
+			break
+		}
+		offset += len(line) + 1
 	}
-	if binIdx < 0 || (oldPath == "" && newPath == "") {
+	if bodyStart < 0 || (oldPath == "" && newPath == "") {
+		return nil, false
+	}
+	if !isBinary && !hasUTF16TextMarkers(sec[bodyStart:]) {
 		return nil, false
 	}
 
 	var oldBytes, newBytes []byte
+	var newFromWorktree bool
 	var err error
 	if !isNew && !isZeroGitOID(oldOID) {
 		oldBytes, err = ReadBlob(ctx, repoPath, oldOID)
@@ -236,12 +259,13 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 			// Working-tree diffs print a computed blob OID without writing the
 			// file into the object database, so fall back to the working tree.
 			newBytes, err = readRepoRegularFile(repoPath, newPath)
+			newFromWorktree = err == nil
 		}
 		if err != nil {
 			return nil, false
 		}
 	}
-	oldText, newText, ok := decodeUTF16Pair(ctx, repoPath, attrSource, oldPath, newPath, oldBytes, newBytes)
+	oldText, newText, ok := decodeUTF16Pair(ctx, repoPath, attrSource, newPath, newFromWorktree, oldBytes, newBytes)
 	if !ok {
 		return nil, false
 	}
@@ -261,23 +285,13 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 	}
 
 	var b strings.Builder
-	for i := range binIdx {
-		b.WriteString(lines[i])
-		b.WriteByte('\n')
-	}
+	b.Write(sec[:bodyStart])
 	b.WriteString(oldHeader)
 	b.WriteByte('\n')
 	b.WriteString(newHeader)
 	b.WriteByte('\n')
 	b.WriteString(hunks)
 	if !strings.HasSuffix(hunks, "\n") {
-		b.WriteByte('\n')
-	}
-	for i := binIdx + 1; i < len(lines); i++ {
-		if i == len(lines)-1 && lines[i] == "" {
-			continue
-		}
-		b.WriteString(lines[i])
 		b.WriteByte('\n')
 	}
 	return []byte(b.String()), true
