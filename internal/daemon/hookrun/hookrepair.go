@@ -14,10 +14,10 @@ import (
 )
 
 // RepairRegisteredHooks reconciles roborev-managed git hooks in registered
-// repos at daemon startup. It updates outdated hook scripts but keeps the
-// program a hook names while that program can run, even an older roborev. A
-// hook whose program is missing, or sits in a mise or Homebrew version folder,
-// gets the path from DaemonHookBinary instead.
+// repos at daemon startup. It updates outdated hook scripts and replaces
+// hooks whose program is missing, sits in a mise or Homebrew version folder,
+// or runs an older version of roborev. Working shims and current binaries are
+// kept.
 func RepairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
 	binary, err := DaemonHookBinary()
 	if errors.Is(err, errEphemeralDaemon) {

@@ -1438,6 +1438,62 @@ func TestHookActive(t *testing.T) {
 	t.Run("non-git directory", func(t *testing.T) {
 		assert.False(t, HookActive(t.Context(), t.TempDir(), hookPostCommit))
 	})
+
+	t.Run("commented-out post-commit command is inactive and reinstalled", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		binary := filepath.Join(t.TempDir(), "roborev")
+		require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755))
+		hook := GeneratePostCommitWithBinary(binary)
+
+		// Only the post-commit invocation line commented out.
+		commandOnly := strings.Replace(hook, `"$ROBOREV" post-commit`, `# "$ROBOREV" post-commit`, 1)
+		repo.WriteNamedHook(hookPostCommit, commandOnly)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		assert.True(t, NotInstalled(t.Context(), repo.Path(), hookPostCommit))
+
+		require.NoError(t, InstallWithOptions(repo.HooksDir, hookPostCommit, InstallOptions{BinaryPath: binary}))
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		assert.False(t, NotInstalled(t.Context(), repo.Path(), hookPostCommit))
+
+		// Every line after the shebang commented out.
+		var allCommented strings.Builder
+		for i, line := range strings.SplitAfter(hook, "\n") {
+			if i == 0 || line == "" {
+				allCommented.WriteString(line)
+				continue
+			}
+			allCommented.WriteString("# ")
+			allCommented.WriteString(line)
+		}
+		repo.WriteNamedHook(hookPostCommit, allCommented.String())
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		assert.True(t, NotInstalled(t.Context(), repo.Path(), hookPostCommit))
+
+		require.NoError(t, InstallWithOptions(repo.HooksDir, hookPostCommit, InstallOptions{BinaryPath: binary}))
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		assert.False(t, NotInstalled(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("embedded hook with commented-out function call is inactive and reinstalled", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		binary := filepath.Join(t.TempDir(), "roborev")
+		require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755))
+		repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\necho user-hook\n")
+		require.NoError(t, InstallWithOptions(repo.HooksDir, hookPostCommit, InstallOptions{BinaryPath: binary}))
+
+		installed, err := os.ReadFile(filepath.Join(repo.HooksDir, hookPostCommit))
+		require.NoError(t, err)
+		disabled := strings.Replace(string(installed), "\n_roborev_hook\n", "\n# _roborev_hook\n", 1)
+		repo.WriteNamedHook(hookPostCommit, disabled)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		assert.True(t, NotInstalled(t.Context(), repo.Path(), hookPostCommit))
+
+		require.NoError(t, InstallWithOptions(repo.HooksDir, hookPostCommit, InstallOptions{BinaryPath: binary}))
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		restored, err := os.ReadFile(filepath.Join(repo.HooksDir, hookPostCommit))
+		require.NoError(t, err)
+		assert.Contains(t, string(restored), "echo user-hook")
+	})
 }
 
 func assertSubstringsInOrder(t *testing.T, s string, substrings ...string) {

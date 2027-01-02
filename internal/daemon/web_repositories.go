@@ -199,7 +199,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot, button); err != nil {
 		return nil, err
 	}
-	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
+	if _, _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press %s again to finish setup.", err, button))
 	}
 	s.agentHealth.refresh(s.configWatcher.Config())

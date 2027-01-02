@@ -4095,14 +4095,15 @@ func (r RegisterRepoRequest) Validate() error {
 
 type RegisterRepoResponse struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema             *string   `json:"$schema,omitempty"`
-	CreatedAt          time.Time `json:"created_at" validate:"required"`
-	ID                 int64     `json:"id"`
-	Identity           *string   `json:"identity,omitempty"`
-	Name               string    `json:"name" validate:"required"`
-	ReviewAgent        *string   `json:"review_agent,omitempty"`
-	ReviewAgentProblem *string   `json:"review_agent_problem,omitempty"`
-	RootPath           string    `json:"root_path" validate:"required"`
+	Schema              *string   `json:"$schema,omitempty"`
+	CreatedAt           time.Time `json:"created_at" validate:"required"`
+	ID                  int64     `json:"id"`
+	Identity            *string   `json:"identity,omitempty"`
+	Name                string    `json:"name" validate:"required"`
+	PreviousReviewState *string   `json:"previous_review_state,omitempty"`
+	ReviewAgent         *string   `json:"review_agent,omitempty"`
+	ReviewAgentProblem  *string   `json:"review_agent_problem,omitempty"`
+	RootPath            string    `json:"root_path" validate:"required"`
 }
 
 func (r RegisterRepoResponse) Validate() error {

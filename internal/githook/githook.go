@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -114,21 +115,21 @@ func NeedsUpgrade(ctx context.Context, repoPath, hookName, versionMarker string)
 	return NeedsUpgradeInDir(hooksDir, hookName, versionMarker)
 }
 
-// NeedsUpgradeInDir checks whether a hook in hooksDir contains roborev but is
-// outdated. Callers that already resolved the hooks directory can use this to
-// avoid repeated git config lookups.
+// NeedsUpgradeInDir checks whether a hook in hooksDir contains an active
+// roborev invocation but is outdated. Callers that already resolved the hooks
+// directory can use this to avoid repeated git config lookups.
 func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
 	if err != nil {
 		return false
 	}
 	s := string(content)
-	return shellHookInDir(hooksDir, s) && strings.Contains(strings.ToLower(s), "roborev") &&
-		!strings.Contains(s, versionMarker) && !sharedApplypatchHook(hookName, s)
+	return shellHookInDir(hooksDir, s) && (hasRoborevMarker(s) || hookInvokesRoborevInDir(hooksDir, hookName, s)) &&
+		!hookHasVersionMarker(s, versionMarker) && !sharedApplypatchHook(hookName, s)
 }
 
 // NotInstalled checks whether the named hook file is absent
-// or does not contain any roborev content.
+// or does not invoke roborev.
 func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
@@ -140,11 +141,11 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	return !referencesRoborev(string(content))
+	return !hookInvokesRoborevInDir(hooksDir, hookName, string(content))
 }
 
 // HookActive reports whether the named hook exists in repoPath's effective
-// hooks directory, is executable, and references roborev outside comments.
+// hooks directory, is executable, and invokes roborev outside comments.
 func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
@@ -159,7 +160,7 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	return referencesRoborev(string(content))
+	return hookInvokesRoborevInDir(hooksDir, hookName, string(content))
 }
 
 // Missing checks whether a repo has roborev installed
@@ -571,16 +572,22 @@ func Install(hooksDir, hookName string, force bool) error {
 
 // InstallWithOptions installs or upgrades a single hook with options.
 func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
+	// Exported signature does not accept a caller context; version checks use a
+	// short per-probe timeout.
+	return installWithOptions(context.Background(), hooksDir, hookName, opts)
+}
+
+func installWithOptions(ctx context.Context, hooksDir, hookName string, opts InstallOptions) error {
 	hookPath := filepath.Join(hooksDir, hookName)
 	versionMarker := VersionMarker(hookName)
-	if opts.KeepWorking {
-		if current := installedWorkingBinary(hookPath); current != "" {
-			opts.BinaryPath = current
-		}
-	}
 	resolution, err := ResolveRoborevPath(opts.BinaryPath)
 	if err != nil {
 		return err
+	}
+	if opts.KeepWorking {
+		if current := installedWorkingBinary(ctx, hookPath, resolution.Path); current != "" {
+			resolution.Path = current
+		}
 	}
 	hookContent := generateContentWithBinary(hookName, resolution.Path)
 
@@ -617,7 +624,9 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				existingStr,
 				generateEmbeddableWithBinary(hookName, resolution.Path),
 			)
-		} else if strings.Contains(existingStr, versionMarker) && hookUsesBinary(existingStr, resolution.Path) {
+		} else if hookHasVersionMarker(existingStr, versionMarker) &&
+			hookUsesBinary(existingStr, resolution.Path) &&
+			hookInvokesRoborevInDir(hooksDir, hookName, existingStr) {
 			fmt.Printf("%s hook already installed (current)\n", hookName)
 			return nil
 		} else {
@@ -644,7 +653,25 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 }
 
 func hookUsesBinary(content, roborevPath string) bool {
-	return strings.Contains(content, fmt.Sprintf("ROBOREV=%q", roborevPath))
+	want := fmt.Sprintf("ROBOREV=%q", roborevPath)
+	for line := range strings.Lines(content) {
+		if strings.TrimSpace(stripShellComment(line)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hookHasVersionMarker(content, versionMarker string) bool {
+	if versionMarker == "" {
+		return false
+	}
+	for line := range strings.Lines(content) {
+		if isRoborevMarker(line) && strings.Contains(line, versionMarker) {
+			return true
+		}
+	}
+	return false
 }
 
 func renderUpdatedHookContent(
@@ -960,6 +987,164 @@ func referencesRoborev(content string) bool {
 		if strings.Contains(strings.ToLower(line), "roborev") {
 			return true
 		}
+	}
+	return false
+}
+
+// stripShellComment removes an unquoted # comment from a POSIX shell line.
+func stripShellComment(line string) string {
+	var inSingle, inDouble, escaped bool
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if !inSingle && c == '\\' {
+			escaped = true
+			continue
+		}
+		if !inDouble && c == '\'' {
+			inSingle = !inSingle
+			continue
+		}
+		if !inSingle && c == '"' {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && c == '#' &&
+			(i == 0 || strings.ContainsRune(" \t;&|({", rune(line[i-1]))) {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+var roborevFuncNames = []string{
+	"_roborev_hook",
+	"_roborev_remap",
+	"_roborev_applypatch",
+	"_roborev_flush",
+}
+
+func hasRoborevMarker(content string) bool {
+	for line := range strings.Lines(content) {
+		if isRoborevMarker(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// hookInvokesRoborevInDir reports whether content actually runs roborev for
+// hookName, rather than only containing comments, ROBOREV= assignments, or
+// disabled helper definitions.
+func hookInvokesRoborevInDir(hooksDir, hookName, content string) bool {
+	if !shellHookInDir(hooksDir, content) {
+		return referencesRoborev(content)
+	}
+	managed := hasRoborevMarker(content)
+	invokedDirect := false
+	invokedInFunc := map[string]bool{}
+	calledFuncs := map[string]bool{}
+	currentFunc := ""
+
+	for line := range strings.Lines(content) {
+		code := strings.TrimSpace(stripShellComment(line))
+		if code == "" {
+			continue
+		}
+		if currentFunc != "" && code == "}" {
+			currentFunc = ""
+			continue
+		}
+		matchedFuncLine := false
+		for _, fn := range roborevFuncNames {
+			if strings.HasPrefix(code, fn+"()") {
+				currentFunc = fn
+				matchedFuncLine = true
+				break
+			}
+			if hasCommandPrefix(code, fn) {
+				calledFuncs[fn] = true
+				matchedFuncLine = true
+				break
+			}
+		}
+		if matchedFuncLine {
+			continue
+		}
+
+		invokes := false
+		if managed {
+			invokes = invokesManagedCommand(hookName, code)
+		} else if !isRoborevBoilerplateLine(code) && strings.Contains(strings.ToLower(code), "roborev") {
+			invokes = true
+		}
+		if invokes {
+			if currentFunc != "" {
+				invokedInFunc[currentFunc] = true
+			} else {
+				invokedDirect = true
+			}
+		}
+	}
+	if invokedDirect {
+		return true
+	}
+	for fn := range invokedInFunc {
+		if calledFuncs[fn] {
+			return true
+		}
+	}
+	return false
+}
+
+func invokesManagedCommand(hookName, code string) bool {
+	switch hookName {
+	case "post-commit", "post-applypatch":
+		return containsRoborevSubcommand(code, "post-commit", "enqueue")
+	case "post-rewrite":
+		return containsRoborevSubcommand(code, "remap")
+	case "pre-push":
+		return containsRoborevSubcommand(code, "post-commit")
+	default:
+		return !isRoborevBoilerplateLine(code) && strings.Contains(strings.ToLower(code), "roborev")
+	}
+}
+
+func containsRoborevSubcommand(code string, subcommands ...string) bool {
+	lower := strings.ToLower(code)
+	if isRoborevBoilerplateLine(code) || !strings.Contains(lower, "roborev") {
+		return false
+	}
+	fields := strings.Fields(code)
+	for i := 0; i < len(fields)-1; i++ {
+		tok := strings.Trim(fields[i], `"'`)
+		if !strings.Contains(strings.ToLower(tok), "roborev") {
+			continue
+		}
+		next := strings.TrimRight(fields[i+1], ";&|")
+		if slices.Contains(subcommands, next) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRoborevBoilerplateLine(code string) bool {
+	if strings.HasPrefix(code, "ROBOREV=") ||
+		strings.HasPrefix(code, "if [ ! -x \"$ROBOREV\"") ||
+		strings.HasPrefix(code, "if [ -z \"$ROBOREV\"") ||
+		strings.HasPrefix(code, "[ -z \"$ROBOREV\"") ||
+		strings.HasPrefix(code, "[ ! -x \"$ROBOREV\"") ||
+		strings.HasPrefix(code, "if ! _roborev_git_dir=") ||
+		strings.HasPrefix(code, "{ [ ! -d \"$_roborev_git_dir/") ||
+		strings.HasPrefix(code, "_roborev_input=$(mktemp ") ||
+		code == `cat > "$_roborev_input"` ||
+		code == `exec 0< "$_roborev_input"` ||
+		code == `rm -f "$_roborev_input"` {
+		return true
 	}
 	return false
 }

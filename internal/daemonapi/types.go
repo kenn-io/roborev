@@ -783,8 +783,9 @@ type RegisterRepoInput struct {
 type RegisterRepoResponse struct {
 	Schema string `json:"$schema,omitempty" format:"uri" readOnly:"true" doc:"A URL to the JSON Schema for this object." example:"https://example.com/RegisterRepoResponse.json"`
 	storage.Repo
-	ReviewAgent        string `json:"review_agent,omitempty"`
-	ReviewAgentProblem string `json:"review_agent_problem,omitempty"`
+	ReviewAgent         string `json:"review_agent,omitempty"`
+	ReviewAgentProblem  string `json:"review_agent_problem,omitempty"`
+	PreviousReviewState string `json:"previous_review_state,omitempty"`
 }
 
 // RegisterRepoOutput is the response for POST /api/repos/register.

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func InitCmd() *cobra.Command {
@@ -136,6 +137,14 @@ func InitCmd() *cobra.Command {
 					fmt.Println("  Repo registered with running daemon")
 				} else {
 					fmt.Println("  Repo registered")
+				}
+				if err == nil {
+					switch registered.PreviousReviewState {
+					case storage.RepoReviewsPaused:
+						fmt.Println("  Note: automatic reviews were paused for this repository and are now on for all clones")
+					case storage.RepoReviewsRemoved:
+						fmt.Println("  Note: this repository was removed; automatic reviews are now on again for all clones")
+					}
 				}
 			}
 

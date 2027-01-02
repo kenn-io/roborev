@@ -9,6 +9,7 @@ export interface RegisterRepoResponse {
   id: number;
   identity?: string;
   name: string;
+  previous_review_state?: string;
   review_agent?: string;
   review_agent_problem?: string;
   root_path: string;

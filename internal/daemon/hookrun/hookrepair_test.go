@@ -48,6 +48,31 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		assert.Equal(t, githook.GeneratePostCommitWithBinary(shim), string(body))
 	})
 
+	t.Run("replaces older roborev binary at startup", func(t *testing.T) {
+		t.Parallel()
+		writeVer := func(name, ver string) string {
+			if runtime.GOOS == "windows" {
+				p := filepath.Join(t.TempDir(), name+".cmd")
+				require.NoError(t, os.WriteFile(p, []byte("@echo off\r\necho roborev "+ver+"\r\n"), 0o755))
+				return p
+			}
+			p := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\necho \"roborev "+ver+"\"\n"), 0o755))
+			return p
+		}
+		repo := testutil.NewTestRepo(t)
+		oldBinary := writeVer("roborev-old", "0.78.0")
+		newBinary := writeVer("roborev-new", "0.80.1")
+		repo.WriteHook(githook.GeneratePostCommitWithBinary(oldBinary))
+
+		repairRepoHooksAtStartup(t.Context(), repo.Root, newBinary)
+
+		content, err := os.ReadFile(repo.GetHookPath("post-commit"))
+		require.NoError(t, err)
+		assert.Contains(t, string(content), fmt.Sprintf("ROBOREV=%q", newBinary))
+		assert.NotContains(t, string(content), fmt.Sprintf("ROBOREV=%q", oldBinary))
+	})
+
 	t.Run("rewrites stale managed hook to current binary", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
