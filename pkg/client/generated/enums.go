@@ -102,6 +102,25 @@ func (s SearchHealthCredential) Validate() error {
 	}
 }
 
+// SyncRecoveryConflictKind Kind of local change that recovery will overwrite
+type SyncRecoveryConflictKind string
+
+const (
+	Close  SyncRecoveryConflictKind = "close"
+	Reopen SyncRecoveryConflictKind = "reopen"
+	Rerun  SyncRecoveryConflictKind = "rerun"
+)
+
+// Validate checks if the SyncRecoveryConflictKind value is valid
+func (s SyncRecoveryConflictKind) Validate() error {
+	switch s {
+	case Close, Reopen, Rerun:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SyncRecoveryConflictKind value, got: %v", s))
+	}
+}
+
 type UpdateDrainRequestBodyPolicy string
 
 const (

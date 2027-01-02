@@ -299,6 +299,21 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 
 	huma.Post(api, "/api/sync/now", s.humaSyncNow, op("sync-now", "Run an immediate sync", "sync"))
 
+	huma.Post(api, "/api/sync/recover/prepare", s.humaSyncRecoverPrepare, op("prepare-sync-recovery", "Hold local writes, drain in-flight work, and preview conflicting local changes before PostgreSQL recovery", "sync"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusConflict, http.StatusServiceUnavailable, http.StatusInternalServerError}
+		})
+
+	huma.Post(api, "/api/sync/recover", s.humaSyncRecover, op("sync-recover", "Recover local history from PostgreSQL using a confirmed preview", "sync"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable, http.StatusInternalServerError}
+		})
+
+	huma.Post(api, "/api/sync/recover/clear-hold", s.humaSyncRecoverClearHold, op("clear-sync-recovery-hold", "Release the backup recovery hold and resume local writes and job processing", "sync"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusServiceUnavailable, http.StatusInternalServerError}
+		})
+
 	huma.Post(api, "/api/tokens/backfill", s.humaBackfillTokens, op("backfill-tokens", "Backfill token usage from AgentsView payloads", "jobs"),
 		func(o *huma.Operation) {
 			o.MaxBodyBytes = 10 << 20

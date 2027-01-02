@@ -406,6 +406,30 @@ type GetSummaryErrorResponse = ErrorModel
 
 type SyncNowErrorResponse = ErrorModel
 
+type SyncRecoverErrorResponse = ErrorModel
+
+type SyncRecoverErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type SyncRecoverErrorResponseApplicationProblemPlusJSON422 = ErrorModel
+
+type SyncRecoverErrorResponseApplicationProblemPlusJSON500 = ErrorModel
+
+type SyncRecoverErrorResponseApplicationProblemPlusJSON503 = ErrorModel
+
+type ClearSyncRecoveryHoldResponse = SyncRecoverClearHoldResponse
+
+type ClearSyncRecoveryHoldErrorResponse = ErrorModel
+
+type ClearSyncRecoveryHoldErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type PrepareSyncRecoveryResponse = SyncRecoverPrepareResponse
+
+type PrepareSyncRecoveryErrorResponse = ErrorModel
+
+type PrepareSyncRecoveryErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type PrepareSyncRecoveryErrorResponseApplicationProblemPlusJSON503 = ErrorModel
+
 type GetSyncStatusResponse = SyncStatusOutputBody
 
 type GetSyncStatusErrorResponse = ErrorModel
@@ -1045,6 +1069,36 @@ type SyncNowResp struct {
 	Body                              []byte
 	StatusCode                        int
 	ApplicationProblemPlusJSONDefault *SyncNowErrorResponse
+}
+
+type SyncRecoverResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	ApplicationProblemPlusJSON400 *SyncRecoverErrorResponse
+	ApplicationProblemPlusJSON409 *SyncRecoverErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON422 *SyncRecoverErrorResponseApplicationProblemPlusJSON422
+	ApplicationProblemPlusJSON500 *SyncRecoverErrorResponseApplicationProblemPlusJSON500
+	ApplicationProblemPlusJSON503 *SyncRecoverErrorResponseApplicationProblemPlusJSON503
+}
+
+type ClearSyncRecoveryHoldResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *ClearSyncRecoveryHoldResponse
+	ApplicationProblemPlusJSON500 *ClearSyncRecoveryHoldErrorResponse
+	ApplicationProblemPlusJSON503 *ClearSyncRecoveryHoldErrorResponseApplicationProblemPlusJSON
+}
+
+type PrepareSyncRecoveryResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *PrepareSyncRecoveryResponse
+	ApplicationProblemPlusJSON409 *PrepareSyncRecoveryErrorResponse
+	ApplicationProblemPlusJSON500 *PrepareSyncRecoveryErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON503 *PrepareSyncRecoveryErrorResponseApplicationProblemPlusJSON503
 }
 
 type GetSyncStatusResp struct {
@@ -2161,6 +2215,46 @@ func (c *RawClient) SyncNowRaw(ctx context.Context, options *SyncNowRequestOptio
 		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/now",
 		Method:     "POST",
 		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SyncRecoverRaw(ctx context.Context, options *SyncRecoverRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SyncRecoverRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/sync/recover",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) ClearSyncRecoveryHoldRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/recover/clear-hold",
+		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PrepareSyncRecoveryRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/recover/prepare",
+		Method:     "POST",
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

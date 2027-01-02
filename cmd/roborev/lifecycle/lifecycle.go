@@ -564,6 +564,17 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 		hint += ", then retry roborev pause"
 		return &cli.ExitError{Code: 1, Cause: ErrManagedDaemonDown, Kind: "daemon_unreachable", Hint: hint}
 	}
+	if PendingStartSyncRecoveryHold {
+		// The service starts its daemon without --sync-recovery-hold, so an
+		// immediate background push or worker claim could act on restored backup
+		// rows before recovery pulls newer history from PostgreSQL.
+		return &cli.ExitError{
+			Code:  1,
+			Cause: ErrManagedDaemonDown,
+			Kind:  "daemon_unreachable",
+			Hint:  "start the daemon with 'roborev daemon run --sync-recovery-hold', then run 'roborev sync recover'",
+		}
+	}
 	// EnsureDaemon callers pass no context yet; the wait is bounded here.
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -668,6 +679,9 @@ func StartDaemon() error {
 			args := []string{"daemon", "run"}
 			if PendingStartPause != nil {
 				args = append(args, fmt.Sprintf("--queue-paused=%t", *PendingStartPause))
+			}
+			if PendingStartSyncRecoveryHold {
+				args = append(args, "--sync-recovery-hold")
 			}
 			workDir, err := daemonWorkingDir()
 			if err != nil {
@@ -924,6 +938,11 @@ var ServerAddr string
 // PendingStartPause carries queue-pause intent into the daemon run arguments.
 // Only the new daemon persists the flag, before workers can claim jobs.
 var PendingStartPause *bool
+
+// PendingStartSyncRecoveryHold asks a cold-started local daemon to persist
+// sync_recovery_hold in SQLite before workers or background sync start so
+// 'roborev sync recover' can pull from PostgreSQL first.
+var PendingStartSyncRecoveryHold bool
 
 func UpdatedRoborevBinary(binDir string) string {
 	newBinary := filepath.Join(binDir, "roborev")

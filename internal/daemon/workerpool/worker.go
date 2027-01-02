@@ -96,6 +96,7 @@ type WorkerPool struct {
 	// Track running jobs for cancellation
 	runningJobs    map[int64]runningJobCancellation
 	WorkerJobs     map[string]int64 // worker ID -> claimed job ID or WorkerClaimingJobID
+	workerIdleCh   chan struct{}    // nil when len(WorkerJobs) == 0; closed when it drops to 0
 	pendingCancels map[int64]bool   // job ID -> whether the caller broadcasts the event
 	// UpdateInterruptTargets records attempts that must unwind without normal
 	// cancellation, retry, failover, hook, or panel-completion side effects.
@@ -368,6 +369,38 @@ func (wp *WorkerPool) BeginStop() {
 // ActiveWorkers returns the number of currently active workers
 func (wp *WorkerPool) ActiveWorkers() int {
 	return int(wp.ActiveWorkersValue.Load())
+}
+
+// WaitIdle waits until no worker is currently claiming or processing a job, or
+// until ctx is canceled. Callers taking a durable hold must persist the hold
+// before calling WaitIdle so workers cannot claim new jobs after it returns.
+func (wp *WorkerPool) WaitIdle(ctx context.Context) error {
+	for {
+		wp.RunningJobsMu.Lock()
+		if len(wp.WorkerJobs) == 0 {
+			wp.RunningJobsMu.Unlock()
+			return nil
+		}
+		if wp.workerIdleCh == nil {
+			wp.workerIdleCh = make(chan struct{})
+		}
+		ch := wp.workerIdleCh
+		wp.RunningJobsMu.Unlock()
+
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (wp *WorkerPool) clearWorkerJobLocked(workerID string) {
+	delete(wp.WorkerJobs, workerID)
+	if len(wp.WorkerJobs) == 0 && wp.workerIdleCh != nil {
+		close(wp.workerIdleCh)
+		wp.workerIdleCh = nil
+	}
 }
 
 // MaxWorkers returns the configured pool size. Right after a shrink, busy
@@ -1159,7 +1192,7 @@ func (wp *WorkerPool) worker(id int) {
 			if job != nil && err == nil {
 				wp.WorkerJobs[workerID] = job.ID
 			} else {
-				delete(wp.WorkerJobs, workerID)
+				wp.clearWorkerJobLocked(workerID)
 			}
 			wp.RunningJobsMu.Unlock()
 			wp.balanceScheduledWork()
@@ -1195,7 +1228,7 @@ func (wp *WorkerPool) worker(id int) {
 		wp.ProcessJob(workerID, job)
 		wp.applyPendingRemap(job)
 		wp.RunningJobsMu.Lock()
-		delete(wp.WorkerJobs, workerID)
+		wp.clearWorkerJobLocked(workerID)
 		wp.RunningJobsMu.Unlock()
 		wp.ActiveWorkersValue.Add(-1)
 		wp.balanceScheduledWork()

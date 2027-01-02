@@ -2356,6 +2356,59 @@ func (o *SyncNowRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// SyncRecoverRequestOptions is the options needed to make a request to SyncRecover.
+type SyncRecoverRequestOptions struct {
+	Query *SyncRecoverQuery
+	Body  *SyncRecoverBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *SyncRecoverRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SyncRecoverRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SyncRecoverRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SyncRecoverRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SyncRecoverRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // BackfillTokensRequestOptions is the options needed to make a request to BackfillTokens.
 type BackfillTokensRequestOptions struct {
 	Body *BackfillTokensBody

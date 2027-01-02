@@ -836,7 +836,7 @@ func TestIntegration_RecoveryOfSyncedRepositoryIdentity(t *testing.T) { //nolint
 	_, err = db.ExecContext(ctx, `UPDATE repos SET identity_source = '' WHERE id = ?`, owner)
 	require.NoError(t, err)
 	session := newNotifyingPullSession(t, restarted)
-	require.NoError(t, restarted.recoverPlaceholderSources(ctx, env.Pool, session))
+	require.NoError(t, restarted.recoverPlaceholderSources(ctx, env.Pool.reader(), session))
 	placeholder, err := db.GetRepoByID(owner)
 	require.NoError(t, err)
 	assert.Empty(t, placeholder.IdentitySource)

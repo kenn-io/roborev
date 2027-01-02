@@ -567,6 +567,11 @@ type SyncNowQuery struct {
 	Stream *string `json:"stream,omitempty"`
 }
 
+type SyncRecoverQuery struct {
+	// Stream Stream recovery progress as NDJSON when set to 1
+	Stream *string `json:"stream,omitempty"`
+}
+
 type GetWebAnalyticsQuery struct {
 	// Since Inclusive RFC 3339 finished-at bound; omit with an explicit until for all time
 	Since *string `json:"since,omitempty"`

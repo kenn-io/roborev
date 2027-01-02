@@ -21,12 +21,18 @@ func (s *Server) runPanelSweep(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if s.isSyncRecoveryHeld() {
+				continue
+			}
 			s.sweepStuckPanels(ctx)
 		}
 	}
 }
 
 func (s *Server) sweepOrphanedJobs(ctx context.Context) {
+	if s.isSyncRecoveryHeld() {
+		return
+	}
 	attempts, err := s.db.ListRunningAttemptsContext(ctx)
 	if err != nil {
 		log.Printf("panel sweep: list orphan candidates: %v", err)

@@ -35,6 +35,7 @@ import (
 
 var (
 	daemonEnsure   = lifecycle.EnsureDaemon
+	daemonRunning  = lifecycle.GetAnyRunningDaemon
 	daemonStop     = lifecycle.StopDaemon
 	daemonDiscover = uiRuntimeInfo
 )
@@ -156,17 +157,27 @@ func DaemonCmd() *cobra.Command {
 		Short: "Manage the roborev daemon",
 	}
 
-	cmd.AddCommand(&cobra.Command{
+	var startSyncRecoveryHold bool
+	startCmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start the daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if startSyncRecoveryHold {
+				if info, err := daemonRunning(); err == nil && info != nil {
+					return fmt.Errorf("daemon is already running (pid %d); stop it before restoring a backup, or run 'roborev sync recover' on the running daemon", info.PID)
+				}
+				lifecycle.PendingStartSyncRecoveryHold = true
+				defer func() { lifecycle.PendingStartSyncRecoveryHold = false }()
+			}
 			if err := daemonEnsure(); err != nil {
 				return err
 			}
 			writeDaemonLifecycleResult("Daemon started")
 			return nil
 		},
-	})
+	}
+	startCmd.Flags().BoolVar(&startSyncRecoveryHold, "sync-recovery-hold", false, "start with PostgreSQL sync, local mutations, and job processing held until 'roborev sync recover' finishes")
+	cmd.AddCommand(startCmd)
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "stop",
@@ -294,12 +305,13 @@ var killDaemonWithAuth = daemonapi.KillDaemonWithAuth
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
 	var (
-		dbPath       string
-		configPath   string
-		addr         string
-		workers      int
-		webDevOrigin string
-		queuePaused  bool
+		dbPath           string
+		configPath       string
+		addr             string
+		workers          int
+		webDevOrigin     string
+		queuePaused      bool
+		syncRecoveryHold bool
 	)
 
 	cmd := &cobra.Command{
@@ -352,6 +364,18 @@ func daemonRunCmd() *cobra.Command {
 			}
 			if err := cfg.Validate(); err != nil {
 				return fmt.Errorf("validate daemon config: %w", err)
+			}
+			if syncRecoveryHold {
+				if !cfg.Sync.Enabled {
+					return fmt.Errorf("--sync-recovery-hold requires PostgreSQL sync to be enabled ([sync].enabled = true)")
+				}
+				pgURL, err := cfg.Sync.PostgresURLExpanded()
+				if err != nil {
+					return fmt.Errorf("--sync-recovery-hold: resolve postgres_url: %w", err)
+				}
+				if strings.TrimSpace(pgURL) == "" {
+					return fmt.Errorf("--sync-recovery-hold requires [sync].postgres_url to be configured")
+				}
 			}
 			if err := cfg.ResolveAuthKey(); err != nil {
 				return fmt.Errorf("resolve auth_key: %w", err)
@@ -419,6 +443,11 @@ func daemonRunCmd() *cobra.Command {
 			if cmd.Flags().Changed("queue-paused") {
 				if err := db.SetQueuePaused(queuePaused); err != nil {
 					return fmt.Errorf("persist initial queue pause state: %w", err)
+				}
+			}
+			if syncRecoveryHold {
+				if err := db.SetSyncRecoveryHold(cmd.Context(), true); err != nil {
+					return fmt.Errorf("persist sync recovery hold: %w", err)
 				}
 			}
 			log.Printf("Database: %s", dbPath)
@@ -534,6 +563,7 @@ func daemonRunCmd() *cobra.Command {
 	cmd.Flags().IntVar(&workers, "workers", 0, "number of workers (overrides config)")
 	cmd.Flags().BoolVar(&queuePaused, "queue-paused", false, "initial queue pause state before workers start")
 	_ = cmd.Flags().MarkHidden("queue-paused")
+	cmd.Flags().BoolVar(&syncRecoveryHold, "sync-recovery-hold", false, "start with PostgreSQL sync, local mutations, and job processing held until 'roborev sync recover' finishes")
 	cmd.Flags().StringVar(&webDevOrigin, "web-dev-origin", "", "exact loopback origin for web development")
 	if err := cmd.Flags().MarkHidden("web-dev-origin"); err != nil {
 		panic(err)

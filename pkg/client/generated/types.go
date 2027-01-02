@@ -5678,6 +5678,124 @@ type SyncPendingCounts struct {
 	Reviews  int64 `json:"reviews"`
 }
 
+type SyncRecoverClearHoldResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// Cleared Whether a recovery hold was active and has now been cleared
+	Cleared bool `json:"cleared"`
+}
+
+type SyncRecoverPrepareResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// AlreadyHeld Whether sync_recovery_hold was already active before prepare was called
+	AlreadyHeld bool `json:"already_held"`
+
+	// Conflicts Local closes, reopens, and reruns that PostgreSQL recovery will overwrite
+	Conflicts []SyncRecoveryConflict `json:"conflicts" validate:"required"`
+
+	// PreviewDigest SHA-256 digest binding confirmation to target_database_id and conflicts
+	PreviewDigest string `json:"preview_digest" validate:"required"`
+
+	// TargetDatabaseID PostgreSQL database_id bound to this recovery preview
+	TargetDatabaseID string `json:"target_database_id" validate:"required"`
+}
+
+func (s SyncRecoverPrepareResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Conflicts, "required"); err != nil {
+		errors = errors.Append("Conflicts", err)
+	}
+	for i, item := range s.Conflicts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conflicts[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.PreviewDigest, "required"); err != nil {
+		errors = errors.Append("PreviewDigest", err)
+	}
+	if err := typesValidator.Var(s.TargetDatabaseID, "required"); err != nil {
+		errors = errors.Append("TargetDatabaseID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SyncRecoverRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// PreviewDigest Preview digest returned by /api/sync/recover/prepare
+	PreviewDigest string `json:"preview_digest" validate:"required,min=1"`
+
+	// TargetDatabaseID PostgreSQL database_id returned by /api/sync/recover/prepare
+	TargetDatabaseID string `json:"target_database_id" validate:"required,min=1"`
+}
+
+func (s SyncRecoverRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SyncRecoveryConflict struct {
+	// GitRef Git reference for the job
+	GitRef *string `json:"git_ref,omitempty"`
+
+	// JobID Local job ID
+	JobID int64 `json:"job_id"`
+
+	// JobUUID Job UUID
+	JobUUID string `json:"job_uuid" validate:"required"`
+
+	// Kind Kind of local change that recovery will overwrite
+	Kind SyncRecoveryConflictKind `json:"kind" validate:"required"`
+
+	// LocalClosed Local review closed state for close/reopen conflicts
+	LocalClosed *bool `json:"local_closed,omitempty"`
+
+	// LocalEnqueuedAt Local attempt timestamp (RFC3339Nano) for rerun conflicts
+	LocalEnqueuedAt *string `json:"local_enqueued_at,omitempty"`
+
+	// LocalStatus Local job status for rerun conflicts
+	LocalStatus *string `json:"local_status,omitempty"`
+
+	// RepoName Local repository display name
+	RepoName *string `json:"repo_name,omitempty"`
+
+	// ReviewUUID Review UUID for close or reopen conflicts
+	ReviewUUID *string `json:"review_uuid,omitempty"`
+
+	// ServerClosed PostgreSQL review closed state for close/reopen conflicts
+	ServerClosed *bool `json:"server_closed,omitempty"`
+
+	// ServerEnqueuedAt PostgreSQL attempt timestamp (RFC3339Nano) for rerun conflicts
+	ServerEnqueuedAt *string `json:"server_enqueued_at,omitempty"`
+
+	// ServerStatus PostgreSQL job status for rerun conflicts
+	ServerStatus *string `json:"server_status,omitempty"`
+}
+
+func (s SyncRecoveryConflict) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.JobUUID, "required"); err != nil {
+		errors = errors.Append("JobUUID", err)
+	}
+	if v, ok := any(s.Kind).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Kind", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type SyncStatusOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema            *string           `json:"$schema,omitempty"`

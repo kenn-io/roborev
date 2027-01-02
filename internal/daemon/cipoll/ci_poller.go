@@ -179,6 +179,8 @@ type CIPoller struct {
 	stopping           bool
 	pollStopping       bool
 	eventsStopping     bool
+	pollActive         bool                             // guarded by Mu; true while Poll is running
+	pollIdleCh         chan struct{}                    // guarded by Mu; closed when pollActive flips false
 	prCommentIDs       map[ciPRKey]int64                // guarded by mu
 	refusedPanelPosts  map[int64]bool                   // guarded by mu
 	checksWarned       sync.Map                         // repositories warned about missing Checks permission
@@ -512,14 +514,65 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 	}
 }
 
-// pollIfEnabled skips the poll while a reload has CI turned off.
+// pollIfEnabled skips the poll while a reload has CI turned off or while
+// backup recovery holds database writes.
 func (p *CIPoller) pollIfEnabled(ctx context.Context) {
-	if p.CfgGetter.Config().CI.Enabled {
-		p.Poll(ctx)
+	if !p.CfgGetter.Config().CI.Enabled {
+		return
+	}
+	if p.isSyncRecoveryHold() {
+		return
+	}
+	p.Poll(ctx)
+}
+
+func (p *CIPoller) isSyncRecoveryHold() bool {
+	if p.Db == nil {
+		return false
+	}
+	held, err := p.Db.IsSyncRecoveryHold()
+	return err == nil && held
+}
+
+// WaitIdle waits until any in-flight CI poll finishes, or until ctx is canceled.
+func (p *CIPoller) WaitIdle(ctx context.Context) error {
+	for {
+		p.Mu.Lock()
+		if !p.pollActive {
+			p.Mu.Unlock()
+			return nil
+		}
+		if p.pollIdleCh == nil {
+			p.pollIdleCh = make(chan struct{})
+		}
+		ch := p.pollIdleCh
+		p.Mu.Unlock()
+
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
 func (p *CIPoller) Poll(ctx context.Context) {
+	p.Mu.Lock()
+	p.pollActive = true
+	p.Mu.Unlock()
+	defer func() {
+		p.Mu.Lock()
+		p.pollActive = false
+		if p.pollIdleCh != nil {
+			close(p.pollIdleCh)
+			p.pollIdleCh = nil
+		}
+		p.Mu.Unlock()
+	}()
+
+	if p.isSyncRecoveryHold() {
+		return
+	}
 	cfg := p.CfgGetter.Config()
 
 	// Resolve quiet hours once per cycle so an invalid config logs one
@@ -571,6 +624,9 @@ func (p *CIPoller) Poll(ctx context.Context) {
 	}
 
 	for _, ghRepo := range repos {
+		if p.isSyncRecoveryHold() {
+			return
+		}
 		err := p.PollRepo(ctx, ghRepo, cfg)
 		p.recordPollResult(ghRepo, 0, "", err)
 		if err != nil {
