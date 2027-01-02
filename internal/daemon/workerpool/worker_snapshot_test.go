@@ -318,10 +318,10 @@ func TestPreparePrebuiltPromptUsesSecurityDiffAttributePolicy(t *testing.T) {
 	}, "base")
 	sha := repo.CommitFile("helper.py", "safe = False\n", "edit hidden file")
 
-	prebuilt := "Review the diff in " + prompt.DiffFilePathPlaceholder
+	prebuilt := "Review the diff in " + promptpkg.DiffFilePathPlaceholder
 
 	secPrompt, secCleanup, err := preparePrebuiltPrompt(
-		t.Context(), repo.Path(), prompt.SnapshotTarget{},
+		t.Context(), repo.Path(), promptpkg.SnapshotTarget{},
 		&storage.ReviewJob{GitRef: sha, ReviewType: "security"},
 		prebuilt, nil,
 	)
@@ -336,7 +336,7 @@ func TestPreparePrebuiltPromptUsesSecurityDiffAttributePolicy(t *testing.T) {
 		"prebuilt security prompt diff snapshot must ignore base -diff")
 
 	defPrompt, defCleanup, err := preparePrebuiltPrompt(
-		t.Context(), repo.Path(), prompt.SnapshotTarget{},
+		t.Context(), repo.Path(), promptpkg.SnapshotTarget{},
 		&storage.ReviewJob{GitRef: sha, ReviewType: ""},
 		prebuilt, nil,
 	)
