@@ -1,6 +1,7 @@
 package git
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,31 +176,46 @@ func TestReviewDiffsDecodeUTF16WithoutRunningGitTextconv(t *testing.T) {
 func TestReviewDiffsDecodeWorkingTreeEncodingUTF16(t *testing.T) {
 	ctx := t.Context()
 	repo := NewTestRepo(t)
-	// Commit raw BOM-less UTF-16LE first, then attach working-tree-encoding=UTF-16LE
-	// in .gitattributes so the blobs remain raw UTF-16LE in Git's object DB.
+	// Commit raw BOM-less UTF-16LE first, then commit .gitattributes with
+	// working-tree-encoding=UTF-16LE in the base commit while keeping raw
+	// UTF-16LE blobs in Git's object database.
 	rawV1 := encodeUTF16LE("old wte\n")[2:]
 	rawV2 := encodeUTF16LE("new wte\n")[2:]
 	repo.WriteFile("data.u16", rawV1)
 	repo.Run("add", "data.u16")
 	repo.Run("commit", "-m", "raw utf16le without bom")
-	base := repo.HeadSHA()
 
 	repo.WriteFile("data.u16", rawV2)
 	repo.Run("add", "data.u16")
 	repo.Run("commit", "-m", "update raw utf16le")
-	head := repo.HeadSHA()
+	withoutAttrHead := repo.HeadSHA()
 
 	// Without working-tree-encoding or BOM, raw BOM-less bytes stay binary.
-	withoutAttr, err := GetDiffCtx(ctx, repo.Dir, head)
+	withoutAttr, err := GetDiffCtx(ctx, repo.Dir, withoutAttrHead)
 	require.NoError(t, err)
 	assert.Contains(t, withoutAttr, "Binary files a/data.u16 and b/data.u16 differ")
 
-	// With working-tree-encoding=UTF-16LE, roborev decodes the raw blobs.
+	// Commit working-tree-encoding=UTF-16LE in the base commit, then commit a
+	// raw BOM-less UTF-16LE blob update via update-index so both blobs stay raw
+	// UTF-16LE in Git's object DB.
 	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE\n")
-	withAttr, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
-	require.NoError(t, err)
-	assert.Contains(t, withAttr, "-old wte")
-	assert.Contains(t, withAttr, "+new wte")
+	repo.Run("add", ".gitattributes")
+	repo.Run("commit", "-m", "add working-tree-encoding attribute")
+	baseWithAttr := repo.HeadSHA()
+
+	rawV3 := encodeUTF16LE("next wte\n")[2:]
+	repo.WriteFile("data.u16", rawV3)
+	blobOID := strings.TrimSpace(repo.Run("hash-object", "-w", "data.u16"))
+	repo.Run("update-index", "--cacheinfo", "100644,"+blobOID+",data.u16")
+	repo.Run("commit", "-m", "update raw utf16le with base working-tree-encoding")
+	headWithAttr := repo.HeadSHA()
+
+	for _, opts := range []DiffOptions{{}, DiffOptionsForReviewType("security")} {
+		withAttr, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, baseWithAttr+".."+headWithAttr, opts)
+		require.NoError(t, err)
+		assert.Contains(t, withAttr, "-new wte")
+		assert.Contains(t, withAttr, "+next wte")
+	}
 }
 
 func TestDecodeUTF16(t *testing.T) {

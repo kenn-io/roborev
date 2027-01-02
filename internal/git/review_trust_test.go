@@ -45,19 +45,23 @@ func TestSecurityReviewDiffAndBinaryFilesIgnoreBaseGitattributes(t *testing.T) {
 		t.Skip("git binary lacks --attr-source (requires Git 2.42+)")
 	}
 	repo := NewTestRepo(t)
-	utf16v1 := "\xff\xfeh\x00i\x00\n\x00"
-	utf16v2 := "\xff\xfeb\x00y\x00e\x00\n\x00"
-	repo.WriteFile(".gitattributes", "helper.py -diff\nutf16.txt diff\n")
+	rawV1 := "\x00\x01\x02\x03raw-v1\x00"
+	rawV2 := "\x00\x01\x02\x03raw-v2\x00"
+	utf16V1 := "\xff\xfeh\x00i\x00\n\x00"
+	utf16V2 := "\xff\xfeb\x00y\x00e\x00\n\x00"
+	repo.WriteFile(".gitattributes", "helper.py -diff\nraw.bin diff\n")
 	repo.WriteFile("helper.py", "safe = True\n")
-	repo.WriteFile("utf16.txt", utf16v1)
+	repo.WriteFile("raw.bin", rawV1)
+	repo.WriteFile("utf16.txt", utf16V1)
 	repo.Run("add", "-A")
 	repo.Run("commit", "-m", "base")
 	base := repo.HeadSHA()
 
 	repo.WriteFile("helper.py", "safe = False\n")
-	repo.WriteFile("utf16.txt", utf16v2)
+	repo.WriteFile("raw.bin", rawV2)
+	repo.WriteFile("utf16.txt", utf16V2)
 	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "modify both")
+	repo.Run("commit", "-m", "modify all")
 	head := repo.HeadSHA()
 
 	secOpts := DiffOptionsForReviewType("security")
@@ -78,25 +82,32 @@ func TestSecurityReviewDiffAndBinaryFilesIgnoreBaseGitattributes(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		// Default review honors base .gitattributes (helper.py binary, utf16.txt text).
+		// Default review honors base .gitattributes (helper.py binary, raw.bin
+		// text) while ordinary UTF-16 files decode inline.
 		assert.Contains(t, defaultDiff, "Binary files a/helper.py")
 		assert.NotContains(t, defaultDiff, "+safe = False")
+		assert.Contains(t, defaultDiff, "-hi")
+		assert.Contains(t, defaultDiff, "+bye")
 		defaultBins, err := ChangedBinaryFilesWithOptions(t.Context(), repo.Dir, ref, DiffOptions{})
 		require.NoError(t, err)
 		require.Len(t, defaultBins, 1, ref)
 		assert.Equal(t, "helper.py", defaultBins[0].Path)
 
 		// Security review ignores base .gitattributes: helper.py shows inline,
-		// while utf16.txt is binary in both the diff and ChangedBinaryFiles.
+		// raw.bin is binary in both the diff and ChangedBinaryFiles, and
+		// ordinary UTF-16 files still decode inline rather than becoming binary.
 		assert.Contains(t, secDiff, "+safe = False")
-		assert.Contains(t, secDiff, "Binary files a/utf16.txt")
+		assert.Contains(t, secDiff, "Binary files a/raw.bin")
+		assert.Contains(t, secDiff, "-hi")
+		assert.Contains(t, secDiff, "+bye")
+		assert.NotContains(t, secDiff, "Binary files a/utf16.txt")
 		secBins, err := ChangedBinaryFilesWithOptions(t.Context(), repo.Dir, ref, secOpts)
 		require.NoError(t, err)
 		require.Len(t, secBins, 1, ref)
-		assert.Equal(t, "utf16.txt", secBins[0].Path)
+		assert.Equal(t, "raw.bin", secBins[0].Path)
 		blob, err := ReadBlob(t.Context(), repo.Dir, secBins[0].OID)
 		require.NoError(t, err)
-		assert.Equal(t, utf16v2, string(blob))
+		assert.Equal(t, rawV2, string(blob))
 	}
 }
 

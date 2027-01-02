@@ -76,6 +76,68 @@ func hasUTF16BOM(data []byte) bool {
 	return data[0] == 0xfe && data[1] == 0xff
 }
 
+func decodeUTF16Pair(ctx context.Context, repoPath, attrSource, oldPath, newPath string, oldBytes, newBytes []byte) (string, string, bool) {
+	if len(oldBytes) == 0 && len(newBytes) == 0 {
+		return "", "", false
+	}
+
+	var oldEnc, newEnc string
+	if len(oldBytes) > 0 && !hasUTF16BOM(oldBytes) && oldPath != "" {
+		oldEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, oldPath)
+	}
+	if len(newBytes) > 0 && !hasUTF16BOM(newBytes) && newPath != "" {
+		if newPath == oldPath && oldEnc != "" {
+			newEnc = oldEnc
+		} else {
+			newEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, newPath)
+		}
+	}
+
+	oldText, oldUTF16 := decodeUTF16(oldBytes, oldEnc)
+	newText, newUTF16 := decodeUTF16(newBytes, newEnc)
+	anyUTF16 := (len(oldBytes) > 0 && oldUTF16) || (len(newBytes) > 0 && newUTF16)
+	if !anyUTF16 {
+		return "", "", false
+	}
+	// Allow a UTF-8 <-> UTF-16 transition when the other side is valid UTF-8
+	// without NUL bytes; reject real non-text binaries.
+	if len(oldBytes) > 0 && !oldUTF16 {
+		if bytes.IndexByte(oldBytes, 0) >= 0 || !utf8.Valid(oldBytes) {
+			return "", "", false
+		}
+		oldText = string(oldBytes)
+	}
+	if len(newBytes) > 0 && !newUTF16 {
+		if bytes.IndexByte(newBytes, 0) >= 0 || !utf8.Valid(newBytes) {
+			return "", "", false
+		}
+		newText = string(newBytes)
+	}
+	if oldText == newText {
+		return "", "", false
+	}
+	return oldText, newText, true
+}
+
+func isUTF16DecodedBlobPair(ctx context.Context, repoPath, attrSource, oldPath, newPath, oldOID, newOID string) bool {
+	var oldBytes, newBytes []byte
+	var err error
+	if !isZeroGitOID(oldOID) {
+		oldBytes, err = ReadBlob(ctx, repoPath, oldOID)
+		if err != nil {
+			return false
+		}
+	}
+	if !isZeroGitOID(newOID) {
+		newBytes, err = ReadBlob(ctx, repoPath, newOID)
+		if err != nil {
+			return false
+		}
+	}
+	_, _, ok := decodeUTF16Pair(ctx, repoPath, attrSource, oldPath, newPath, oldBytes, newBytes)
+	return ok
+}
+
 // expandUTF16BinaryDiffs replaces "Binary files ... differ" markers in a Git
 // unified diff with readable UTF-8 unified diff hunks when the compared files
 // decode as UTF-16 (via BOM or working-tree-encoding). Non-UTF-16 binary files
@@ -179,43 +241,8 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 			return nil, false
 		}
 	}
-	if len(oldBytes) == 0 && len(newBytes) == 0 {
-		return nil, false
-	}
-
-	var oldEnc, newEnc string
-	if len(oldBytes) > 0 && !hasUTF16BOM(oldBytes) && oldPath != "" {
-		oldEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, oldPath)
-	}
-	if len(newBytes) > 0 && !hasUTF16BOM(newBytes) && newPath != "" {
-		if newPath == oldPath && oldEnc != "" {
-			newEnc = oldEnc
-		} else {
-			newEnc = queryWorkingTreeEncoding(ctx, repoPath, attrSource, newPath)
-		}
-	}
-
-	oldText, oldUTF16 := decodeUTF16(oldBytes, oldEnc)
-	newText, newUTF16 := decodeUTF16(newBytes, newEnc)
-	anyUTF16 := (len(oldBytes) > 0 && oldUTF16) || (len(newBytes) > 0 && newUTF16)
-	if !anyUTF16 {
-		return nil, false
-	}
-	// Allow a UTF-8 <-> UTF-16 transition when the other side is valid UTF-8
-	// without NUL bytes; reject real non-text binaries.
-	if len(oldBytes) > 0 && !oldUTF16 {
-		if bytes.IndexByte(oldBytes, 0) >= 0 || !utf8.Valid(oldBytes) {
-			return nil, false
-		}
-		oldText = string(oldBytes)
-	}
-	if len(newBytes) > 0 && !newUTF16 {
-		if bytes.IndexByte(newBytes, 0) >= 0 || !utf8.Valid(newBytes) {
-			return nil, false
-		}
-		newText = string(newBytes)
-	}
-	if oldText == newText {
+	oldText, newText, ok := decodeUTF16Pair(ctx, repoPath, attrSource, oldPath, newPath, oldBytes, newBytes)
+	if !ok {
 		return nil, false
 	}
 

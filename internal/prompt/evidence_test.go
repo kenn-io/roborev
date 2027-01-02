@@ -149,17 +149,21 @@ func TestSecurityBinaryEvidenceMatchesSecurityDiffWithBaseGitattributes(t *testi
 		t.Skip("git binary lacks --attr-source (requires Git 2.42+)")
 	}
 	repo := testutil.NewTestRepoWithCommit(t)
-	utf16v1 := "\xff\xfeh\x00i\x00\n\x00"
-	utf16v2 := "\xff\xfeb\x00y\x00e\x00\n\x00"
+	rawV1 := "\x00\x01\x02\x03raw-v1\x00"
+	rawV2 := "\x00\x01\x02\x03raw-v2\x00"
+	utf16V1 := "\xff\xfeh\x00i\x00\n\x00"
+	utf16V2 := "\xff\xfeb\x00y\x00e\x00\n\x00"
 	repo.CommitFiles(map[string]string{
-		".gitattributes": "utf16.txt diff\nhidden.py -diff\n",
-		"utf16.txt":      utf16v1,
+		".gitattributes": "raw.bin diff\nhidden.py -diff\n",
+		"raw.bin":        rawV1,
+		"utf16.txt":      utf16V1,
 		"hidden.py":      "safe = True\n",
 	}, "base attributes")
 	head := repo.CommitFiles(map[string]string{
-		"utf16.txt": utf16v2,
+		"raw.bin":   rawV2,
+		"utf16.txt": utf16V2,
 		"hidden.py": "safe = False\n",
-	}, "modify utf16 and hidden text")
+	}, "modify raw binary, utf16, and hidden text")
 
 	builder := NewBuilderWithConfig(nil, &config.Config{}).
 		WithContext(t.Context()).
@@ -172,9 +176,12 @@ func TestSecurityBinaryEvidenceMatchesSecurityDiffWithBaseGitattributes(t *testi
 	defer result.Cleanup()
 
 	assert.Contains(t, result.Prompt, "+safe = False", "security diff ignores base -diff on text")
+	assert.Contains(t, result.Prompt, "-hi", "ordinary UTF-16 decodes inline in security reviews")
+	assert.Contains(t, result.Prompt, "+bye", "ordinary UTF-16 decodes inline in security reviews")
 	assert.NotContains(t, result.Prompt, `"hidden.py" (`, "visible text is not mislabeled as binary evidence")
-	saved := savedEvidencePath(t, result.Prompt, "utf16.txt")
+	assert.NotContains(t, result.Prompt, `"utf16.txt" (`, "inline-decoded UTF-16 is not mislabeled as binary evidence")
+	saved := savedEvidencePath(t, result.Prompt, "raw.bin")
 	data, err := os.ReadFile(saved)
 	require.NoError(t, err)
-	assert.Equal(t, utf16v2, string(data))
+	assert.Equal(t, rawV2, string(data))
 }

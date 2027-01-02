@@ -37,7 +37,7 @@ func TestReviewableCountsBinaryEvidenceForCleanMerge(t *testing.T) {
 		"excluded binary files are not evidence")
 }
 
-// A clean merge that brings in a UTF-16 file forced to text by base
+// A clean merge that brings in a binary file forced to text by base
 // .gitattributes has binary evidence under a security review (which ignores
 // attributes) but not under a default review (which honors base attributes).
 func TestReviewableMatchesSecurityAttributePolicyForCleanMerge(t *testing.T) {
@@ -45,10 +45,10 @@ func TestReviewableMatchesSecurityAttributePolicyForCleanMerge(t *testing.T) {
 		t.Skip("git binary lacks --attr-source (requires Git 2.42+)")
 	}
 	repo := testutil.NewTestRepoWithCommit(t)
-	repo.CommitFile(".gitattributes", "utf16.txt diff\n", "force utf16 text")
+	repo.CommitFile(".gitattributes", "raw.bin diff\n", "force raw binary text")
 	trunk := repo.Run("branch", "--show-current")
 	repo.Run("checkout", "-b", "side")
-	repo.CommitFile("utf16.txt", "\xff\xfeh\x00i\x00\n\x00", "add utf16")
+	repo.CommitFile("raw.bin", "\x00\x01\x02\x03raw\x00", "add raw binary")
 	repo.Run("checkout", trunk)
 	repo.CommitFile("trunk.txt", "trunk\n", "trunk change")
 	repo.Run("merge", "--no-ff", "side", "-m", "merge side")
