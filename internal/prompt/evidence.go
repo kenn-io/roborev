@@ -32,11 +32,13 @@ func (b *Builder) WithBinaryEvidence(enabled bool) *Builder {
 // telling the reviewer where to read them. Bytes come from Git objects, never
 // the working tree. Text is returned unchanged when binary evidence is off or
 // no binary file changed. The caller runs cleanup after the agent finishes.
-func (b *Builder) AppendBinaryEvidence(text, gitRef string, excludes []string, target SnapshotTarget) (string, func(), error) {
+func (b *Builder) AppendBinaryEvidence(text, gitRef, reviewType string, excludes []string, target SnapshotTarget) (string, func(), error) {
 	if !b.binaryEvidence {
 		return text, nil, nil
 	}
-	changes, err := git.ChangedBinaryFiles(b.context(), b.repoPath, gitRef, excludes...)
+	changes, err := git.ChangedBinaryFilesWithOptions(
+		b.context(), b.repoPath, gitRef, git.DiffOptionsForReviewType(reviewType), excludes...,
+	)
 	if err != nil || len(changes) == 0 {
 		return text, nil, err
 	}

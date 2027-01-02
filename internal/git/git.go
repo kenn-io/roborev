@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -973,14 +974,116 @@ func GetDiff(
 	return GetDiffCtx(context.Background(), repoPath, sha, extraExcludes...)
 }
 
+// DiffOptions controls .gitattributes handling for committed and range review
+// diffs. Uncommitted (--dirty) diffs are intentionally unaffected so working
+// tree clean filters and line-ending rules behave as configured.
+type DiffOptions struct {
+	// IgnoreAttributes reads .gitattributes from the empty tree instead of the
+	// base commit so base -diff rules cannot hide text changes from security
+	// reviews. Real binary files are still detected by Git's content check.
+	IgnoreAttributes bool
+}
+
+// DiffOptionsForReviewType returns the single attribute policy shared across
+// committed/range inline diffs, diff snapshots, binary evidence, and
+// reviewability checks.
+func DiffOptionsForReviewType(reviewType string) DiffOptions {
+	return DiffOptions{
+		IgnoreAttributes: strings.EqualFold(strings.TrimSpace(reviewType), "security"),
+	}
+}
+
+// attrSourceSupport caches whether the local git binary supports --attr-source
+// (Git 2.42+): 0 = unknown, 1 = unsupported, 2 = supported.
+var attrSourceSupport atomic.Int32
+
+func gitSupportsAttrSource(ctx context.Context) bool {
+	switch attrSourceSupport.Load() {
+	case 2:
+		return true
+	case 1:
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	cmd := newGitCmdContext(ctx, "--attr-source="+EmptyTreeSHA, "--version")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil {
+		attrSourceSupport.Store(2)
+		return true
+	}
+	if _, ok := errors.AsType[*exec.ExitError](err); ok && strings.Contains(strings.ToLower(string(out)), "attr-source") {
+		if attrSourceSupport.CompareAndSwap(0, 1) {
+			log.Printf("git does not support --attr-source (requires Git 2.42+); .gitattributes isolation is disabled")
+		}
+	}
+	return false
+}
+
+func resolveAttrSource(ctx context.Context, repoPath string, opts DiffOptions, fallback func() string) string {
+	if !gitSupportsAttrSource(ctx) {
+		return ""
+	}
+	if opts.IgnoreAttributes {
+		if empty, err := EmptyTree(ctx, repoPath); err == nil {
+			return empty
+		}
+		return EmptyTreeSHA
+	}
+	if fallback != nil {
+		if ref := strings.TrimSpace(fallback()); ref != "" {
+			return ref
+		}
+	}
+	if empty, err := EmptyTree(ctx, repoPath); err == nil {
+		return empty
+	}
+	return EmptyTreeSHA
+}
+
+func rangeAttrSource(ctx context.Context, repoPath, rangeRef string) string {
+	start, end, ok := ParseRange(rangeRef)
+	if !ok {
+		return ""
+	}
+	start = strings.TrimSpace(start)
+	if rest, ok := strings.CutPrefix(end, "."); ok {
+		// Three-dot range "base...head": source attributes from the merge-base.
+		if mb, err := GetMergeBaseCtx(ctx, repoPath, start, strings.TrimSpace(rest)); err == nil && mb != "" {
+			return mb
+		}
+	}
+	return start
+}
 // GetDiffCtx is GetDiff with a cancellable context.
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
+	return GetDiffWithOptionsCtx(ctx, repoPath, sha, DiffOptions{}, extraExcludes...)
+}
+
+// GetDiffWithOptionsCtx returns the full diff for a commit with explicit
+// attribute options. By default, .gitattributes are read from the commit's
+// base rather than the reviewed commit or working tree so a commit cannot hide
+// its own changes with -diff.
+func GetDiffWithOptionsCtx(
+	ctx context.Context, repoPath, sha string, opts DiffOptions, extraExcludes ...string,
+) (string, error) {
 	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
+		base, err := CommitBaseCtx(ctx, repoPath, sha)
+		if err != nil {
+			return ""
+		}
+		return base
+	})
 
-	out, err := reviewDiffOutput(ctx, repoPath, args)
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, args)
 	if err != nil {
 		return "", fmt.Errorf("git show: %w", err)
 	}
@@ -1764,10 +1867,22 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
+	return GetRangeDiffWithOptionsCtx(ctx, repoPath, rangeRef, DiffOptions{}, extraExcludes...)
+}
+
+// GetRangeDiffWithOptionsCtx returns the combined diff for a range with
+// explicit attribute options. By default, .gitattributes are read from the
+// range's base (or merge-base for three-dot ranges).
+func GetRangeDiffWithOptionsCtx(
+	ctx context.Context, repoPath, rangeRef string, opts DiffOptions, extraExcludes ...string,
+) (string, error) {
 	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	attrSource := resolveAttrSource(ctx, repoPath, opts, func() string {
+		return rangeAttrSource(ctx, repoPath, rangeRef)
+	})
 
-	out, err := reviewDiffOutput(ctx, repoPath, args)
+	out, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, args)
 	if err != nil {
 		return "", fmt.Errorf("git diff range: %w", err)
 	}
@@ -2208,9 +2323,9 @@ func ReviewPathspecArgs(extraExcludes ...string) []string {
 func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []string) ([]string, error) {
 	var args []string
 	if IsRange(gitRef) {
-		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"diff", "--ignore-submodules=none", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--ignore-submodules=none", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)
@@ -2243,20 +2358,45 @@ type BinaryChange struct {
 }
 
 // ChangedBinaryFiles lists the binary files a commit or range changes, using
-// the same refs and pathspec as the review diff. Symlinks and submodules are
-// not files and are skipped. A single merge commit is compared with its first
-// parent, including changes introduced by conflict resolution.
+// the same refs, pathspec, and rename handling as the review diff. Symlinks
+// and submodules are not files and are skipped. A single merge commit is
+// compared with its first parent, including changes introduced by conflict
+// resolution.
 func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExcludes ...string) ([]BinaryChange, error) {
-	flags := []string{"--raw", "--numstat", "--no-renames", "--no-abbrev", "-z", "--"}
+	return ChangedBinaryFilesWithOptions(ctx, repoPath, gitRef, DiffOptions{}, extraExcludes...)
+}
+
+// ChangedBinaryFilesWithOptions is ChangedBinaryFiles with explicit diff
+// options so binary detection uses the same .gitattributes policy and rename
+// handling as the review diff.
+func ChangedBinaryFilesWithOptions(ctx context.Context, repoPath, gitRef string, opts DiffOptions, extraExcludes ...string) ([]BinaryChange, error) {
+	// Keep Git's rename detection aligned with review diffs so an edited rename
+	// whose diff is suppressed as binary (for example via a base -diff rule on
+	// the old path) produces matching binary evidence for the destination path.
+	flags := []string{"--ignore-submodules=none", "--raw", "--numstat", "--no-abbrev", "-z", "--"}
 	var args []string
+	var attrSource string
 	if IsRange(gitRef) {
 		args = append([]string{"diff", gitRef}, flags...)
+		attrSource = resolveAttrSource(ctx, repoPath, opts, func() string {
+			return rangeAttrSource(ctx, repoPath, gitRef)
+		})
 	} else {
 		// A merge commit is compared with its first parent: the changes the
 		// merge brought in, including binary conflict resolutions.
-		args = append([]string{"show", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
+		args = append([]string{"show", "--root", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
+		attrSource = resolveAttrSource(ctx, repoPath, opts, func() string {
+			base, err := CommitBaseCtx(ctx, repoPath, gitRef)
+			if err != nil {
+				return ""
+			}
+			return base
+		})
 	}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
+	if attrSource != "" {
+		args = append([]string{"--attr-source=" + attrSource}, args...)
+	}
 	cmd := newGitCmdContext(ctx, args...)
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
@@ -2264,26 +2404,40 @@ func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExclu
 		return nil, fmt.Errorf("git diff binary files: %w", err)
 	}
 
-	// Raw records (":<modes> <oids> <status>", path) precede numstat records
-	// ("<added>\t<deleted>\t<path>"). Numstat reports binary files as "-\t-".
+	// Raw records (":<modes> <oids> <status>", path[, newPath]) precede numstat
+	// records ("<added>\t<deleted>\t<path>" or "<added>\t<deleted>\t", oldPath,
+	// newPath for renames/copies). Numstat reports binary files as "-\t-".
 	raw := make(map[string]BinaryChange)
 	var binary []string
 	tokens := strings.Split(string(out), "\x00")
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		if header, ok := strings.CutPrefix(token, ":"); ok {
-			i++
 			fields := strings.Fields(header)
-			if len(fields) != 5 || i >= len(tokens) {
+			if len(fields) != 5 {
 				continue
 			}
 			oldMode, newMode, newOID, status := fields[0], fields[1], fields[3], fields[4]
-			change := BinaryChange{Path: tokens[i], Status: "modified", OID: newOID}
+			var path string
+			if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+				if i+2 >= len(tokens) {
+					break
+				}
+				i += 2
+				path = tokens[i]
+			} else {
+				if i+1 >= len(tokens) {
+					break
+				}
+				i++
+				path = tokens[i]
+			}
+			change := BinaryChange{Path: path, Status: "modified", OID: newOID}
 			mode := newMode
-			switch status {
-			case "A":
+			switch {
+			case status == "A" || strings.HasPrefix(status, "C"):
 				change.Status = "added"
-			case "D":
+			case status == "D":
 				change.Status, change.OID, mode = "deleted", "", oldMode
 			}
 			if mode == "100644" || mode == "100755" {
@@ -2291,8 +2445,21 @@ func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExclu
 			}
 			continue
 		}
+		if token == "-\t-\t" {
+			if i+2 >= len(tokens) {
+				break
+			}
+			i += 2
+			binary = append(binary, tokens[i])
+			continue
+		}
 		if path, ok := strings.CutPrefix(token, "-\t-\t"); ok {
 			binary = append(binary, path)
+			continue
+		}
+		if strings.HasSuffix(token, "\t") && strings.Count(token, "\t") == 2 {
+			// Non-binary rename/copy numstat record ("<added>\t<deleted>\t", old, new).
+			i += 2
 		}
 	}
 	var changes []BinaryChange
@@ -2316,10 +2483,17 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 }
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) ([]byte, error) {
+	return reviewDiffOutputWithAttrSource(ctx, repoPath, "", args, env...)
+}
+
+func reviewDiffOutputWithAttrSource(ctx context.Context, repoPath, attrSource string, args []string, env ...string) ([]byte, error) {
 	allowWorktree := len(args) > 0 && args[0] == "diff" &&
 		(len(args) < 2 || (!IsRange(args[1]) && args[1] != "--cached"))
-	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
-	cmd := newGitCmdContext(ctx, args...)
+	fullArgs := slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--no-textconv", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
+	if attrSource != "" {
+		fullArgs = append([]string{"--attr-source=" + attrSource}, fullArgs...)
+	}
+	cmd := newGitCmdContext(ctx, fullArgs...)
 	cmd.Dir = repoPath
 	if len(env) > 0 {
 		cmd.Env = append(cmd.Environ(), env...)
@@ -2328,14 +2502,14 @@ func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env .
 	if err != nil {
 		return nil, err
 	}
-	return expandUTF16BinaryDiffs(ctx, repoPath, "", allowWorktree, out), nil
+	return expandUTF16BinaryDiffs(ctx, repoPath, attrSource, allowWorktree, out), nil
 }
 
 // GetRangeFilesChangedCtx returns changed paths present at the end of the range.
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
+	cmd := newGitCmdContext(ctx, "diff", "--ignore-submodules=none", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2911,12 +3085,17 @@ func BranchMergeBase(ctx context.Context, root, base, tip string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return GetMergeBase(root, sha, tip)
+	return GetMergeBaseCtx(ctx, root, sha, tip)
 }
 
 // GetMergeBase returns the merge-base (common ancestor) between two refs
 func GetMergeBase(repoPath, ref1, ref2 string) (string, error) {
-	cmd := newGitCmd("merge-base", ref1, ref2)
+	return GetMergeBaseCtx(context.Background(), repoPath, ref1, ref2)
+}
+
+// GetMergeBaseCtx is GetMergeBase with a cancellable context.
+func GetMergeBaseCtx(ctx context.Context, repoPath, ref1, ref2 string) (string, error) {
+	cmd := newGitCmdContext(ctx, "merge-base", ref1, ref2)
 	cmd.Dir = repoPath
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
