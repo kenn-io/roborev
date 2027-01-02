@@ -77,7 +77,7 @@ func HasRealErrors(err error) bool {
 // upgrade warnings and auto-upgrades.
 const (
 	PostCommitVersionMarker     = "post-commit hook v8"
-	PostRewriteVersionMarker    = "post-rewrite hook v4"
+	PostRewriteVersionMarker    = "post-rewrite hook v5"
 	PostApplypatchVersionMarker = "post-applypatch hook v1"
 	PrePushVersionMarker        = "pre-push hook v4"
 	roborevHookEndMarker        = "# roborev hook end"
@@ -420,6 +420,7 @@ type hookTemplate struct {
 	marker         string
 	comment        string
 	funcName       string
+	funcArgs       string
 	standaloneBody string
 	embeddableBody string
 	endMarker      string
@@ -457,8 +458,9 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostRewriteVersionMarker,
 		comment:        "remaps reviews after rebase/amend",
 		funcName:       "_roborev_remap",
-		standaloneBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
-		embeddableBody: replayStdin("post-rewrite", "remap --quiet"),
+		funcArgs:       ` "$@"`,
+		standaloneBody: `"$ROBOREV" remap --quiet "$@" 2>/dev/null` + "\n" + roborevHookEndMarker,
+		embeddableBody: replayStdin("post-rewrite", `remap --quiet "$@"`),
 		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"post-applypatch": {
@@ -536,8 +538,8 @@ if [ ! -x "$ROBOREV" ]; then
 fi
 %s
 }
-%s
-%s`, tmpl.marker, tmpl.comment, tmpl.funcName, roborevPath, tmpl.embeddableBody, tmpl.funcName, tmpl.endMarker)
+%s%s
+%s`, tmpl.marker, tmpl.comment, tmpl.funcName, roborevPath, tmpl.embeddableBody, tmpl.funcName, tmpl.funcArgs, tmpl.endMarker)
 }
 
 // embedSnippet inserts snippet after the shebang line of

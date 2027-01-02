@@ -1016,3 +1016,233 @@ func TestAdvancePostCommitBatchRepairPreservesOtherBranches(t *testing.T) {
 	assert.Equal(t, repair.Head, state.Branches["feature-one"].Checkpoint)
 	assert.Equal(t, two.Checkpoint, state.Branches["feature-two"].Checkpoint)
 }
+
+func TestOutageRetryAfterRebaseExcludesDefaultBranchCommits(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	ctx := t.Context()
+	repo.CommitFile("base.txt", "base\n", "base")
+	repo.CheckoutNewBranch("feat")
+	c1 := repo.CommitFile("feat1.txt", "one\n", "feat 1")
+
+	// Daemon outage records c1 as pending on feat with checkpoint=base.
+	recorded, err := RememberFailed(ctx, repo.Path(), "feat", c1)
+	require.NoError(t, err)
+	require.True(t, recorded)
+
+	// Meanwhile main gets three commits from other developers.
+	repo.Run("checkout", "main")
+	repo.CommitFile("m1.txt", "m1\n", "main 1")
+	repo.CommitFile("m2.txt", "m2\n", "main 2")
+	m3 := repo.CommitFile("m3.txt", "m3\n", "main 3")
+
+	// Rebase feat onto main (without remap running) and make one more commit.
+	repo.Run("checkout", "feat")
+	repo.Run("rebase", "main")
+	c2 := repo.CommitFile("feat2.txt", "two\n", "feat 2")
+
+	// Per-commit mode drain must review only feat's two commits (m3..c2),
+	// not main's three commits.
+	decision := PlanBatch(ctx, repo.Path(), 0, false)
+	assert := assert.New(t)
+	assert.True(decision.Enabled)
+	assert.True(decision.Ready)
+	assert.Equal(m3, decision.Checkpoint)
+	assert.Equal(c2, decision.Head)
+	assert.Equal(2, decision.Pending)
+	assert.Equal(m3+".."+c2, decision.AccumulatedRef())
+}
+
+func TestResetBranchHandsOffSharedPrefixToSecondBranch(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	ctx := t.Context()
+	mainBase := repo.CommitFile("base.txt", "base\n", "base")
+
+	// 1. On branch one, make commit A (waiting for batch of 5).
+	repo.CheckoutNewBranch("one")
+	commitA := repo.CommitFile("a.txt", "a\n", "commit A")
+	decA := PlanBatch(ctx, repo.Path(), 5, false)
+	require.False(t, decA.Ready)
+	require.Equal(t, mainBase, decA.Checkpoint)
+
+	// 2. Branch two from A and commit X on it.
+	repo.CheckoutNewBranch("two")
+	commitX := repo.CommitFile("x.txt", "x\n", "commit X")
+	decX := PlanBatch(ctx, repo.Path(), 5, false)
+	require.False(t, decX.Ready)
+	require.Equal(t, commitA, decX.Checkpoint)
+
+	// 3. Back on one, make commit B (not on two).
+	repo.Run("checkout", "one")
+	repo.CommitFile("b.txt", "b\n", "commit B")
+	decB := PlanBatch(ctx, repo.Path(), 5, false)
+	require.False(t, decB.Ready)
+
+	// 4. Reset one back to main and make commit C.
+	repo.Run("reset", "--hard", "main")
+	repo.CommitFile("c.txt", "c\n", "commit C")
+	PlanBatch(ctx, repo.Path(), 5, false)
+
+	// 5. Branch two must now cover commit A as well as X when pushed.
+	twoFlush := PlanStoredBatch(ctx, repo.Path(), 5, "two", commitX)
+	assert := assert.New(t)
+	assert.Equal(mainBase, twoFlush.Checkpoint)
+	assert.Equal(commitX, twoFlush.Head)
+	assert.Equal(2, twoFlush.Pending)
+	assert.Equal(mainBase+".."+commitX, twoFlush.AccumulatedRef())
+}
+
+func TestRenameAndRebaseBatchInBothOrders(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		renameFirst bool
+	}{
+		{name: "rename then rebase", renameFirst: true},
+		{name: "rebase then rename", renameFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			ctx := t.Context()
+			repo.CommitFile("base.txt", "base\n", "base")
+			repo.CheckoutNewBranch("a")
+			c1 := repo.CommitFile("one.txt", "one\n", "one")
+			require.False(t, PlanBatch(ctx, repo.Path(), 3, false).Ready)
+			c2 := repo.CommitFile("two.txt", "two\n", "two")
+			require.False(t, PlanBatch(ctx, repo.Path(), 3, false).Ready)
+
+			repo.Run("checkout", "main")
+			m1 := repo.CommitFile("main2.txt", "main2\n", "advance main")
+			repo.Run("checkout", "a")
+
+			if tc.renameFirst {
+				repo.Run("branch", "-m", "a", "b")
+			}
+			repo.Run("rebase", "main")
+			newC2 := repo.HeadSHA()
+			newC1 := repo.Run("rev-parse", "HEAD~1")
+			pairs := [][2]string{{c1, newC1}, {c2, newC2}}
+			clean := map[string]bool{newC1: true, newC2: true}
+			reconciled, err := ReconcileRebase(ctx, repo.Path(), pairs, clean, nil, true)
+			require.NoError(t, err)
+			require.True(t, reconciled.Reconciled)
+			assert.Equal(t, m1, reconciled.Checkpoint)
+			assert.Equal(t, 2, reconciled.Pending)
+
+			if !tc.renameFirst {
+				repo.Run("branch", "-m", "a", "b")
+			}
+			c3 := repo.CommitFile("three.txt", "three\n", "three")
+			dec := PlanBatch(ctx, repo.Path(), 3, false)
+			assert := assert.New(t)
+			assert.True(dec.Ready)
+			assert.Equal("b", dec.Branch)
+			assert.Equal(m1, dec.Checkpoint)
+			assert.Equal(3, dec.Pending)
+			assert.Equal(m1+".."+c3, dec.AccumulatedRef())
+		})
+	}
+}
+
+func TestReconcileRebasePreservesReorderedPendingCommits(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	ctx := t.Context()
+	base := repo.CommitFile("base.txt", "base\n", "base")
+	repo.CheckoutNewBranch("feat")
+	cp := repo.CommitFile("cp.txt", "cp\n", "reviewed checkpoint")
+	// Record cp as already reviewed (Checkpoint == Tip == cp), then add pending A and B.
+	statePath, err := StatePath(repo.Path())
+	require.NoError(t, err)
+	require.NoError(t, SaveState(statePath, BatchState{
+		Version:  StateVersion,
+		Branches: map[string]BatchEntry{"feat": {Checkpoint: cp, Tip: cp}},
+	}))
+
+	oldA := repo.CommitFile("a.txt", "a\n", "pending A")
+	require.False(t, PlanBatch(ctx, repo.Path(), 5, false).Ready)
+	oldB := repo.CommitFile("b.txt", "b\n", "pending B")
+	require.False(t, PlanBatch(ctx, repo.Path(), 5, false).Ready)
+
+	// Reorder commits so B' moves BEFORE CP' and A' follows CP': base -> B' -> CP' -> A'.
+	repo.Run("checkout", "-B", "feat", base)
+	newB := repo.CommitFile("b.txt", "b\n", "pending B")
+	newCP := repo.CommitFile("cp.txt", "cp\n", "reviewed checkpoint")
+	newA := repo.CommitFile("a.txt", "a\n", "pending A")
+
+	pairs := [][2]string{{cp, newCP}, {oldA, newA}, {oldB, newB}}
+	clean := map[string]bool{newCP: true, newA: true, newB: true}
+	reconciled, err := ReconcileRebase(ctx, repo.Path(), pairs, clean, nil, true)
+	require.NoError(t, err)
+	assert := assert.New(t)
+	assert.True(reconciled.Reconciled)
+	assert.Equal(base, reconciled.Checkpoint)
+	assert.Equal(3, reconciled.Pending)
+}
+
+func TestReconcileRebaseDoesNotAdoptSiblingOrphanOnSharedCheckpoint(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	ctx := t.Context()
+	base := repo.CommitFile("base.txt", "base\n", "base")
+
+	// Branch "orphan-old" had pending commits from base, then was deleted while
+	// its commits are still held by another ref.
+	repo.CheckoutNewBranch("orphan-old")
+	repo.CommitFile("x1.txt", "x1\n", "x1")
+	require.False(t, PlanBatch(ctx, repo.Path(), 5, false).Ready)
+	x2 := repo.CommitFile("x2.txt", "x2\n", "x2")
+	require.False(t, PlanBatch(ctx, repo.Path(), 5, false).Ready)
+	repo.Run("branch", "holder", x2)
+	repo.Run("checkout", "main")
+	repo.Run("branch", "-D", "orphan-old")
+
+	// Sibling branch "feature" starts from base, commits y1, and rebases both base and y1.
+	repo.CheckoutNewBranch("feature")
+	y1 := repo.CommitFile("y1.txt", "y1\n", "y1")
+	require.False(t, PlanBatch(ctx, repo.Path(), 5, false).Ready)
+
+	repo.Run("checkout", "-B", "feature", base)
+	newBase := repo.CommitFile("base2.txt", "base2\n", "rewritten base")
+	newY1 := repo.CommitFile("y1.txt", "y1\n", "y1")
+
+	pairs := [][2]string{{base, newBase}, {y1, newY1}}
+	clean := map[string]bool{newBase: true, newY1: true}
+	reconciled, err := ReconcileRebase(ctx, repo.Path(), pairs, clean, nil, true)
+	require.NoError(t, err)
+	require.True(t, reconciled.Reconciled)
+
+	// The sibling orphan entry must remain intact (not adopted or deleted).
+	statePath, err := StatePath(repo.Path())
+	require.NoError(t, err)
+	state, exists, err := LoadState(statePath)
+	require.NoError(t, err)
+	require.True(t, exists)
+	orphan, stillPresent := state.Branches["orphan-old"]
+	assert.True(t, stillPresent, "sibling orphan entry must not be deleted when its pending commits were not rebased")
+	assert.Equal(t, x2, orphan.Tip)
+}
+
+func TestReconcileRebaseReportsUncoveredCommitsOnDetachedAndRootRewrite(t *testing.T) {
+	t.Run("detached HEAD", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		ctx := t.Context()
+		base := repo.CommitFile("base.txt", "base\n", "base")
+		repo.Run("checkout", "--detach", base)
+		c1 := repo.CommitFile("c1.txt", "c1\n", "c1")
+
+		res, err := ReconcileRebase(ctx, repo.Path(), [][2]string{{base, c1}}, map[string]bool{}, []string{c1}, true)
+		require.NoError(t, err)
+		assert.False(t, res.Reconciled)
+		assert.Equal(t, []string{c1}, res.UncoveredCommits)
+	})
+
+	t.Run("root commit rewrite", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		ctx := t.Context()
+		oldRoot := repo.CommitFile("root.txt", "v1\n", "root")
+		repo.Run("commit", "--amend", "-m", "rewritten root")
+		newRoot := repo.HeadSHA()
+
+		res, err := ReconcileRebase(ctx, repo.Path(), [][2]string{{oldRoot, newRoot}}, map[string]bool{}, []string{newRoot}, true)
+		require.NoError(t, err)
+		assert.False(t, res.Reconciled)
+		assert.Equal(t, []string{newRoot}, res.UncoveredCommits)
+	})
+}

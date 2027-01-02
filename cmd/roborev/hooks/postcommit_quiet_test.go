@@ -214,3 +214,42 @@ func TestPostCommitQuietFlushReportsBusyBatchLock(t *testing.T) {
 	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", branch, "--quiet-head", head)
 	require.Error(t, err)
 }
+
+func TestPostCommitQuietFlushFollowsRenamedBranchAndLogsSkippedHead(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	requests := make(chan daemonapi.EnqueueRequest, 10)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemonapi.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	clitest.WriteRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "old-name")
+	head := repo.CommitFile("one.txt", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	// Rename the branch before the quiet period expires.
+	repo.Run("branch", "-m", "old-name", "new-name")
+
+	// When the original timer fires for old-name at head, it must follow
+	// new-name and flush base..head.
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", "old-name", "--quiet-head", head)
+	require.Len(t, requests, 1)
+	req := <-requests
+	assert.Equal(t, base+".."+head, req.GitRef)
+	assert.Equal(t, "new-name", req.Branch)
+
+	// When a stale quiet-head fires after a newer commit, it must log a skip.
+	repo.CommitFile("two.txt", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", "new-name", "--quiet-head", head)
+	assert.Empty(t, requests)
+	logBytes, err := os.ReadFile(postcommit.LogPath())
+	require.NoError(t, err)
+	assert.Contains(t, string(logBytes), "quiet flush skipped")
+}

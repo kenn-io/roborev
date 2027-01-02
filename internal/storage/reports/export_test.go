@@ -526,6 +526,38 @@ func TestExportReviewsUpdatedSinceReturnsReviewClosedAfterBound(t *testing.T) {
 	assert.Equal(t, "2026-01-06T00:00:00Z", page.Reviews[0].CompletedAt)
 }
 
+func TestExportReviewsUpdatedSinceReturnsReviewRemappedAfterBound(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+
+	repo := storagetest.CreateRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	untouched := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-01-05 00:00:00", false)
+	setExportReviewUpdatedAt(t, db, untouched.JobID, "2026-01-05T00:00:00Z")
+	remapped := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-01-06 00:00:00", false)
+	setExportReviewUpdatedAt(t, db, remapped.JobID, "2026-01-06T00:00:00Z")
+
+	// Both reviews completed long before the bound. Only the rebase remap
+	// happens after it, updating review_jobs.updated_at while leaving
+	// reviews.updated_at unchanged.
+	bound := time.Now().UTC().Add(-time.Minute)
+	newSHA := "3333333333333333333333333333333333333333"
+	n, running, err := db.RemapJob(repo.ID, "2222222222222222222222222222222222222222", newSHA, "patch-abc", "Dev", "rebased", time.Now().UTC())
+	require.NoError(t, err)
+	require.Empty(t, running)
+	require.Equal(t, 1, n)
+
+	page, err := ExportReviews(db, ExportReviewsOptions{Profile: ExportProfileMetadata, UpdatedSince: bound, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	assert.Equal(t, *remapped.UUID, page.Reviews[0].ReviewID)
+	require.NotNil(t, page.Reviews[0].CommitSHA)
+	assert.Equal(t, newSHA, *page.Reviews[0].CommitSHA)
+	assert.Equal(t, "2026-01-06T00:00:00Z", page.Reviews[0].CompletedAt)
+	updatedAt, err := time.Parse(time.RFC3339, page.Reviews[0].UpdatedAt)
+	require.NoError(t, err)
+	assert.False(t, updatedAt.Before(bound.Truncate(time.Second)))
+}
+
 func TestExportReviewsUpdatedSinceIsInclusiveAndCombinesWithOtherFilters(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
@@ -1148,6 +1180,8 @@ func seedCompletedExportReview(t *testing.T, db *storage.DB, repoID int64, sha, 
 	markExportJobRunning(t, db, job.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ?, created_at = ?, closed = ? WHERE job_id = ?`, storagetest.TestUUID("review-"+sha), completedAt, boolInt(closed), job.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET updated_at = ? WHERE id = ?`, completedAt, job.ID)
 	require.NoError(t, err)
 	review, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)

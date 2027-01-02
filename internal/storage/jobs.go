@@ -2149,6 +2149,7 @@ const EmptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type ListJobsOptions struct {
 	GitRef             string
+	PatchID            string
 	RangeFallback      bool
 	GitRefsOrRanges    bool
 	ActiveOrJobIDs     []int64
@@ -2191,7 +2192,7 @@ func (o ListJobsOptions) Selective(statusFilter, repoFilter string) bool {
 	// range in enqueue order, so closed pages need the closed-position index.
 	// Done status does not narrow closed reviews, which belong to done jobs.
 	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.RepoPaths) == 1 || len(o.RepoIDs) == 1 ||
-		(o.Branch != "" && !o.BranchEmpty && !o.BranchIncludeEmpty) || o.GitRef != "" || o.PanelRun != uuid.Nil()
+		(o.Branch != "" && !o.BranchEmpty && !o.BranchIncludeEmpty) || o.GitRef != "" || o.PatchID != "" || o.PanelRun != uuid.Nil()
 }
 
 // WithFailedReviewsInWindow selects completed review, range, dirty, or
@@ -2213,6 +2214,11 @@ func WithRangeFallback() ListJobsOption {
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
 	return func(o *ListJobsOptions) { o.GitRef = ref }
+}
+
+// WithPatchID filters jobs by patch-id.
+func WithPatchID(patchID string) ListJobsOption {
+	return func(o *ListJobsOptions) { o.PatchID = patchID }
 }
 
 // WithActiveOrJobIDs selects active jobs, previously observed jobs, and the
@@ -2436,7 +2442,7 @@ func (o ListJobsOptions) AppendHistoryFilter(conditions []string, args []any) ([
 	if o.historyCheckout != 0 {
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
-		if o.GitRef != "" && !o.RangeFallback {
+		if (o.GitRef != "" && !o.RangeFallback) || o.PatchID != "" {
 			conditions = append(conditions, latestRefReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR
@@ -2672,7 +2678,18 @@ func (db *DB) RemapJob(
 	repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time, waiting ...int64,
 ) (remapped int, running []int64, err error) {
-	return db.remapJobs(0, waiting, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+	return db.remapJobs(0, waiting, repoID, oldSHA, newSHA, patchID, "", author, subject, timestamp)
+}
+
+// RemapJobWithLegacyPatchID behaves like RemapJob while also matching reviews
+// whose stored patch_id equals legacyPatchID (for example, a pre---verbatim
+// --stable patch-id verified verbatim-equal by the caller) and upgrading their
+// stored patch_id to patchID.
+func (db *DB) RemapJobWithLegacyPatchID(
+	repoID int64, oldSHA, newSHA, patchID, legacyPatchID string,
+	author, subject string, timestamp time.Time, waiting ...int64,
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(0, waiting, repoID, oldSHA, newSHA, patchID, legacyPatchID, author, subject, timestamp)
 }
 
 // RemapEndedJob is RemapJob for one job that was running when its commit was
@@ -2681,13 +2698,22 @@ func (db *DB) RemapEndedJob(
 	jobID, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
-	return db.remapJobs(jobID, nil, repoID, oldSHA, newSHA, patchID, author, subject, timestamp)
+	return db.remapJobs(jobID, nil, repoID, oldSHA, newSHA, patchID, "", author, subject, timestamp)
+}
+
+// RemapEndedJobWithLegacyPatchID is RemapEndedJob with legacy patch-id upgrade
+// support matching RemapJobWithLegacyPatchID.
+func (db *DB) RemapEndedJobWithLegacyPatchID(
+	jobID, repoID int64, oldSHA, newSHA, patchID, legacyPatchID string,
+	author, subject string, timestamp time.Time,
+) (remapped int, running []int64, err error) {
+	return db.remapJobs(jobID, nil, repoID, oldSHA, newSHA, patchID, legacyPatchID, author, subject, timestamp)
 }
 
 // remapJobs remaps the matching jobs except those in waiting, or only jobID
 // when it is not zero.
 func (db *DB) remapJobs(
-	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID string,
+	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID, legacyPatchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
 	if oldSHA == newSHA {
@@ -2708,8 +2734,8 @@ func (db *DB) remapJobs(
 		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
 		AND id NOT IN (SELECT value FROM json_each(?))
 		AND COALESCE(source, '') != ?
-		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
+		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ? OR (? != '' AND patch_id = ?))
+	`, oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID, legacyPatchID, legacyPatchID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("find matching jobs: %w", err)
 	}
@@ -2784,9 +2810,9 @@ func (db *DB) remapJobs(
 		AND id NOT IN (SELECT value FROM json_each(?))
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
-		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
+		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ? OR (? != '' AND patch_id = ?))
 	`, newSHA, newSHA, newSHA, commitID, NullString(patchID), now,
-		oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
+		oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID, legacyPatchID, legacyPatchID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("remap job git_ref: %w", err)
 	}

@@ -41,6 +41,15 @@ const (
 // fallback for rows that predate updated_at or carry an empty value.
 const exportReviewUpdatedAtExpr = "COALESCE(NULLIF(TRIM(rv.updated_at), ''), rv.created_at)"
 
+// exportEffectiveUpdatedAtExpr returns the later of the review's update time
+// and its job's update time (normalized to UTC), so remapping a job after a
+// rebase brings the review into --updated-since exports.
+func exportEffectiveUpdatedAtExpr() string {
+	reviewUpdated := storage.SqliteNormalizedTimestampExpr(exportReviewUpdatedAtExpr)
+	jobUpdated := storage.SqliteNormalizedTimestampExpr("NULLIF(TRIM(j.updated_at), '')")
+	return "MAX(" + reviewUpdated + ", COALESCE(" + jobUpdated + ", " + reviewUpdated + "))"
+}
+
 var (
 	ErrExportCursorDatabaseMismatch = errors.New("export cursor database reset")
 	ErrExportCursorNotFound         = errors.New("export cursor no longer resolvable")
@@ -287,6 +296,7 @@ type exportReviewRow struct {
 	reviewCreated       string
 	closed              bool
 	reviewUpdated       sql.NullString
+	jobUpdated          sql.NullString
 	document            *ExportDocument
 	output              sql.NullString
 	status              string
@@ -480,7 +490,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids 
 		conditions = append(conditions, "+rv.closed = 1")
 	}
 	if !opts.UpdatedSince.IsZero() {
-		conditions = append(conditions, storage.SqliteNormalizedTimestampExpr(exportReviewUpdatedAtExpr)+" >= datetime(?)")
+		conditions = append(conditions, exportEffectiveUpdatedAtExpr()+" >= datetime(?)")
 		args = append(args, opts.UpdatedSince.UTC().Format(time.RFC3339))
 	}
 	if opts.Repo != "" {
@@ -509,7 +519,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor, ids 
 
 	query := `
 		SELECT rv.uuid, NULLIF(j.source_machine_id, ''), j.uuid, rv.verdict_bool, rv.created_at,
-		       COALESCE(rv.closed, 0), rv.updated_at, ` + outputExpr + `,
+		       COALESCE(rv.closed, 0), rv.updated_at, j.updated_at, ` + outputExpr + `,
 		       j.status, j.enqueued_at, j.started_at, j.finished_at, ` + storage.ResultAgentExpr + `, ` + storage.ResultModelExpr + `,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
@@ -535,6 +545,7 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.reviewCreated,
 		&row.closed,
 		&row.reviewUpdated,
+		&row.jobUpdated,
 		&row.output,
 		&row.status,
 		&row.enqueuedAt,
@@ -613,16 +624,22 @@ func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.
 	return review
 }
 
-// exportUpdatedAt returns the review's updated_at, falling back to its
-// completion time when the row has no usable update time. The SQL filter in
-// exportReviewUpdatedAtExpr applies the same fallback.
+// exportUpdatedAt returns the later of the review's updated_at (falling back
+// to completion time) and its job's updated_at. The SQL filter in
+// exportEffectiveUpdatedAtExpr applies the same rule.
 func (row exportReviewRow) exportUpdatedAt(completed time.Time) time.Time {
+	updated := completed
 	if row.reviewUpdated.Valid {
-		if updated := storage.ParseSQLiteTime(strings.TrimSpace(row.reviewUpdated.String)); !updated.IsZero() {
-			return updated
+		if parsed := storage.ParseSQLiteTime(strings.TrimSpace(row.reviewUpdated.String)); !parsed.IsZero() {
+			updated = parsed
 		}
 	}
-	return completed
+	if row.jobUpdated.Valid {
+		if parsed := storage.ParseSQLiteTime(strings.TrimSpace(row.jobUpdated.String)); !parsed.IsZero() && parsed.After(updated) {
+			updated = parsed
+		}
+	}
+	return updated
 }
 
 func (row exportReviewRow) exportCommitSHA() string {
