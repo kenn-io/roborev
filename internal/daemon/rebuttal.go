@@ -71,6 +71,9 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	if _, err := workerpool.RebuttalAgent(ctx, parent, s.configWatcher.Config()); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	if err := config.ValidateModelSpec(parent.Agent, parent.Model); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	if review.UUID == nil {
 		return nil, huma.Error409Conflict("review has no version identifier; cannot safely queue a rebuttal")
 	}

@@ -2315,26 +2315,16 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 	return out, nil
 }
 
-// runReviewDiff runs a review diff command with color and textconv disabled.
-// Textconv drivers (such as sops/git-crypt decryptors) would otherwise run on
-// every review and send decrypted secrets to the review agent.
-func runReviewDiff(args []string, run func(args []string) error) error {
-	args = slices.Concat(args[:1], []string{"--no-color", "--no-textconv"}, args[1:])
-	return run(args)
-}
-
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
+func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) ([]byte, error) {
 	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
-	err = runReviewDiff(args, func(args []string) error {
+	return runReviewDiffWithPolicy(ctx, repoPath, args, func(args []string) ([]byte, error) {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
 		if len(env) > 0 {
 			cmd.Env = append(cmd.Environ(), env...)
 		}
-		out, err = gitOutput(cmd)
-		return err
+		return gitOutput(cmd)
 	})
-	return out, err
 }
 
 // GetRangeFilesChangedCtx returns changed paths present at the end of the range.

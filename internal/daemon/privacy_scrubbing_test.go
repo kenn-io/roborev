@@ -176,7 +176,14 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 }
 
 func TestRerunRejectsInvalidDynamicBackupWithoutDiscardingReview(t *testing.T) {
-	server, db, _ := newTestServer(t)
+	db, _ := testutil.OpenTestDBWithDir(t)
+	cfg := config.DefaultConfig()
+	fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
+	require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	cfg.ClaudeCodeCmd = fakeClaude
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile(".roborev.toml", `
 review_backup_agent = "claude-code"
@@ -211,6 +218,163 @@ review_backup_model = "sonnet@"
 	review, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Contains(t, review.Output, "keep this review")
+}
+
+func TestRerunIgnoresUnusedInvalidBackupConfig(t *testing.T) {
+	db, _ := testutil.OpenTestDBWithDir(t)
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude")
+	server := newServerWithLogs(db, cfg, "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+
+	runRerun := func(t *testing.T, toml string, optsFn func(*storage.EnqueueOpts)) {
+		t.Helper()
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", toml, "repo config")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		commit, err := db.GetOrCreateCommit(dbRepo.ID, sha, "Test", "init", time.Now())
+		require.NoError(t, err)
+
+		opts := storage.EnqueueOpts{
+			RepoID:   dbRepo.ID,
+			CommitID: commit.ID,
+			GitRef:   sha,
+			Agent:    "test",
+		}
+		if optsFn != nil {
+			optsFn(&opts)
+		}
+		job, err := db.EnqueueJob(opts)
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"done","verdict":"pass","findings":[]}`))
+
+		payload, err := json.Marshal(map[string]any{"job_id": job.ID})
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/job/rerun", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NoError(t, db.CancelJob(job.ID))
+	}
+
+	t.Run("unavailable backup agent", func(t *testing.T) {
+		runRerun(t, `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, nil)
+	})
+
+	t.Run("no backup agent with invalid backup model", func(t *testing.T) {
+		runRerun(t, `
+review_backup_model = "sonnet@"
+`, nil)
+	})
+
+	t.Run("backup matches primary agent", func(t *testing.T) {
+		runRerun(t, `
+review_backup_agent = "test"
+review_backup_model = "sonnet@"
+`, nil)
+	})
+
+	t.Run("supplied review settings without backup ignores dynamic backup", func(t *testing.T) {
+		fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
+		require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		cfg.ClaudeCodeCmd = fakeClaude
+		t.Cleanup(func() { cfg.ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude") })
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "repo config")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+		enqPayload, err := json.Marshal(daemonapi.EnqueueRequest{
+			RepoPath:       repo.Path(),
+			GitRef:         sha,
+			Agent:          "test",
+			ReviewPrompt:   "prebuilt prompt",
+			ReviewSettings: &daemonapi.SuppliedReviewSettings{},
+		})
+		require.NoError(t, err)
+		enqReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(enqPayload))
+		enqReq.Header.Set("Content-Type", "application/json")
+		enqRec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(enqRec, enqReq)
+		require.Equal(t, http.StatusCreated, enqRec.Code, enqRec.Body.String())
+
+		var enqueued storage.ReviewJob
+		require.NoError(t, json.Unmarshal(enqRec.Body.Bytes(), &enqueued))
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, enqueued.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(enqueued.ID, "prompt", `{"schema_version":4,"summary":"done","verdict":"pass","findings":[]}`))
+
+		rerunPayload, err := json.Marshal(map[string]any{"job_id": enqueued.ID})
+		require.NoError(t, err)
+		rerunReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/job/rerun", bytes.NewReader(rerunPayload))
+		rerunReq.Header.Set("Content-Type", "application/json")
+		rerunRec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rerunRec, rerunReq)
+		require.Equal(t, http.StatusOK, rerunRec.Code, rerunRec.Body.String())
+		require.NoError(t, db.CancelJob(enqueued.ID))
+	})
+
+	t.Run("acp backup discards unrelated global default_backup_model", func(t *testing.T) {
+		fakeACP := filepath.Join(t.TempDir(), "fake-acp")
+		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		prevACP := cfg.ACP
+		prevDefaultBackupModel := cfg.DefaultBackupModel
+		cfg.ACP = config.ACPAgentConfigs{"custom": {Command: fakeACP}}
+		cfg.DefaultBackupModel = "sonnet@http://user:pw@127.0.0.1:1"
+		t.Cleanup(func() {
+			cfg.ACP = prevACP
+			cfg.DefaultBackupModel = prevDefaultBackupModel
+		})
+
+		runRerun(t, `
+review_backup_agent = "acp.custom"
+`, nil)
+	})
+}
+
+func TestRebuttalRejectsInvalidParentModelBeforeSavingComment(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	dbRepo := testutil.CreateTestRepo(t, db)
+	job := testutil.CreateCompletedReview(t, db, dbRepo.ID, "abc123", "test", "Bad check: nil deref.")
+
+	// Simulate a legacy stored review row with an invalid proxy model spec.
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'sonnet@' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+
+	payload, err := json.Marshal(map[string]any{
+		"job_id":    job.ID,
+		"finding":   "Bad check",
+		"comment":   "false positive because guard runs earlier",
+		"commenter": "tester",
+	})
+	require.NoError(t, err)
+
+	_, evCh := server.broadcaster.Subscribe("")
+	// Repeat the request twice to verify neither attempt saves a comment or broadcasts.
+	for range 2 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/rebuttal", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	assert.Empty(t, evCh, "rejected rebuttal must not broadcast review.commented")
+	comments, err := db.GetCommentsForJob(job.ID)
+	require.NoError(t, err)
+	assert.Empty(t, comments, "rejected rebuttal must not save or duplicate comments")
 }
 
 func TestEnqueueRejectsInvalidSuppliedBackupAndPanelFallbackModels(t *testing.T) {

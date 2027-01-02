@@ -14,7 +14,8 @@ import (
 func TestDaemonSecretEnvKeys(t *testing.T) {
 	cfg := &Config{
 		Sync: SyncConfig{
-			PostgresURL: "postgres://user:${ROBOREV_PG_PASS}@${PG_HOST}:5432/db?x=${file:/etc/secret}",
+			Enabled:     true,
+			PostgresURL: "postgres://user:${ROBOREV_PG_PASS}@db.${AWS_REGION}.rds.amazonaws.com:5432/${PG_DB}?sslmode=${SSL_MODE}&x=${file:/etc/secret}",
 		},
 		CI: CIConfig{
 			GitHubAppConfig: GitHubAppConfig{
@@ -31,9 +32,54 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	keys := cfg.DaemonSecretEnvKeys()
 	assert.ElementsMatch(t, []string{
 		"ROBOREV_PG_PASS",
-		"PG_HOST",
 		"GH_APP_PEM_KEY",
 	}, keys)
+
+	// Disabled sync must not strip any variables referenced in postgres_url,
+	// including non-secret host vars like AWS_REGION or stale password vars.
+	disabledSyncCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     false,
+			PostgresURL: "postgres://user:${ROBOREV_PG_PASS}@db.${AWS_REGION}.rds.amazonaws.com:5432/db",
+		},
+	}
+	assert.Empty(t, disabledSyncCfg.DaemonSecretEnvKeys())
+
+	// Enabled sync supports whole-URL env vars, query-param passwords,
+	// userinfo env vars expanding to user:pass, and libpq key=value DSNs while
+	// keeping non-secret variables like AWS_REGION and PG_USER intact.
+	wholeURLCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     true,
+			PostgresURL: "${ROBOREV_POSTGRES_URL}",
+		},
+	}
+	assert.Equal(t, []string{"ROBOREV_POSTGRES_URL"}, wholeURLCfg.DaemonSecretEnvKeys())
+
+	queryPassCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     true,
+			PostgresURL: "postgres://${PG_USER}@db.${AWS_REGION}.rds.amazonaws.com/db?password=${PG_QUERY_PASS}&sslpassword=${PG_SSL_PASS}&sslmode=${SSL_MODE}",
+		},
+	}
+	assert.ElementsMatch(t, []string{"PG_QUERY_PASS", "PG_SSL_PASS"}, queryPassCfg.DaemonSecretEnvKeys())
+
+	libpqCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     true,
+			PostgresURL: "host=db.${AWS_REGION}.rds.amazonaws.com port=${PG_PORT} user=${PG_USER} password=${LIBPQ_PASS} sslpassword='${LIBPQ_SSL_PASS}' dbname=${PG_DB}",
+		},
+	}
+	assert.ElementsMatch(t, []string{"LIBPQ_PASS", "LIBPQ_SSL_PASS"}, libpqCfg.DaemonSecretEnvKeys())
+
+	t.Setenv("PG_COMBINED_CREDS", "app:secretpw")
+	userinfoCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     true,
+			PostgresURL: "postgres://${PG_COMBINED_CREDS}@db.${AWS_REGION}.rds.amazonaws.com/db",
+		},
+	}
+	assert.Equal(t, []string{"PG_COMBINED_CREDS"}, userinfoCfg.DaemonSecretEnvKeys())
 
 	var nilCfg *Config
 	assert.Empty(t, nilCfg.DaemonSecretEnvKeys())
