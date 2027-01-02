@@ -322,10 +322,7 @@ func (p *CIPoller) Start() error {
 		return err
 	}
 
-	interval, err := time.ParseDuration(cfg.CI.PollInterval)
-	if err != nil || interval < 30*time.Second {
-		interval = 5 * time.Minute
-	}
+	interval := cfg.CI.ResolvedPollInterval()
 
 	ctx, cancel := context.WithCancel(context.Background())
 

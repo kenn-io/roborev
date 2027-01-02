@@ -15,7 +15,7 @@ type AutoDesignReviewConfig struct {
 	Enabled     bool `toml:"enabled" comment:"Enable the automatic design review decider. Off by default."`
 	HookEnabled bool `toml:"hook_enabled" comment:"Enable the automatic design review decider only for post-commit hook reviews. Off by default."`
 
-	AutoDesignHeuristics
+	AutoDesignHeuristicsConfig
 
 	ClassifierTimeoutSeconds int `toml:"classifier_timeout_seconds" comment:"Per-classify-job timeout."`
 	ClassifierMaxPromptSize  int `toml:"classifier_max_prompt_size" comment:"Cap on classifier prompt size in bytes."`
@@ -28,10 +28,25 @@ type AutoDesignReviewRepoConfig struct {
 	Enabled     *bool `toml:"enabled" comment:"Override the global auto design review setting for this repo. Omit to inherit."`
 	HookEnabled *bool `toml:"hook_enabled" comment:"Override post-commit-hook-only automatic design review for this repo. Omit to inherit."`
 
-	AutoDesignHeuristics
+	AutoDesignHeuristicsConfig
 
 	ClassifierTimeoutSeconds int `toml:"classifier_timeout_seconds"`
 	ClassifierMaxPromptSize  int `toml:"classifier_max_prompt_size"`
+}
+
+// AutoDesignHeuristicsConfig holds the TOML-decoded overlay fields for
+// auto-design heuristics. Pointer thresholds distinguish "unset" (inherit
+// default/global) from an explicit 0 (disable that threshold).
+type AutoDesignHeuristicsConfig struct {
+	MinDiffLines   *int `toml:"min_diff_lines" comment:"Diffs below this line count skip design review automatically. Set 0 to disable."`
+	LargeDiffLines *int `toml:"large_diff_lines" comment:"Diffs at or above this line count trigger a design review automatically. Set 0 to disable."`
+	LargeFileCount *int `toml:"large_file_count" comment:"Commits touching at least this many files trigger a design review automatically. Set 0 to disable."`
+
+	TriggerPaths []string `toml:"trigger_paths" comment:"Doublestar globs; any changed file matching triggers a design review."`
+	SkipPaths    []string `toml:"skip_paths" comment:"Doublestar globs; a commit whose changed files all match is skipped."`
+
+	TriggerMessagePatterns []string `toml:"trigger_message_patterns" comment:"Regexes over the commit subject; a match triggers a design review."`
+	SkipMessagePatterns    []string `toml:"skip_message_patterns" comment:"Regexes over the commit subject; a match skips the design review."`
 }
 
 // AutoDesignHeuristics aliases autotype.Heuristics so config and autotype share
@@ -92,7 +107,8 @@ func AutoDesignHookEnabledFromConfig(repoCfg *RepoConfig, globalCfg *Config) boo
 }
 
 // ResolveAutoDesignHeuristics merges defaults, global, and per-repo config.
-// List fields replace wholesale; scalar fields fall through when zero.
+// List fields replace wholesale; pointer threshold fields fall through when nil
+// so explicit 0 disables the threshold.
 // Delegates to AutoDesignHeuristicsFromConfig after loading the repo config.
 func ResolveAutoDesignHeuristics(repoPath string, globalCfg *Config) AutoDesignHeuristics {
 	repoCfg, _ := LoadRepoConfig(repoPath)
@@ -103,14 +119,14 @@ func ResolveAutoDesignHeuristics(repoPath string, globalCfg *Config) AutoDesignH
 // ResolveAutoDesignHeuristics: it merges defaults, the global overlay, then the
 // per-repo overlay entirely from the passed configs, never reading the working
 // tree (F12). A nil globalCfg or repoCfg skips that overlay layer. List fields
-// replace wholesale; scalar fields fall through when zero.
+// replace wholesale; pointer threshold fields fall through when nil.
 func AutoDesignHeuristicsFromConfig(repoCfg *RepoConfig, globalCfg *Config) AutoDesignHeuristics {
 	h := DefaultAutoDesignHeuristics()
 	if globalCfg != nil {
-		h = overlayAutoDesign(h, globalCfg.AutoDesignReview.AutoDesignHeuristics)
+		h = overlayAutoDesign(h, globalCfg.AutoDesignReview.AutoDesignHeuristicsConfig)
 	}
 	if repoCfg != nil {
-		h = overlayAutoDesign(h, repoCfg.AutoDesignReview.AutoDesignHeuristics)
+		h = overlayAutoDesign(h, repoCfg.AutoDesignReview.AutoDesignHeuristicsConfig)
 	}
 	return h
 }
@@ -160,15 +176,15 @@ func designAgentPinned(repoCfg *RepoConfig, globalCfg *Config) bool {
 	return false
 }
 
-func overlayAutoDesign(base, over AutoDesignHeuristics) AutoDesignHeuristics {
-	if over.MinDiffLines > 0 {
-		base.MinDiffLines = over.MinDiffLines
+func overlayAutoDesign(base AutoDesignHeuristics, over AutoDesignHeuristicsConfig) AutoDesignHeuristics {
+	if over.MinDiffLines != nil {
+		base.MinDiffLines = *over.MinDiffLines
 	}
-	if over.LargeDiffLines > 0 {
-		base.LargeDiffLines = over.LargeDiffLines
+	if over.LargeDiffLines != nil {
+		base.LargeDiffLines = *over.LargeDiffLines
 	}
-	if over.LargeFileCount > 0 {
-		base.LargeFileCount = over.LargeFileCount
+	if over.LargeFileCount != nil {
+		base.LargeFileCount = *over.LargeFileCount
 	}
 	// nil vs non-nil empty is distinguishable: unset keeps the base
 	// defaults; an explicit empty TOML list (e.g. trigger_paths = [])

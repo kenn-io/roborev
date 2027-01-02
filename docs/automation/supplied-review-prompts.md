@@ -72,8 +72,9 @@ To supply policy independently of the checkout, include `review_settings`:
 ```
 
 Replace the model names with models available to your agents. Go callers use
-`generated.EnqueueRequest.ReviewSettings`. The object requires `review_prompt`
-and has these semantics:
+`generated.EnqueueRequest.ReviewSettings`. The object requires `review_prompt`,
+rejects unknown fields with HTTP 422 naming the unexpected key, and has these
+semantics:
 
 | Field | Behavior when omitted or empty |
 | --- | --- |

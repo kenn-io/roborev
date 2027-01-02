@@ -491,11 +491,7 @@ func daemonRunCmd() *cobra.Command {
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {
-					interval := cfg.CI.PollInterval
-					if interval == "" {
-						interval = "5m"
-					}
-					log.Printf("CI poller started (interval: %s, repos: %v)", interval, cfg.CI.Repos)
+					log.Printf("CI poller started (interval: %s, repos: %v)", cfg.CI.ResolvedPollInterval(), cfg.CI.Repos)
 				}
 			}
 

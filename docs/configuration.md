@@ -3211,9 +3211,9 @@ commit. They don't apply to longer ranges or uncommitted changes.
 |--------|------|---------|-------------|
 | `enabled` | bool | false | Enable auto-design routing for post-commit hooks, manual reviews, dirty/range reviews, and CI |
 | `hook_enabled` | bool | false | Enable auto-design routing only for post-commit hook reviews |
-| `min_diff_lines` | int | 10 | Diffs below this changed-line count are skipped automatically |
-| `large_diff_lines` | int | 500 | Diffs at or above this line count trigger a design review automatically |
-| `large_file_count` | int | 10 | Commits touching at least this many files trigger automatically |
+| `min_diff_lines` | int | 10 | Diffs below this changed-line count are skipped automatically (0 disables) |
+| `large_diff_lines` | int | 500 | Diffs at or above this line count trigger a design review automatically (0 disables) |
+| `large_file_count` | int | 10 | Commits touching at least this many files trigger automatically (0 disables) |
 | `trigger_paths` | array | see below | Doublestar globs; any changed file matching triggers a design review |
 | `skip_paths` | array | see below | Doublestar globs; if every changed file matches, the commit is skipped |
 | `trigger_message_patterns` | array | see below | Regexes over the commit subject; a match triggers a design review |

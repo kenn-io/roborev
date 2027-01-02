@@ -1202,9 +1202,6 @@ func DefaultConfig() *Config {
 			},
 		},
 	}
-	cfg.CI.ThrottleBypassUsers = []string{
-		"wesm", "mariusvniekerk",
-	}
 	return cfg
 }
 

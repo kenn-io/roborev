@@ -2976,6 +2976,80 @@ func TestIsThrottleBypassed(t *testing.T) {
 		empty := CIConfig{}
 		assert.False(t, empty.IsThrottleBypassed("wesm"), "expected false for empty bypass list")
 	})
+
+	t.Run("default config has no hardcoded bypass users", func(t *testing.T) {
+		cfg := DefaultConfig()
+		assert.Empty(t, cfg.CI.ThrottleBypassUsers)
+		assert.False(t, cfg.CI.IsThrottleBypassed("maintainer"))
+	})
+}
+
+func TestResolvedPollInterval(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "empty defaults to 5m", value: "", want: 5 * time.Minute},
+		{name: "below minimum defaults to 5m", value: "10s", want: 5 * time.Minute},
+		{name: "just below minimum defaults to 5m", value: "29s", want: 5 * time.Minute},
+		{name: "at minimum honored", value: "30s", want: 30 * time.Second},
+		{name: "above minimum honored", value: "2m", want: 2 * time.Minute},
+		{name: "invalid defaults to 5m", value: "not-a-duration", want: 5 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{PollInterval: tt.value}
+			assert.Equal(t, tt.want, ci.ResolvedPollInterval())
+		})
+	}
+	var nilCI *CIConfig
+	assert.Equal(t, 5*time.Minute, nilCI.ResolvedPollInterval())
+}
+
+func TestValidateCIRepoPatterns(t *testing.T) {
+	validTOML := `
+[ci]
+repos = ["myorg/repo", "myorg/*", "myorg/service-*"]
+exclude_repos = ["myorg/archived-*", "*/legacy-*"]
+`
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "valid.toml")
+	require.NoError(t, os.WriteFile(validPath, []byte(validTOML), 0o600))
+	cfg, err := LoadGlobalFrom(validPath)
+	require.NoError(t, err)
+	require.NoError(t, CheckGlobalSettings(cfg))
+
+	for _, tc := range []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{name: "repos missing owner", toml: "[ci]\nrepos = [\"myproject\"]\n", wantErr: "expected owner/repo"},
+		{name: "repos empty repo", toml: "[ci]\nrepos = [\"myorg/\"]\n", wantErr: "expected owner/repo"},
+		{name: "repos empty owner", toml: "[ci]\nrepos = [\"/myproject\"]\n", wantErr: "expected owner/repo"},
+		{name: "repos extra slash", toml: "[ci]\nrepos = [\"a/b/c\"]\n", wantErr: "expected owner/repo"},
+		{name: "repos whitespace", toml: "[ci]\nrepos = [\"myorg/my project\"]\n", wantErr: "expected owner/repo"},
+		{name: "repos wildcard owner", toml: "[ci]\nrepos = [\"*/myproject\"]\n", wantErr: "owner must not contain wildcards"},
+		{name: "repos bad glob", toml: "[ci]\nrepos = [\"myorg/[\"]\n", wantErr: "invalid pattern"},
+		{name: "exclude_repos missing owner", toml: "[ci]\nexclude_repos = [\"myproject\"]\n", wantErr: "expected owner/repo"},
+		{name: "exclude_repos empty repo", toml: "[ci]\nexclude_repos = [\"myorg/\"]\n", wantErr: "expected owner/repo"},
+		{name: "exclude_repos empty owner", toml: "[ci]\nexclude_repos = [\"/myproject\"]\n", wantErr: "expected owner/repo"},
+		{name: "exclude_repos extra slash", toml: "[ci]\nexclude_repos = [\"a/b/c\"]\n", wantErr: "expected owner/repo"},
+		{name: "exclude_repos bad glob", toml: "[ci]\nexclude_repos = [\"myorg/[\"]\n", wantErr: "invalid pattern"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.toml), 0o600))
+			_, err := LoadGlobalFrom(path)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+
+	// CheckGlobalSettings also rejects invalid repo patterns on in-memory configs.
+	bad := DefaultConfig()
+	bad.CI.Repos = []string{"myproject"}
+	require.ErrorContains(t, CheckGlobalSettings(bad), "expected owner/repo")
 }
 
 func TestResolveMinSeverity(t *testing.T) {
@@ -3327,9 +3401,9 @@ func TestResolveAutoDesignHeuristics_Defaults(t *testing.T) {
 
 func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		AutoDesignHeuristics: AutoDesignHeuristics{
-			MinDiffLines:   20,
-			LargeDiffLines: 1000,
+		AutoDesignHeuristicsConfig: AutoDesignHeuristicsConfig{
+			MinDiffLines:   new(20),
+			LargeDiffLines: new(1000),
 			TriggerPaths:   []string{"foo/**"},
 		},
 	}}
@@ -3338,6 +3412,40 @@ func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	assert.Equal(20, h.MinDiffLines)
 	assert.Equal(1000, h.LargeDiffLines)
 	assert.Equal([]string{"foo/**"}, h.TriggerPaths)
+}
+
+func TestResolveAutoDesignHeuristics_ZeroDisablesThreshold(t *testing.T) {
+	assert := assert.New(t)
+
+	// Repo TOML setting thresholds to 0 must override both defaults and
+	// non-zero global settings.
+	repoDir := newTempRepo(t, `[auto_design_review]
+min_diff_lines = 0
+large_diff_lines = 0
+large_file_count = 0
+`)
+	globalCfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
+		AutoDesignHeuristicsConfig: AutoDesignHeuristicsConfig{
+			MinDiffLines:   new(25),
+			LargeDiffLines: new(800),
+			LargeFileCount: new(15),
+		},
+	}}
+	h := ResolveAutoDesignHeuristics(repoDir, globalCfg)
+	assert.Equal(0, h.MinDiffLines)
+	assert.Equal(0, h.LargeDiffLines)
+	assert.Equal(0, h.LargeFileCount)
+	require.NoError(t, h.Validate())
+
+	// Global TOML setting min_diff_lines = 0 must override built-in defaults.
+	globalDir := t.TempDir()
+	globalPath := filepath.Join(globalDir, "config.toml")
+	require.NoError(t, os.WriteFile(globalPath, []byte("[auto_design_review]\nmin_diff_lines = 0\n"), 0o600))
+	loaded, err := LoadGlobalFrom(globalPath)
+	require.NoError(t, err)
+	h = ResolveAutoDesignHeuristics(t.TempDir(), loaded)
+	assert.Equal(0, h.MinDiffLines)
+	assert.Equal(500, h.LargeDiffLines, "unset sibling thresholds keep defaults")
 }
 
 func TestAutoDesignHeuristics_Validate(t *testing.T) {
@@ -3351,6 +3459,9 @@ func TestAutoDesignHeuristics_Validate(t *testing.T) {
 		{name: "invalid skip glob", mutate: func(h *AutoDesignHeuristics) { h.SkipPaths = []string{"["} }, wantErr: "skip_paths"},
 		{name: "invalid trigger regex", mutate: func(h *AutoDesignHeuristics) { h.TriggerMessagePatterns = []string{"(unclosed"} }, wantErr: "trigger_message_patterns"},
 		{name: "invalid skip regex", mutate: func(h *AutoDesignHeuristics) { h.SkipMessagePatterns = []string{"(unclosed"} }, wantErr: "skip_message_patterns"},
+		{name: "negative min_diff_lines", mutate: func(h *AutoDesignHeuristics) { h.MinDiffLines = -1 }, wantErr: "min_diff_lines"},
+		{name: "negative large_diff_lines", mutate: func(h *AutoDesignHeuristics) { h.LargeDiffLines = -1 }, wantErr: "large_diff_lines"},
+		{name: "negative large_file_count", mutate: func(h *AutoDesignHeuristics) { h.LargeFileCount = -1 }, wantErr: "large_file_count"},
 	}
 
 	for _, tt := range tests {
@@ -3371,7 +3482,7 @@ func TestAutoDesignHeuristics_Validate(t *testing.T) {
 
 func TestResolveGlobalAutoDesignHeuristics_IgnoresPerRepo(t *testing.T) {
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		AutoDesignHeuristics: AutoDesignHeuristics{TriggerPaths: []string{"foo/**"}},
+		AutoDesignHeuristicsConfig: AutoDesignHeuristicsConfig{TriggerPaths: []string{"foo/**"}},
 	}}
 	h := ResolveGlobalAutoDesignHeuristics(cfg)
 	assert.Equal(t, []string{"foo/**"}, h.TriggerPaths)
@@ -3433,8 +3544,8 @@ min_diff_lines = 5
 trigger_paths = ["bar/**"]
 `)
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		AutoDesignHeuristics: AutoDesignHeuristics{
-			MinDiffLines: 20,
+		AutoDesignHeuristicsConfig: AutoDesignHeuristicsConfig{
+			MinDiffLines: new(20),
 			TriggerPaths: []string{"foo/**"},
 		},
 	}}

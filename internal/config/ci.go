@@ -638,6 +638,9 @@ func matchCIBranch(patterns []string, branch string) bool {
 }
 
 func validateCIPRFilters(ci CIConfig) error {
+	if err := validateCIRepoPatterns(ci); err != nil {
+		return err
+	}
 	for _, filter := range []struct {
 		key      string
 		patterns []string
@@ -660,6 +663,31 @@ func validateCIPRFilters(ci CIConfig) error {
 	return nil
 }
 
+func validateCIRepoPatterns(ci CIConfig) error {
+	for _, entry := range ci.Repos {
+		owner, repo, ok := strings.Cut(entry, "/")
+		if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") || strings.ContainsAny(entry, " \t\r\n") {
+			return fmt.Errorf("repos: invalid entry %q (expected owner/repo)", entry)
+		}
+		if strings.ContainsAny(owner, "*?[") {
+			return fmt.Errorf("repos: invalid entry %q (owner must not contain wildcards)", entry)
+		}
+		if _, err := path.Match(repo, ""); err != nil {
+			return fmt.Errorf("repos: invalid pattern %q: %w", entry, err)
+		}
+	}
+	for _, entry := range ci.ExcludeRepos {
+		owner, repo, ok := strings.Cut(entry, "/")
+		if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") || strings.ContainsAny(entry, " \t\r\n") {
+			return fmt.Errorf("exclude_repos: invalid entry %q (expected owner/repo)", entry)
+		}
+		if _, err := path.Match(entry, ""); err != nil {
+			return fmt.Errorf("exclude_repos: invalid pattern %q: %w", entry, err)
+		}
+	}
+	return nil
+}
+
 // ResolvedMaxRepos returns the maximum number of repos to poll.
 // Defaults to 100 if not set or non-positive.
 func (c *CIConfig) ResolvedMaxRepos() int {
@@ -670,9 +698,24 @@ func (c *CIConfig) ResolvedMaxRepos() int {
 }
 
 const (
+	defaultPollInterval        = 5 * time.Minute
+	minPollInterval            = 30 * time.Second
 	defaultRepoRefreshInterval = 5 * time.Minute
 	minRepoRefreshInterval     = 30 * time.Second
 )
+
+// ResolvedPollInterval returns how often the CI poller checks for PRs.
+// Defaults to 5m if empty, unparseable, or below the 30s minimum.
+func (c *CIConfig) ResolvedPollInterval() time.Duration {
+	if c == nil || c.PollInterval == "" {
+		return defaultPollInterval
+	}
+	d, err := time.ParseDuration(c.PollInterval)
+	if err != nil || d < minPollInterval {
+		return defaultPollInterval
+	}
+	return d
+}
 
 // ResolvedRepoRefreshInterval returns how often wildcard repository discovery
 // and exact-repo canonicalization re-query GitHub. Defaults to 5m if empty,

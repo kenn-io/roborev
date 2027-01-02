@@ -312,6 +312,9 @@ func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig,
 		if err := checkGlobalValues(global); err != nil {
 			return err
 		}
+		for _, w := range global.Sync.Validate() {
+			fmt.Fprintf(warnings, "Warning: %s\n", w)
+		}
 	}
 	if repo != nil {
 		keys, _ := config.UnknownRepoKeys(repoPath)
@@ -389,7 +392,7 @@ func configGetCmd() *cobra.Command {
 				return err
 			}
 			if config.IsSensitiveKey(args[0]) && val != "" {
-				val = config.MaskValue(val)
+				val = config.MaskConfigValue(args[0], val)
 			}
 			fmt.Println(val)
 			return nil
@@ -578,7 +581,7 @@ func printConfigRows(rows []config.KeyValueOrigin, showOrigin bool) error {
 	for _, row := range rows {
 		val := row.Value
 		if config.IsSensitiveKey(row.Key) {
-			val = config.MaskValue(val)
+			val = config.MaskConfigValue(row.Key, val)
 		}
 		if showOrigin {
 			fmt.Fprintf(w, "%s\t%s\t%s\n", row.Origin, row.Key, val)

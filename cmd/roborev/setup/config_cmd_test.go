@@ -2,6 +2,7 @@ package setup
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -578,6 +579,48 @@ func TestConfigValidateCommand(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, "Warning: 1 unknown key in "+config.GlobalConfigPath()+" is ignored: excluded_branch\n", warnings.String())
 	assert.Equal(t, "configuration is valid\n", output.String())
+}
+
+func TestConfigValidateEmitsSyncWarnings(t *testing.T) {
+	missingSecret := filepath.Join(t.TempDir(), "missing-pg-password")
+	globalTOML := fmt.Sprintf(`[sync]
+enabled = true
+postgres_url = "postgres://user:${file:%s}@localhost/roborev"
+`, filepath.ToSlash(missingSecret))
+	env := clitest.SetupConfigEnv(t, globalTOML, "")
+	t.Chdir(env.RepoDir)
+
+	for _, args := range [][]string{{"--global"}, {}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := configValidateCmd()
+			var output, warnings strings.Builder
+			cmd.SetOut(&output)
+			cmd.SetErr(&warnings)
+			cmd.SetArgs(args)
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, "configuration is valid\n", output.String())
+			assert.Contains(t, warnings.String(), "Warning:")
+			assert.Contains(t, warnings.String(), "postgres_url")
+		})
+	}
+}
+
+func TestConfigValidateRejectsInvalidCIRepoPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		toml string
+	}{
+		{name: "repos missing owner", toml: "[ci]\nrepos = [\"myproject\"]\n"},
+		{name: "exclude_repos missing owner", toml: "[ci]\nexclude_repos = [\"myproject\"]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.SetupConfigEnv(t, tc.toml, "")
+			cmd := configValidateCmd()
+			cmd.SetArgs([]string{"--global"})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			require.ErrorContains(t, cmd.Execute(), "owner/repo")
+		})
+	}
 }
 
 func TestRepoRoot(t *testing.T) {
@@ -1329,9 +1372,65 @@ api_key = "synthetic-secret-abcd"
 		require.NoError(t, err)
 		return err
 	})
-	// Secret references format as TOML values, so the existing mask includes
-	// the closing quote among its final four characters.
-	assert.Equal("****bcd\"\n", output)
+	assert.Equal("****abcd\n", output)
+}
+
+func TestConfigSearchEmbeddingsAPIKeyMasking(t *testing.T) {
+	const base = `[search.embeddings]
+base_url = "https://example.test/v1"
+model = "embeddinggemma-2-text-r1"
+dims = 768
+`
+	for _, tc := range []struct {
+		name    string
+		apiLine string
+		want    string
+	}{
+		{
+			name:    "literal string masks secret without trailing quote",
+			apiLine: `api_key = "synthetic-secret-abcd"`,
+			want:    "****abcd",
+		},
+		{
+			name:    "inline value table masks secret",
+			apiLine: `api_key = { value = "synthetic-secret-abcd" }`,
+			want:    "****abcd",
+		},
+		{
+			name:    "env reference is shown unmasked",
+			apiLine: `api_key = { env = "MY_EMBED_KEY" }`,
+			want:    `{ env = "MY_EMBED_KEY" }`,
+		},
+		{
+			name:    "file reference is shown unmasked",
+			apiLine: `api_key = { file = "/etc/roborev/embed.key" }`,
+			want:    `{ file = "/etc/roborev/embed.key" }`,
+		},
+		{
+			name:    "credential reference is shown unmasked",
+			apiLine: `api_key = { credential = "embed-key" }`,
+			want:    `{ credential = "embed-key" }`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clitest.SetupConfigEnv(t, base+tc.apiLine+"\n", "")
+
+			gotGet := clitest.CaptureOutput(t, func() error {
+				cmd := configGetCmd()
+				cmd.SetArgs([]string{"search.embeddings.api_key", "--global"})
+				return cmd.Execute()
+			})
+			assert.Equal(t, tc.want+"\n", gotGet)
+
+			gotList := clitest.CaptureOutput(t, func() error {
+				cmd := configListCmd()
+				cmd.SetArgs([]string{"--global"})
+				return cmd.Execute()
+			})
+			assert.Contains(t, gotList, "search.embeddings.api_key="+tc.want+"\n")
+			assert.NotContains(t, gotList, "synthetic-secret")
+		})
+	}
 }
 
 func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {

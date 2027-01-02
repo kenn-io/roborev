@@ -53,9 +53,18 @@ func DefaultHeuristics() Heuristics {
 	}
 }
 
-// Validate compiles each regex and checks each glob. Returns an error with the
-// offending pattern so misconfigurations surface loudly at load time.
+// Validate checks thresholds and compiles each regex and glob. Returns an error
+// with the offending setting so misconfigurations surface loudly at load time.
 func (h Heuristics) Validate() error {
+	if h.MinDiffLines < 0 {
+		return fmt.Errorf("min_diff_lines must be 0 or more, got %d", h.MinDiffLines)
+	}
+	if h.LargeDiffLines < 0 {
+		return fmt.Errorf("large_diff_lines must be 0 or more, got %d", h.LargeDiffLines)
+	}
+	if h.LargeFileCount < 0 {
+		return fmt.Errorf("large_file_count must be 0 or more, got %d", h.LargeFileCount)
+	}
 	for _, p := range h.TriggerPaths {
 		if _, err := doublestar.Match(p, ""); err != nil {
 			return fmt.Errorf("invalid trigger_paths glob %q: %w", p, err)

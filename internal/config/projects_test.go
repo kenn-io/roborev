@@ -132,10 +132,25 @@ func TestProjectRemoteIdentity(t *testing.T) {
 	for _, remote := range []string{
 		"git@example.com:team/project-a.git",
 		"ssh://git@EXAMPLE.COM/team/project-a.git",
+		"ssh://git@example.com:22/team/project-a.git",
 		"https://example.com/team/project-a/",
-		"https://user:password@example.com/team/project-a.git",
+		"https://example.com:443/team/project-a.git",
+		"http://example.com:80/team/project-a.git",
+		"https://user:password@example.com:443/team/project-a.git",
 	} {
 		assert.Equal(t, "example.com/team/project-a", projectRemoteIdentity(remote), remote)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   string
+	}{
+		{"ssh://git@example.com:2222/team/project-a.git", "example.com:2222/team/project-a"},
+		{"https://example.com:8443/team/project-a.git", "example.com:8443/team/project-a"},
+		{"https://example.com:80/team/project-a.git", "example.com:80/team/project-a"},
+		{"http://example.com:443/team/project-a.git", "example.com:443/team/project-a"},
+		{"ssh://git@[2001:db8::1]:2222/team/project-a.git", "[2001:db8::1]:2222/team/project-a"},
+	} {
+		assert.Equal(t, tc.want, projectRemoteIdentity(tc.remote), tc.remote)
 	}
 	for _, remote := range []string{"", "/tmp/project-a", "file:///tmp/project-a", "../project-a"} {
 		assert.Empty(t, projectRemoteIdentity(remote), remote)
@@ -143,10 +158,25 @@ func TestProjectRemoteIdentity(t *testing.T) {
 	for _, remote := range []string{
 		"git@[2001:db8::1]:team/project-a.git",
 		"ssh://git@[2001:db8::1]/team/project-a.git",
+		"ssh://git@[2001:db8::1]:22/team/project-a.git",
 		"https://[2001:db8::1]/team/project-a.git",
+		"https://[2001:db8::1]:443/team/project-a.git",
 	} {
 		assert.Equal(t, "[2001:db8::1]/team/project-a", projectRemoteIdentity(remote), remote)
 	}
+
+	// Verify [projects."example.com/team/project-a"] matches a repo whose origin
+	// specifies an explicit default port.
+	var cfg Config
+	_, err := toml.Decode(`
+[projects."example.com/team/project-a"]
+review_model = "project-model"
+`, &cfg)
+	require.NoError(t, err)
+	root := t.TempDir()
+	execGit(t, root, "init")
+	execGit(t, root, "remote", "add", "origin", "ssh://git@example.com:22/team/project-a.git")
+	assert.Equal(t, "project-model", ResolveModelForWorkflowFromConfig("", nil, cfg.ForRepo(root), "review", "thorough"))
 }
 
 func TestProjectPanelOverrideRequiresModel(t *testing.T) {
