@@ -106,9 +106,79 @@ func urlSchemeStart(text string, sep int) (int, bool) {
 	return start, true
 }
 
+// isMalformedPasswordFallbackScheme reports schemes used by proxies and
+// databases where an unencoded password can contain "/", "?", or "#" before
+// the real "@host" delimiter.
+func isMalformedPasswordFallbackScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "http", "https",
+		"socks4", "socks4a", "socks5", "socks5h",
+		"postgres", "postgresql",
+		"mysql", "mariadb",
+		"redis", "rediss",
+		"mongodb", "mongodb+srv",
+		"amqp", "amqps",
+		"clickhouse", "mssql", "sqlserver",
+		"cockroach", "cockroachdb":
+		return true
+	default:
+		return false
+	}
+}
+
+// isMalformedAuthorityWithColon reports whether an authority prefix before the
+// first "/", "?", or "#" contains a ":" that cannot be a valid host:port (for
+// example "user:p" from "https://user:p/ass@proxy.example" or "user:" from
+// "https://user:/pass@proxy.example"). Valid host:port prefixes such as
+// "example.com:8443", "npm:4873", or "[::1]:8080" return false.
+func isMalformedAuthorityWithColon(auth string) bool {
+	if auth == "" {
+		return false
+	}
+	rest := auth
+	if strings.HasPrefix(rest, "[") {
+		closeIdx := strings.IndexByte(rest, ']')
+		if closeIdx < 0 {
+			return true
+		}
+		rest = rest[closeIdx+1:]
+		if rest == "" {
+			return false
+		}
+		if rest[0] != ':' {
+			return true
+		}
+		return !isValidDecimalPort(rest[1:])
+	}
+	colon := strings.IndexByte(rest, ':')
+	if colon < 0 {
+		return false
+	}
+	return !isValidDecimalPort(rest[colon+1:])
+}
+
+func isValidDecimalPort(s string) bool {
+	if s == "" || len(s) > 5 {
+		return false
+	}
+	port := 0
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		port = port*10 + int(c-'0')
+	}
+	return port > 0 && port <= 65535
+}
+
 // RedactURLCredentials removes embedded userinfo credentials from every
-// scheme://... URL inside arbitrary text (such as error messages or logs),
-// including malformed passwords containing "/", "?", "#", or "@".
+// scheme://... URL inside arbitrary text (such as error messages or logs).
+// For all schemes, redaction applies only to the authority part before the
+// first "/", "?", "#", whitespace, or double/backtick quote (apostrophes do
+// not end a URL, so passwords containing "'" are redacted). For proxy and
+// database schemes, a fallback also redacts malformed user:pass credentials
+// whose password contains "/", "?", or "#" before "@host".
 func RedactURLCredentials(text string) string {
 	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
 		return text
@@ -125,13 +195,15 @@ func RedactURLCredentials(text string) string {
 			break
 		}
 		sep := pos + rel
-		if _, ok := urlSchemeStart(text, sep); !ok {
+		schemeStart, ok := urlSchemeStart(text, sep)
+		if !ok {
 			if changed {
 				out.WriteString(text[pos : sep+3])
 			}
 			pos = sep + 3
 			continue
 		}
+		scheme := text[schemeStart:sep]
 		bodyStart := sep + 3
 		limit := len(text)
 		// Stop before the next scheme:// URL so multiple URLs without
@@ -144,15 +216,34 @@ func RedactURLCredentials(text string) string {
 			nextSep := scan + nextRel
 			if nextStart, ok := urlSchemeStart(text, nextSep); ok {
 				stopAt := nextStart
-				if nextStart > bodyStart && text[nextStart-1] == '@' {
-					prefix := text[bodyStart : nextStart-1]
-					// Skip a "://"-like sequence inside a password (e.g.
-					// https://user:p@ss://word@host) rather than splitting
-					// before the real host.
-					if strings.Contains(prefix, ":") && !strings.Contains(prefix, "@") {
-						scan = nextSep + 3
-						continue
+				prefix := text[bodyStart:nextStart]
+				inSameToken := !strings.ContainsAny(prefix, " \t\r\n\"`")
+				if inSameToken && isMalformedPasswordFallbackScheme(scheme) {
+					// Skip a "://"-like sequence inside a malformed password
+					// (e.g. https://user:p/ss://w@host, https://user:pass://w@host,
+					// or https://user:p@ss://w@host) rather than splitting before
+					// the real "@host".
+					if nextStart > bodyStart && text[nextStart-1] == '@' {
+						beforeAt := text[bodyStart : nextStart-1]
+						if !strings.Contains(beforeAt, "@") && isMalformedAuthorityWithColon(beforeAt) {
+							scan = nextSep + 3
+							continue
+						}
+					} else if !strings.Contains(prefix, "@") {
+						if nextStart > bodyStart && text[nextStart-1] == ':' {
+							if isMalformedAuthorityWithColon(prefix) {
+								scan = nextSep + 3
+								continue
+							}
+						} else if pAuthEnd := strings.IndexAny(prefix, "/?#"); pAuthEnd >= 0 {
+							if isMalformedAuthorityWithColon(prefix[:pAuthEnd]) {
+								scan = nextSep + 3
+								continue
+							}
+						}
 					}
+				}
+				if nextStart > bodyStart && text[nextStart-1] == '@' {
 					stopAt = nextStart - 1
 				}
 				limit = stopAt
@@ -163,12 +254,12 @@ func RedactURLCredentials(text string) string {
 		end := bodyStart
 		for end < limit {
 			c := text[end]
-			if c <= ' ' || c == 0x7f || c == '"' || c == '\'' || c == '`' {
+			if c <= ' ' || c == 0x7f || c == '"' || c == '`' {
 				break
 			}
 			if c == '\\' && end+1 < limit {
 				switch text[end+1] {
-				case '"', '\'', 'n', 'r', 't':
+				case '"', 'n', 'r', 't':
 					goto spanDone
 				}
 			}
@@ -176,7 +267,20 @@ func RedactURLCredentials(text string) string {
 		}
 	spanDone:
 		span := text[bodyStart:end]
-		if _, after, hasAt := strings.CutLast(span, "@"); hasAt {
+		authEnd := strings.IndexAny(span, "/?#")
+		if authEnd < 0 {
+			authEnd = len(span)
+		}
+		auth := span[:authEnd]
+		atRel := strings.LastIndexByte(auth, '@')
+		if authEnd < len(span) && isMalformedPasswordFallbackScheme(scheme) {
+			if atRel < 0 && isMalformedAuthorityWithColon(auth) {
+				atRel = strings.LastIndexByte(span, '@')
+			} else if atRel >= 0 && isMalformedAuthorityWithColon(auth[atRel+1:]) {
+				atRel = strings.LastIndexByte(span, '@')
+			}
+		}
+		if atRel >= 0 {
 			if !changed {
 				out.Grow(len(text))
 				out.WriteString(text[:bodyStart])
@@ -185,7 +289,7 @@ func RedactURLCredentials(text string) string {
 				out.WriteString(text[pos:bodyStart])
 			}
 			out.WriteString("REDACTED@")
-			out.WriteString(after)
+			out.WriteString(span[atRel+1:])
 			pos = end
 			continue
 		}

@@ -127,7 +127,7 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 	} else {
 		primary, err = config.ResolveClassifyAgent("", configPath, cfg)
 		if err != nil {
-			log.Printf("[%s] classifier config error for job %d: %v", workerID, job.ID, err)
+			log.Printf("[%s] classifier config error for job %d: %s", workerID, job.ID, config.RedactURLCredentials(err.Error()))
 			closeJobLog()
 			wp.completeClassifyAsSkipContext(ctx, workerID, job, "classifier unavailable", err.Error())
 			return
@@ -136,7 +136,7 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(configPath, cfg)
 	backup, backupErr := config.ResolveBackupClassifyAgent(configPath, cfg)
 	if backupErr != nil {
-		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
+		log.Printf("[%s] classifier backup agent invalid (%s); ignoring", workerID, config.RedactURLCredentials(backupErr.Error()))
 		backup = ""
 	}
 

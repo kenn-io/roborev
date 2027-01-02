@@ -1694,7 +1694,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		baseAgent, agentErr = ResolveReviewJobAgent(job, cfg)
 	}
 	if agentErr != nil {
-		log.Printf("[%s] Error getting agent: %v", workerID, agentErr)
+		log.Printf("[%s] Error getting agent: %s", workerID, config.RedactURLCredentials(agentErr.Error()))
 		wp.handleAgentSelectionError(ctx, workerID, job, agentErr)
 		return
 	}
@@ -1985,12 +1985,12 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		}
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 			timeoutErr := agentTimeoutMessage(ctx)
-			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
+			log.Printf("[%s] Job %d timed out: %s", workerID, job.ID, config.RedactURLCredentials(err.Error()))
 			wp.FailOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
 			return
 		}
-		log.Printf("[%s] Agent error on job %d: %v",
-			workerID, job.ID, err)
+		log.Printf("[%s] Agent error on job %d: %s",
+			workerID, job.ID, config.RedactURLCredentials(err.Error()))
 		// An agent that could not review a prompt too large to pass inline
 		// would fail the same way on every retry.
 		if unable, ok := errors.AsType[*review.UnableToReviewError](err); ok && promptFileSize > 0 {

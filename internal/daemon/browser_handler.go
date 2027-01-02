@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
@@ -288,17 +289,17 @@ type browserReviewResponse struct {
 func projectBrowserReviewJob(job storage.ReviewJob, principal browser.BrowserPrincipal) browserReviewJob {
 	commandLine := ""
 	if principal.Local {
-		commandLine = job.CommandLine
+		commandLine = config.RedactURLCredentials(job.CommandLine)
 	}
 	errorMessage := ""
 	if job.Status == storage.JobStatusFailed {
-		errorMessage = job.Error
+		errorMessage = config.RedactURLCredentials(job.Error)
 	}
 	return browserReviewJob{
 		Readable: job.IsReadableReview(),
 		ID:       job.ID, RepoID: job.RepoID, CommitID: job.CommitID,
 		GitRef: job.GitRef, Branch: job.Branch, Agent: job.Agent,
-		Model: job.Model, Provider: job.Provider, Reasoning: job.Reasoning,
+		Model: config.RedactURLCredentials(job.Model), Provider: job.Provider, Reasoning: job.Reasoning,
 		CommandLine: commandLine,
 		JobType:     job.JobType, Status: job.Status, Error: errorMessage,
 		EnqueuedAt: job.EnqueuedAt, StartedAt: job.StartedAt,
@@ -306,7 +307,7 @@ func projectBrowserReviewJob(job storage.ReviewJob, principal browser.BrowserPri
 		RetryCount: job.RetryCount, Agentic: job.Agentic,
 		PromptPrebuilt: job.PromptPrebuilt, ReviewType: job.ReviewType,
 		PatchID: job.PatchID, OutputPrefix: job.OutputPrefix,
-		SkipReason: job.SkipReason, Source: job.Source, ParentJobID: job.ParentJobID,
+		SkipReason: config.RedactURLCredentials(job.SkipReason), Source: job.Source, ParentJobID: job.ParentJobID,
 		MinSeverity: job.MinSeverity, PanelRunUUID: job.PanelRunUUID,
 		PanelRole: job.PanelRole, PanelName: job.PanelName,
 		PanelMemberName: job.PanelMemberName, PanelMemberIndex: job.PanelMemberIndex,

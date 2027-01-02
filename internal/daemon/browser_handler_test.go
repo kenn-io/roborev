@@ -43,6 +43,28 @@ func TestProjectBrowserReviewJobKeepsFindingCounts(t *testing.T) {
 	assert.Equal(t, counts, decoded.FindingCounts)
 }
 
+func TestProjectBrowserReviewJobRedactsURLCredentials(t *testing.T) {
+	t.Parallel()
+	job := storage.ReviewJob{
+		JobType:     storage.JobTypeReview,
+		Status:      storage.JobStatusFailed,
+		Model:       "sonnet@https://user:msecret@proxy.example.com/v1",
+		CommandLine: "claude --model sonnet@https://user:csecret@proxy.example.com/v1",
+		Error:       "dial https://user:esecret@proxy.example.com/v1 failed",
+		SkipReason:  "skipped via https://user:ssecret@proxy.example.com/v1",
+	}
+
+	projected := projectBrowserReviewJob(job, browser.BrowserPrincipal{Local: true})
+	assert.NotContains(t, projected.Model, "msecret")
+	assert.Contains(t, projected.Model, "https://REDACTED@proxy.example.com/v1")
+	assert.NotContains(t, projected.CommandLine, "csecret")
+	assert.Contains(t, projected.CommandLine, "https://REDACTED@proxy.example.com/v1")
+	assert.NotContains(t, projected.Error, "esecret")
+	assert.Contains(t, projected.Error, "https://REDACTED@proxy.example.com/v1")
+	assert.NotContains(t, projected.SkipReason, "ssecret")
+	assert.Contains(t, projected.SkipReason, "https://REDACTED@proxy.example.com/v1")
+}
+
 func newBrowserHandlerFixture(t *testing.T, authToken string) (http.Handler, *browser.BrowserSessionManager) {
 	t.Helper()
 	core := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {

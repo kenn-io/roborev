@@ -2870,7 +2870,7 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 	_, err := db.insertAutoDesignJob(context.Background(), EnqueueOpts{
 		RepoID: p.RepoID, CommitID: p.CommitID, GitRef: p.GitRef, Branch: p.Branch, ReviewType: "design",
 		DiffContent: p.DiffContent, DirtyFiles: p.DirtyFiles, WorktreePath: p.WorktreePath,
-	}, JobStatusSkipped, SanitizeSkipReason(p.SkipReason))
+	}, JobStatusSkipped, SanitizeSkipReason(config.RedactURLCredentials(p.SkipReason)))
 	return err
 }
 
@@ -3024,7 +3024,7 @@ func (db *DB) MarkClassifyAsSkippedDesign(classifyJobID int64, workerID, reason,
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, SanitizeSkipReason(reason), NullString(errorDetail), PreciseTimestampAt(finished), now, classifyJobID, workerID)
+	`, SanitizeSkipReason(config.RedactURLCredentials(reason)), NullString(config.RedactURLCredentials(errorDetail)), PreciseTimestampAt(finished), now, classifyJobID, workerID)
 	if err != nil {
 		return err
 	}
