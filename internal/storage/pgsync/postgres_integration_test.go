@@ -250,6 +250,9 @@ func startSyncWorker(t testing.TB, db *storage.DB, pgURL, machineName, interval 
 		ConnectTimeout: "5s",
 	}
 	worker := NewSyncWorker(db, cfg)
+	// The readiness check below syncs explicitly. A separate startup sync
+	// could otherwise upload fixtures created after this helper returns.
+	require.NoError(t, worker.SetSkipInitialSync(true), "SetSkipInitialSync failed for %s", machineName)
 	require.NoError(t, worker.Start(), "SyncWorker.Start failed for %s", machineName)
 	t.Cleanup(func() { worker.Stop() })
 
