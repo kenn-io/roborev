@@ -5,7 +5,6 @@ package gitlab
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 
 	gogitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -187,28 +187,6 @@ func HostnameFromAPIBaseURL(apiBaseURL string) string {
 	return parsed.Host
 }
 
-// redactURLForError strips embedded credentials (both username and password)
-// from a URL before including it in an error message.
-func redactURLForError(raw string) string {
-	if u, err := url.Parse(raw); err == nil && u.User != nil {
-		u.User = url.User("REDACTED")
-		return u.String()
-	}
-	// Fallback for malformed URLs that still contain scheme://userinfo@host.
-	if schemeEnd := strings.Index(raw, "://"); schemeEnd >= 0 {
-		rest := raw[schemeEnd+3:]
-		end := strings.IndexAny(rest, "/?#")
-		authority := rest
-		if end >= 0 {
-			authority = rest[:end]
-		}
-		if at := strings.LastIndex(authority, "@"); at >= 0 {
-			return raw[:schemeEnd+3] + "REDACTED@" + rest[at+1:]
-		}
-	}
-	return raw
-}
-
 // GitLabAPIBaseURL resolves the REST API base URL. An empty rawBase falls back
 // to DefaultServerURL (CI_SERVER_URL / GITLAB_HOST / GL_HOST / gitlab.com).
 // The "/api/v4/" suffix is appended when missing.
@@ -219,16 +197,13 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 	} else {
 		rawBase = normalizeServerURL(rawBase)
 	}
-	safeBase := redactURLForError(rawBase)
+	safeBase := config.RedactProxyURL(rawBase)
 
 	parsed, err := url.Parse(rawBase)
 	if err != nil {
-		if uerr, ok := errors.AsType[*url.Error](err); ok {
-			return "", fmt.Errorf("parse GitLab API base URL %q: %w", safeBase, uerr.Err)
-		}
-		return "", fmt.Errorf("parse GitLab API base URL %q: %w", safeBase, err)
+		return "", fmt.Errorf("parse GitLab API base URL %q", safeBase)
 	}
-	if parsed.Scheme == "" || parsed.Host == "" {
+	if parsed.Scheme == "" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("invalid GitLab API base URL %q", safeBase)
 	}
 	// The resolved origin receives the token in a request header, so refuse

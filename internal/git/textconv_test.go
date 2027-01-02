@@ -1,7 +1,6 @@
 package git
 
 import (
-	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,9 +11,20 @@ import (
 func encodeUTF16LE(s string) string {
 	b := make([]byte, 2+len(s)*2)
 	b[0], b[1] = 0xff, 0xfe
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		b[2+i*2] = s[i]
 		b[2+i*2+1] = 0
+	}
+	return string(b)
+}
+
+// encodeUTF16BE encodes ASCII text as UTF-16BE with a BOM.
+func encodeUTF16BE(s string) string {
+	b := make([]byte, 2+len(s)*2)
+	b[0], b[1] = 0xfe, 0xff
+	for i := range len(s) {
+		b[2+i*2] = 0
+		b[2+i*2+1] = s[i]
 	}
 	return string(b)
 }
@@ -97,36 +107,40 @@ func TestReviewDiffsDisableWorkingTextconvWithoutFailingDriver(t *testing.T) {
 	assert.NotContains(t, rangeDiff, "DECRYPTED:")
 }
 
-func TestReviewDiffsKeepSafeUTF16TextconvWhileBlockingUnsafeDrivers(t *testing.T) {
-	if _, err := exec.LookPath("iconv"); err != nil {
-		t.Skip("iconv not available in PATH")
-	}
+func TestReviewDiffsDecodeUTF16WithoutRunningGitTextconv(t *testing.T) {
 	ctx := t.Context()
 	repo := NewTestRepo(t)
-	repo.Run("config", "diff.utf16.textconv", "iconv -f utf-16 -t utf-8")
+	// Configure textconv drivers that would leak markers or fail if executed;
+	// roborev must never run them and must still decode UTF-16LE/BE directly.
+	repo.Run("config", "diff.utf16.textconv", "sh -c 'echo RAN_GIT_TEXTCONV'")
 	repo.Run("config", "diff.sops.textconv", "sed s/^/DECRYPTED:/")
 	repo.Run("config", "diff.fail.textconv", "false")
-	repo.WriteFile(".gitattributes", "*.u16 diff=utf16\n*.enc diff=sops\n*.pdf diff=fail\n")
-	repo.WriteFile("strings.u16", encodeUTF16LE("hello utf16\n"))
+	repo.WriteFile(".gitattributes", "*.u16le diff=utf16\n*.u16be diff=utf16\n*.enc diff=sops\n*.pdf diff=fail\n")
+	repo.WriteFile("strings.u16le", encodeUTF16LE("hello le v1\n"))
+	repo.WriteFile("big.u16be", encodeUTF16BE("hello be v1\n"))
 	repo.WriteFile("secrets.enc", "ciphertext-v1\n")
 	repo.WriteFile("report.pdf", "%PDF\x00v1")
 	repo.Run("add", "-A")
 	repo.Run("commit", "-m", "base")
 	base := repo.HeadSHA()
 
-	repo.WriteFile("strings.u16", encodeUTF16LE("hello utf16 v2\n"))
-	repo.WriteFile("new.u16", encodeUTF16LE("untracked utf16\n"))
+	repo.WriteFile("strings.u16le", encodeUTF16LE("hello le v2\n"))
+	repo.WriteFile("big.u16be", encodeUTF16BE("hello be v2\n"))
+	repo.WriteFile("new.u16le", encodeUTF16LE("untracked utf16\n"))
 	repo.WriteFile("secrets.enc", "ciphertext-v2\n")
 	repo.WriteFile("report.pdf", "%PDF\x00v2")
 
 	dirty, err := GetDirtyDiff(repo.Dir)
 	require.NoError(t, err)
-	assert.Contains(t, dirty, "-hello utf16")
-	assert.Contains(t, dirty, "+hello utf16 v2")
+	assert.Contains(t, dirty, "-hello le v1")
+	assert.Contains(t, dirty, "+hello le v2")
+	assert.Contains(t, dirty, "-hello be v1")
+	assert.Contains(t, dirty, "+hello be v2")
 	assert.Contains(t, dirty, "+untracked utf16")
 	assert.Contains(t, dirty, "+ciphertext-v2")
 	assert.Contains(t, dirty, "Binary files a/report.pdf and b/report.pdf differ")
 	assert.NotContains(t, dirty, "DECRYPTED:")
+	assert.NotContains(t, dirty, "RAN_GIT_TEXTCONV")
 
 	repo.Run("add", "-A")
 	repo.Run("commit", "-m", "update utf16 and secrets")
@@ -145,89 +159,73 @@ func TestReviewDiffsKeepSafeUTF16TextconvWhileBlockingUnsafeDrivers(t *testing.T
 		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Contains(t, diff, "-hello utf16")
-			assert.Contains(t, diff, "+hello utf16 v2")
+			assert.Contains(t, diff, "-hello le v1")
+			assert.Contains(t, diff, "+hello le v2")
+			assert.Contains(t, diff, "-hello be v1")
+			assert.Contains(t, diff, "+hello be v2")
 			assert.Contains(t, diff, "+untracked utf16")
 			assert.Contains(t, diff, "+ciphertext-v2")
 			assert.Contains(t, diff, "Binary files a/report.pdf and b/report.pdf differ")
 			assert.NotContains(t, diff, "DECRYPTED:")
+			assert.NotContains(t, diff, "RAN_GIT_TEXTCONV")
 		})
 	}
 }
 
-func TestReviewDiffsKeepSafeTextconvOnlyRepoAndFallBackOnInvalidInput(t *testing.T) {
-	if _, err := exec.LookPath("iconv"); err != nil {
-		t.Skip("iconv not available in PATH")
-	}
+func TestReviewDiffsDecodeWorkingTreeEncodingUTF16(t *testing.T) {
 	ctx := t.Context()
 	repo := NewTestRepo(t)
-	repo.Run("config", "diff.utf16.textconv", "iconv -f utf-16 -t utf-8")
-	repo.WriteFile(".gitattributes", "*.u16 diff=utf16\n")
-	repo.WriteFile("valid.u16", encodeUTF16LE("old line\n"))
-	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "base")
+	// Commit raw BOM-less UTF-16LE first, then attach working-tree-encoding=UTF-16LE
+	// in .gitattributes so the blobs remain raw UTF-16LE in Git's object DB.
+	rawV1 := encodeUTF16LE("old wte\n")[2:]
+	rawV2 := encodeUTF16LE("new wte\n")[2:]
+	repo.WriteFile("data.u16", rawV1)
+	repo.Run("add", "data.u16")
+	repo.Run("commit", "-m", "raw utf16le without bom")
 	base := repo.HeadSHA()
 
-	repo.WriteFile("valid.u16", encodeUTF16LE("new line\n"))
-	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "update valid utf16")
+	repo.WriteFile("data.u16", rawV2)
+	repo.Run("add", "data.u16")
+	repo.Run("commit", "-m", "update raw utf16le")
 	head := repo.HeadSHA()
 
-	commitDiff, err := GetDiffCtx(ctx, repo.Dir, head)
+	// Without working-tree-encoding or BOM, raw BOM-less bytes stay binary.
+	withoutAttr, err := GetDiffCtx(ctx, repo.Dir, head)
 	require.NoError(t, err)
-	assert.Contains(t, commitDiff, "-old line")
-	assert.Contains(t, commitDiff, "+new line")
+	assert.Contains(t, withoutAttr, "Binary files a/data.u16 and b/data.u16 differ")
 
-	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	// With working-tree-encoding=UTF-16LE, roborev decodes the raw blobs.
+	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE\n")
+	withAttr, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
 	require.NoError(t, err)
-	assert.Contains(t, rangeDiff, "-old line")
-	assert.Contains(t, rangeDiff, "+new line")
-
-	// Corrupt UTF-16 bytes make iconv exit non-zero (git exit 128); the
-	// fallback must retry with --no-textconv instead of failing the review.
-	repo.WriteFile("bad.u16", "\x00\xd8\x00")
-	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "add invalid utf16")
-	badHead := repo.HeadSHA()
-
-	badDiff, err := GetDiffCtx(ctx, repo.Dir, badHead)
-	require.NoError(t, err)
-	assert.Contains(t, badDiff, "Binary files /dev/null and b/bad.u16 differ")
+	assert.Contains(t, withAttr, "-old wte")
+	assert.Contains(t, withAttr, "+new wte")
 }
 
-func TestIsSafeTextconvCommand(t *testing.T) {
-	for _, safe := range []string{
-		"iconv -f utf-16 -t utf-8",
-		"/usr/bin/iconv -f UTF-16LE -t UTF-8 -c",
-		`"/usr/bin/iconv" --from-code=utf-16 --to-code=utf-8`,
-		`"C:/Git/usr/bin/iconv.exe" -f utf-16 -t utf-8`,
-		`'C:\Git\usr\bin\iconv.exe' -f utf-16 -t utf-8`,
-		"iconv -futf-16 -tutf-8 --",
-		"uconv -f utf-16 -t utf-8",
-		"nkf -w",
-		"nkf --ic=UTF-16 --oc=UTF-8",
-	} {
-		assert.True(t, isSafeTextconvCommand(safe), "expected safe: %q", safe)
-	}
+func TestDecodeUTF16(t *testing.T) {
+	got, ok := decodeUTF16([]byte(encodeUTF16LE("hello\n")), "")
+	require.True(t, ok)
+	assert.Equal(t, "hello\n", got)
 
-	for _, unsafe := range []string{
-		"",
-		"sops -d",
-		"git-crypt smudge",
-		"gpg --decrypt",
-		"sed s/^/DECRYPTED:/",
-		"false",
-		"cat",
-		"sh -c 'iconv -f utf-16 -t utf-8'",
-		"iconv -f utf-16 -t utf-8; sops -d",
-		"iconv -f utf-16 -t utf-8 | cat",
-		"iconv -f utf-16 -t utf-8 $(id)",
-		`iconv -f "$ENC" -t utf-8`,
-		"iconv -f utf-16 -t utf-8 -o /tmp/out",
-		"iconv -f utf-16 -t utf-8 /etc/passwd",
-		"nkf --overwrite -w",
-		"nkf -O -w",
-	} {
-		assert.False(t, isSafeTextconvCommand(unsafe), "expected unsafe: %q", unsafe)
-	}
+	got, ok = decodeUTF16([]byte(encodeUTF16BE("world\n")), "")
+	require.True(t, ok)
+	assert.Equal(t, "world\n", got)
+
+	got, ok = decodeUTF16([]byte(encodeUTF16LE("bomless\n")[2:]), "UTF-16LE")
+	require.True(t, ok)
+	assert.Equal(t, "bomless\n", got)
+
+	got, ok = decodeUTF16([]byte(encodeUTF16BE("bomless\n")[2:]), "UTF-16BE")
+	require.True(t, ok)
+	assert.Equal(t, "bomless\n", got)
+
+	// Reject UTF-32LE BOM, odd length, embedded NUL rune, and plain binary.
+	_, ok = decodeUTF16([]byte{0xff, 0xfe, 0x00, 0x00, 'a', 0, 0, 0}, "")
+	assert.False(t, ok)
+	_, ok = decodeUTF16([]byte{0xff, 0xfe, 'a'}, "")
+	assert.False(t, ok)
+	_, ok = decodeUTF16([]byte{0xff, 0xfe, 'a', 0, 0, 0}, "")
+	assert.False(t, ok)
+	_, ok = decodeUTF16([]byte("%PDF\x00v1"), "")
+	assert.False(t, ok)
 }

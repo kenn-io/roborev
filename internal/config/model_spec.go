@@ -82,23 +82,23 @@ func ValidateModelSpec(agentName, spec string) error {
 	return nil
 }
 
-// RedactProxyURL removes embedded credentials before formatting a proxy URL in
-// error messages.
+// RedactProxyURL removes embedded credentials before formatting a URL in error
+// messages, including malformed URLs whose passwords contain delimiters such as
+// "/", "?", or "#".
 func RedactProxyURL(raw string) string {
+	if before, rest, ok := strings.Cut(raw, "://"); ok {
+		if _, after, hasAt := strings.CutLast(rest, "@"); hasAt {
+			return before + "://REDACTED@" + after
+		}
+	}
+	if rest, ok := strings.CutPrefix(raw, "//"); ok {
+		if _, after, hasAt := strings.CutLast(rest, "@"); hasAt {
+			return "//REDACTED@" + after
+		}
+	}
 	if u, err := url.Parse(raw); err == nil && u.User != nil {
 		u.User = url.User("REDACTED")
 		return u.String()
-	}
-	if schemeEnd := strings.Index(raw, "://"); schemeEnd >= 0 {
-		rest := raw[schemeEnd+3:]
-		end := strings.IndexAny(rest, "/?#")
-		authority := rest
-		if end >= 0 {
-			authority = rest[:end]
-		}
-		if at := strings.LastIndex(authority, "@"); at >= 0 {
-			return raw[:schemeEnd+3] + "REDACTED@" + rest[at+1:]
-		}
 	}
 	return raw
 }
@@ -109,12 +109,9 @@ func ValidateProxyURL(raw string) error {
 	safe := RedactProxyURL(raw)
 	u, err := url.ParseRequestURI(raw)
 	if err != nil {
-		if uerr, ok := errors.AsType[*url.Error](err); ok {
-			return fmt.Errorf("%w: invalid proxy URL %q: %w", ErrInvalidModelSpec, safe, uerr.Err)
-		}
-		return fmt.Errorf("%w: invalid proxy URL %q: %w", ErrInvalidModelSpec, safe, err)
+		return fmt.Errorf("%w: invalid proxy URL %q", ErrInvalidModelSpec, safe)
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return fmt.Errorf("%w: proxy URL %q has no host", ErrInvalidModelSpec, safe)
 	}
 	if u.User != nil {

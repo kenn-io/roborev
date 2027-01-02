@@ -216,6 +216,21 @@ func TestGitLabAPIBaseURL_RejectsUntrustedOrigins(t *testing.T) {
 			rawBase: "https://oauth2:supersecret@gitlab.example.com:badport",
 			wantErr: "parse GitLab API base URL",
 		},
+		{
+			name:    "MalformedURLPasswordWithSlash",
+			rawBase: "https://oauth2:super/secret@gitlab.example.com",
+			wantErr: "parse GitLab API base URL",
+		},
+		{
+			name:    "MalformedURLPasswordWithHash",
+			rawBase: "https://oauth2:super#secret@gitlab.example.com",
+			wantErr: "parse GitLab API base URL",
+		},
+		{
+			name:    "MalformedURLPasswordWithBadEscape",
+			rawBase: "https://oauth2:super%zzsecret@gitlab.example.com",
+			wantErr: "parse GitLab API base URL",
+		},
 	}
 
 	for _, tt := range tests {
@@ -226,7 +241,8 @@ func TestGitLabAPIBaseURL_RejectsUntrustedOrigins(t *testing.T) {
 			_, err := GitLabAPIBaseURL(tt.rawBase)
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.NotContains(t, err.Error(), "pass")
-			assert.NotContains(t, err.Error(), "supersecret")
+			assert.NotContains(t, err.Error(), "super")
+			assert.NotContains(t, err.Error(), "secret")
 			assert.NotContains(t, err.Error(), "oauth2")
 			if strings.Contains(tt.rawBase, "@") {
 				assert.NotContains(t, err.Error(), "user@")

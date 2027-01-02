@@ -2316,15 +2316,19 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 }
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) ([]byte, error) {
-	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
-	return runReviewDiffWithPolicy(ctx, repoPath, args, func(args []string) ([]byte, error) {
-		cmd := newGitCmdContext(ctx, args...)
-		cmd.Dir = repoPath
-		if len(env) > 0 {
-			cmd.Env = append(cmd.Environ(), env...)
-		}
-		return gitOutput(cmd)
-	})
+	allowWorktree := len(args) > 0 && args[0] == "diff" &&
+		(len(args) < 2 || (!IsRange(args[1]) && args[1] != "--cached"))
+	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
+	cmd := newGitCmdContext(ctx, args...)
+	cmd.Dir = repoPath
+	if len(env) > 0 {
+		cmd.Env = append(cmd.Environ(), env...)
+	}
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return expandUTF16BinaryDiffs(ctx, repoPath, "", allowWorktree, out), nil
 }
 
 // GetRangeFilesChangedCtx returns changed paths present at the end of the range.

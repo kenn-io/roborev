@@ -174,10 +174,16 @@ func TestValidateModelSpecCaseInsensitiveSchemes(t *testing.T) {
 		{"test", "@HTTP://user:secretpass@127.0.0.1:1"},
 		{"test", "HTTP://user:secretpass@127.0.0.1:1"},
 		{"claude-code", "sonnet@HTTP://proxy.example:8080"},
+		{"claude-code", "sonnet@https://user:secret/pass@proxy.example"},
+		{"claude-code", "sonnet@https://user:secret#pass@proxy.example"},
+		{"claude-code", "sonnet@https://user:1234#secretpass@proxy.example"},
+		{"claude-code", "sonnet@https://user:secret%zzpass@proxy.example"},
+		{"claude-code", "sonnet@https://:443"},
 	} {
 		err := ValidateModelSpec(tc.agent, tc.spec)
 		require.ErrorIs(t, err, ErrInvalidModelSpec, "agent=%q spec=%q", tc.agent, tc.spec)
-		assert.NotContains(t, err.Error(), "secretpass")
+		assert.NotContains(t, err.Error(), "secret")
+		assert.NotContains(t, err.Error(), "pass")
 	}
 
 	require.NoError(t, ValidateModelSpec("claude-code", "sonnet@HTTPS://proxy.example:8443"))
