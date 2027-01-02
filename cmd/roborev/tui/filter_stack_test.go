@@ -386,3 +386,30 @@ func TestTUIEscapeWithLockedFilters(t *testing.T) {
 	m3, _ := pressSpecial(m2, tea.KeyEscape)
 	assert.Equal(t, "b", m3.activeBranchFilter)
 }
+
+func TestTUIEscapeSkipsLockedFiltersToHideClosed(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.activeRepoFilter = []string{"/r"}
+	m.activeBranchFilter = "b"
+	m.filterStack = []string{"repo", "branch"}
+	m.lockedRepoFilter = true
+	m.lockedBranchFilter = true
+	m.hideClosed = true
+
+	m2, cmd := pressSpecial(m, tea.KeyEscape)
+
+	assert.False(m2.hideClosed)
+	assert.NotNil(cmd, "showing closed reviews needs a fresh fetch")
+	assert.Equal([]string{"/r"}, m2.activeRepoFilter)
+	assert.Equal("b", m2.activeBranchFilter)
+	assert.Equal([]string{"repo", "branch"}, m2.filterStack)
+
+	m3, cmd := pressSpecial(m2, tea.KeyEscape)
+
+	assert.Nil(cmd)
+	assert.Equal(viewQueue, m3.currentView)
+	assert.Equal([]string{"repo", "branch"}, m3.filterStack)
+}

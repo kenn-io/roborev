@@ -111,7 +111,7 @@ type = "beads"
 | Event | When it fires |
 |-------|--------------|
 | `review.started` | A review job starts processing |
-| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for background fixes and task jobs such as `roborev run`, `analyze`, and `insights`) |
+| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for task jobs such as `roborev run`, `analyze`, and `insights`) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
 | `review.closed` | A review is marked closed, by you or by [`auto_close_passing_reviews`](/docs/configuration/#auto-close-passing-reviews) |
@@ -207,7 +207,7 @@ command = 'echo "{error}"'
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
 | `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
-| `{verdict}` | `P` (pass) or `F` (fail); empty for background fixes and task jobs | `review.completed` only |
+| `{verdict}` | `P` (pass) or `F` (fail); empty for task jobs | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
 
@@ -237,7 +237,7 @@ What the `type = "beads"` hook does for each event:
 | Event | Verdict | Action |
 |-------|---------|--------|
 | `review.failed` | n/a | Creates a **priority-1** issue: "Review failed for \{repo\} (\{sha\}): run roborev show \{job_id\}" |
-| `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / one-shot fix with roborev fix \{job_id\}" |
+| `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / fix with the roborev-fix skill on job \{job_id\}" |
 | `review.completed` | `P` (pass) | No action |
 
 A panel review creates at most one issue, for the combined result, even when
@@ -269,7 +269,7 @@ What the `type = "kata"` hook does for each event:
 | Event | Verdict | Action |
 |-------|---------|--------|
 | `review.failed` | n/a | Creates a priority-1 Kata issue for the failed review job |
-| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
+| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including the compatible `roborev show` command and how to fix them with `/roborev-fix` |
 | `review.completed` | `P` (pass) | No action |
 
 For a [review panel](/docs/advanced/subagent-review-panels/), only the synthesis
@@ -508,8 +508,9 @@ SHA pairs and calls `roborev remap`. For each pair, roborev:
 1. If the patch content differs (the rebase modified the commit), leaves the
     review untouched
 
-This means reviews survive clean rebases automatically. If you rebase and
-resolve conflicts that change a commit's diff, the review for that commit is not
+This means reviews survive clean rebases automatically. A review that is still
+running moves to the new commit when it finishes. If you rebase and resolve
+conflicts that change a commit's diff, the review for that commit is not
 remapped (since the code it reviewed no longer matches).
 
 The hook runs silently and starts the daemon if it is not running. It does not

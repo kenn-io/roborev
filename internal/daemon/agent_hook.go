@@ -15,13 +15,16 @@ import (
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type daemonAgentHookSource struct {
 	db       *storage.DB
-	errorLog *ErrorLog
+	errorLog *events.ErrorLog
 }
 
 func (s daemonAgentHookSource) ResolveTrackedRepo(
@@ -118,7 +121,7 @@ func (s daemonAgentHookSource) listReviewJobs(
 	if len(ids) == 1 && branch != "" {
 		opts = append(opts, storage.WithBranchOrEmpty(branch))
 	}
-	jobs, err := s.db.ListJobs(status, "", 0, 0, opts...)
+	jobs, err := listing.ListJobs(s.db, status, "", 0, 0, opts...)
 	if err != nil || len(ids) == 1 || branch == "" {
 		return jobs, err
 	}
@@ -176,8 +179,8 @@ func (s *Server) agentHookStore() (*agenthook.StateStore, error) {
 }
 
 func (s *Server) humaAgentHookEvent(
-	ctx context.Context, input *AgentHookEventInput,
-) (*AgentHookEventOutput, error) {
+	ctx context.Context, input *daemonapi.AgentHookEventInput,
+) (*daemonapi.AgentHookEventOutput, error) {
 	state, err := s.agentHookStore()
 	if err != nil {
 		return nil, err
@@ -191,24 +194,24 @@ func (s *Server) humaAgentHookEvent(
 			fmt.Sprintf("record Agent Hook event: %v", err),
 		)
 	}
-	return &AgentHookEventOutput{Body: response}, nil
+	return &daemonapi.AgentHookEventOutput{Body: response}, nil
 }
 
 func (s *Server) humaAgentHookSessions(
-	_ context.Context, _ *AgentHookSessionsInput,
-) (*AgentHookSessionsOutput, error) {
+	_ context.Context, _ *daemonapi.AgentHookSessionsInput,
+) (*daemonapi.AgentHookSessionsOutput, error) {
 	state, err := s.agentHookStore()
 	if err != nil {
 		return nil, err
 	}
-	resp := &AgentHookSessionsOutput{}
+	resp := &daemonapi.AgentHookSessionsOutput{}
 	resp.Body.Sessions = state.Sessions()
 	return resp, nil
 }
 
 func (s *Server) humaAgentHookFixDone(
-	_ context.Context, input *AgentHookFixDoneInput,
-) (*AgentHookFixDoneOutput, error) {
+	_ context.Context, input *daemonapi.AgentHookFixDoneInput,
+) (*daemonapi.AgentHookFixDoneOutput, error) {
 	state, err := s.agentHookStore()
 	if err != nil {
 		return nil, err
@@ -222,14 +225,14 @@ func (s *Server) humaAgentHookFixDone(
 			fmt.Sprintf("complete Agent Hook fix session: %v", err),
 		)
 	}
-	response := &AgentHookFixDoneOutput{}
+	response := &daemonapi.AgentHookFixDoneOutput{}
 	response.Body.OK = true
 	return response, nil
 }
 
 func (s *Server) humaAgentHookReset(
-	_ context.Context, input *AgentHookResetInput,
-) (*AgentHookResetOutput, error) {
+	_ context.Context, input *daemonapi.AgentHookResetInput,
+) (*daemonapi.AgentHookResetOutput, error) {
 	state, err := s.agentHookStore()
 	if err != nil {
 		return nil, err
@@ -244,7 +247,7 @@ func (s *Server) humaAgentHookReset(
 			fmt.Sprintf("reset Agent Hook state: %v", err),
 		)
 	}
-	resp := &AgentHookResetOutput{}
+	resp := &daemonapi.AgentHookResetOutput{}
 	resp.Body.OK = true
 	return resp, nil
 }

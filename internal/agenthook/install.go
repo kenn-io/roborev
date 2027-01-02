@@ -251,7 +251,7 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 	if len(kept) > 0 {
 		dir := SkillsDir(agent, planned.ConfigPath)
 		retry, _ := kitagenthook.BuildCommand("roborev", "skills", "install", "--path", dir, "--agent", string(agent), fmt.Sprintf("--mcp=%t", opts.MCP), "--replace")
-		fmt.Fprintf(stdout, "kept skills that differ from this release in %s: %s; replace all of them with %s\n", dir, strings.Join(kept, ", "), retry.Native)
+		fmt.Fprintf(stdout, "kept edited skills in %s: %s; replace all of them with %s\n", dir, strings.Join(kept, ", "), retry.Native)
 	}
 	if err != nil {
 		return kitagenthook.Result{}, err

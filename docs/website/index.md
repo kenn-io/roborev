@@ -64,10 +64,6 @@ own.
   review on the branch, fix valid issues, explain false positives, and close
   each review. Run `/roborev-refine` to review, fix, commit, and re-review the
   whole branch until every check passes.
-- **Headless.** `roborev fix` hands open findings to an agent that edits the
-  code and commits the fix. `roborev refine` repeats that fix-and-re-review
-  cycle in an isolated git worktree, bounded by `--max-iterations` and
-  `--min-severity`.
 
 ## 03 / The queue: open findings stay tracked
 

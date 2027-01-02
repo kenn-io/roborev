@@ -3,8 +3,15 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "custom.regex", "docker-compose", "dockerfile", "github-actions", "gomod", "mise", "pep621"],
   "customManagers": [
+    {
+      "description": ["The checkout action in the workflow that `roborev init gh-action` writes."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^internal/ghaction/ghaction\\.go$/"],
+      "matchStrings": ["uses: (?<depName>actions/checkout)@(?<currentDigest>[a-f0-9]{40})\\s+# (?<currentValue>v\\S+)"],
+      "datasourceTemplate": "github-tags"
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
@@ -17,6 +24,20 @@
     "ghActionsLock": "v0.3.0"
   },
   "packageRules": [
+    {
+      "description": ["The migration test upgrades from this old release on purpose."],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": [".github/workflows/windows-migration.yml"],
+      "matchPackageNames": ["kenn-io/roborev"],
+      "enabled": false
+    },
+    {
+      "description": ["CI fails until someone finishes the branch: replace the commit in internal/ghaction/ghaction_test.go."],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["internal/ghaction/ghaction.go"],
+      "groupName": "generated workflow",
+      "groupSlug": "generated-workflow"
+    },
     {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
@@ -39,10 +60,16 @@
       "groupSlug": "dockerfile-dependencies"
     },
     {
-      "description": ["Stay on Debian 12 (bookworm) until the golang build stage moves off bookworm."],
-      "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["debian"],
-      "allowedVersions": "<13"
+      "matchManagers": ["mise"],
+      "groupName": "Developer tools",
+      "groupSlug": "dev-tools"
+    },
+    {
+      "description": ["CI fails until someone finishes the branch: replace the version and SHA-256 of nono in internal/sandbox/sandbox.go."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["nono"],
+      "groupName": "nono",
+      "groupSlug": "nono"
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],

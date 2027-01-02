@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type GetRepoInput struct {
@@ -19,7 +22,7 @@ type GetRepoInput struct {
 	// Hidden keeps the published schema and generated clients unchanged.
 	OmitStats bool `query:"omit_stats" hidden:"true"`
 }
-type GetRepoOutput struct{ Body *storage.RepoStats }
+type GetRepoOutput struct{ Body *listing.RepoStats }
 
 type RenameRepoInput struct {
 	Body struct {
@@ -87,9 +90,9 @@ func (s *Server) humaGetRepo(_ context.Context, input *GetRepoInput) (*GetRepoOu
 		return nil, err
 	}
 	if input.OmitStats {
-		return &GetRepoOutput{Body: &storage.RepoStats{Repo: repo}}, nil
+		return &GetRepoOutput{Body: &listing.RepoStats{Repo: repo}}, nil
 	}
-	stats, err := s.db.GetRepoStats(repo.ID)
+	stats, err := listing.GetRepoStats(s.db, repo.ID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("get stats: %v", err))
 	}
@@ -166,14 +169,25 @@ func (s *Server) humaMoveRepo(_ context.Context, input *MoveRepoInput) (*struct{
 	return &struct{}{}, nil
 }
 
-func (s *Server) humaDeleteRepo(_ context.Context, input *DeleteRepoInput) (*struct{}, error) {
+func (s *Server) humaDeleteRepo(ctx context.Context, input *DeleteRepoInput) (*struct{}, error) {
 	s.scheduledRepoMu.Lock()
 	defer s.scheduledRepoMu.Unlock()
-	if err := s.db.DeleteRepo(input.Body.RepoID, input.Body.Cascade); err != nil {
+	jobIDs, err := s.db.DeleteRepoWithJobIDs(ctx, input.Body.RepoID, input.Body.Cascade)
+	if err != nil {
 		if errors.Is(err, storage.ErrRepoHasJobs) {
 			return nil, huma.Error409Conflict("cannot delete repository with existing jobs (use --cascade)")
 		}
 		return nil, repoManagementError(err)
+	}
+	if input.Body.Cascade {
+		if s.workerPool != nil {
+			for _, id := range jobIDs {
+				s.workerPool.CancelJob(id)
+			}
+		}
+		if err := joblog.RemoveJobLogs(jobIDs); err != nil {
+			log.Printf("Warning: deleted repo %d, but failed to remove job logs: %v", input.Body.RepoID, err)
+		}
 	}
 	return &struct{}{}, nil
 }

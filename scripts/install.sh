@@ -215,12 +215,26 @@ configure_path() {
                 if [ -f "$HOME/$profile" ] && [ -r "$HOME/$profile" ]; then break; fi
             done
             set -- "$HOME/.bashrc" "$HOME/$profile" ;;
-        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zlogin" ;;
+        zsh)
+            # .zshenv can set ZDOTDIR without exporting it, so ask zsh. The answer
+            # goes into a file, since .zshenv can print things or run "set --", and so
+            # a program .zshenv leaves running can't stall the installer.
+            # /dev/null keeps .zshenv from reading the rest of this script.
+            [ -n "$tmpdir" ] || tmpdir=$(mktemp -d)
+            zdotdir=
+            if [ -n "$tmpdir" ] && kit_zdotdir_out="$(cd "$tmpdir" && pwd)/zdotdir" "$SHELL" -c '\builtin print -r -- "${ZDOTDIR:-$HOME}" >|"$kit_zdotdir_out"' >/dev/null 2>&1 </dev/null; then
+                zdotdir=$(cat "$tmpdir/zdotdir" 2>/dev/null)
+            fi
+            zdotdir=${zdotdir:-${ZDOTDIR:-$HOME}}
+            set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" "$zdotdir/.zshenv" "$zdotdir/.zshrc" "$zdotdir/.zlogin" ;;
         fish)
             quoted=$(printf '%s' "$install_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
             line="fish_add_path --append --path '$quoted'"
             set -- "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
-        *) printf 'Add roborev to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
+        *)
+            printf "In sh, ksh, and similar shells, run this line to use roborev in this terminal, and add it to your shell's startup file for new terminals:\n  %s\n" "$line"
+            printf "In other shells, such as tcsh, add %s to PATH both in this terminal and in your shell's startup file.\n" "$install_dir"
+            return 0 ;;
     esac
     manual=
     if [ -z "$HOME" ]; then
@@ -242,6 +256,21 @@ configure_path() {
     if [ -n "$manual" ]; then
         printf "To use roborev in new terminals, add that line to your shell's startup file.\n"
     fi
+}
+
+warn_shadowed() {
+    remaining=$PATH:
+    while [ -n "$remaining" ]; do
+        entry=${remaining%%:*}
+        remaining=${remaining#*:}
+        trim_slashes "${entry:-.}"
+        candidate="${trimmed%/}/$binary"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            [ "$candidate" -ef "$dest" ] ||
+                printf 'Warning: %s is earlier in PATH and will run instead of %s.\n' "$candidate" "$dest" >&2
+            return 0
+        fi
+    done
 }
 
 resolve_install_dir() {
@@ -274,6 +303,9 @@ main() {
         armv7*|armhf) arch=arm ;;
         *) fail "Unsupported architecture: $(uname -m)" ;;
     esac
+    if [ "$os" = darwin ] && [ "$arch" = amd64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        arch=arm64
+    fi
     resolve_install_dir
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
@@ -292,6 +324,7 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed roborev in %s\n' "$install_dir"
     configure_path
+    warn_shadowed
     printf '%s\n' 'Next steps:'
     printf '%s\n' '  cd your-repo'
     printf '%s\n' '  roborev init'

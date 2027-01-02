@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/git"
 )
@@ -31,11 +32,13 @@ func (b *Builder) WithBinaryEvidence(enabled bool) *Builder {
 // telling the reviewer where to read them. Bytes come from Git objects, never
 // the working tree. Text is returned unchanged when binary evidence is off or
 // no binary file changed. The caller runs cleanup after the agent finishes.
-func (b *Builder) AppendBinaryEvidence(text, gitRef string, excludes []string, target SnapshotTarget) (string, func(), error) {
+func (b *Builder) AppendBinaryEvidence(text, gitRef, reviewType string, excludes []string, target SnapshotTarget) (string, func(), error) {
 	if !b.binaryEvidence {
 		return text, nil, nil
 	}
-	changes, err := git.ChangedBinaryFiles(b.context(), b.repoPath, gitRef, excludes...)
+	changes, err := git.ChangedBinaryFilesWithOptions(
+		b.context(), b.repoPath, gitRef, git.DiffOptionsForReviewType(reviewType), excludes...,
+	)
 	if err != nil || len(changes) == 0 {
 		return text, nil, err
 	}
@@ -105,7 +108,7 @@ func evidenceFileName(n int, repoPath string) string {
 const maxEvidenceFileNameBytes = 255
 
 // trimEvidenceFileName shortens the name part of prefix+name to fit the file
-// name limit, keeping the extension and cutting on a UTF-8 boundary.
+// name limit, keeping the extension and keeping each character whole.
 func trimEvidenceFileName(prefix, name string) string {
 	if len(prefix)+len(name) <= maxEvidenceFileNameBytes {
 		return prefix + name
@@ -116,8 +119,5 @@ func trimEvidenceFileName(prefix, name string) string {
 	}
 	stem := strings.TrimSuffix(name, ext)
 	keep := maxEvidenceFileNameBytes - len(prefix) - len(ext)
-	for keep > 0 && !utf8.RuneStart(stem[keep]) {
-		keep--
-	}
-	return prefix + stem[:keep] + ext
+	return prefix + textcut.PrefixBytes(stem, keep) + ext
 }

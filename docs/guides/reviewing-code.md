@@ -100,8 +100,10 @@ git checkout feature-branch
 roborev review --branch          # Enqueue branch review (runs in background)
 roborev tui                      # Browse results as they arrive
 roborev job compact                  # Consolidate findings across commits
-roborev fix                      # Address consolidated findings
 ```
+
+Then run `/roborev-fix` in your coding agent to address the consolidated
+findings.
 
 The TUI gives you a persistent queue of open reviews that must be explicitly
 addressed and closed, creating an accountability loop that prevents findings
@@ -117,7 +119,8 @@ roborev review --branch --panel branch_final
 ```
 
 If your config sets `[review] default_panel`, manual daemon reviews use it
-automatically. Use `--panel none` to force a normal single-agent review:
+automatically unless you ask for a review type with `--type`. Use `--panel none`
+to force a normal single-agent review:
 
 ```bash
 roborev review --branch --panel none
@@ -312,9 +315,7 @@ severity. Roborev applies the threshold afterwards: the review fails when any
 finding is at or above it, and passes when every finding is below it. Findings
 below the threshold stay in the review output so you can still read them. A
 review that passes under the threshold is a pass like any other: it is eligible
-for auto-close, and `roborev fix` and the fix skills skip it because there is
-nothing to fix. `fix_min_severity` applies only to the findings of failing
-reviews.
+for auto-close, and the fix skills skip it because there is nothing to fix.
 
 Every review agent must return the review JSON model. Agents with native JSON
 support use it; other agents receive the model in their prompt. Custom review
@@ -466,7 +467,7 @@ following agents support it:
 | OpenCode | `opencode run --session <session>` |
 | Kilo | `kilo run --session <session>` |
 | Pi | `pi --session <path>` |
-| omp | `omp --resume <session file>`; omp starts a fresh session when the session was recorded in another checkout or is outside omp's default store; `fix` warns and a rebuttal is refused |
+| omp | `omp --resume <session file>`; omp starts a fresh session when the session was recorded in another checkout or is outside omp's default store; a rebuttal is refused |
 
 Session reuse requires Gemini CLI 0.20.0 or Antigravity 1.1.8 or later.
 
@@ -535,8 +536,7 @@ This is a convenience for:
 - **CI pipelines**: gate merges on review outcomes using the exit code
 - **Orchestrators and one-shot agents**: scripts or automated systems that need
     a synchronous result before proceeding
-- **`roborev refine`**: the iterative fix loop uses `--wait` internally to
-    re-review after each fix
+- **`/roborev-refine`**: the skill uses `--wait` to re-review after each fix
 
 `--wait` is **not recommended inside interactive agent sessions** (Claude Code,
 Codex, etc.). Reviews requested with `--wait` still appear in the TUI, but in
@@ -562,13 +562,8 @@ fi
 
 ## Addressing Findings
 
-After reviewing, use `roborev fix` to let an agent address any failed reviews:
-
-```bash
-roborev fix                      # Fix open reviews on this branch
-```
-
-Browse open reviews first with `roborev tui`, then fix them. See
+After reviewing, run `/roborev-fix` in your coding agent to address any failed
+reviews. Browse open reviews first with `roborev tui`. See
 [Responding to Reviews](/docs/guides/responding-to-reviews/) for the full set of
 options.
 
@@ -594,7 +589,7 @@ On database upgrade, roborev handles each older review in one of three ways:
     [Automatic conversion](#automatic-conversion).
 - Any other review becomes a storage-only legacy JSON document containing the
     complete original Markdown and recorded verdict. It stays readable in the
-    CLI, TUI, web app, and exports, and remains usable by `roborev fix`. It is
+    CLI, TUI, web app, and exports, and remains usable by `/roborev-fix`. It is
     labeled unstructured; finding counts are unavailable rather than zero.
 
 Reviews archived by an earlier release return automatically on upgrade. Their
@@ -738,6 +733,5 @@ roborev storage legacy-reviews --postgres-url "$POSTGRES_URL" import <archive-uu
     add comments
 - [Code Analysis & Refactoring](/docs/guides/assisted-refactoring/): Targeted
     analysis with `roborev analyze`
-- [Auto-Fix with Refine](/docs/guides/auto-fixing/): Automated fix loop
 - [Agent Skills](/docs/guides/agent-skills/): Review and fix from within an
     agent session

@@ -103,17 +103,9 @@ type ClientInterface interface {
 	GetHealth(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResponse, error)
 	GetHealthWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResp, error)
 
-	// MarkJobApplied Mark a fix job as applied
-	MarkJobApplied(ctx context.Context, options *MarkJobAppliedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobAppliedResponse, error)
-	MarkJobAppliedWithResponse(ctx context.Context, options *MarkJobAppliedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobAppliedResp, error)
-
 	// CancelJob Cancel a queued or running job
 	CancelJob(ctx context.Context, options *CancelJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelJobResponse, error)
 	CancelJobWithResponse(ctx context.Context, options *CancelJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelJobResp, error)
-
-	// CreateFixJob Create a background fix job
-	CreateFixJob(ctx context.Context, options *CreateFixJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateFixJobResponse, error)
-	CreateFixJobWithResponse(ctx context.Context, options *CreateFixJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateFixJobResp, error)
 
 	// GetJobInvocations Get locally recorded agent invocations for a supplied review
 	GetJobInvocations(ctx context.Context, options *GetJobInvocationsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetJobInvocationsResponse, error)
@@ -126,14 +118,6 @@ type ClientInterface interface {
 	// GetJobOutput Get or stream in-memory job output
 	GetJobOutput(ctx context.Context, options *GetJobOutputRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
 	GetJobOutputWithResponse(ctx context.Context, options *GetJobOutputRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetJobOutputResp, error)
-
-	// GetJobPatch Get a stored fix patch
-	GetJobPatch(ctx context.Context, options *GetJobPatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
-	GetJobPatchWithResponse(ctx context.Context, options *GetJobPatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetJobPatchResp, error)
-
-	// MarkJobRebased Mark a fix job as rebased
-	MarkJobRebased(ctx context.Context, options *MarkJobRebasedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobRebasedResponse, error)
-	MarkJobRebasedWithResponse(ctx context.Context, options *MarkJobRebasedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobRebasedResp, error)
 
 	// RerunJob Re-enqueue a completed or failed job
 	RerunJob(ctx context.Context, options *RerunJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RerunJobResponse, error)
@@ -186,6 +170,10 @@ type ClientInterface interface {
 	// BackfillVerdicts Backfill legacy review verdicts
 	BackfillVerdicts(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*BackfillVerdictsResponse, error)
 	BackfillVerdictsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*BackfillVerdictsResp, error)
+
+	// GetPanelComment Render a finished panel as a pull request comment
+	GetPanelComment(ctx context.Context, options *GetPanelCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPanelCommentResponse, error)
+	GetPanelCommentWithResponse(ctx context.Context, options *GetPanelCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPanelCommentResp, error)
 
 	// EnqueueSuppliedPanel Review a committed revision with caller-supplied panel prompts and policy
 	EnqueueSuppliedPanel(ctx context.Context, options *EnqueueSuppliedPanelRequestOptions, reqEditors ...runtime.RequestEditorFn) (*EnqueueSuppliedPanelResponse, error)
@@ -1583,70 +1571,6 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...runtime.RequestEdi
 	return responseParser(ctx, resp)
 }
 
-// MarkJobApplied Mark a fix job as applied
-func (c *Client) MarkJobApplied(ctx context.Context, options *MarkJobAppliedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobAppliedResponse, error) {
-	var err error
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/applied",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*MarkJobAppliedResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(MarkJobAppliedErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "MarkJobAppliedErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(MarkJobAppliedResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "MarkJobAppliedResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/applied")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
 // CancelJob Cancel a queued or running job
 func (c *Client) CancelJob(ctx context.Context, options *CancelJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelJobResponse, error) {
 	var err error
@@ -1705,70 +1629,6 @@ func (c *Client) CancelJob(ctx context.Context, options *CancelJobRequestOptions
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/cancel")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// CreateFixJob Create a background fix job
-func (c *Client) CreateFixJob(ctx context.Context, options *CreateFixJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateFixJobResponse, error) {
-	var err error
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/fix",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*CreateFixJobResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 201 {
-			target := new(CreateFixJobErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "CreateFixJobErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(CreateFixJobResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "CreateFixJobResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/fix")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -1977,138 +1837,6 @@ func (c *Client) GetJobOutput(ctx context.Context, options *GetJobOutputRequestO
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/output")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// GetJobPatch Get a stored fix patch
-func (c *Client) GetJobPatch(ctx context.Context, options *GetJobPatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
-	var err error
-
-	queryEncoding := map[string]runtime.QueryEncoding{
-		"job_id": {Style: "form", Explode: &[]bool{false}[0]},
-	}
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:    c.apiClient.GetBaseURL() + "/api/job/patch",
-		Method:        "GET",
-		Options:       options,
-		QueryEncoding: queryEncoding,
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*struct{}, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(GetJobPatchErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "GetJobPatchErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(struct{})
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "struct{}",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/patch")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// MarkJobRebased Mark a fix job as rebased
-func (c *Client) MarkJobRebased(ctx context.Context, options *MarkJobRebasedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MarkJobRebasedResponse, error) {
-	var err error
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/rebased",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*MarkJobRebasedResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(MarkJobRebasedErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "MarkJobRebasedErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(MarkJobRebasedResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "MarkJobRebasedResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/job/rebased")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -2960,6 +2688,74 @@ func (c *Client) BackfillVerdicts(ctx context.Context, reqEditors ...runtime.Req
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/maintenance/verdicts/backfill")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetPanelComment Render a finished panel as a pull request comment
+func (c *Client) GetPanelComment(ctx context.Context, options *GetPanelCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPanelCommentResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"panel_run": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/panel/comment",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetPanelCommentResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(GetPanelCommentErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "GetPanelCommentErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(GetPanelCommentResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "GetPanelCommentResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/panel/comment")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

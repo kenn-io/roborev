@@ -11,7 +11,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/kata"
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/reports"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 	findingKataMaxConcurrency = 2
 )
 
-type findingKataReader func(context.Context, storage.FindingKataSource) (storage.FindingKataReview, error)
+type findingKataReader func(context.Context, reports.FindingKataSource) (reports.FindingKataReview, error)
 
 // findingKataProbe caches one schema discovery result across reporting periods
 // within a single summary or insights invocation.
@@ -31,10 +31,10 @@ type findingKataProbe struct {
 func (s *Server) findingStatsWithBudget(
 	ctx, budgetCtx context.Context,
 	probe *findingKataProbe,
-	opts storage.SummaryOptions,
+	opts reports.SummaryOptions,
 	group string,
-) (*storage.FindingStats, error) {
-	stats, err := s.db.GetFindingStats(ctx, opts, group)
+) (*reports.FindingStats, error) {
+	stats, err := reports.GetFindingStats(ctx, s.db, opts, group)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func (s *Server) findingStatsWithBudget(
 	return stats, nil
 }
 
-func (s *Server) enrichFindingStats(ctx context.Context, stats *storage.FindingStats) error {
+func (s *Server) enrichFindingStats(ctx context.Context, stats *reports.FindingStats) error {
 	budgetCtx, cancel := context.WithTimeout(ctx, findingKataReadBudget)
 	defer cancel()
 	return s.enrichFindingStatsWithBudget(ctx, budgetCtx, &findingKataProbe{}, stats)
@@ -57,7 +57,7 @@ func (s *Server) kataEnabled() bool {
 func (s *Server) enrichFindingStatsWithBudget(
 	ctx, budgetCtx context.Context,
 	probe *findingKataProbe,
-	stats *storage.FindingStats,
+	stats *reports.FindingStats,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -72,9 +72,9 @@ func (s *Server) enrichFindingStatsWithBudget(
 	if len(sources) == 0 {
 		return nil
 	}
-	var localResults []storage.FindingKataReview
-	var knownSources []storage.FindingKataSource
-	var syncedSources []storage.FindingKataSource
+	var localResults []reports.FindingKataReview
+	var knownSources []reports.FindingKataSource
+	var syncedSources []reports.FindingKataSource
 	if s.findingKataReader != nil {
 		knownSources = sources
 	} else {
@@ -85,7 +85,7 @@ func (s *Server) enrichFindingStatsWithBudget(
 			case src.Synced:
 				syncedSources = append(syncedSources, src)
 			default:
-				localResults = append(localResults, storage.FindingKataReview{Source: src, Complete: true})
+				localResults = append(localResults, reports.FindingKataReview{Source: src, Complete: true})
 			}
 		}
 	}
@@ -100,7 +100,7 @@ func (s *Server) enrichFindingStatsWithBudget(
 	}
 	if reader == nil {
 		for _, src := range remoteSources {
-			localResults = append(localResults, storage.FindingKataReview{Source: src, Unavailable: true})
+			localResults = append(localResults, reports.FindingKataReview{Source: src, Unavailable: true})
 		}
 		stats.ApplyKata(localResults)
 		return nil
@@ -139,7 +139,7 @@ func (s *Server) resolveFindingKataReader(
 		}
 		return nil, nil
 	}
-	reader := func(readCtx context.Context, source storage.FindingKataSource) (storage.FindingKataReview, error) {
+	reader := func(readCtx context.Context, source reports.FindingKataSource) (reports.FindingKataReview, error) {
 		return s.readLiveFindingKata(readCtx, apiClient, source)
 	}
 	if probe != nil {
@@ -151,24 +151,24 @@ func (s *Server) resolveFindingKataReader(
 func (s *Server) readLiveFindingKata(
 	ctx context.Context,
 	apiClient *kata.APIClient,
-	source storage.FindingKataSource,
-) (storage.FindingKataReview, error) {
+	source reports.FindingKataSource,
+) (reports.FindingKataReview, error) {
 	reviewID, err := uuid.Parse(source.ReviewUUID) //nolint:forbidigo // Storage finding review UUID string boundary.
 	if err != nil {
-		return storage.FindingKataReview{Source: source, Stale: true}, nil
+		return reports.FindingKataReview{Source: source, Stale: true}, nil
 	}
 	lookup, err := s.findReviewIssue(ctx, apiClient, source.JobID, reviewID, false)
 	if err != nil {
 		if errors.Is(err, kata.ErrConflict) {
-			return storage.FindingKataReview{Source: source, Stale: true}, nil
+			return reports.FindingKataReview{Source: source, Stale: true}, nil
 		}
-		return storage.FindingKataReview{}, err
+		return reports.FindingKataReview{}, err
 	}
 	if lookup.deletedPin || lookup.shown == nil {
-		return storage.FindingKataReview{Source: source, Complete: true}, nil
+		return reports.FindingKataReview{Source: source, Complete: true}, nil
 	}
 	if raw, ok := lookup.shown.Issue.Metadata[kata.MetaReviewUUID].(string); ok && raw != "" && !strings.EqualFold(raw, source.ReviewUUID) {
-		return storage.FindingKataReview{Source: source, Stale: true}, nil
+		return reports.FindingKataReview{Source: source, Stale: true}, nil
 	}
 	comments := lookup.shown.Comments
 	var authorRootEditedAfterCutoff *time.Time
@@ -192,17 +192,17 @@ func (s *Server) readLiveFindingKata(
 	truncated := lookup.shown.CommentsTruncated != nil && *lookup.shown.CommentsTruncated
 	analysis := kata.AnalyzeThread(reviewID, source.FindingCount, lookup.shown.Issue, comments, truncated)
 	if analysis.Truncated {
-		return storage.FindingKataReview{Source: source, Complete: false}, nil
+		return reports.FindingKataReview{Source: source, Complete: false}, nil
 	}
 	if analysis.FindingCount != source.FindingCount {
-		return storage.FindingKataReview{Source: source, Stale: true}, nil
+		return reports.FindingKataReview{Source: source, Stale: true}, nil
 	}
 
-	findings := make([]storage.FindingKataFinding, 0, len(analysis.Roots))
+	findings := make([]reports.FindingKataFinding, 0, len(analysis.Roots))
 	for _, root := range analysis.Roots {
 		if root.State == "missing" {
 			if authorRootEditedAfterCutoff != nil {
-				findings = append(findings, storage.FindingKataFinding{
+				findings = append(findings, reports.FindingKataFinding{
 					Index:    root.Position,
 					EditedAt: authorRootEditedAfterCutoff,
 				})
@@ -210,16 +210,16 @@ func (s *Server) readLiveFindingKata(
 			continue
 		}
 		if root.State != "complete" {
-			findings = append(findings, storage.FindingKataFinding{
+			findings = append(findings, reports.FindingKataFinding{
 				Index:    root.Position,
 				EditedAt: authorRootEditedAfterCutoff,
 			})
 			continue
 		}
-		replies := make([]storage.FindingKataReply, 0, len(root.Replies))
+		replies := make([]reports.FindingKataReply, 0, len(root.Replies))
 		for _, rep := range root.Replies {
 			decoded := kata.DecodeCommentBody(rep.Kind, rep.Body)
-			replies = append(replies, storage.FindingKataReply{
+			replies = append(replies, reports.FindingKataReply{
 				UID:           rep.UID,
 				TargetUID:     rep.ReplyToUID,
 				Author:        rep.Author,
@@ -239,7 +239,7 @@ func (s *Server) readLiveFindingKata(
 			rootCreatedAt = root.Comment.CreatedAt
 			rootEditedAt = root.Comment.EditedAt
 		}
-		findings = append(findings, storage.FindingKataFinding{
+		findings = append(findings, reports.FindingKataFinding{
 			Index:        root.Position,
 			RootUID:      root.UID,
 			CreatedAt:    rootCreatedAt,
@@ -248,27 +248,27 @@ func (s *Server) readLiveFindingKata(
 			Replies:      replies,
 		})
 	}
-	return storage.FindingKataReview{Source: source, Complete: true, Findings: findings}, nil
+	return reports.FindingKataReview{Source: source, Complete: true, Findings: findings}, nil
 }
 
 // readFindingKata reads sources under the caller-provided shared budgetCtx with
 // bounded concurrency. Workers honor cancellation and are joined before return.
-func readFindingKata(ctx, budgetCtx context.Context, sources []storage.FindingKataSource, reader findingKataReader) ([]storage.FindingKataReview, error) {
+func readFindingKata(ctx, budgetCtx context.Context, sources []reports.FindingKataSource, reader findingKataReader) ([]reports.FindingKataReview, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	seen := make(map[string]bool, len(sources))
-	unique := make([]storage.FindingKataSource, 0, len(sources))
+	unique := make([]reports.FindingKataSource, 0, len(sources))
 	for _, source := range sources {
 		if !seen[source.ReviewUUID] {
 			seen[source.ReviewUUID] = true
 			unique = append(unique, source)
 		}
 	}
-	results := make([]storage.FindingKataReview, len(unique))
+	results := make([]reports.FindingKataReview, len(unique))
 	jobs := make(chan int, len(unique))
 	for i, source := range unique {
-		results[i] = storage.FindingKataReview{Source: source, Unavailable: true}
+		results[i] = reports.FindingKataReview{Source: source, Unavailable: true}
 		jobs <- i
 	}
 	close(jobs)

@@ -56,7 +56,7 @@ The first available agent is used unless you specify one explicitly.
 ```bash
 roborev review --agent claude-code <sha>
 roborev run --agent codex "Explain this code"
-roborev refine --agent gemini
+roborev analyze refactor --agent gemini src/
 ```
 
 ### Per-Repository
@@ -79,7 +79,7 @@ You can override the default model for any agent using the `--model` flag:
 
 ```bash
 roborev review --model gpt-4.1 <sha>
-roborev refine --model claude-sonnet-4-20250514
+roborev run --model claude-sonnet-4-20250514 "Explain this code"
 ```
 
 ### Model Format by Agent
@@ -246,9 +246,34 @@ print mode soft-denies tool calls that would need a permission confirmation
 instead of silently auto-approving them. A review can hit this on the model's
 first tool call, usually a file read or terminal command. In that case, `agy`
 exits successfully without producing a review. Roborev marks the job failed,
-retries it, then uses a configured backup agent if one is available. Before each
-non-agentic review, roborev automatically merges the required allow-rules into
+retries it, then uses a configured backup agent if one is available.
+
+**agy 1.6.5 and later.** Roborev passes the permissions for each non-agentic
+review through `--settings`, which applies to that run only. It does not change
 `~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["read_file(*)"],
+    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(*)"]
+  }
+}
+```
+
+The review uses agy's own file tools and cannot run shell commands, write files,
+or call MCP tools, even if your saved settings allow them. Roborev adds your
+saved permission rules to this object, because agy would otherwise ignore them
+for the run. Your own `deny` and `ask` rules therefore still apply. If roborev
+cannot parse the saved settings file, the review fails with the parse error.
+These versions also support [rebuttals](../guides/responding-to-reviews.md).
+
+Earlier roborev releases added allow-rules to the saved file. Roborev does not
+remove them. If you did not add them yourself, you can delete the rules listed
+below.
+
+**Older agy versions.** Before each non-agentic review, roborev merges these
+allow-rules into `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
 {
@@ -285,9 +310,8 @@ not confined to agy's scratch directory. Avoid `command(*)` and
 unaffected by this merge because `--dangerously-skip-permissions` auto-approves
 all tools.
 
-Roborev does not currently provide an opt-out for the automatic settings merge
-when using `agy`. To avoid Antigravity's global settings and unsandboxed review
-path, pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
+To stop the automatic settings merge, upgrade `agy` to 1.6.5 or later. You can
+also pin the legacy CLI with `gemini_cmd = "gemini"` in your config, or choose
 another agent.
 
 A configured model reaches `agy` as `--model`. Use the names `agy models` lists,
@@ -359,11 +383,11 @@ both modes:
 |-------|-------------|--------------|
 | Codex | `--sandbox read-only`, with Codex hooks off | `--dangerously-bypass-approvals-and-sandbox` |
 | Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
-| Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
+| Gemini (Antigravity) | `--settings` that allows file reads and denies commands, writes, and MCP (agy 1.6.5 or later); see [permissions](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
 | Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
 | Cursor | `--mode plan` | `--force` |
-| OpenCode | No permission flags | No permission flags |
+| OpenCode | `--agent plan` | No permission flags |
 | Droid | `--auto low`, which permits file edits | `--auto medium` |
 | Kilo | No permission flags | `--auto` |
 | Kiro | No permission flags | `--trust-all-tools` |
@@ -389,7 +413,9 @@ The Codex backend can run agentic jobs inside nono. This is an internal API for
 callers that supply a job directory, read-only paths, an explicit environment, a
 memory cap in bytes, and a host Codex login file. The CI checker uses this API
 when
-[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting).
+[`ci.check` is enabled](/docs/integrations/github/#checking-findings-before-posting),
+and CI reviewers and synthesis use it when
+[`ci.sandbox_reviews` is enabled](/docs/integrations/github/#sandboxing-ci-reviews).
 
 The job can write its work directory and read the caller's read-only paths plus
 nono's default system paths. Keep the Git directory outside the work directory
@@ -411,8 +437,8 @@ Host requirements:
 - A systemd user manager reachable through `XDG_RUNTIME_DIR` and, when needed,
     `DBUS_SESSION_BUS_ADDRESS`. Each run uses a scope with the caller's
     `MemoryMax` and `MemorySwapMax=0`.
-- A Codex login file with `tokens.access_token`, by default in the host's
-    `CODEX_HOME` or `~/.codex`.
+- A Codex login file with a ChatGPT login or an OpenAI API key, by default in
+    the host's `CODEX_HOME` or `~/.codex`.
 - `/bin/sh` for the scope launcher.
 - Bash, cat, touch, and rm under `/bin`, plus `/usr/bin/python3`, for the
     self-check.
@@ -425,11 +451,11 @@ unenforceable policy stops the run before Codex starts.
 Codex runs in agentic mode with a private `CODEX_HOME`. By default, it is inside
 the job directory. When log retention is enabled, it is inside the configured
 log directory. Its provider uses nono's credential route. The nono supervisor
-reads the host login on demand and injects the access token into model requests.
-The job sees only a placeholder key and a loopback URL. Only `POST /responses`
-to the Codex upstream goes out. The configuration file contains provider
-settings. Web search is disabled. The host login and user D-Bus stay outside the
-sandbox. Planning refuses this agentic mode.
+reads the host login on demand and injects its access token or API key into
+model requests. The job sees only a placeholder key and a loopback URL. Only
+`POST /responses` to the Codex upstream goes out. The configuration file
+contains provider settings. Web search is disabled. The host login and user
+D-Bus stay outside the sandbox. Planning refuses this agentic mode.
 
 Tests that start a loopback server, such as `httptest.NewServer`, fail inside
 this sandbox. Run `make test-sandbox-integration` with nono and Codex on PATH to
@@ -451,7 +477,9 @@ use Pi's default tools, including `bash`, `edit`, and `write`.
 
 Roborev appends the managed allowlist after `[agent.pi].launch_args`, so a
 duplicate `--tools` option in global configuration does not replace the review
-restriction.
+restriction. Non-agentic Pi reviews also load a temporary containment extension
+(`--extension`) that rejects `read`, `grep`, `find`, and `ls` calls whose paths
+or symlinks resolve outside the review checkout.
 
 ## Muse Code
 
@@ -463,25 +491,23 @@ selected.
 
 Requires Muse Code 1.4.10 or later; the flags were verified against 1.4.10.
 
-Reviews and planning pass `-c 'run.toolset=["read_file","search"]'` to allow
-only native file reads and searches, excluding write, shell, web, MCP, and
-workflow tools regardless of saved Muse permissions. Reviews and planning don't
-start MCP servers. Fix and refine pass `--yolo`. Setting
-`allow_unsafe_agents = true` also enables that mode for reviews. Planning always
-uses the read-only allowlist. Reviews and planning also pass `-c 'hooks={}'` and
-`-c managed_hooks_path=null` to clear user and managed hooks for the run.
-Reviews and planning set `HOME` and `USERPROFILE` to one temporary home, with
-private `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and temp
-(`TMPDIR`, `TMP`, `TEMP`) directories under it. Muse's `auth.json` is copied,
-and a login Muse renews during the run is saved back if the original credentials
-are unchanged and no other Muse process holds the login lock. Its
-`settings.json` is copied with `mcpServers` and `mcp_servers` removed; only
-settings schema version 1 is accepted. Saved workspace trust and installed user
-plugins are excluded, so trusted project `.muse/hooks.json` hooks and user
-plugin hooks don't run. The `--no-foreign-personal-context` flag also excludes
-foreign personal rules and skills, including configured foreign roots. Muse's
-bundled plugins remain available. Agentic runs inherit your environment and
-plugins.
+Reviews pass `-c 'run.toolset=["read_file","search"]'` to allow only native file
+reads and searches, excluding write, shell, web, MCP, and workflow tools
+regardless of saved Muse permissions. Reviews don't start MCP servers. Agentic
+runs pass `--yolo`. Setting `allow_unsafe_agents = true` also enables that mode
+for reviews. Reviews also pass `-c 'hooks={}'` and `-c managed_hooks_path=null`
+to clear user and managed hooks for the run. Reviews set `HOME` and
+`USERPROFILE` to one temporary home, with private `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME`, and temp (`TMPDIR`, `TMP`, `TEMP`)
+directories under it. Muse's `auth.json` is copied, and a login Muse renews
+during the run is saved back if the original credentials are unchanged and no
+other Muse process holds the login lock. Its `settings.json` is copied with
+`mcpServers` and `mcp_servers` removed; only settings schema version 1 is
+accepted. Saved workspace trust and installed user plugins are excluded, so
+trusted project `.muse/hooks.json` hooks and user plugin hooks don't run. The
+`--no-foreign-personal-context` flag also excludes foreign personal rules and
+skills, including configured foreign roots. Muse's bundled plugins remain
+available. Agentic runs inherit your environment and plugins.
 
 The private home has only been verified on Linux; macOS Muse normally stores
 login credentials in Keychain. If a macOS review can't find saved credentials,
@@ -537,10 +563,10 @@ on an older release:
 - 19.5.1 is the first release with `--output-schema`, which roborev needs for
     every review, including built-in review types.
 
-Fix and refine use omp's default tools with `--approval-mode yolo`, whatever
+Agentic runs use omp's default tools with `--approval-mode yolo`, whatever
 approval mode your omp settings choose. Per-tool `deny` rules and restricted
 folders in those settings still apply. Setting `allow_unsafe_agents = true` also
-enables that mode for reviews. Planning always uses the read-only allowlist.
+enables that mode for reviews.
 
 roborev passes `--model` only when it has a model configured; otherwise, omp
 uses its own default. omp matches a bare model name fuzzily; `provider/model`
@@ -580,12 +606,11 @@ exits with status 4, which means it has no valid result, or when the model sent
 its result in sections: omp assembles sections only in its text output, which
 roborev does not read.
 
-omp resumes sessions with `--resume`. roborev uses this for branch session
-reuse, `roborev fix` (its commit retry and `--resume` across calls), and
-rebuttals.
+omp resumes sessions with `--resume`. roborev uses this for branch session reuse
+and rebuttals.
 
-For branch session reuse and `roborev fix`, roborev starts a fresh omp session
-instead of resuming when either of these holds:
+For branch session reuse, roborev starts a fresh omp session instead of resuming
+when either of these holds:
 
 - The session was recorded in another checkout. omp resumes a session in the
     directory where it was recorded and ignores `--cwd`, so resuming would run
@@ -597,8 +622,6 @@ instead of resuming when either of these holds:
 
 A rebuttal must continue the review's own session, so roborev refuses it with a
 400 error in either case, before saving your explanation or queuing a job.
-`roborev fix --resume` prints one warning that omp cannot resume the session and
-runs a fresh session.
 
 ## Grok Build
 
@@ -646,7 +669,7 @@ grok --no-auto-update --output-format streaming-json \
   --prompt-file <path>
 ```
 
-Agentic mode (`roborev fix` / `allow_unsafe_agents` / job `agentic`):
+Agentic mode (`analyze --fix` / `allow_unsafe_agents` / job `agentic`):
 
 ```bash
 grok --no-auto-update --output-format streaming-json --always-approve \

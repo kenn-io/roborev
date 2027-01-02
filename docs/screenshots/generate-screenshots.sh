@@ -2,7 +2,7 @@
 # Runs inside the Docker container. Drives tmux + freeze to produce SVG screenshots.
 set -euo pipefail
 
-OUTPUT_DIR="${1:-/output}"
+OUTPUT_DIR="${1:-/tmp/output}"
 FREEZE_CFG="/screenshots/freeze.json"
 SESSION="rr"
 CAPTURED=0
@@ -37,14 +37,12 @@ wait_until() {
     done
 }
 
-# --- Ensure tasks are disabled (default for most users) ---
 # This script runs inside a Docker container with an ephemeral
 # ROBOREV_DATA_DIR, so --global only affects the container's config.
 if [[ -z "${ROBOREV_DATA_DIR:-}" ]]; then
     echo "ERROR: ROBOREV_DATA_DIR must be set (this script runs inside Docker)"
     exit 1
 fi
-roborev config set advanced.tasks_enabled false --global
 roborev config set web.listen "127.0.0.1:7374" --global
 
 # --- Start tmux session (large enough for the split-screen hero) ---
@@ -218,7 +216,7 @@ fi
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
-npx playwright test --config /screenshots/playwright.config.ts --reporter=list
+npx playwright test --config /screenshots/playwright.config.ts --output /tmp/test-results --reporter=list
 CAPTURED=$((CAPTURED + 3))
 
 # Cleanup

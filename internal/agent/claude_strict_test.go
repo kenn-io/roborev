@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -32,10 +33,11 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 		`"tools":["Read","Glob","Grep","StructuredOutput","mcp__sources__read","mcp__sources__find"],` +
 		`"mcp_servers":[{"name":"sources","status":"connected"}]}`
 	mock := mockAgentCLI(t, MockCLIOpts{
-		HelpOutput:  claudeStrictHelp,
-		CaptureArgs: true,
-		CaptureEnv:  true,
-		StdoutLines: []string{initLine, `{"type":"result","result":"{\"findings\":[]}"}`},
+		HelpOutput:   claudeStrictHelp,
+		CaptureArgs:  true,
+		CaptureStdin: true,
+		CaptureEnv:   true,
+		StdoutLines:  []string{initLine, `{"type":"result","result":"{\"findings\":[]}"}`},
 	})
 	userDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
@@ -75,9 +77,12 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 	// the repo through a symlink shows whether PWD was set to the repo.
 	repo := filepath.Join(t.TempDir(), "repo-link")
 	require.NoError(t, os.Symlink(t.TempDir(), repo))
-	out, err := strict.ReviewWithSchema(t.Context(), repo, "HEAD", "prompt", jsontext.Value(`{"type":"object"}`), nil)
+	out, err := strict.ReviewWithSchema(t.Context(), repo, "HEAD", "Review @../file", jsontext.Value(`{"type":"object"}`), nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"findings":[]}`, string(out))
+	stdin, err := os.ReadFile(mock.StdinFile)
+	require.NoError(t, err)
+	assert.Equal(t, `Review \@../file`, string(stdin))
 	assert.Contains(t, readMockEnv(t, mock.EnvFile), "PWD="+repo)
 	assert.Equal(t, []string{
 		"-p", "--verbose", "--output-format", "stream-json",
@@ -233,7 +238,7 @@ func TestClaudeStrictReviewReportsPolicyErrorWhenStopped(t *testing.T) {
 	require.NoError(t, os.WriteFile(helpFile, []byte(claudeStrictHelp), 0o600))
 	// The CLI is still running when the review stops it, so the run also fails
 	// with a canceled context. The review must report the policy error instead.
-	cmd := writeTempCommand(t, `#!/bin/sh
+	cmd := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --help) cat "`+helpFile+`"; exit 0;; esac
 echo '{"type":"system","subtype":"init","permissionMode":"dontAsk","tools":["Read","Glob","Grep","Bash"],"mcp_servers":[]}'
 exec sleep 60

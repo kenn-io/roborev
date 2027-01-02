@@ -25,7 +25,7 @@ roborev tui --branch=feature-x      # Pre-filter to specific branch
 |------|-------------|
 | `--repo [path]` | Lock filter to a repo. Without a value, resolves to the current repo. |
 | `--branch [name]` | Lock filter to a branch. Without a value, resolves to the current branch. |
-| `--no-quit` | Suppress keyboard quit (`q`) in queue and tasks views. Useful for managed TUI instances controlled externally. The `quit` control socket command still works. |
+| `--no-quit` | Suppress keyboard quit (`q`) in the queue. Useful for managed TUI instances controlled externally. The `quit` control socket command still works. |
 | `--control-socket <path>` | Custom path for the control socket (default: `~/.roborev/tui.{PID}.sock`). |
 
 When set via flags, the filter is locked and cannot be changed in the TUI. This
@@ -56,9 +56,7 @@ branch.
 | `x` | Cancel running/queued job |
 | `r` | Rerun completed/failed/canceled job with its stored agent |
 | `R` | Choose another available agent, then rerun an ordinary terminal job |
-| `F` | Launch fix job (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
-| `T` | Switch to Tasks view (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
-| `o` | Column options (reorder, toggle visibility) and the Tasks workflow switch |
+| `o` | Column options (reorder, toggle visibility) |
 | `f` | Open filter (repo/branch tree) |
 | `b` | Open filter with branches expanded |
 | `h` | Toggle hide closed/failed/canceled |
@@ -81,9 +79,9 @@ review.
 Panel reviews appear as one synthesis parent row by default. The parent row
 shows live progress while member reviewers run and a compact member summary
 after completion. Expand the row to inspect individual member jobs. Close,
-cancel, rerun, or fix the panel from the parent row, not from a member row.
-Panel reruns keep their configured members, so use `r` on the synthesis parent.
-The alternate-agent picker does not open for panel rows or experiment-attributed
+cancel, or rerun the panel from the parent row, not from a member row. Panel
+reruns keep their configured members, so use `r` on the synthesis parent. The
+alternate-agent picker does not open for panel rows or experiment-attributed
 jobs.
 
 When a newer Roborev version is available, the queue banner points to the
@@ -93,10 +91,10 @@ refresh. Roborev caches the notes in its local SQLite database. It checks GitHub
 again after one hour and uses GitHub's cache validator so edited notes replace
 the saved copy.
 
-Navigation shortcuts also work in the review, prompt, commit message, help, log,
-patch, release-notes and task views. `Ctrl-P`/`Ctrl-N` match the up/down arrows,
-`u`/`d` move one visible page, `g` or `gg` jumps to the top, and `G` jumps to
-the bottom. In the queue, bottom means the last currently loaded visible row;
+Navigation shortcuts also work in the review, prompt, commit message, help, log
+and release-notes views. `Ctrl-P`/`Ctrl-N` match the up/down arrows, `u`/`d`
+move one visible page, `g` or `gg` jumps to the top, and `G` jumps to the
+bottom. In the queue, bottom means the last currently loaded visible row;
 reaching it can fetch another page of older jobs. Text inputs keep printable
 shortcuts as text. In the filter tree, use `Ctrl-P`/`Ctrl-N` to navigate while
 typing a search. Existing `j`/`k` review and prompt shortcuts continue to move
@@ -132,11 +130,11 @@ because mouse capture is released there for text selection.
 Press `L` to lock the stacked or split preference for the TUI session. To start
 every session with one, set `[tui] layout` to `stacked` or `split` in
 `~/.roborev/config.toml`. A split preference falls back to stacked when the
-terminal is too small and returns when it grows again. Prompt, comment, help,
-log, and task screens remain full-screen. When the side-by-side queue is too
-narrow for every column, it drops the rightmost ones first but keeps Status and
-P/F, so you can still see which reviews failed. If you change the column order,
-Status and P/F can drop too.
+terminal is too small and returns when it grows again. Prompt, comment, help and
+log screens remain full-screen. When the side-by-side queue is too narrow for
+every column, it drops the rightmost ones first but keeps Status and P/F, so you
+can still see which reviews failed. If you change the column order, Status and
+P/F can drop too.
 
 ## Queue Pause
 
@@ -222,7 +220,8 @@ Outside a checkout, it shows every repo.
 - `filter_repo = false` in the `[tui]` section turns off the repository filter.
 - `filter_branch = false` in the `[tui]` section turns off the branch filter.
 - Auto-filters can be cleared with `Esc`.
-- CLI flags (`--repo`, `--branch`) take priority and lock the filter.
+- CLI flags (`--repo`, `--branch`) take priority and lock the filter. `Esc`
+    skips locked filters.
 
 To show all repositories and branches at startup, add this to
 `~/.roborev/config.toml`:
@@ -261,17 +260,16 @@ view when the terminal fits.
 
 ## Column Customization
 
-Press `o` in the queue or tasks view to open the column options modal. From
-there you can reorder columns or toggle their visibility.
+Press `o` in the queue to open the column options modal. From there you can
+reorder columns or toggle their visibility.
 
-Custom column order is saved to `column_order` (queue) and `task_column_order`
-(tasks) in `~/.roborev/config.toml`. Hidden columns are saved to
-`hidden_columns`, which accepts these names: `ref`, `branch`, `repo`, `agent`,
-`review_type`, `queued`, `elapsed`, `status`, `pf`, `closed`, `session_id`,
-`requested_model`, `requested_provider`, `cost`, `reasoning`, `findings`. When
-`hidden_columns` is not set, the Session, Req Model, and Req Provider columns
-are hidden by default. To show separator lines between columns, set
-`column_borders = true`.
+Custom column order is saved to `column_order` in `~/.roborev/config.toml`.
+Hidden columns are saved to `hidden_columns`, which accepts these names: `ref`,
+`branch`, `repo`, `agent`, `review_type`, `queued`, `elapsed`, `status`, `pf`,
+`closed`, `session_id`, `requested_model`, `requested_provider`, `cost`,
+`reasoning`, `findings`. When `hidden_columns` is not set, the Session, Req
+Model, and Req Provider columns are hidden by default. To show separator lines
+between columns, set `column_borders = true`.
 
 The Findings column is visible by default. It shows Critical and High findings
 together, followed by Medium and Low, for example `1/2/0`. Structured review
@@ -350,34 +348,14 @@ Press `Enter` on a job to view its review.
 | `e` | Expand or collapse hidden findings |
 | `x` | Cancel running/queued job |
 | `r` | Rerun completed/failed/canceled job with its stored agent |
-| `F` | Open inline fix panel (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
 | `l` | View job log |
 | `p` | Switch between review/prompt |
 | `m` | View commit message |
 | `?` | Show all commands |
 | `Esc`, `q` | Back to queue |
 
-In the inline fix panel, press `Ctrl+P` to toggle **Plan first**, then `Enter`
-to submit. Planning runs in a separate disposable worktree and stores its text
-before implementation starts. Completed results show Plan and Implementation
-sections. The toggle resets when you submit or close the panel.
-
-## Background Tasks
-
-The TUI includes an optional workflow for running fix jobs, applying patches,
-and rebasing directly from the terminal. This is disabled by default. To enable
-it, set `tasks_enabled = true` under the `[advanced]` section in
-`~/.roborev/config.toml`, or turn on Tasks workflow in the options menu (`o`),
-which changes the same setting.
-
-See [Background Tasks](/docs/advanced/background-tasks/) for the full reference.
-
-!!! note
-
-    Most users should address review findings from their coding agent session using
-    [`/roborev-fix`](/docs/guides/agent-skills/) or
-    [`roborev fix`](/docs/commands/#fixing-reviews). The background tasks workflow
-    is intended for users who prefer to manage fixes entirely within the TUI.
+To fix findings, run [`/roborev-fix`](/docs/guides/agent-skills/) in your coding
+agent, or press `y` to copy the review and paste it there.
 
 ## Prompt View
 
@@ -529,8 +507,8 @@ The TUI is designed around a review, address, close cycle:
 1. Run `roborev tui` to open the interface
 1. Navigate to open reviews needing attention
 1. Press `Enter` to read the full review
-1. Address the findings: copy the review (`y`) into your agent, use
-    `/roborev-fix`, or run `roborev fix`
+1. Address the findings: copy the review (`y`) into your agent or use
+    `/roborev-fix`
 1. Press `a` to mark the review as closed
 1. Use `h` to hide closed items and focus on what remains
 
@@ -564,7 +542,7 @@ identity. External tools can read this file to discover running TUI instances.
 | `clear-filter` | Set `repo` or `branch` to `true` in `params` to clear that filter. Omit `params` or send `{}` to clear both. If a filter it would clear was set with `--repo` or `--branch` at startup, the command returns an error and clears neither. |
 | `set-hide-closed` | Toggle hide-closed state |
 | `select-job` | Select a job by ID (rejects jobs hidden by filters) |
-| `set-view` | Switch between `queue` and `tasks` views |
+| `set-view` | Return to the `queue` view |
 | `close-review` | Toggle closed state for a job |
 | `cancel-job` | Cancel a running or queued job |
 | `rerun-job` | Rerun a completed, failed, or canceled job with its stored agent |

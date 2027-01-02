@@ -2,7 +2,6 @@
 package daemonlog
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/textcut"
 )
 
 // MaxBytes is the size at which the daemon log rotates.
@@ -147,7 +147,7 @@ func (w *daemonLogFile) Write(p []byte) (int, error) {
 	length := len(p)
 	if int64(length) > w.maxBytes {
 		const marker = "[truncated]\n"
-		p = append(bytes.Clone(p[:w.maxBytes-int64(len(marker))]), marker...)
+		p = []byte(textcut.PrefixBytes(string(p), int(w.maxBytes)-len(marker)) + marker)
 	}
 	if w.size+int64(len(p)) > w.maxBytes {
 		err := w.file.Close()

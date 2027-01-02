@@ -312,10 +312,10 @@ func roborevBranchReviewTokens(tokens []string) bool {
 		tokens[1] == "review" && tokens[2] == "--from-skill" && tokens[3] == "--branch" && tokens[4] == "--wait"
 }
 
-// roborevCountedPaths mirrors the CLI's counted command paths (cmd/roborev cli_use.go) without the leading "roborev".
+// roborevCountedPaths mirrors the CLI's counted command paths (cmd/roborev/session/use.go) without the leading "roborev".
 var roborevCountedPaths = map[string]bool{
 	"review": true, "wait": true, "status": true, "show": true, "list": true, "search": true,
-	"comment": true, "respond": true, "close": true, "cancel": true, "fix": true, "refine": true,
+	"comment": true, "respond": true, "close": true, "cancel": true,
 	"run": true, "prompt": true, "analyze": true, "compact": true, "insights": true, "summary": true,
 	"cost": true, "stream": true, "snooze": true, "pause": true, "unpause": true,
 	"export reviews": true, "export ci-metrics": true, "export ci-costs": true, "sync now": true,
@@ -882,11 +882,11 @@ func TestContainsRoborevWorkflowInvocation(t *testing.T) {
 		want     bool
 	}{
 		{name: "direct review", commands: []string{"roborev review --branch --wait"}, want: true},
-		{name: "fix", commands: []string{"roborev fix 42"}, want: true},
+		{name: "close", commands: []string{"roborev close 42"}, want: true},
 		{name: "status", commands: []string{"roborev status"}, want: true},
 		{name: "incomplete review", commands: []string{"roborev review --branch"}, want: true},
 		{name: "reordered review", commands: []string{"roborev review --wait --branch"}, want: true},
-		{name: "zsh login command", commands: []string{`/bin/zsh -lc 'roborev fix 42'`}, want: true},
+		{name: "zsh login command", commands: []string{`/bin/zsh -lc 'roborev close 42'`}, want: true},
 		{name: "bash compound", commands: []string{`bash -lc 'cd /tmp/repo && roborev status'`}, want: true},
 		{name: "sh compound", commands: []string{`sh -c 'git status; roborev review --branch'`}, want: true},
 		{name: "bare executable", commands: []string{"roborev"}, want: true},
@@ -897,13 +897,13 @@ func TestContainsRoborevWorkflowInvocation(t *testing.T) {
 		{name: "bash separate login flags", commands: []string{`bash -l -c 'roborev status'`}, want: true},
 		{name: "non command shell option", commands: []string{`bash -cache 'roborev status'`}},
 		{name: "command lookup", commands: []string{"command -v roborev"}},
-		{name: "ripgrep mention", commands: []string{`rg 'roborev fix' README.md`}},
+		{name: "ripgrep mention", commands: []string{`rg 'roborev close' README.md`}},
 		{name: "printf mention", commands: []string{`printf '%s\n' 'roborev status'`}},
 		{name: "single quoted expansion mention", commands: []string{`printf '%s\n' '$(roborev status)'`}},
 		{name: "double quoted mention", commands: []string{`printf '%s\n' "roborev status"`}},
 		{name: "unrelated command substitution", commands: []string{`printf '%s\n' "$(git status)"`}},
 		{name: "unrelated grouping", commands: []string{`(git status)`}},
-		{name: "prose mention", commands: []string{"The command is roborev fix 42"}},
+		{name: "prose mention", commands: []string{"The command is roborev close 42"}},
 		{name: "unrelated command", commands: []string{"git status"}},
 	}
 

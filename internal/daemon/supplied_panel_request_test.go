@@ -17,6 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -52,7 +55,7 @@ func TestSuppliedPanelRequestSurvivesRestart(t *testing.T) {
 	server, db, dir, body := panelRequestFixture(t)
 	first := postPanelRequest(t, server, body)
 	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	var accepted PanelEnqueueResponse
+	var accepted daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, first, &accepted)
 	// The caller loses this response, then reconnects after a daemon restart.
 	require.NoError(t, server.Close())
@@ -60,7 +63,7 @@ func TestSuppliedPanelRequestSurvivesRestart(t *testing.T) {
 	reopened, err := storage.Open(filepath.Join(dir, "test.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
-	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { _ = restarted.Close() })
 	// A committed receipt must not require access to the old checkout.
 	repoPath := body["repo_path"].(string)
@@ -68,7 +71,7 @@ func TestSuppliedPanelRequestSurvivesRestart(t *testing.T) {
 	t.Cleanup(func() { _ = os.Rename(repoPath+"-moved", repoPath) })
 	retry := postPanelRequest(t, restarted, body)
 	require.Equal(t, http.StatusCreated, retry.Code, retry.Body.String())
-	var replay PanelEnqueueResponse
+	var replay daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, retry, &replay)
 	assert.Equal(accepted.PanelRunUUID, replay.PanelRunUUID)
 	assert.Equal(accepted.ID, replay.ID)
@@ -82,7 +85,7 @@ func TestSuppliedPanelRequestRejectsChangedInputAndDeletedPanel(t *testing.T) {
 	server, db, _, body := panelRequestFixture(t)
 	first := postPanelRequest(t, server, body)
 	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	var panel PanelEnqueueResponse
+	var panel daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, first, &panel)
 	body["hold_synthesis"] = false
 	conflict := postPanelRequest(t, server, body)
@@ -119,7 +122,7 @@ func TestSuppliedPanelRequestConcurrentReplay(t *testing.T) {
 	var run uuid.UUID
 	for _, w := range results {
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-		var panel PanelEnqueueResponse
+		var panel daemonapi.PanelEnqueueResponse
 		testutil.DecodeJSON(t, w, &panel)
 		if run == uuid.Nil() {
 			run = panel.PanelRunUUID
@@ -171,10 +174,10 @@ func TestSuppliedPanelRequestGeneratedClientRecoversLostResponse(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, first)
 	// The member has already run when the caller recovers the submission.
-	job, err := db.ClaimJob(testWorkerID)
+	job, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
-	server.workerPool.processJob(testWorkerID, job)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 	done, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, done.Status, done.Error)
@@ -182,7 +185,7 @@ func TestSuppliedPanelRequestGeneratedClientRecoversLostResponse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, *done.PanelRunUUID, replay.PanelRunUUID)
 	assert.Equal(t, []int64{done.ID}, replay.MemberJobIds)
-	job, err = db.ClaimJob(testWorkerID)
+	job, err = db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "replay must not queue another member or release held synthesis")
 }
@@ -199,7 +202,7 @@ func TestSuppliedPanelRequestUsesWireFingerprint(t *testing.T) {
 	const canonical = `{"git_ref":"HEAD","hold_synthesis":true,"members":[{"agent":"test","name":"reviewer","review_prompt":"Review this commit.","review_settings":{}}],"repo_path":".","request_id":"4b84f986-3e48-4cee-9131-99d747c02ea5","synthesis":{"agent":"test"}}`
 	first := postPanelRequest(t, server, body)
 	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	var accepted PanelEnqueueResponse
+	var accepted daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, first, &accepted)
 	var storedHash string
 	require.NoError(t, db.QueryRowContext(t.Context(),
@@ -215,7 +218,7 @@ func TestSuppliedPanelRequestUsesWireFingerprint(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	server.httpServer.Handler.ServeHTTP(retry, req)
 	require.Equal(t, http.StatusCreated, retry.Code, retry.Body.String())
-	var replay PanelEnqueueResponse
+	var replay daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, retry, &replay)
 	assert.Equal(t, accepted.PanelRunUUID, replay.PanelRunUUID)
 	assert.Equal(t, accepted.MemberJobIDs, replay.MemberJobIDs)

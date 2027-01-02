@@ -308,7 +308,9 @@
     {/if}
   {:else if activeTab === "log"}
     {#if selectedJob}
-      <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />
+      {#key selectedJob.started_at ?? selectedJob.enqueued_at}
+        <LogViewer jobId={selectedJob.id} jobStatus={selectedJob.status} />
+      {/key}
     {:else if loadFailure}
       {@render loadRetry()}
     {/if}

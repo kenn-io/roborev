@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -88,15 +88,14 @@ type Builder struct {
 	globalCfg      *config.Config // optional global config for exclude patterns
 	repoCfg        *config.RepoConfig
 	repoCfgSet     bool
+	repoCfgInvalid bool
 	repoCfgRef     string
 	ctx            context.Context //nolint:containedctx // WithContext scopes one build, as http.Request.WithContext does
 	repoPath       string
 	configRepoPath string
-	planSkillRoot  string
 	repoID         int64
 	kataClient     kata.Client
 	kataLookup     *kataDiscussionLookup
-	kataDiscussion string
 	sessionContext bool
 	// structuredOutput appends the JSON output instruction to built-in
 	// review prompts when the agent will return schema-constrained findings.
@@ -104,6 +103,13 @@ type Builder struct {
 	pullRequest      PullRequest
 	// binaryEvidence hands reviewers committed copies of changed binary files.
 	binaryEvidence bool
+	suppliedPolicy *SuppliedPolicy
+}
+
+// SuppliedPolicy is review policy chosen by the caller of the review.
+type SuppliedPolicy struct {
+	Guidelines      string
+	ExcludePatterns []string
 }
 
 // PullRequest is the title and description of the pull request whose
@@ -191,28 +197,20 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 	return &next
 }
 
+// WithSuppliedPolicy returns a builder that uses policy instead of the
+// guidelines and exclude patterns in global and repository config.
+func (b *Builder) WithSuppliedPolicy(policy SuppliedPolicy) *Builder {
+	next := *b
+	next.suppliedPolicy = &policy
+	return &next
+}
+
 // WithKataClient returns a builder that resolves kata task context via client.
 // A nil client disables kata context.
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
 	next := *b
 	next.kataClient = client
 	next.kataLookup = nil
-	return &next
-}
-
-// WithKataDiscussion attaches formatted untrusted Kata finding replies to
-// address and plan prompts built by this builder.
-func (b *Builder) WithKataDiscussion(discussion string) *Builder {
-	next := *b
-	next.kataDiscussion = strings.TrimSpace(discussion)
-	return &next
-}
-
-// WithPlanSkillRoot sets the local skill directory used when assembling a
-// plan prompt from another checkout, such as a detached target-branch worktree.
-func (b *Builder) WithPlanSkillRoot(repoPath string) *Builder {
-	next := *b
-	next.planSkillRoot = repoPath
 	return &next
 }
 
@@ -227,6 +225,19 @@ func (b *Builder) WithRepoConfig(
 	next := *b
 	next.repoCfg = repoCfg
 	next.repoCfgSet = true
+	next.repoCfgInvalid = false
+	next.repoCfgRef = strings.TrimSpace(ref)
+	return &next
+}
+
+// WithInvalidRepoConfig marks the trusted ref's .roborev.toml as unparseable,
+// which suppresses REVIEW.md fallback while keeping global guidelines and
+// trusted-ref isolation intact.
+func (b *Builder) WithInvalidRepoConfig(ref string) *Builder {
+	next := *b
+	next.repoCfg = nil
+	next.repoCfgSet = true
+	next.repoCfgInvalid = true
 	next.repoCfgRef = strings.TrimSpace(ref)
 	return &next
 }
@@ -237,6 +248,12 @@ func (b *Builder) WithRepoConfig(
 func (b *Builder) resolveExcludes(
 	reviewType string,
 ) []string {
+	if b.suppliedPolicy != nil {
+		return b.suppliedPolicy.ExcludePatterns
+	}
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		return config.ResolveExcludePatternsFromConfig(b.repoCfg, b.globalCfg, reviewType)
+	}
 	return config.ResolveExcludePatterns(
 		b.context(), b.resolvedConfigRepoPath(), b.globalCfg, reviewType,
 	)
@@ -341,7 +358,7 @@ func (b *Builder) BuildWithSnapshotTarget(
 	if err != nil {
 		return result, err
 	}
-	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, excludes, target)
+	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, reviewType, excludes, target)
 	if err != nil {
 		return result, err
 	}
@@ -376,20 +393,22 @@ func joinCleanups(cleanups ...func()) func() {
 // file. The file intentionally lives outside .git so sandboxed agents can read
 // it without inlining oversized diffs into the submitted prompt.
 func (b *Builder) WriteDiffSnapshot(gitRef string, excludes []string) (string, func(), error) {
-	return b.WriteDiffSnapshotTarget(gitRef, excludes, SnapshotTarget{})
+	return b.WriteDiffSnapshotTarget(gitRef, "", excludes, SnapshotTarget{})
 }
 
 // WriteDiffSnapshotTarget is like WriteDiffSnapshot, but writes the snapshot
-// under target.RepoPath while resolving snapshot_dir from target.ConfigRepoPath.
-func (b *Builder) WriteDiffSnapshotTarget(gitRef string, excludes []string, target SnapshotTarget) (string, func(), error) {
+// under target.RepoPath while resolving snapshot_dir from target.ConfigRepoPath
+// and applies the same review-type diff attribute policy as inline diffs.
+func (b *Builder) WriteDiffSnapshotTarget(gitRef, reviewType string, excludes []string, target SnapshotTarget) (string, func(), error) {
 	var (
 		fullDiff string
 		err      error
 	)
+	opts := git.DiffOptionsForReviewType(reviewType)
 	if git.IsRange(gitRef) {
-		fullDiff, err = git.GetRangeDiffCtx(b.context(), b.repoPath, gitRef, excludes...)
+		fullDiff, err = git.GetRangeDiffWithOptionsCtx(b.context(), b.repoPath, gitRef, opts, excludes...)
 	} else {
-		fullDiff, err = git.GetDiffCtx(b.context(), b.repoPath, gitRef, excludes...)
+		fullDiff, err = git.GetDiffWithOptionsCtx(b.context(), b.repoPath, gitRef, opts, excludes...)
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("capture diff: %w", err)
@@ -419,6 +438,13 @@ func (b *Builder) resolveSnapshotTarget(target SnapshotTarget) (string, string, 
 	}
 	if target.IgnoreRepoConfig {
 		return repoPath, filepath.Join(repoPath, config.DefaultSnapshotDir), nil
+	}
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		configuredRoot, err := b.repoCfg.ResolveSnapshotDir(repoPath)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve snapshot dir: %w", err)
+		}
+		return repoPath, configuredRoot, nil
 	}
 	configuredRoot, err := config.ResolveSnapshotDir(configRepoPath)
 	if err != nil {
@@ -741,19 +767,6 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
-		maxBytes--
-	}
-	return s[:maxBytes]
-}
-
 type buildOpts struct {
 	// nil defers review-document creation until a prebuilt prompt is executed.
 	// A non-nil value supplies the prepared path, or an empty string for no history.
@@ -799,16 +812,43 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 	}, nil
 }
 
-func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) ReviewOptionalContext {
+func (b *Builder) defaultOptionalSections(additionalContext string) ReviewOptionalContext {
+	var guidelines string
+	if b.suppliedPolicy != nil {
+		guidelines = b.suppliedPolicy.Guidelines
+	} else {
+		guidelines = b.loadGuidelines()
+	}
 	return ReviewOptionalContext{
-		ProjectGuidelines: buildProjectGuidelinesSectionView(LoadGuidelinesWithConfig(ctx, repoPath, globalCfg)),
+		ProjectGuidelines: buildProjectGuidelinesSectionView(guidelines),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
 }
 
+func (b *Builder) loadGuidelines() string {
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		if b.repoCfgInvalid {
+			return globalGuidelines(b.globalCfg)
+		}
+		var repo loadedGuidelines
+		if b.repoCfg != nil {
+			repo = loadedGuidelines{
+				text:            b.repoCfg.ReviewGuidelines,
+				configured:      strings.TrimSpace(b.repoCfg.ReviewGuidelines) != "" || !b.repoCfg.UsesReviewMDFallback(),
+				supersedeGlobal: b.repoCfg.ReviewGuidelinesSupersedeGlobal,
+			}
+		}
+		repo = withReviewMD(repo, func() string {
+			return reviewMDFromRef(b.context(), b.resolvedConfigRepoPath(), b.repoCfgRef)
+		})
+		return mergeGuidelines(globalGuidelines(b.globalCfg), repo.text, repo.supersedeGlobal)
+	}
+	return LoadGuidelinesWithConfig(b.context(), b.resolvedConfigRepoPath(), b.globalCfg)
+}
+
 // buildSinglePrompt constructs a prompt for a single commit
 func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
@@ -848,7 +888,11 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		Author:  escapeXML(info.Author),
 		Message: escapeXML(info.Body),
 	}
-	diff, err := git.GetDiffCtx(b.context(), b.repoPath, sha, b.resolveExcludes(reviewType)...)
+	diff, err := git.GetDiffWithOptionsCtx(
+		b.context(), b.repoPath, sha,
+		git.DiffOptionsForReviewType(reviewType),
+		b.resolveExcludes(reviewType)...,
+	)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
 	}
@@ -871,7 +915,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 
 // buildRangePrompt constructs a prompt for a commit range
 func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
@@ -936,7 +980,11 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	ctx.optional.KataContext = kataView
 	ctx.optional.SessionContext = b.resolveSessionContext(sessionInputs)
 	currentView := RangeSubjectContext{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
-	diff, err := git.GetRangeDiffCtx(b.context(), b.repoPath, rangeRef, b.resolveExcludes(reviewType)...)
+	diff, err := git.GetRangeDiffWithOptionsCtx(
+		b.context(), b.repoPath, rangeRef,
+		git.DiffOptionsForReviewType(reviewType),
+		b.resolveExcludes(reviewType)...,
+	)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
 	}
@@ -1035,7 +1083,7 @@ func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars i
 		return nil
 	}
 	if maxChars > 0 && len(body) > maxChars {
-		body = strings.TrimSpace(truncateUTF8(body, maxChars)) + "\n\n_[kata context truncated]_"
+		body = strings.TrimSpace(textcut.PrefixBytes(body, maxChars)) + "\n\n_[kata context truncated]_"
 	}
 	intro := kataIntroCurrent
 	if mode == config.KataModeOpen {
@@ -1209,11 +1257,14 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// Load review guidelines from the default branch (origin/main,
 	// origin/master, etc.). Branch-specific guidelines are intentionally
 	// ignored to prevent prompt injection from untrusted PR authors.
+	hasDefaultBranch := false
+	defaultReadFailed := false
 	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Ref != "" {
+		hasDefaultBranch = true
 		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
 		readReviewMD = func() string { return reviewMDFromRef(ctx, repoPath, onDefault.FilesRef()) }
 		if err != nil {
-			if config.IsConfigParseError(err) {
+			if config.IsConfigParseError(err) || config.IsExperimentConfigError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
 				// included: the operator's intent is unreadable, so guessing
 				// at guidelines is worse than reviewing without them.
@@ -1221,6 +1272,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 					defaultBranch, err)
 				return loadedGuidelines{}
 			}
+			defaultReadFailed = true
 			log.Printf("prompt: failed to read .roborev.toml from %s: %v"+
 				" (will try filesystem)", defaultBranch, err)
 		} else if cfg != nil {
@@ -1232,12 +1284,20 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 		}
 	}
 
-	// Fall back to filesystem config when default branch has no config
-	// (e.g., no remote, or .roborev.toml not yet committed). Configured
-	// review_guidelines still win over REVIEW.md here, including the
-	// supersede flag that comes with them.
+	// Fall back to filesystem config when the default branch has no config.
+	// When a default branch exists and was read cleanly without .roborev.toml,
+	// only an untracked local .roborev.toml may supply guidelines; a tracked
+	// .roborev.toml belongs to the checked-out branch and must not replace
+	// the default branch's REVIEW.md or global guidelines.
 	var fs loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	var fsCfg *config.RepoConfig
+	var err error
+	if hasDefaultBranch && !defaultReadFailed {
+		fsCfg, err = config.LoadUntrackedRepoConfig(ctx, repoPath)
+	} else {
+		fsCfg, err = config.LoadRepoConfig(repoPath)
+	}
+	if err == nil && fsCfg != nil {
 		fs = loadedGuidelines{
 			text:            fsCfg.ReviewGuidelines,
 			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),
@@ -1337,23 +1397,6 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	return contexts
 }
 
-const PreviousAttemptsHeader = `
-## Previous Addressing Attempts
-
-The following are previous attempts to address this or related reviews.
-Learn from these to avoid repeating approaches that didn't fully resolve the issues.
-Be pragmatic - if previous attempts were rejected for being too minor, make more substantive fixes.
-If they were rejected for being over-engineered, keep it simpler.
-`
-
-const UserCommentsHeader = `## User Comments
-
-The following comments were left by the developer on this or a related review.
-Take them into account when applying fixes — they may flag false
-positives, provide additional context, or request specific approaches.
-
-`
-
 func IsToolResponse(r storage.Response) bool {
 	return strings.HasPrefix(r.Responder, "roborev-")
 }
@@ -1369,96 +1412,4 @@ func SplitResponses(responses []storage.Response) (toolAttempts, userComments, p
 		}
 	}
 	return toolAttempts, userComments, plans
-}
-
-func FormatToolAttempts(attempts []storage.Response) string {
-	if len(attempts) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString(PreviousAttemptsHeader)
-	sb.WriteString("\n")
-	for _, attempt := range attempts {
-		fmt.Fprintf(&sb, "--- Attempt by %s at %s ---\n", attempt.Responder, attempt.CreatedAt.Format("2006-01-02 15:04"))
-		sb.WriteString(attempt.Response)
-		sb.WriteString("\n\n")
-	}
-	return sb.String()
-}
-
-func FormatUserComments(comments []storage.Response) string {
-	if len(comments) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString(UserCommentsHeader)
-	for _, c := range comments {
-		fmt.Fprintf(&sb, "**%s** (%s):\n%s\n\n", c.Responder, c.CreatedAt.Format("2006-01-02 15:04"), c.Response)
-	}
-	return sb.String()
-}
-
-// BuildAddressPrompt constructs a prompt for addressing review findings.
-// When minSeverity is non-empty, a severity filtering instruction is
-// injected before the findings section.
-func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []storage.Response, minSeverity string) (string, error) {
-	view := AddressTemplateContext{
-		SeverityFilter: config.SeverityInstruction(minSeverity),
-		ReviewFindings: review.Output,
-		KataDiscussion: b.kataDiscussion,
-		JobID:          review.JobID,
-	}
-
-	view.ProjectGuidelines = buildProjectGuidelinesSectionView(
-		LoadGuidelinesLocal(b.resolvedConfigRepoPath(), b.globalCfg),
-	)
-
-	if len(previousAttempts) > 0 {
-		toolAttempts, userComments, plans := SplitResponses(previousAttempts)
-		view.PreviousPlans = FormatPlans(plans)
-		if len(toolAttempts) > 0 {
-			view.ToolAttempts = make([]AddressAttemptTemplateContext, 0, len(toolAttempts))
-			for _, attempt := range toolAttempts {
-				when := ""
-				if !attempt.CreatedAt.IsZero() {
-					when = attempt.CreatedAt.Format("2006-01-02 15:04")
-				}
-				view.ToolAttempts = append(view.ToolAttempts, AddressAttemptTemplateContext{
-					Responder: attempt.Responder,
-					Response:  attempt.Response,
-					When:      when,
-				})
-			}
-		}
-		if len(userComments) > 0 {
-			view.UserComments = make([]AddressAttemptTemplateContext, 0, len(userComments))
-			for _, comment := range userComments {
-				when := ""
-				if !comment.CreatedAt.IsZero() {
-					when = comment.CreatedAt.Format("2006-01-02 15:04")
-				}
-				view.UserComments = append(view.UserComments, AddressAttemptTemplateContext{
-					Responder: comment.Responder,
-					Response:  comment.Response,
-					When:      when,
-				})
-			}
-		}
-	}
-
-	if review.Job != nil && review.Job.GitRef != "" && review.Job.GitRef != "dirty" {
-		diff, err := git.GetDiff(b.repoPath, review.Job.GitRef)
-		if err == nil && len(diff) > 0 && len(diff) < MaxPromptSize/2 {
-			view.OriginalDiff = diff
-			if !strings.HasSuffix(view.OriginalDiff, "\n") {
-				view.OriginalDiff += "\n"
-			}
-		}
-	}
-
-	body, err := renderAddressPromptContext(TemplateContext{Address: &view})
-	if err != nil {
-		return "", err
-	}
-	return GetSystemPrompt(review.Agent, "address") + "\n" + body, nil
 }

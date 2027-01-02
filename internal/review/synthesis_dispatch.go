@@ -11,12 +11,14 @@ import (
 )
 
 // SynthesisCheckout is the checkout used for agent execution and prompt file
-// handoff. ConfigRepoPath overrides the hook's config path when set; Cleanup
-// may be nil.
+// handoff. ConfigRepoPath overrides the hook's config path when set; Agent
+// replaces the synthesis agent when the checkout must confine it; Cleanup may
+// be nil.
 type SynthesisCheckout struct {
 	RepoPath       string
 	ConfigRepoPath string
 	GitRef         string
+	Agent          agent.Agent
 	Cleanup        func()
 }
 
@@ -36,6 +38,9 @@ type SynthesisHooks struct {
 	// own configuration path.
 	ConfigRepoPath   string
 	GlobalConfig     *config.Config
+	RepoConfig       *config.RepoConfig
+	RepoConfigRef    string
+	RepoConfigSet    bool
 	IgnoreRepoConfig bool
 	Tools            *config.ReviewToolPolicy
 	// BeforeInvoke runs once, immediately before the agent is called. The
@@ -80,11 +85,17 @@ func RunSynthesisAgent(
 	if checkout.Cleanup != nil {
 		defer checkout.Cleanup()
 	}
+	if checkout.Agent != nil {
+		a = checkout.Agent
+	}
 	configRepoPath := checkout.ConfigRepoPath
 	if configRepoPath == "" {
 		configRepoPath = hooks.ConfigRepoPath
 	}
 	builder := promptpkg.NewBuilderWithConfig(nil, hooks.GlobalConfig).ForRepo(configRepoPath, 0)
+	if hooks.RepoConfigSet {
+		builder = builder.WithRepoConfig(hooks.RepoConfig, hooks.RepoConfigRef)
+	}
 	prepared, err := builder.Prepare(prompt, promptpkg.SnapshotTarget{
 		RepoPath: checkout.RepoPath, ConfigRepoPath: configRepoPath,
 		IgnoreRepoConfig: hooks.IgnoreRepoConfig,

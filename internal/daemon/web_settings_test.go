@@ -15,6 +15,10 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -28,8 +32,8 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 	cfg.ReviewGuidelines = "initial"
 	cfg.JobTimeoutMinutes = 37
 	require.NoError(t, config.SaveGlobalTo(path, cfg))
-	server.configWatcher.configPath = path
-	server.configWatcher.reloadConfig()
+	server.configWatcher.ConfigPath = path
+	server.configWatcher.ReloadConfig()
 	return server, path
 }
 
@@ -42,7 +46,7 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 		update.Overrides = []WebSettingsOverride{}
 	}
 	if update.Revision == "" {
-		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
+		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.ConfigPath)
 		require.NoError(t, err)
 		update.Revision = webSettingsUpdateFromConfig(cfg).Revision
 	}
@@ -51,8 +55,8 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", update)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -132,7 +136,7 @@ func TestWebSettingsLocalModelSuggestions(t *testing.T) {
 
 	read := func(local bool) WebSettings {
 		t.Helper()
-		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: local})
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, browser.BrowserPrincipal{Local: local})
 		response := serve(server, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/ui/settings", nil))
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var settings WebSettings
@@ -158,7 +162,6 @@ func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
 		"refactor":                 {Model: "refactor-analysis"},
 		config.ReviewTypeLookahead: {Agent: "claude", Model: "lookahead-review"},
 	}
-	cfg.RefineAgentHigh, cfg.RefineModelHigh = "codex", "refine-high"
 	cfg.DesignAgent, cfg.DesignModel = "codex", "design-default"
 	cfg.ClassifyModel = "classification"
 	cfg.ClassifyBackupAgent, cfg.ClassifyBackupModel = "codex", "classify-backup"
@@ -178,7 +181,7 @@ func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
 	}
 
 	models := webModelSuggestions(cfg, nil)
-	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "refine-high", "style-review"}, models["codex"])
+	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "style-review"}, models["codex"])
 	assert.Equal(t, []string{"classification", "lookahead-review", "panel-backup", "review-base"}, models["claude-code"])
 	assert.Equal(t, []string{"panel-member", "refactor-analysis", "review-base", "shared-analysis"}, models["gemini"])
 	assert.Equal(t, "gemini", commonWebAnalysisAgent(cfg))
@@ -377,19 +380,19 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
-	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
+	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.ConfigPath)
 	require.NoError(t, err)
 	update := webSettingsUpdateFromConfig(cfg)
 	update.Review.Agent = "test"
 	update.ExcludePatterns = []string{"generated/**"}
 	response := putLocalWebSettings(t, server, update)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
-	claimed, err := server.db.ClaimJob(testWorkerID)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
+	claimed, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	assert.Equal(t, "test", claimed.Agent)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := server.db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -426,13 +429,13 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 			request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}, Budget: WebBudgetSettings{AgentCosts: map[string]int{}}})
 			var handler http.Handler
 			if mode == "remote browser" {
-				var sessions *BrowserSessionManager
-				handler, sessions = newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
-				credentials, err := sessions.Login(testBrowserAuthToken)
+				var sessions *browser.BrowserSessionManager
+				handler, sessions = newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
+				credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 				require.NoError(t, err)
 				request.AddCookie(sessions.Cookie(credentials.Ambient))
-				request.Header.Set(WebSessionHeader, credentials.Tab)
-				request.Header.Set(WebCSRFHeader, credentials.CSRF)
+				request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+				request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 			} else {
 				const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 				handler = withAPIAuthentication(server.httpServer.Handler, key)

@@ -27,11 +27,15 @@ var GitRepoEnvKeys = map[string]struct{}{
 	"GIT_CONFIG_SYSTEM":                {},
 	"GIT_EXTERNAL_DIFF":                {},
 	"GIT_DIFF_OPTS":                    {},
+	"GIT_EDITOR":                       {},
+	"GIT_SEQUENCE_EDITOR":              {},
 }
 
 var gitRepoEnvPrefixes = []string{
 	"GIT_CONFIG_KEY_",
 	"GIT_CONFIG_VALUE_",
+	"GIT_AUTHOR_",
+	"GIT_COMMITTER_",
 }
 
 func IsGitRepoEnvKey(entry string) bool {

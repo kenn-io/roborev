@@ -25,6 +25,14 @@ func TestFilterGitEnv(t *testing.T) {
 		"GIT_CONFIG_COUNT=1",                         // config propagation: strip
 		"GIT_CONFIG_KEY_0=core.autocrlf",             // numbered config: strip
 		"GIT_CONFIG_VALUE_0=true",                    // numbered config: strip
+		"GIT_AUTHOR_NAME=Hook Author",                // commit identity: strip
+		"GIT_AUTHOR_EMAIL=hook@example.com",          // commit identity: strip
+		"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z",       // commit identity: strip
+		"GIT_COMMITTER_NAME=Hook Committer",          // commit identity: strip
+		"GIT_COMMITTER_EMAIL=committer@example.com",  // commit identity: strip
+		"GIT_COMMITTER_DATE=2026-01-01T00:00:00Z",    // commit identity: strip
+		"GIT_EDITOR=vim",                             // hook editor: strip
+		"GIT_SEQUENCE_EDITOR=nano",                   // rebase editor: strip
 	}
 
 	filtered := FilterGitEnv(env)

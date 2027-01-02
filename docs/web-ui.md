@@ -42,6 +42,9 @@ The application has three workspaces:
 - **Settings** chooses agents and review instructions for every repository, and
     adds, pauses, or removes the repositories roborev reviews.
 
+Hidden tabs release live queue and log connections so other tabs can load. When
+you return, Roborev refreshes the queue and the open review.
+
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
 
@@ -191,7 +194,7 @@ The most common keyboard controls are:
 | `c` | Focus its comment field |
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
-| `Esc` | Close the detail drawer |
+| `Esc` | Close the open menu, then the detail drawer |
 | `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be

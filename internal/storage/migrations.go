@@ -36,8 +36,8 @@ type schemaMigration struct {
 	apply   func(ctx context.Context, db *DB) error
 }
 
-// schemaMigrations lists every SQLite schema migration in version order.
-var schemaMigrations = []schemaMigration{
+// SchemaMigrations lists every SQLite schema migration in version order.
+var SchemaMigrations = []schemaMigration{
 	{1, "baseline", migrateBaseline},
 	{2, "compress job content", migrateJobContent},
 	{3, "CI panel retirement reasons", migrateCIPanelRetireReason},
@@ -63,11 +63,49 @@ var schemaMigrations = []schemaMigration{
 	{23, "repository identity source", migrateRepoIdentitySource},
 	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
 	{25, "rubric digest", migrateRubricDigest},
-	{26, "job sort keys", migrateJobSortKeys},
+	{26, "job sort keys", MigrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
+	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
+	// Version 32 was briefly shipped on main by reverted #2947; keep it as a
+	// no-op so databases that ran that build still advance to 33.
+	{32, "retired (reverted #2947 close-state timestamps)", migrateNoop},
+	{33, "local rebase override columns", migrateLocalRebaseOverride},
+}
+
+func migrateNoop(context.Context, *DB) error {
+	return nil
+}
+
+func migrateLocalRebaseOverride(ctx context.Context, db *DB) error {
+	for _, col := range []struct {
+		name string
+		def  string
+	}{
+		{"owner_git_ref", "TEXT"},
+		{"owner_commit_id", "INTEGER REFERENCES commits(id)"},
+	} {
+		exists, err := hasColumn(ctx, db, "review_jobs", col.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+col.name+" "+col.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func migrateMissingLookupIndexes(ctx context.Context, db *DB) error {
+	// Interrupted setup or a table rebuild could leave these columns unindexed.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_responses_job_id ON responses(job_id);
+		CREATE INDEX IF NOT EXISTS idx_review_jobs_patch_id ON review_jobs(patch_id);
+		CREATE INDEX IF NOT EXISTS idx_reviews_verdict_bool ON reviews(verdict_bool)`)
+	return err
 }
 
 func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
@@ -98,7 +136,7 @@ func migrateDroppedAttemptCost(ctx context.Context, db *DB) error {
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
-	_, err := db.ExecContext(ctx, `UPDATE token_cost_lookups SET next_check_at = ?`, formatSQLiteTimestamp(time.Now()))
+	_, err := db.ExecContext(ctx, `UPDATE token_cost_lookups SET next_check_at = ?`, FormatSQLiteTimestamp(time.Now()))
 	return err
 }
 
@@ -238,7 +276,7 @@ func migrateSyncPendingIndexes(ctx context.Context, db *DB) error {
 				THEN NEW.synced_at END WHERE job_id = NEW.id AND synced_at IS NOT NULL;
 		END;
 		CREATE INDEX IF NOT EXISTS idx_review_jobs_sync_pending ON review_jobs(source_machine_id, id) WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') AND uuid IS NOT NULL
-		AND (synced_at IS NULL OR `+sqliteNormalizedTimestampExpr("updated_at")+` > `+sqliteNormalizedTimestampExpr("synced_at")+`);
+		AND (synced_at IS NULL OR `+SqliteNormalizedTimestampExpr("updated_at")+` > `+SqliteNormalizedTimestampExpr("synced_at")+`);
 		CREATE INDEX IF NOT EXISTS idx_reviews_sync_pending ON reviews(job_id) WHERE uuid IS NOT NULL
 		AND (synced_at IS NULL OR replace(rtrim(job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(synced_at, 'Z'), ' ', 'T'));
 	`)
@@ -254,7 +292,7 @@ func migrateQueueStatsClosedState(ctx context.Context, db *DB) error {
 // migrateQueueListPositionIndexes's triggers keep review_jobs.review_closed equal to the job's reviews.closed.
 func migrateQueueListPositionIndexes(ctx context.Context, db *DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_branch_position
-		ON review_jobs(branch, `+sqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC)`); err != nil {
+		ON review_jobs(branch, `+SqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC)`); err != nil {
 		return err
 	}
 	exists, err := hasColumn(ctx, db, "review_jobs", "review_closed")
@@ -278,7 +316,7 @@ func migrateQueueListPositionIndexes(ctx context.Context, db *DB) error {
 			UPDATE review_jobs SET review_closed = 0 WHERE id = OLD.job_id AND review_closed <> 0;
 		END;
 		CREATE INDEX IF NOT EXISTS idx_review_jobs_closed_position
-		ON review_jobs(`+sqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC) WHERE review_closed = 1;
+		ON review_jobs(`+SqliteNormalizedTimestampExpr("enqueued_at")+` DESC, id DESC) WHERE review_closed = 1;
 	`)
 	return err
 }
@@ -307,9 +345,9 @@ func migrateBaseline(_ context.Context, db *DB) error {
 	return db.migrate()
 }
 
-// runSchemaMigrations applies every migration newer than the database's
+// RunSchemaMigrations applies every migration newer than the database's
 // recorded version, in order.
-func (db *DB) runSchemaMigrations(ctx context.Context, migrations []schemaMigration) error {
+func (db *DB) RunSchemaMigrations(ctx context.Context, migrations []schemaMigration) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
 		name TEXT NOT NULL,
@@ -381,20 +419,20 @@ func migrateCIPanelRunIndex(ctx context.Context, db *DB) error {
 func migrateTokenCostStartedIndex(ctx context.Context, db *DB) error {
 	// Token-cost queries must use the same normalized started-at expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_source_started
-		ON review_jobs(source_machine_id, `+sqliteNormalizedTimestampExpr("started_at")+`)`)
+		ON review_jobs(source_machine_id, `+SqliteNormalizedTimestampExpr("started_at")+`)`)
 	return err
 }
 
 func migrateSummaryRepoWindowIndex(ctx context.Context, db *DB) error {
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_review_jobs_repo_enqueued
-		ON review_jobs(repo_id, `+sqliteNormalizedTimestampExpr("enqueued_at")+`)`)
+		ON review_jobs(repo_id, `+SqliteNormalizedTimestampExpr("enqueued_at")+`)`)
 	return err
 }
 
 func migrateReviewExportCompletedIndex(ctx context.Context, db *DB) error {
 	// Export's ORDER BY and cursor must use the same normalized expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_reviews_export_completed
-		ON reviews(`+sqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
+		ON reviews(`+SqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
 	return err
 }
 
@@ -402,7 +440,7 @@ func migrateCIPanelPostedIndex(ctx context.Context, db *DB) error {
 	// The CI metrics export's ORDER BY and cursor must use the same normalized
 	// expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ci_panels_posted
-		ON ci_pr_panels(`+sqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
+		ON ci_pr_panels(`+SqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
 	return err
 }
 
@@ -466,8 +504,8 @@ func migrateRubricDigest(ctx context.Context, db *DB) error {
 	return err
 }
 
-// migrateJobSortKeys stores local listing keys and marks them stale on writes.
-func migrateJobSortKeys(ctx context.Context, db *DB) error {
+// MigrateJobSortKeys stores local listing keys and marks them stale on writes.
+func MigrateJobSortKeys(ctx context.Context, db *DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -485,7 +523,7 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, v26SortRefreshSQL("1")); err != nil {
+	if _, err := tx.ExecContext(ctx, V26SortRefreshSQL("1")); err != nil {
 		return err
 	}
 	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
@@ -531,6 +569,55 @@ func migrateKataPublication(ctx context.Context, db *DB) error {
 			continue
 		}
 		if _, err := db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN `+col+` TEXT`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateTokenCostLookups(ctx context.Context, db *DB) error {
+	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS token_cost_lookups (
+  job_id INTEGER PRIMARY KEY REFERENCES review_jobs(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  misses INTEGER NOT NULL,
+  no_usage_session_id TEXT NOT NULL,
+  next_check_at TEXT
+ )`)
+	return err
+}
+
+func migrateCIBranchReviews(ctx context.Context, db *DB) error {
+	for _, statement := range []string{
+		`CREATE TABLE IF NOT EXISTS ci_branch_cursors (
+  github_repo TEXT PRIMARY KEY,
+  branch TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)`,
+		`CREATE TABLE IF NOT EXISTS ci_branch_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  github_repo TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  panel_run_uuid TEXT,
+  synthesis_job_id INTEGER,
+  final_state TEXT NOT NULL DEFAULT '',
+  final_description TEXT NOT NULL DEFAULT '',
+  status_claimed_at TEXT,
+  status_sent_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(github_repo, sha)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_ci_branch_reviews_synthesis ON ci_branch_reviews(synthesis_job_id)`,
+		// Every synthesis job that ever reviewed a commit, so an explicit rerun
+		// of an earlier run still finds its commit after a newer rerun.
+		`CREATE TABLE IF NOT EXISTS ci_branch_review_runs (
+  synthesis_job_id INTEGER PRIMARY KEY,
+  review_id INTEGER NOT NULL REFERENCES ci_branch_reviews(id)
+)`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return err
 		}
 	}

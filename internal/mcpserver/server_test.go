@@ -17,13 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 type fakeBackend struct {
 	Backend
 	statusFn       func(context.Context) (*storage.DaemonStatus, error)
-	listReposFn    func(context.Context, ReposQuery) ([]storage.RepoWithCount, error)
-	listBranchesFn func(context.Context, string) ([]storage.BranchWithCount, error)
+	listReposFn    func(context.Context, ReposQuery) ([]listing.RepoWithCount, error)
+	listBranchesFn func(context.Context, string) ([]listing.BranchWithCount, error)
 	listJobsFn     func(context.Context, JobsQuery) (JobsPage, error)
 	getReviewFn    func(context.Context, ReviewRef) (*storage.Review, error)
 	listCommentsFn func(context.Context, CommentRef) ([]storage.Response, error)
@@ -42,14 +43,14 @@ func (f *fakeBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, 
 	return &storage.Repo{RootPath: path}, nil
 }
 
-func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
+func (f *fakeBackend) ListRepos(ctx context.Context, q ReposQuery) ([]listing.RepoWithCount, error) {
 	if f.listReposFn == nil {
 		return nil, nil
 	}
 	return f.listReposFn(ctx, q)
 }
 
-func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error) {
+func (f *fakeBackend) ListBranches(ctx context.Context, repoPath string) ([]listing.BranchWithCount, error) {
 	if f.listBranchesFn == nil {
 		return nil, nil
 	}
@@ -482,6 +483,17 @@ func TestListJobsAppliesLimitsAndTrimsRows(t *testing.T) {
 	assert.Equal(defaultJobLimit, got.Limit)
 }
 
+func TestListJobsRejectsInvalidPanelRun(t *testing.T) {
+	session := connectSession(t, &fakeBackend{})
+	for _, run := range []string{"invalid", "00000000-0000-0000-0000-000000000000"} {
+		result := callTool(t, session, "roborev_list_jobs", map[string]any{"panel_run": run})
+		require.True(t, result.IsError)
+		var failure toolErrorOutput
+		decodeText(t, result, &failure)
+		assert.Equal(t, ErrorCodeInvalidArgument, failure.Error.Code)
+	}
+}
+
 func TestListJobsReportsSkipReason(t *testing.T) {
 	const reason = "all changed files are excluded by exclude_patterns"
 	backend := &fakeBackend{listJobsFn: func(_ context.Context, _ JobsQuery) (JobsPage, error) {
@@ -676,13 +688,13 @@ func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
 	decodeText(t, result, &out)
 	require.NotNil(t, out.Job)
 	assert.Nil(t, out.SynthesisJobID, "a synthesis parent does not point elsewhere")
-	assert.Len(t, queries, 1, "only member detail looks up its run")
+	assert.Equal(t, []JobsQuery{{PanelRun: run}, {PanelRun: run}}, queries)
 }
 
 func TestBackendErrorsCarryStableCodes(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]storage.RepoWithCount, error) {
+	backend := &fakeBackend{listReposFn: func(context.Context, ReposQuery) ([]listing.RepoWithCount, error) {
 		return nil, NewError(ErrorCodeUnavailable, "daemon is restarting")
 	}}
 	session := connectSession(t, backend)

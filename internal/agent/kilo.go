@@ -7,17 +7,15 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var kiloDriver = &cliDriver{
 	name:           "kilo",
 	defaultCommand: "kilo",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		args := kiloBuildArgs(a, agentic && !planning)
-		if planning {
-			args = append(args, "--agent", "plan")
-		}
-		return a.Command + " " + strings.Join(args, " ")
+	commandLine: func(a *cliAgent, agentic bool) string {
+		return a.Command + " " + strings.Join(kiloBuildArgs(a, agentic), " ")
 	},
 	review: kiloReview,
 }
@@ -78,7 +76,7 @@ func kiloReview(
 		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--auto" })
 		args = append(args, "--agent", "plan")
 	}
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:          "kilo",
 		Command:       a.Command,
 		Args:          args,
@@ -96,7 +94,7 @@ func kiloReview(
 
 	if runResult.WaitErr != nil {
 		errText := stripTerminalControls(runResult.Stderr)
-		return "", formatDetailedCLIWaitError(runResult, detailedCLIWaitErrorOptions{
+		return "", launch.FormatDetailedCLIWaitError(runResult, launch.DetailedCLIWaitErrorOptions{
 			AgentName:      "kilo",
 			Stderr:         errText,
 			FallbackOutput: stripTerminalControls(runResult.Stdout),

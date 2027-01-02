@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2/table"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 
@@ -120,9 +121,6 @@ func (m model) queueHelpRows() [][]helplayout.HelpItem {
 		{Key: "y", Description: "copy"},
 		{Key: "m", Description: "commit"},
 	}
-	if m.tasksWorkflowEnabled() {
-		row1 = append(row1, helplayout.HelpItem{Key: "F", Description: "fix"})
-	}
 	row1 = append(row1, helplayout.HelpItem{Key: "o", Description: "options"})
 	row2 := []helplayout.HelpItem{
 		{Key: "↑/↓", Description: "nav"}, {Key: "↵", Description: "review"}, {Key: "a", Description: "close"},
@@ -142,9 +140,6 @@ func (m model) queueHelpRows() [][]helplayout.HelpItem {
 		pauseLabel = "resume"
 	}
 	row2 = append(row2, helplayout.HelpItem{Key: "P", Description: pauseLabel})
-	if m.tasksWorkflowEnabled() {
-		row2 = append(row2, helplayout.HelpItem{Key: "T", Description: "tasks"})
-	}
 	row2 = append(row2, helplayout.HelpItem{Key: "?", Description: "help"})
 	if !m.noQuit {
 		row2 = append(row2, helplayout.HelpItem{Key: "q", Description: "quit"})
@@ -1047,10 +1042,7 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 		}
 	}
 
-	sessionID := stripControlChars(job.SessionID)
-	if runes := []rune(sessionID); len(runes) > 12 {
-		sessionID = string(runes[:12])
-	}
+	sessionID := textcut.PrefixRunes(stripControlChars(job.SessionID), 12)
 
 	requestedModel := stripControlChars(job.RequestedModel)
 	requestedProvider := stripControlChars(job.RequestedProvider)
@@ -1213,28 +1205,16 @@ func statusLabel(job storage.ReviewJob) string {
 		return "Done"
 	case storage.JobStatusSkipped:
 		if job.SkipReason != "" {
-			return "skipped: " + truncateReason(job.SkipReason, 40)
+			reason := job.SkipReason
+			if textcut.PrefixRunes(reason, 40) != reason {
+				reason = textcut.PrefixRunes(reason, 39) + "…"
+			}
+			return "skipped: " + reason
 		}
 		return "skipped"
 	default:
 		return string(job.Status)
 	}
-}
-
-// truncateReason returns reason truncated to maxLen runes, with an ellipsis
-// appended when it had to be cut.
-func truncateReason(reason string, maxLen int) string {
-	if maxLen <= 0 {
-		return reason
-	}
-	runes := []rune(reason)
-	if len(runes) <= maxLen {
-		return reason
-	}
-	if maxLen <= 1 {
-		return string(runes[:maxLen])
-	}
-	return string(runes[:maxLen-1]) + "…"
 }
 
 // statusColor returns the foreground color for the Status column.
@@ -1553,21 +1533,16 @@ func (m model) usesDefaultColumnOrder() bool {
 	return slices.Equal(m.columnOrder, toggleableColumns)
 }
 
-// saveColumnOptions persists table preferences and advanced task workflow state.
+// saveColumnOptions persists table preferences.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
 func (m model) saveColumnOptions() tea.Cmd {
 	hidden := hiddenColumnsToNames(m.hiddenColumns)
 	borders := m.colBordersOn
 	mouseEnabled := m.mouseEnabled
-	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
 	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
-	}
-	var taskColOrd []string
-	if !slices.Equal(m.taskColumnOrder, taskToggleableColumns) {
-		taskColOrd = taskColumnOrderToNames(m.taskColumnOrder)
 	}
 	return func() tea.Msg {
 		cfg, err := config.LoadGlobal()
@@ -1588,12 +1563,6 @@ func (m model) saveColumnOptions() tea.Cmd {
 			}
 			if !slices.Equal(parseColumnOrder(cfg.ColumnOrder), parseColumnOrder(colOrd)) {
 				setColumnNames(doc, "column_order", colOrd)
-			}
-			if !slices.Equal(parseTaskColumnOrder(cfg.TaskColumnOrder), parseTaskColumnOrder(taskColOrd)) {
-				setColumnNames(doc, "task_column_order", taskColOrd)
-			}
-			if cfg.Advanced.TasksEnabled != tasksEnabled {
-				setSetting(configTable(doc, "advanced"), "tasks_enabled", tasksEnabled)
 			}
 		}); err != nil {
 			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}

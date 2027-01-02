@@ -614,126 +614,28 @@ func TestNormalizeMSYSPath(t *testing.T) {
 
 // Exercise the production runner after TestMain selects fixture configuration.
 func TestGitFixtureHostileHome(t *testing.T) {
-	if os.Getenv("ROBOREV_TEST_HOSTILE_HOME") == "1" {
+	editor := func() string {
 		repo := NewTestRepo(t)
-		got, err := GetHooksPath(repo.Dir)
+		out, err := UserConfigRunner().Output(t.Context(), repo.Dir, "config", "--default", "unset", "--get", "core.editor")
 		require.NoError(t, err)
-		resolved, err := filepath.EvalSymlinks(repo.Dir)
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(resolved, ".git", "hooks"), got)
+		return strings.TrimSpace(string(out))
+	}
+	if os.Getenv("ROBOREV_TEST_HOSTILE_HOME") == "1" {
+		assert.Equal(t, "unset", editor())
 		return
 	}
 	home := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"),
-		[]byte("[core]\n hooksPath = hostile-hooks\n"), 0o600))
+		[]byte("[core]\n editor = hostile-editor\n"), 0o600))
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	repo := NewTestRepo(t)
-	got, err := GetHooksPath(repo.Dir)
-	require.NoError(t, err)
-	resolved, err := filepath.EvalSymlinks(repo.Dir)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(resolved, "hostile-hooks"), got)
+	assert.Equal(t, "hostile-editor", editor())
 	t.Setenv("ROBOREV_TEST_HOSTILE_HOME", "1")
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestGitFixtureHostileHome$", "-test.v")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
-}
-
-func TestGetHooksPath(t *testing.T) {
-	t.Run("default hooks path", func(t *testing.T) {
-		repo := NewTestRepo(t)
-
-		hooksPath, err := GetHooksPath(repo.Dir)
-		require.NoError(t, err, "GetHooksPath failed: %v", err)
-		assert.True(t, filepath.IsAbs(hooksPath),
-			"hooks path should be absolute, got: %s", hooksPath)
-
-		cleanPath := filepath.Clean(hooksPath)
-		expectedSuffix := filepath.Join(".git", "hooks")
-		assert.True(t, strings.HasSuffix(cleanPath, expectedSuffix),
-			"hooks path should end with %s, got: %s",
-			expectedSuffix, cleanPath)
-	})
-
-	t.Run("custom core.hooksPath absolute", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		customHooksDir := filepath.Join(repo.Dir, "my-hooks")
-		err := os.MkdirAll(customHooksDir, 0o755)
-		require.NoError(t, err)
-
-		repo.Run("config", "core.hooksPath", customHooksDir)
-
-		hooksPath, err := GetHooksPath(repo.Dir)
-		require.NoError(t, err, "GetHooksPath failed: %v", err)
-
-		assert.Equal(t, customHooksDir, hooksPath, "expected hooksPath=%s, got %s", customHooksDir, hooksPath)
-	})
-
-	t.Run("custom core.hooksPath relative", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.Run("config", "core.hooksPath", "custom-hooks")
-
-		hooksPath, err := GetHooksPath(repo.Dir)
-		require.NoError(t, err, "GetHooksPath failed: %v", err)
-
-		assert.True(t, filepath.IsAbs(hooksPath),
-			"hooks path should be absolute, got: %s", hooksPath)
-		// GetMainRepoRoot resolves symlinks, so compare
-		// against the resolved dir.
-		resolvedDir, err := filepath.EvalSymlinks(repo.Dir)
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(resolvedDir, "custom-hooks"),
-			hooksPath)
-	})
-
-	t.Run("relative hooksPath resolves to main repo from worktree",
-		func(t *testing.T) {
-			repo := NewTestRepo(t)
-			repo.Run("commit", "--allow-empty", "-m", "init")
-			repo.Run("config", "core.hooksPath", ".githooks")
-
-			wtDir := t.TempDir()
-			resolved, err := filepath.EvalSymlinks(wtDir)
-			require.NoError(t, err)
-			repo.Run("worktree", "add", resolved, "-b", "wt")
-
-			hooksPath, err := GetHooksPath(resolved)
-			require.NoError(t, err)
-
-			resolvedMain, err := filepath.EvalSymlinks(repo.Dir)
-			require.NoError(t, err)
-			assert.Equal(t,
-				filepath.Join(resolvedMain, ".githooks"),
-				hooksPath,
-				"should resolve against main repo, not worktree",
-			)
-		})
-
-	t.Run("default hooksPath resolves to main repo from worktree",
-		func(t *testing.T) {
-			repo := NewTestRepo(t)
-			repo.Run("commit", "--allow-empty", "-m", "init")
-
-			wtDir := t.TempDir()
-			resolved, err := filepath.EvalSymlinks(wtDir)
-			require.NoError(t, err)
-			repo.Run("worktree", "add", resolved, "-b", "wt")
-
-			hooksPath, err := GetHooksPath(resolved)
-			require.NoError(t, err)
-
-			resolvedMain, err := filepath.EvalSymlinks(repo.Dir)
-			require.NoError(t, err)
-			assert.Equal(t,
-				filepath.Join(resolvedMain, ".git", "hooks"),
-				hooksPath,
-				"default hooks path from worktree should point "+
-					"at main repo .git/hooks",
-			)
-		})
 }
 
 func TestIsRebaseInProgress(t *testing.T) {
@@ -2069,7 +1971,7 @@ func TestGetDiffExcludes(t *testing.T) {
 			}
 
 			if tt.checkCommit {
-				diff, err := GetDiff(repo.Dir, repo.HeadSHA(), tt.extra...)
+				diff, err := GetDiffCtx(t.Context(), repo.Dir, repo.HeadSHA(), tt.extra...)
 				require.NoError(t, err)
 				assertDiff(t, diff, tt.contains, tt.notContains)
 			}
@@ -2140,47 +2042,6 @@ func TestGetDirtyDiffExcludesUntrackedFiles(t *testing.T) {
 		assert.NotContains(t, diff, "bundle.js")
 		assert.NotContains(t, diff, "util.js")
 	})
-}
-
-func TestIsWorkingTreeClean(t *testing.T) {
-	t.Run("clean tree returns true", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		require.True(t, IsWorkingTreeClean(repo.Dir), "expected clean tree for clean tree case")
-	})
-
-	t.Run("dirty tree with modified file returns false", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		repo.WriteFile("initial.txt", "modified")
-
-		require.False(t, IsWorkingTreeClean(repo.Dir), "expected modified file to make tree dirty")
-	})
-
-	t.Run("dirty tree with untracked file returns false", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		repo.WriteFile("untracked.txt", "untracked")
-
-		require.False(t, IsWorkingTreeClean(repo.Dir), "expected untracked file to make tree dirty")
-	})
-}
-
-func TestResetWorkingTree(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-	repo.WriteFile("staged.txt", "staged")
-	repo.Run("add", ".")
-	repo.WriteFile("initial.txt", "modified")
-	repo.WriteFile("untracked.txt", "untracked")
-
-	require.NoError(t, ResetWorkingTree(repo.Dir))
-
-	assert.True(t, IsWorkingTreeClean(repo.Dir))
-	content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "initial content", string(content))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "staged.txt"))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "untracked.txt"))
 }
 
 func TestUpstreamIsTrunk(t *testing.T) {
@@ -2411,7 +2272,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// unconditionally, so a local branch literally named "origin/foo"
 		// (no refs/remotes/origin/foo) made currentBranch "foo" appear
 		// "already on base origin/foo". That would wrongly block
-		// review --branch / refine on a perfectly valid feature branch.
+		// review --branch on a perfectly valid feature branch.
 		repo := newMainRepo(t)
 		// Create a local branch literally named "origin/foo" — no remote involved.
 		repo.SetRef("refs/heads/origin/foo", repo.HeadSHA())
@@ -2463,406 +2324,6 @@ func TestGetRangeFilesChanged(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, files)
 	})
-}
-
-func TestCreateCommitWithOptions(t *testing.T) {
-	t.Run("author", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-		repo.WriteFile("new.txt", "content")
-
-		sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with author", CommitOptions{
-			Author: "Fix Author <fix-author@example.com>",
-		})
-		require.NoError(t, err)
-		assert.NotEmpty(t, sha)
-		assert.Equal(t, "Fix Author <fix-author@example.com>", repo.Run("show", "-s", "--format=%an <%ae>", "HEAD"))
-	})
-
-	t.Run("co-authors", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-		repo.WriteFile("new.txt", "content")
-
-		_, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with trailers", CommitOptions{
-			CoAuthors: []string{
-				"Reviewer One <one@example.com>",
-				"Reviewer Two <two@example.com>",
-			},
-		})
-		require.NoError(t, err)
-
-		body := repo.Run("show", "-s", "--format=%B", "HEAD")
-		assert.Contains(t, body, "Co-authored-by: Reviewer One <one@example.com>")
-		assert.Contains(t, body, "Co-authored-by: Reviewer Two <two@example.com>")
-	})
-
-	t.Run("unsupported trailer error", func(t *testing.T) {
-		stderr := "error: unknown option `trailer'\nusage: git commit [<options>] [--] <pathspec>..."
-		assert.True(t, IsUnsupportedCommitTrailerError(stderr))
-		assert.False(t, IsUnsupportedCommitTrailerError("error: bad revision 'trailer'"))
-	})
-
-	t.Run("executable hook receives repo PWD", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("direct binary hooks without .exe are not portable on Windows")
-		}
-		repo := NewTestRepoWithCommit(t)
-		t.Setenv("PWD", t.TempDir())
-		t.Setenv("ROBOREV_GIT_HOOK_PWD_HELPER", "1")
-		installSelfAsHook(t, repo.Dir, "pre-commit")
-
-		repo.WriteFile("pwd.txt", "content")
-		sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with pwd hook", CommitOptions{})
-		require.NoError(t, err)
-		assert.Equal(t, sha, repo.HeadSHA())
-	})
-}
-
-func TestCreateCommitErrors(t *testing.T) {
-	tests := []struct {
-		name           string
-		setup          func(t *testing.T, repo *TestRepo)
-		opts           CommitOptions
-		wantHookFailed bool
-		wantErrContain string
-	}{
-		{
-			name: "pre-commit hook output",
-			setup: func(_ *testing.T, repo *TestRepo) {
-				repo.InstallHook("pre-commit", "#!/bin/sh\necho 'error: trailing whitespace on line 42' >&2\nexit 1\n")
-				repo.WriteFile("new.txt", "content")
-				repo.Run("add", "new.txt")
-			},
-			wantHookFailed: true,
-			wantErrContain: "trailing whitespace on line 42",
-		},
-		{
-			name: "pre-commit hook failure with options",
-			setup: func(_ *testing.T, repo *TestRepo) {
-				repo.InstallHook("pre-commit", "#!/bin/sh\necho 'hook failed with options' >&2\nexit 1\n")
-				repo.WriteFile("new.txt", "content")
-			},
-			opts:           CommitOptions{Author: "Fix Author <fix-author@example.com>"},
-			wantHookFailed: true,
-		},
-		{
-			name: "nothing to commit is not hook failure",
-			setup: func(_ *testing.T, repo *TestRepo) {
-				repo.InstallHook("pre-commit", "#!/bin/sh\nexit 0\n")
-			},
-			wantHookFailed: false,
-		},
-		{
-			name: "commit-msg hook rejection",
-			setup: func(_ *testing.T, repo *TestRepo) {
-				repo.InstallHook("commit-msg", "#!/bin/sh\necho 'bad commit message format' >&2\nexit 1\n")
-				repo.WriteFile("new.txt", "content")
-				repo.Run("add", "new.txt")
-			},
-			wantHookFailed: true,
-		},
-		{
-			name: "GPG signing failure is not hook failure",
-			setup: func(t *testing.T, repo *TestRepo) {
-				repo.Run("config", "commit.gpgsign", "true")
-				dummyGPG := filepath.Join(repo.Dir, "fail-gpg")
-				if runtime.GOOS == "windows" {
-					dummyGPG += ".bat"
-					repo.WriteFile("fail-gpg.bat", "@echo off\nexit /b 1\n")
-				} else {
-					repo.WriteFile("fail-gpg", "#!/bin/sh\nexit 1\n")
-					require.NoError(t, os.Chmod(dummyGPG, 0o755))
-				}
-				repo.Run("config", "gpg.program", dummyGPG)
-				repo.Run("config", "user.signingkey", "DEADBEEF00000000")
-				repo.WriteFile("new.txt", "content")
-				repo.Run("add", "new.txt")
-			},
-			wantHookFailed: false,
-		},
-		{
-			name: "hook failed probe preserves env-only identity",
-			setup: func(t *testing.T, repo *TestRepo) {
-				repo.Run("config", "--unset", "user.name")
-				repo.Run("config", "--unset", "user.email")
-				realGit, err := exec.LookPath("git")
-				require.NoError(t, err, "locate real git")
-				wrapperDir := t.TempDir()
-				writeGitDryRunIdentityProbeWrapper(t, wrapperDir)
-				t.Setenv("REAL_GIT", realGit)
-				t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-				t.Setenv("HOME", t.TempDir())
-				t.Setenv("USERPROFILE", t.TempDir())
-				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-				t.Setenv("GIT_AUTHOR_NAME", "Env Author")
-				t.Setenv("GIT_AUTHOR_EMAIL", "env-author@example.com")
-				t.Setenv("GIT_COMMITTER_NAME", "Env Committer")
-				t.Setenv("GIT_COMMITTER_EMAIL", "env-committer@example.com")
-				repo.InstallHook("pre-commit", "#!/bin/sh\necho 'blocked by env-only identity hook' >&2\nexit 1\n")
-				repo.WriteFile("new.txt", "content")
-			},
-			wantHookFailed: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repo := NewTestRepoWithCommit(t)
-			tt.setup(t, repo)
-
-			_, err := CreateCommitWithOptions(t.Context(), repo.Dir, "should fail", tt.opts)
-			require.Error(t, err)
-			if tt.wantErrContain != "" {
-				assert.Contains(t, err.Error(), tt.wantErrContain)
-			}
-			var commitErr *CommitError
-			require.ErrorAs(t, err, &commitErr)
-			assert.Equal(t, tt.wantHookFailed, commitErr.HookFailed)
-		})
-	}
-}
-
-func installSelfAsHook(t *testing.T, repoDir, name string) {
-	t.Helper()
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	data, err := os.ReadFile(exe)
-	require.NoError(t, err)
-
-	hooksDir := filepath.Join(repoDir, ".git", "hooks")
-	err = os.MkdirAll(hooksDir, 0o755)
-	require.NoError(t, err)
-	err = os.WriteFile(filepath.Join(hooksDir, name), data, 0o755)
-	require.NoError(t, err)
-}
-
-func writeGitDryRunIdentityProbeWrapper(t *testing.T, dir string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		path := filepath.Join(dir, "git.bat")
-		script := `@echo off
-setlocal EnableExtensions
-set is_commit=0
-set is_dry_run=0
-for %%A in (%*) do (
-  if "%%~A"=="commit" set is_commit=1
-  if "%%~A"=="--dry-run" set is_dry_run=1
-)
-if "%is_commit%%is_dry_run%"=="11" (
-  if not "%GIT_AUTHOR_NAME%"=="" exit /b 0
-  echo missing env identity in dry-run 1>&2
-  exit /b 1
-)
-"%REAL_GIT%" %*
-`
-		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-		return
-	}
-
-	path := filepath.Join(dir, "git")
-	script := `#!/bin/sh
-is_commit=0
-is_dry_run=0
-for arg do
-	if [ "$arg" = "commit" ]; then
-		is_commit=1
-	fi
-	if [ "$arg" = "--dry-run" ]; then
-		is_dry_run=1
-	fi
-done
-if [ "$is_commit$is_dry_run" = "11" ]; then
-	if [ -n "$GIT_AUTHOR_NAME" ]; then
-		exit 0
-	fi
-	echo "missing env identity in dry-run" >&2
-	exit 1
-fi
-exec "$REAL_GIT" "$@"
-`
-	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-}
-
-func TestCreateCommitPreservesIdentityEnvWhileIgnoringRepoEnv(t *testing.T) {
-	tests := []struct {
-		name          string
-		env           func(leakedDir string) map[string]string
-		wantAuthor    string
-		wantCommitter string
-	}{
-		{
-			name: "GIT_AUTHOR/COMMITTER while ignoring leaked repo env",
-			env: func(leakedDir string) map[string]string {
-				return map[string]string{
-					"GIT_DIR":                filepath.Join(leakedDir, ".git"),
-					"GIT_WORK_TREE":          leakedDir,
-					"GIT_INDEX_FILE":         filepath.Join(leakedDir, ".git", "index"),
-					"GIT_IMPLICIT_WORK_TREE": "0",
-					"GIT_AUTHOR_NAME":        "Env Author",
-					"GIT_AUTHOR_EMAIL":       "env-author@example.com",
-					"GIT_COMMITTER_NAME":     "Env Committer",
-					"GIT_COMMITTER_EMAIL":    "env-committer@example.com",
-				}
-			},
-			wantAuthor:    "Env Author <env-author@example.com>",
-			wantCommitter: "Env Committer <env-committer@example.com>",
-		},
-		{
-			name: "GIT_CONFIG_COUNT while ignoring leaked repo env",
-			env: func(leakedDir string) map[string]string {
-				return map[string]string{
-					"GIT_DIR":                filepath.Join(leakedDir, ".git"),
-					"GIT_WORK_TREE":          leakedDir,
-					"GIT_INDEX_FILE":         filepath.Join(leakedDir, ".git", "index"),
-					"GIT_IMPLICIT_WORK_TREE": "0",
-					"GIT_CONFIG_COUNT":       "3",
-					"GIT_CONFIG_KEY_0":       "core.worktree",
-					"GIT_CONFIG_VALUE_0":     leakedDir,
-					"GIT_CONFIG_KEY_1":       "user.name",
-					"GIT_CONFIG_VALUE_1":     "Config Author",
-					"GIT_CONFIG_KEY_2":       "user.email",
-					"GIT_CONFIG_VALUE_2":     "config-author@example.com",
-				}
-			},
-			wantAuthor: "Config Author <config-author@example.com>",
-		},
-		{
-			name: "GIT_CONFIG_PARAMETERS identity",
-			env: func(leakedDir string) map[string]string {
-				return map[string]string{
-					"GIT_DIR":                filepath.Join(leakedDir, ".git"),
-					"GIT_WORK_TREE":          leakedDir,
-					"GIT_IMPLICIT_WORK_TREE": "0",
-					"GIT_CONFIG_PARAMETERS":  "'core.worktree'='" + leakedDir + "' 'core.fileMode'= 'color.ui' 'user.name'='Param O'\\''Connor' 'user.email'='param@example.com'",
-				}
-			},
-			wantAuthor: "Param O'Connor <param@example.com>",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			target := NewTestRepoWithCommit(t)
-			leaked := NewTestRepoWithCommit(t)
-			leakedHead := leaked.HeadSHA()
-
-			env := tt.env(leaked.Dir)
-			for k, v := range env {
-				t.Setenv(k, v)
-			}
-
-			target.WriteFile("created.txt", "content")
-			sha, err := CreateCommitWithOptions(t.Context(), target.Dir, "commit with env", CommitOptions{})
-			require.NoError(t, err)
-
-			// Drop the repo-redirecting variables so the assertions below
-			// inspect each repository directly.
-			for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_IMPLICIT_WORK_TREE"} {
-				if _, ok := env[k]; ok {
-					os.Unsetenv(k)
-				}
-			}
-
-			assert.Equal(t, sha, target.HeadSHA())
-			assert.Equal(t, leakedHead, leaked.HeadSHA(), "leaked repo env must not redirect the commit")
-			assert.Equal(t, tt.wantAuthor, target.Run("show", "-s", "--format=%an <%ae>", sha))
-			if tt.wantCommitter != "" {
-				assert.Equal(t, tt.wantCommitter, target.Run("show", "-s", "--format=%cn <%ce>", sha))
-			}
-		})
-	}
-}
-
-func TestCreateCommitPreservesGlobalConfigEnv(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-	repo.Run("config", "--unset", "user.name")
-	repo.Run("config", "--unset", "user.email")
-
-	globalCfg := filepath.Join(t.TempDir(), "global.gitconfig")
-	require.NoError(t, os.WriteFile(globalCfg, []byte("[user]\n\tname = Global Author\n\temail = global@example.com\n"), 0o644))
-	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-
-	repo.WriteFile("created.txt", "content")
-	sha, err := CreateCommitWithOptions(t.Context(), repo.Dir, "commit with global identity", CommitOptions{})
-	require.NoError(t, err)
-
-	assert.Equal(t, "Global Author <global@example.com>", repo.Run("show", "-s", "--format=%an <%ae>", sha))
-}
-
-func TestFilterGitCommitEnvStripsLocalEnvAndPreservesCommitIdentity(t *testing.T) {
-	assert := assert.New(t)
-	got := filterGitCommitEnv([]string{
-		"PATH=/usr/bin",
-		"GIT_DIR=/leaked/.git",
-		"GIT_WORK_TREE=/leaked",
-		"GIT_INDEX_FILE=/leaked/.git/index",
-		"GIT_IMPLICIT_WORK_TREE=0",
-		"GIT_GRAFT_FILE=/leaked/info/grafts",
-		"GIT_REPLACE_REF_BASE=refs/replace/leaked",
-		"GIT_INTERNAL_SUPER_PREFIX=leaked/",
-		"GIT_SHALLOW_FILE=/leaked/shallow",
-		"GIT_CONFIG_PARAMETERS='core.worktree'='/leaked' 'core.fileMode'= 'color.ui' 'committer.name'='Param Committer' 'committer.email'='param-committer@example.com'",
-		"GIT_CONFIG_COUNT=3",
-		"GIT_CONFIG_KEY_0=core.worktree",
-		"GIT_CONFIG_VALUE_0=/leaked",
-		"GIT_CONFIG_KEY_1=user.name",
-		"GIT_CONFIG_VALUE_1=Config Author",
-		"GIT_CONFIG_KEY_2=user.email",
-		"GIT_CONFIG_VALUE_2=config-author@example.com",
-		"GIT_CONFIG_GLOBAL=/tmp/global.gitconfig",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_SSH_COMMAND=ssh -i /tmp/key",
-		"GIT_AUTHOR_NAME=Env Author",
-		"GIT_AUTHOR_EMAIL=env-author@example.com",
-		"GIT_COMMITTER_NAME=Env Committer",
-		"GIT_COMMITTER_EMAIL=env-committer@example.com",
-	})
-	joined := strings.Join(got, "\n")
-
-	assert.NotContains(joined, "GIT_DIR=")
-	assert.NotContains(joined, "GIT_WORK_TREE=")
-	assert.NotContains(joined, "GIT_INDEX_FILE=")
-	assert.NotContains(joined, "GIT_IMPLICIT_WORK_TREE=")
-	assert.NotContains(joined, "GIT_GRAFT_FILE=")
-	assert.NotContains(joined, "GIT_REPLACE_REF_BASE=")
-	assert.NotContains(joined, "GIT_INTERNAL_SUPER_PREFIX=")
-	assert.NotContains(joined, "GIT_SHALLOW_FILE=")
-	assert.NotContains(joined, "GIT_CONFIG_PARAMETERS=")
-	assert.NotContains(joined, "core.worktree")
-	assert.Contains(joined, "GIT_AUTHOR_NAME=Env Author")
-	assert.Contains(joined, "GIT_AUTHOR_EMAIL=env-author@example.com")
-	assert.Contains(joined, "GIT_COMMITTER_NAME=Env Committer")
-	assert.Contains(joined, "GIT_COMMITTER_EMAIL=env-committer@example.com")
-	assert.Contains(joined, "GIT_CONFIG_KEY_0=user.name")
-	assert.Contains(joined, "GIT_CONFIG_VALUE_0=Config Author")
-	assert.Contains(joined, "GIT_CONFIG_KEY_1=user.email")
-	assert.Contains(joined, "GIT_CONFIG_VALUE_1=config-author@example.com")
-	assert.Contains(joined, "GIT_CONFIG_KEY_2=committer.name")
-	assert.Contains(joined, "GIT_CONFIG_VALUE_2=Param Committer")
-	assert.Contains(joined, "GIT_CONFIG_KEY_3=committer.email")
-	assert.Contains(joined, "GIT_CONFIG_VALUE_3=param-committer@example.com")
-	assert.Contains(joined, "GIT_CONFIG_COUNT=4")
-	assert.Contains(joined, "GIT_CONFIG_GLOBAL=/tmp/global.gitconfig")
-	assert.Contains(joined, "GIT_CONFIG_NOSYSTEM=1")
-	assert.Contains(joined, "GIT_SSH_COMMAND=ssh -i /tmp/key")
-}
-
-func TestHasCommitHooksDetectsInstalledHooks(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-	require.False(t, hasCommitHooks(repo.Dir), "expected pre-commit hook to be detected after install")
-
-	repo.InstallHook("pre-commit", "#!/bin/sh\nexit 0\n")
-	assert.True(t, hasCommitHooks(repo.Dir), "expected hasCommitHooks=true after installing pre-commit")
-}
-
-func TestHasCommitHooksIgnoresDirectories(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-
-	hooksDir, err := GetHooksPath(repo.Dir)
-	require.NoError(t, err)
-	err = os.MkdirAll(filepath.Join(hooksDir, "pre-commit"), 0o755)
-	require.NoError(t, err, "failed to create pre-commit directory")
-	require.False(t, hasCommitHooks(repo.Dir), "expected directory named pre-commit not to be treated as hook file")
 }
 
 func TestIsAncestor(t *testing.T) {
@@ -3004,6 +2465,9 @@ func TestShortRef(t *testing.T) {
 		{"branch name passthrough", "feature/very-long-name", "feature/very-long-name"},
 		{"range with revision suffixes", "abc1234def5678^2..99887766aabbcc~3", "abc1234^2..9988776~3"},
 		{"analysis label passthrough", "duplication", "duplication"},
+		{"range ending at a symbolic ref", "abc1234def5678..HEAD", "abc1234..HEAD"},
+		{"range ending at a branch", "abc1234def5678..feature/long-name", "abc1234..feature/long-name"},
+		{"parent revision to a branch", "abc1234def5678^..feature/long-name", "abc1234^..feature/long-name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3650,7 +3114,7 @@ func TestReviewDiffPrefixes(t *testing.T) {
 	repo.WriteFile("b/file.go", "package b\n")
 	repo.CommitAll("add file")
 
-	commit, err := GetDiff(repo.Dir, repo.HeadSHA())
+	commit, err := GetDiffCtx(t.Context(), repo.Dir, repo.HeadSHA())
 	require.NoError(t, err)
 	assert.Contains(t, commit, "+++ b/b/file.go")
 	diff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")

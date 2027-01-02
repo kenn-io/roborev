@@ -47,6 +47,10 @@ description: Get up and running with roborev in minutes
     Prefer to have your coding agent handle setup? Give it the
     [Agent-Assisted Setup](/docs/agent-setup/) prompt.
 
+roborev works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and PR triage to your coding agents.
+[Join the private beta](https://kenn.io/#waitlist).
+
 ## Set Up Your Repo
 
 ```bash
@@ -130,20 +134,8 @@ The agent fetches your open reviews, groups findings by file, fixes them in
 priority order, runs tests, and offers to commit. See
 [Agent Skills](/docs/guides/agent-skills/) for the full skill reference.
 
-### Use `roborev fix` from the CLI
-
-For a headless fix without an interactive agent session:
-
-```bash
-roborev fix                        # Fix all open reviews on this branch
-roborev fix 123                    # Fix a specific review by job ID
-roborev fix --plan-only            # Inspect and store plans without edits
-roborev fix --plan                 # Plan before applying fixes
-```
-
-The agent applies changes, commits, and closes the review. For a fully automated
-loop that re-reviews and iterates until everything passes, use `roborev refine`.
-See [Auto-Fix with Refine](/docs/guides/auto-fixing/).
+To re-review and fix the whole branch until it passes, use `/roborev-refine`.
+See [Agent Skills](/docs/guides/agent-skills/).
 
 ## Next Steps
 

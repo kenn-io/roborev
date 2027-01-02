@@ -121,10 +121,31 @@ commands there:
 docker exec roborev roborev status
 ```
 
-The image includes Git but no review agents, so it rejects reviews until an
-agent can run. Build a derived image that installs the [agents](agents/index.md)
-you use. Repositories must be mounted at the paths the daemon records for them.
+Repositories must be mounted at the paths the daemon records for them.
 `roborev update` refuses to replace the binary; pull a newer image instead.
+
+The image includes Git but no review agents, so it rejects reviews until an
+agent can run. It is built on
+[distroless](https://github.com/GoogleContainerTools/distroless) Debian 13 and
+has no package manager, so a derived image cannot run `apt-get` or `npm`.
+Install the [agents](agents/index.md) you use in a Debian 13 image and copy
+them:
+
+```dockerfile
+FROM node:26-trixie-slim AS agents
+RUN npm install --global @openai/codex @anthropic-ai/claude-code
+
+FROM ghcr.io/kenn-io/roborev:<version>
+COPY --from=agents /usr/local/ /usr/local/
+```
+
+[Hooks](guides/hooks.md) and agents can use `sh`, Bash, and basic text and file
+tools such as `cat`, `grep`, `sed`, `awk`, and `find`. Other programs that they
+run, such as `curl`, `jq`, or `gh`, must be in the derived image. To add Debian
+packages, install them and `git` and `tini` in a Debian 13 image, copy
+`/usr/local/bin/roborev` into it, and keep the user, environment, and entrypoint
+from the
+[release Dockerfile](https://github.com/kenn-io/roborev/blob/main/docker/release/Dockerfile).
 
 ## Go Install
 
@@ -208,6 +229,14 @@ skips the daemon restart as if `--no-restart` were given. Read the
 interface to read recent release notes. The browser application also has a
 release-notes viewer in its header.
 
+### Upgrading past 0.80.0
+
+Check this item before updating from 0.80.0 or earlier:
+
+| If you use... | Upgrade action |
+| --- | --- |
+| Raw agent job logs older than 30 days | `job_log_retention_days` now defaults to `30` and runs immediately at daemon startup. Set `job_log_retention_days = 0` in `~/.roborev/config.toml` before upgrading or restarting the daemon if you need to keep older job logs on disk. Reviews and comments stored in SQLite are unaffected. See [Stored prompts and retention](/docs/configuration/#stored-prompts-and-retention). |
+
 ### Upgrading to 0.79.0
 
 Check these items before updating from 0.78.x or earlier:
@@ -215,7 +244,7 @@ Check these items before updating from 0.78.x or earlier:
 | If you use... | Upgrade action |
 | --- | --- |
 | A local database | Stop the daemon (`roborev daemon stop`) and back up `~/.roborev` (or `$ROBOREV_DATA_DIR`) plus any custom `--db` path before upgrading. SQLite migration 27 cannot be opened by releases 0.72.0 through 0.78.x, and older releases skip the schema check. To roll back, restore that backup before running an older release. |
-| omp reviews, rebuttals, classification, or `roborev refine` | Upgrade omp to 19.5.1 or later (planning and other read-only runs such as `roborev run` and `roborev analyze` still require 19.2.0 or later). See [omp](/docs/agents/#omp). |
+| omp reviews, rebuttals, or classification | Upgrade omp to 19.5.1 or later (other read-only runs such as `roborev run` and `roborev analyze` still require 19.2.0 or later). See [omp](/docs/agents/#omp). |
 | Secret files or GitHub App keys | Tighten permissions on user-owned secret files (`chmod 600` on macOS and Linux; protected ACL with `icacls` on Windows) and ensure parent directories are not group- or world-writable. A GitHub App key that fails to load no longer falls back to your personal GitHub token. See [Secret Files](/docs/configuration/#secret-files), [Request Signing](/docs/advanced/request-signing/), and [GitHub App setup](/docs/integrations/github/#setup-with-github-app-recommended). |
 | Claude Code or Codex MCP setup | `roborev mcp install`, `roborev agent setup --mcp`, and `roborev agent hook install --mcp` now refuse to overwrite an existing `roborev` entry whose launch settings differ or that another tool marked with `_managedBy`. Save custom settings, remove the entry, and rerun setup. See [Install for coding agents](/docs/integrations/mcp/#install-for-coding-agents). |
 | `[agent_hook] act_on_first_failed_review` | Reinstall hooks (`roborev agent hook install`) to raise the Stop hook timeout to 210 seconds for supported agents (Grok and ZCode keep theirs). See [Acting on the first failed review](/docs/agent-hook/#acting-on-the-first-failed-review). |

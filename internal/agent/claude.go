@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +15,9 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/agentcli"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
 )
@@ -110,11 +111,6 @@ func (a *ClaudeAgent) CommandLine() string {
 	return a.commandLine(agenticMode)
 }
 
-// PlanningCommandLine returns Claude's representative read-only planning command.
-func (a *ClaudeAgent) PlanningCommandLine() string {
-	return shellCommandLine(a.Command, a.clone(func(c *ClaudeAgent) { c.SessionID = "" }).buildPlanningArgs(true))
-}
-
 func (a *ClaudeAgent) commandLine(agenticMode bool) string {
 	return shellCommandLine(a.Command, a.buildArgs(agenticMode, true))
 }
@@ -151,76 +147,7 @@ func shellCommandLine(command string, args []string) string {
 //   - Leading "@" with non-URL suffix (e.g. "@foo") — would pass through to
 //     Claude as `--model @foo` and produce a confusing downstream error.
 func parseModel(spec string) (model, baseURL string, err error) {
-	if strings.HasPrefix(spec, "@http://") || strings.HasPrefix(spec, "@https://") {
-		return "", "", fmt.Errorf("model spec %q has proxy URL but no model; use '<model>@%s'", spec, spec[1:])
-	}
-	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
-		return "", "", fmt.Errorf("model spec %q is a bare proxy URL; use '<model>@%s'", spec, spec)
-	}
-	if strings.HasPrefix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q starts with '@'; model name must come before the '@<base_url>' suffix", spec)
-	}
-	for i := 1; i < len(spec); i++ {
-		if spec[i] != '@' {
-			continue
-		}
-		suffix := spec[i+1:]
-		if strings.HasPrefix(suffix, "http://") || strings.HasPrefix(suffix, "https://") {
-			if err := validateProxyURL(suffix); err != nil {
-				return "", "", err
-			}
-			model := spec[:i]
-			// Reject specs like "foo@httpx://bar@http://host" where the model
-			// component itself contains a URL-like substring — these indicate
-			// a malformed multi-URL spec that would otherwise silently pass
-			// a nonsensical --model argument to Claude.
-			if strings.Contains(model, "://") {
-				return "", "", fmt.Errorf("model spec %q has URL-like substring in model component %q; only one '@<base_url>' suffix is allowed", spec, model)
-			}
-			return model, suffix, nil
-		}
-	}
-	if strings.HasSuffix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q has trailing '@' — remove it or append a proxy URL as '<model>@http(s)://<host>'", spec)
-	}
-	return spec, "", nil
-}
-
-// validateProxyURL rejects proxy URLs that would leak credentials via the
-// child-process environment. The parsed URL must not contain userinfo; http://
-// is only permitted for loopback hosts so real credentials aren't forwarded
-// over plaintext to remote endpoints.
-func validateProxyURL(raw string) error {
-	u, err := url.ParseRequestURI(raw)
-	if err != nil {
-		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
-	}
-	if u.Host == "" {
-		return fmt.Errorf("proxy URL %q has no host", raw)
-	}
-	if u.User != nil {
-		return fmt.Errorf("proxy URL must not embed credentials; set ROBOREV_CLAUDE_PROXY_TOKEN instead")
-	}
-	// Reject fragments — they have no server-side meaning for HTTP requests
-	// and indicate operator error. Belt-and-suspenders: also scan the raw
-	// string in case ParseRequestURI's fragment handling changes.
-	if u.Fragment != "" || strings.Contains(raw, "#") {
-		return fmt.Errorf("proxy URL %q must not contain a fragment", raw)
-	}
-	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
-		return fmt.Errorf("proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", raw)
-	}
-	return nil
-}
-
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
+	return config.ParseClaudeModelSpec(spec)
 }
 
 func (a *ClaudeAgent) buildArgs(agenticMode, includeEffort bool) []string {
@@ -293,7 +220,7 @@ var claudeUntrustedCheckoutArgs = []string{"--setting-sources", "user", "--stric
 // in an untrusted checkout. Strict and bare sessions already skip project
 // configuration with --restricted or --bare.
 func withUntrustedCheckoutArgs(ctx context.Context, args []string) []string {
-	if !untrustedCheckout(ctx) {
+	if !launch.UntrustedCheckout(ctx) {
 		return args
 	}
 	return append(args, claudeUntrustedCheckoutArgs...)
@@ -330,6 +257,10 @@ func claudeSupportsToolsFlag(ctx context.Context, command string) bool {
 func claudeSupportsBareFlag(ctx context.Context, command string) bool {
 	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
 	return err == nil && exitedZero && strings.Contains(out, "--bare")
+}
+
+func claudeStdin(prompt string) *strings.Reader {
+	return strings.NewReader(agentcli.EscapeClaudeMentions(prompt))
 }
 
 func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
@@ -371,15 +302,15 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 		return "", err
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "claude",
 		Command: a.Command,
 		Args:    args,
 		Dir:     repoPath,
 		Env:     env,
-		Stdin:   strings.NewReader(prompt),
+		Stdin:   claudeStdin(prompt),
 		Output:  output,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
 				return parseStreamJSON(r, nil)
 			}
@@ -391,7 +322,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 	}
 
 	if runResult.WaitErr != nil {
-		return "", formatDetailedCLIWaitError(runResult, detailedCLIWaitErrorOptions{
+		return "", launch.FormatDetailedCLIWaitError(runResult, launch.DetailedCLIWaitErrorOptions{
 			AgentName:     a.Name(),
 			Stderr:        runResult.Stderr,
 			PartialOutput: runResult.Result,
@@ -527,41 +458,6 @@ func parseStreamJSON(r io.Reader, output io.Writer) (string, error) {
 	return "", nil
 }
 
-// filterEnv returns a copy of env with the specified key removed
-func filterEnv(env []string, keys ...string) []string {
-	result := make([]string, 0, len(env))
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		strip := envKeyIn(keys, k)
-		if !strip {
-			result = append(result, e)
-		}
-	}
-	return result
-}
-
-// envKeysAreCaseInsensitive reports whether the platform treats environment
-// variable names case-insensitively. It is a variable so tests can exercise
-// both behaviours on any host.
-var envKeysAreCaseInsensitive = runtime.GOOS == "windows"
-
-// envKeyIn reports whether key names any entry of keys, matching the way the
-// platform resolves environment variables. Windows lookups are
-// case-insensitive: a process that sets GitLab_Token can read it back as
-// GITLAB_TOKEN, so an exact comparison would leave a credential in the child
-// environment while roborev still resolves it for API calls.
-func envKeyIn(keys []string, key string) bool {
-	if !envKeysAreCaseInsensitive {
-		return slices.Contains(keys, key)
-	}
-	for _, k := range keys {
-		if strings.EqualFold(k, key) {
-			return true
-		}
-	}
-	return false
-}
-
 // claudeStripKeys lists every Anthropic-related env var that roborev
 // strips from the inherited environment before launching Claude. Keeping
 // this in one place means Review and ClassifyWithSchema cannot drift on
@@ -597,7 +493,7 @@ func expandEnvStrict(s string) (string, bool) {
 // injects a validated block. Never forwards ANTHROPIC_API_KEY to a
 // third-party proxy.
 func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
-	env := filterEnv(baseEnv, claudeStripKeys...)
+	env := launch.FilterEnv(baseEnv, claudeStripKeys...)
 	if baseURL != "" {
 		// Route Claude Code to an OpenAI/Anthropic-compatible proxy
 		// (Ollama, LiteLLM, etc.). Pin all tier aliases to the same
@@ -763,10 +659,10 @@ func parseClaudeClassifyStream(r io.Reader) (jsontext.Value, error) {
 // schemaWaitError keeps parsed stream diagnostics on failed schema calls.
 func (a *ClaudeAgent) schemaWaitError(waitErr error, stdout []byte, stderr string) error {
 	_, parseErr := parseStreamJSON(bytes.NewReader(stdout), nil)
-	return formatDetailedCLIWaitError(streamingCLIResult{
+	return launch.FormatDetailedCLIWaitError(launch.StreamingCLIResult{
 		ParseErr: parseErr,
 		WaitErr:  waitErr,
-	}, detailedCLIWaitErrorOptions{
+	}, launch.DetailedCLIWaitErrorOptions{
 		AgentName: a.Name(),
 		Stderr:    strings.TrimSpace(stderr),
 	})
@@ -844,12 +740,12 @@ func (a *ClaudeAgent) runSchema(
 	args, env []string,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.runCommand(),
 		Args:         args,
 		Dir:          repoPath,
 		Env:          env,
-		Stdin:        strings.NewReader(prompt),
+		Stdin:        claudeStdin(prompt),
 		Output:       out,
 		StreamStdout: true,
 	})

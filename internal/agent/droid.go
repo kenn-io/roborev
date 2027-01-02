@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var droidDriver = &cliDriver{
 	name:           "droid",
 	defaultCommand: "droid",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		return a.Command + " " + strings.Join(droidBuildArgs(a, agentic, planning), " ")
+	commandLine: func(a *cliAgent, agentic bool) string {
+		return a.Command + " " + strings.Join(droidBuildArgs(a, agentic, false), " ")
 	},
 	review: droidReview,
 }
@@ -60,7 +62,7 @@ func droidBuildArgs(a *cliAgent, agenticMode, planning bool) []string {
 func droidReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
 	agenticMode := effectiveAgentic(ctx, a.Agentic)
 
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.Command,
 		Args:         droidBuildArgs(a, agenticMode, planningReadOnly(ctx)),
 		Dir:          repoPath,

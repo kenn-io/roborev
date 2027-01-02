@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var errNoCopilotJSON = errors.New("no valid copilot JSON events parsed from output")
@@ -54,10 +56,7 @@ var copilotReviewDenyTools = []string{
 var copilotDriver = &cliDriver{
 	name:           "copilot",
 	defaultCommand: "copilot",
-	commandLine: func(a *cliAgent, agentic, planning bool) string {
-		if planning {
-			return a.Command + " " + strings.Join(copilotPlanningArgs(a, true, true, true, true), " ")
-		}
+	commandLine: func(a *cliAgent, agentic bool) string {
 		return a.Command + " " + strings.Join(copilotCommandArgs(a, agentic, false, false, false, false), " ")
 	},
 	review: copilotReview,
@@ -121,8 +120,8 @@ func copilotReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string,
 	}
 
 	// copilot authenticates with a GitHub token, so it is exempt from the
-	// GitHub half of the forge credential strip (see forge_env.go).
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	// GitHub half of the forge credential strip (see launch/forge_env.go).
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:        a.Command,
 		Args:           args,
 		Dir:            repoPath,
@@ -130,7 +129,7 @@ func copilotReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string,
 		Output:         output,
 		StreamStdout:   !supportsJSONOutput,
 		StreamStderr:   true,
-		SubprocessOpts: []subprocessOption{withGitHubCredentials()},
+		SubprocessOpts: []launch.SubprocessOption{launch.WithGitHubCredentials()},
 	})
 	result := res.Stdout
 	if supportsJSONOutput {
@@ -181,7 +180,7 @@ func writeCopilotReviewOutput(output io.Writer, text string) {
 	if text == "" {
 		return
 	}
-	sw := newSyncWriter(output)
+	sw := launch.NewSyncWriter(output)
 	if sw == nil {
 		return
 	}

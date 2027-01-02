@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -636,48 +637,6 @@ func TestDetailPaneHidesStaleAttemptReview(t *testing.T) {
 	assert.Contains(lines, "Failed to load review")
 }
 
-// TestTasksExitRestoresQueueSelection: opening a task's review points
-// selectedJobID at the fix job (absent from m.jobs); every tasks-to-queue
-// exit must repair the selection or the queue renders no highlighted row
-// and the split pane "No job selected" until a refresh heals it.
-func TestTasksExitRestoresQueueSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	taskSelected := func() model {
-		m := splitModel()
-		m.tasksEnabled = true
-		m.currentView = viewTasks
-		m.selectedJobID = 99 // fix job: absent from m.jobs/panelMembers
-		return m
-	}
-
-	// esc from the tasks view.
-	res, cmd := taskSelected().handleTasksKey(keySpecialMsg(tea.KeyEscape))
-	got := res.(model)
-	assert.Equal(viewQueue, got.currentView)
-	assert.Equal(int64(2), got.selectedJobID, "restored from the untouched selectedIdx")
-	assert.NotNil(cmd, "the shared follow transition must re-point the split pane")
-
-	// Control-socket set-view queue.
-	got, _, _ = taskSelected().handleCtrlSetView(jsontext.Value(`{"view":"queue"}`))
-	assert.Equal(viewQueue, got.currentView)
-	assert.Equal(int64(2), got.selectedJobID)
-
-	// A selection that still resolves is left alone -- including a
-	// side-fetched panel member, which selectedIdx-based repair would
-	// wrongly clobber.
-	m := splitModel()
-	m.tasksEnabled = true
-	m.currentView = viewTasks
-	m.panelMembers[testUUID("u1")] = []storage.ReviewJob{{ID: 77, PanelRunUUID: testUUIDPtr("u1")}}
-	m.selectedJobID = 77
-	m.selectedIdx = -1
-	res, _ = m.handleTasksKey(keySpecialMsg(tea.KeyEscape))
-	got = res.(model)
-	assert.Equal(int64(77), got.selectedJobID, "a resolvable member selection must survive the exit")
-}
-
 // TestCrossJobRerunObservationDoesNotBlockFailedReview: the non-terminal
 // observation is scoped per job. Observing job 2's external rerun and then
 // selecting the FAILED job 1 (whose failure review handleDetailFollowTick
@@ -733,137 +692,6 @@ func TestSelectedReviewLoadedDetectsMissedRerunCompletion(t *testing.T) {
 		"a completion newer than the loaded review's snapshot means a rerun landed")
 }
 
-// TestSplitExternalRerunClosesFixPanel: a fix panel bound to a job observed
-// back in queued/running is bound to an attempt being replaced -- and a
-// FOCUSED panel keeps capturing every keystroke (handleKeyMsg's panel
-// capture runs before any staleness guard) even though renderDetailPane now
-// shows a status card. splitReconcileDetail must close it, mirroring
-// handleRerunResultMsg's close on the local-rerun path.
-func TestSplitExternalRerunClosesFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2 (done) selected
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "half-typed instructions"
-
-	m.jobs[1].Status = storage.JobStatusQueued
-	got, _ := m.splitReconcileDetail()
-	assert.False(got.reviewFixPanelOpen)
-	assert.False(got.reviewFixPanelFocused)
-	assert.Equal(int64(0), got.fixPromptJobID)
-	assert.Empty(got.fixPromptText)
-
-	// A PENDING panel intent for the reran job is abandoned the same way.
-	m = splitModel(withReview(splitTestReview()))
-	m.reviewFixPanelPending = true
-	m.fixPromptJobID = 2
-	m.jobs[1].Status = storage.JobStatusRunning
-	got, _ = m.splitReconcileDetail()
-	assert.False(got.reviewFixPanelPending)
-	assert.Equal(int64(0), got.fixPromptJobID)
-
-	// A panel bound to a DIFFERENT job is left alone.
-	m = splitModel(withReview(splitTestReview()))
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 1
-	m.jobs[1].Status = storage.JobStatusQueued
-	got, _ = m.splitReconcileDetail()
-	assert.True(got.reviewFixPanelOpen)
-	assert.Equal(int64(1), got.fixPromptJobID)
-}
-
-// TestSplitSameRowClickUnfocusesFixPanel: a list-pane click on the
-// already-selected row moves currentView to viewQueue but takes
-// followSelectionChange's unchanged-selection no-op, so nothing closes or
-// unfocuses the panel -- leaving it rendered as an active input box while
-// every keystroke lands on the queue keymap ('q' quits, 'a' closes the
-// review). normalizeSplitState's focus invariant (repair 3) must clear the
-// focus; the panel itself stays open with its typed text preserved.
-func TestSplitSameRowClickUnfocusesFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2 selected, review loaded
-	m.currentView = viewReview
-	m.focus = focusDetail
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "half-typed"
-
-	firstDataY := splitFirstDataRowY(t, m, "bbbb222") // job 2's own row
-	res, _ := m.handleSplitMouse(mouseLeftClick(5, firstDataY))
-	got := res.(model).normalizeSplitState() // Update applies this before rendering
-
-	assert.Equal(viewQueue, got.currentView)
-	assert.False(got.reviewFixPanelFocused,
-		"a focused panel must not survive the move off viewReview")
-	assert.True(got.reviewFixPanelOpen, "the panel and its text are preserved")
-	assert.Equal("half-typed", got.fixPromptText)
-}
-
-// TestPendingFixPanelConsumedUnderTransientViewIsNotLeftFocused: when
-// acceptReview consumes the pending queue-'F' panel while a transient view
-// is open, openReviewViewFrom declines the switch -- the panel must not be
-// left FOCUSED (handleKeyMsg would never route keys to it outside
-// viewReview, misrouting keystrokes typed into the apparently-active input
-// to whatever view is current). normalizeSplitState's focus invariant
-// clears it; the open panel itself survives for tab to re-focus later.
-func TestPendingFixPanelConsumedUnderTransientViewIsNotLeftFocused(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(
-		withCurrentView(viewQueue),
-		withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...),
-		withSelection(1, 2), // job 2: done
-	)
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	m = res.(model)
-	require.NotNil(cmd)
-	require.True(m.reviewFixPanelPending)
-
-	res, _ = m.handleCommentOpenKey()
-	m = res.(model)
-	require.Equal(viewKindComment, m.currentView)
-
-	res, _ = m.handleReviewMsg(reviewMsg{review: splitTestReview(), jobID: 2, fetchSeq: m.reviewFetchSeq})
-	got := res.(model).normalizeSplitState() // Update applies this before rendering
-
-	assert.Equal(viewKindComment, got.currentView, "still not yanked out of the comment editor")
-	assert.True(got.reviewFixPanelOpen)
-	assert.False(got.reviewFixPanelFocused,
-		"a panel the keyboard cannot reach must not render as focused")
-}
-
-// TestFixPanelPaneLinesLongInputKeepsHelpLine: lipgloss v2's Width is
-// border-box, so the input caps must keep the box content within boxW-2 or
-// the box wraps past its 3-line budget and the 5-line pane cap silently
-// drops the help line.
-func TestFixPanelPaneLinesLongInputKeepsHelpLine(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview()))
-	m.reviewFixPanelOpen = true
-	m.fixPromptText = strings.Repeat("x", 300)
-
-	m.reviewFixPanelFocused = true
-	lines := m.renderReviewFixPanelPaneLines(96)
-	assert.Len(lines, reviewFixPanelPaneReserve)
-	assert.Contains(lines[len(lines)-1], "esc: cancel",
-		"help line must survive a long input")
-
-	m.reviewFixPanelFocused = false
-	lines = m.renderReviewFixPanelPaneLines(96)
-	assert.Len(lines, reviewFixPanelPaneReserve)
-	assert.Contains(lines[len(lines)-1], "tab: focus fix panel",
-		"help line must survive a long input")
-}
-
 // TestResizeRefillsDuringPaneTailRestart: the resize handler's pane-tail
 // restart previously early-returned before the "terminal grew, refill the
 // job list" check, leaving the list pane underfilled until the next SSE
@@ -882,28 +710,6 @@ func TestResizeRefillsDuringPaneTailRestart(t *testing.T) {
 		"a resize that grows the pane past the loaded rows must refill even while restarting the tail")
 	assert.NotNil(cmd)
 	assert.True(got.paneLog.streaming, "the tail restart itself still happens")
-}
-
-// TestSplitEngageKeepsTasksOriginReviewScroll: a tasks-origin fix-job review
-// renders full-screen even when split engages (splitActive excludes it) and
-// its job never resolves in m.jobs -- maybeBootstrapDetail must not
-// schedule a follow for the unrendered pane, since scheduleDetailFollow
-// zeroes the reviewScroll of the review the user is reading.
-func TestSplitEngageKeepsTasksOriginReviewScroll(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel()
-	m.currentView = viewReview
-	m.reviewFromView = viewTasks
-	m.currentReview = &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("fix job review"), JobID: 99, Output: "fix job review",
-	}
-	m.selectedJobID = 99 // fix job: absent from m.jobs/panelMembers
-	m.reviewScroll = 7
-
-	got, cmd := m.maybeBootstrapDetail()
-	assert.Nil(cmd)
-	assert.Equal(7, got.reviewScroll, "the displayed review's scroll must survive split engaging")
 }
 
 // TestPanelMembersMsgReconcilesSelectedMemberDetail: panel members are
@@ -970,9 +776,8 @@ func TestFollowFailureRetriesPendingReviewOpen(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel() // job 2 (done) selected
-	m.currentView = viewTasks
 
-	cmd := m.dispatchReviewFetch(2) // the explicit request (tasks 'P')
+	cmd := m.dispatchReviewFetch(2) // the explicit request (queue Enter)
 	require.NotNil(cmd)
 	seqOrdinary := m.reviewFetchSeq
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
@@ -995,7 +800,7 @@ func TestFollowFailureRetriesPendingReviewOpen(t *testing.T) {
 	// intent stays armed for the retry to serve.
 	res, _ = m.handleReviewMsg(reviewMsg{
 		review: splitTestReview(), jobID: 2,
-		gen: m.detailFollowGen, fetchSeq: seqOrdinary, dispatchedFrom: viewTasks,
+		gen: m.detailFollowGen, fetchSeq: seqOrdinary, dispatchedFrom: viewQueue,
 	})
 	m = res.(model)
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
@@ -1019,7 +824,6 @@ func TestSecondFollowFailureClearsPendingReviewOpen(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel()
-	m.currentView = viewTasks
 
 	require.NotNil(m.dispatchReviewFetch(2))
 	_ = m.dispatchReviewFollow(2)
@@ -1038,7 +842,7 @@ func TestSecondFollowFailureClearsPendingReviewOpen(t *testing.T) {
 	m = res.(model)
 	assert.Nil(cmd)
 	assert.Equal(int64(0), m.pendingReviewOpenJobID, "second failure is terminal")
-	assertFlashMessage(t, m, viewTasks, "Could not open review for job #2: boom again")
+	assertFlashMessage(t, m, viewQueue, "Could not open review for job #2: boom again")
 }
 
 // splitTestFinishedAt is the completion time shared by testQueueJobs' done
@@ -1965,7 +1769,7 @@ func TestSplitReconcileDetailOnJobsUpdate(t *testing.T) {
 
 	doneJobs := testQueueJobs()
 	doneJobs[0].Status = storage.JobStatusDone // job 3 finished
-	res, cmd := m.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: storage.JobStats{}})
+	res, cmd := m.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: listing.JobStats{}})
 	got := res.(model)
 	assert.Equal(int64(3), got.selectedJobID)
 	assert.NotNil(cmd)
@@ -2038,7 +1842,7 @@ func TestSplitReconcileDetailRestartsTailAfterRerunReusesJobID(t *testing.T) {
 
 	// Rerun reuses job ID 3, back to running.
 	m.jobs[0].Status = storage.JobStatusRunning
-	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: m.jobs, stats: storage.JobStats{}})
+	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: m.jobs, stats: listing.JobStats{}})
 	got := res2.(model)
 	assert.NotNil(cmd)
 	assert.True(got.paneLog.streaming)
@@ -2062,7 +1866,7 @@ func TestSplitReconcileDetailSynthesizesFailedReviewAndStopsTail(t *testing.T) {
 	failedJobs[0].Status = storage.JobStatusFailed
 	failedJobs[0].Error = "agent crashed"
 
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: listing.JobStats{}})
 	got := res.(model)
 
 	require.NotNil(t, got.currentReview)
@@ -2088,7 +1892,7 @@ func TestFailedReviewFromReconcileRendersThroughReviewPaneBody(t *testing.T) {
 	failedJobs[0].Status = storage.JobStatusFailed
 	failedJobs[0].Error = "agent crashed"
 	failedJobs[0].FinishedAt = &failedAt
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: failedJobs, stats: listing.JobStats{}})
 	got := res.(model)
 
 	lines := strings.Join(got.renderDetailPane(88, 25), "\n")
@@ -2573,111 +2377,6 @@ func TestReviewMsgDoesNotClobberTransientView(t *testing.T) {
 // Tasks-view navigation into the review view.
 // ---------------------------------------------------------------------------
 
-// TestTasksViewEnterSwitchesToReviewView: handleTasksKey's
-// Enter/ctrl+j path on a done fix task (handlers_modal.go) dispatches
-// fetchReview while staying on viewTasks until it resolves -- the
-// handleReviewMsg view-switch guard added for sweep item 8 must include
-// viewTasks in its allowed set, or this legitimate switch silently stops
-// happening.
-func TestTasksViewEnterSwitchesToReviewView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40))
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressSpecial(m, tea.KeyEnter)
-	require.NotNil(cmd)
-	assert.Equal(viewTasks, got.currentView) // fetch still in flight
-	assert.Equal(int64(101), got.selectedJobID)
-	assert.Equal(viewTasks, got.reviewFromView)
-
-	res, _ := got.handleReviewMsg(reviewMsg{
-		review: makeReview(20, &storage.ReviewJob{ID: 101}), jobID: 101,
-		dispatchedFrom: viewTasks, // what fetchReview stamps from currentView here
-		fetchSeq:       got.reviewFetchSeq,
-	})
-	final := res.(model)
-	assert.Equal(viewReview, final.currentView)
-	require.NotNil(final.currentReview)
-}
-
-// TestTasksViewParentShortcutSwitchesToReviewView is
-// TestTasksViewEnterSwitchesToReviewView's counterpart for 'P' (open parent
-// review for a fix task).
-func TestTasksViewParentShortcutSwitchesToReviewView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	parentID := int64(77)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40))
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressKey(m, 'P')
-	require.NotNil(cmd)
-	assert.Equal(viewTasks, got.currentView)
-	assert.Equal(parentID, got.selectedJobID)
-
-	res, _ := got.handleReviewMsg(reviewMsg{
-		review: makeReview(20, &storage.ReviewJob{ID: parentID}), jobID: parentID,
-		dispatchedFrom: viewTasks, fetchSeq: got.reviewFetchSeq,
-	})
-	final := res.(model)
-	assert.Equal(viewReview, final.currentView)
-	require.NotNil(final.currentReview)
-}
-
-// TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen covers
-// Finding B: 'F' from the queue sets reviewFixPanelPending and dispatches a
-// fetch while remaining on viewQueue; if the user opens a transient view
-// (e.g. the comment editor) before the fetch resolves, the fix panel state
-// must still be consumed when it lands -- the view-switch guard (sweep item
-// 8 / Finding A) must not also block the pending-fix-panel consumption, or
-// it's stranded forever (nothing else ever reopens it). The pending flag is
-// user intent to open the panel, but not a licence to yank a user out of a view
-// they deliberately opened (the comment editor, mid-typing).
-func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(
-		withCurrentView(viewQueue),
-		withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...),
-		withSelection(1, 2), // job 2: done
-	)
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	m = res.(model)
-	require.NotNil(cmd)
-	require.True(m.reviewFixPanelPending)
-	assert.Equal(viewQueue, m.currentView)
-
-	// Before the fix-triggered fetch resolves, the user opens the comment
-	// editor.
-	res, _ = m.handleCommentOpenKey()
-	m = res.(model)
-	require.Equal(viewKindComment, m.currentView)
-	m.commentText = "in progress comment"
-
-	// The fetch resolves.
-	res, _ = m.handleReviewMsg(reviewMsg{review: splitTestReview(), jobID: 2, fetchSeq: m.reviewFetchSeq})
-	got := res.(model)
-	assert.Equal(viewKindComment, got.currentView, "must not be yanked out of the comment editor")
-	assert.Equal("in progress comment", got.commentText)
-	assert.False(got.reviewFixPanelPending, "pending fix panel must be consumed")
-	assert.True(got.reviewFixPanelOpen)
-	assert.True(got.reviewFixPanelFocused)
-	require.NotNil(got.currentReview)
-}
-
 // TestScheduleDetailFollowInvalidatesStalePaneLogTail covers Finding C:
 // paneLogOutputMsg/paneLogTickMsg are validated by paneLog.seq alone, with no
 // jobID check, so moving the queue selection off a running job whose log is
@@ -2735,7 +2434,7 @@ func TestSplitReconcileDetailRestartsStalledRunningTail(t *testing.T) {
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
 	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, false
 
-	res, cmd := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, cmd := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	assert.NotNil(cmd)
 	assert.True(got.paneLog.streaming)
@@ -2819,18 +2518,9 @@ func TestQueuePaneRowCapacityMatchesRenderInCompactMode(t *testing.T) {
 // Review responses respect their dispatch origin.
 // ---------------------------------------------------------------------------
 
-// TestReviewMsgRespectsDispatchOriginQueueThenTasks: widening
-// handleReviewMsg's view-switch
-// guard to an allowlist (viewQueue|viewReview|viewTasks) to let the
-// tasks-view fetchReview paths resolve correctly. But viewQueue and
-// viewTasks are mutually reachable via 'T'/Esc while a fetch from EITHER
-// one is still in flight, so the allowlist let a fetch dispatched from the
-// queue resolve into viewReview even after the user explicitly switched to
-// Tasks in the meantime. The fix replaces the allowlist with dispatch-origin
-// tracking via m.reviewFromView (already set at every relevant dispatch
-// site): the switch only fires when currentView is still the origin the
-// fetch was dispatched from, or already viewReview.
-func TestReviewMsgRespectsDispatchOriginQueueThenTasks(t *testing.T) {
+// TestReviewMsgRespectsDispatchOrigin verifies that a fetch dispatched from
+// the queue does not pull the user out of a view they opened meanwhile.
+func TestReviewMsgRespectsDispatchOrigin(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
@@ -2840,212 +2530,34 @@ func TestReviewMsgRespectsDispatchOriginQueueThenTasks(t *testing.T) {
 		withTestJobs(testQueueJobs()...),
 		withSelection(1, 2), // job 2: done
 	)
-	m.tasksEnabled = true
 
-	// Enter dispatches the fetch from the queue.
 	res, cmd := m.handleEnterKey()
 	m = res.(model)
 	require.NotNil(cmd)
-	assert.Equal(viewQueue, m.reviewFromView)
 	assert.Equal(viewQueue, m.currentView)
 
-	// Before it resolves, the user switches to the Tasks view.
-	res, _ = m.handleToggleTasksKey()
-	m = res.(model)
-	require.Equal(viewTasks, m.currentView)
+	// Before it resolves, the user opens the help.
+	m, _ = pressKey(m, '?')
+	require.Equal(viewHelp, m.currentView)
 
-	// The queue-origin fetch resolves for the same job (selection
-	// unchanged, so the staleness gate alone doesn't catch this).
+	// The selection is unchanged, so the staleness gate alone doesn't catch
+	// this.
 	res, _ = m.handleReviewMsg(reviewMsg{review: splitTestReview(), jobID: 2, fetchSeq: m.reviewFetchSeq})
 	got := res.(model)
-	assert.Equal(viewTasks, got.currentView, "must not be yanked into viewReview while the user is on Tasks")
+	assert.Equal(viewHelp, got.currentView)
 	require.NotNil(got.currentReview)
 }
 
-// TestReviewMsgRespectsDispatchOriginTasksThenQueue is
-// TestReviewMsgRespectsDispatchOriginQueueThenTasks's mirror case: a fetch
-// dispatched from the Tasks view (Enter on a done fix task) must not
-// resolve into viewReview if the user has since backed out to the queue
-// (Esc/T from handleTasksKey).
-func TestReviewMsgRespectsDispatchOriginTasksThenQueue(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40))
-	m.tasksEnabled = true
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressSpecial(m, tea.KeyEnter)
-	require.NotNil(cmd)
-	assert.Equal(viewTasks, got.reviewFromView)
-	assert.Equal(viewTasks, got.currentView)
-
-	// Before it resolves, the user backs out to the queue -- which also
-	// repairs the selection off the fix job (exitTasksToQueue), since no
-	// queue row can resolve a fix job's ID.
-	got2, _ := pressSpecial(got, tea.KeyEscape)
-	require.Equal(viewQueue, got2.currentView)
-	require.NotEqual(int64(101), got2.selectedJobID,
-		"backing out to the queue must move the selection off the fix job")
-
-	res, _ := got2.handleReviewMsg(reviewMsg{
-		review: makeReview(20, &storage.ReviewJob{ID: 101}), jobID: 101,
-		dispatchedFrom: viewTasks,
-		fetchSeq:       got2.reviewFetchSeq,
-	})
-	final := res.(model)
-	assert.Equal(viewQueue, final.currentView, "must not be yanked into viewReview while the user backed out to the queue")
-	assert.Nil(final.currentReview,
-		"the abandoned tasks fetch must not load content for a fix job the exit de-selected")
-}
-
-// ---------------------------------------------------------------------------
-// Tasks-origin reviews render full-screen, outside the split composition.
-// ---------------------------------------------------------------------------
-
-// TestSplitActiveExcludesTasksOriginReview: opening a
-// completed fix task from the Tasks view while split layout is enabled
-// switches currentView to viewReview (per the dispatch-origin
-// guard), which would make splitActive() true and route rendering through
-// renderSplit -- but fix jobs live in m.fixJobs, not m.jobs, so
-// renderDetailPane's m.selectedJob() lookup (m.jobs/panelMembers-only)
-// can't resolve selectedJobID and would show "No job selected" instead of
-// the loaded review. splitActive() now excludes a tasks-origin review
-// (reviewFromView == viewTasks) so it renders full-screen via the ordinary
-// review renderer instead, same as any other transient view.
-func TestSplitActiveExcludesTasksOriginReview(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40))
-	m.layout = splitlayout.Split
-	m.tasksEnabled = true
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressSpecial(m, tea.KeyEnter)
-	require.NotNil(cmd)
-	assert.Equal(viewTasks, got.reviewFromView)
-
-	res, _ := got.handleReviewMsg(reviewMsg{
-		review:         makeReview(20, &storage.ReviewJob{ID: 101}, withReviewOutput("fix task review output")),
-		jobID:          101,
-		dispatchedFrom: viewTasks,
-		fetchSeq:       got.reviewFetchSeq,
-	})
-	final := res.(model)
-	assert.Equal(viewReview, final.currentView)
-	assert.False(final.splitActive(), "a tasks-origin review must not route through the split pane")
-
-	content := final.viewContent()
-	assert.Contains(content, "fix task review output")
-	assert.NotContains(content, "No job selected")
-}
-
-// TestSplitEscQuitReturnTasksOriginReviewToTasksView covers Finding 1's
-// knock-on effect (a): the split esc/q shortcuts (handleEscKey/
-// handleQuitKey) that normally jump straight back to viewQueue when
-// layout==splitlayout.Split && currentView==viewReview must NOT fire for a
-// tasks-origin review -- they must fall through to the general
-// reviewFromView-based return logic instead, landing back on viewTasks.
-func TestSplitEscQuitReturnTasksOriginReviewToTasksView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	newTasksOriginReview := func() model {
-		m := initTestModel(withCurrentView(viewReview), withDimensions(150, 40))
-		m.layout = splitlayout.Split
-		m.reviewFromView = viewTasks
-		m.currentReview = makeReview(20, &storage.ReviewJob{ID: 101}, withReviewOutput("fix output"))
-		return m.normalizeSplitState()
-	}
-
-	esc := newTasksOriginReview()
-	res, _ := esc.handleEscKey()
-	assert.Equal(viewTasks, res.(model).currentView, "esc must return to viewTasks, not viewQueue")
-
-	quit := newTasksOriginReview()
-	res2, cmd := quit.handleQuitKey()
-	assert.Equal(viewTasks, res2.(model).currentView, "q must return to viewTasks, not viewQueue")
-	assert.Nil(cmd)
-}
-
-// TestSplitNormalizeStateHarmlessForTasksOriginReview covers Finding 1's
-// knock-on effect (b): normalizeSplitState unconditionally sets
-// focus=focusDetail for currentView==viewReview while layout==splitlayout.Split,
-// including for a tasks-origin review that (per splitActive()'s exclusion)
-// renders full-screen rather than via the split pane. Proves the flip is
-// harmless: m.focus is only ever consumed by code gated on splitActive()
-// (rendering/mouse) or by applyLayout's leaving-split branch (which reads
-// it to decide whether to KEEP a loaded review open -- true either way
-// here), so it has no rendering or key-handling impact for a tasks-origin
-// review.
-func TestSplitNormalizeStateHarmlessForTasksOriginReview(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := initTestModel(withCurrentView(viewReview), withDimensions(150, 40))
-	m.layout = splitlayout.Split
-	m.reviewFromView = viewTasks
-	m.currentReview = makeReview(20, &storage.ReviewJob{ID: 101}, withReviewOutput("fix output"))
-	m.focus = focusList // arbitrary pre-state
-
-	got := m.normalizeSplitState()
-	assert.Equal(focusDetail, got.focus, "the flip happens as documented -- that alone is fine")
-
-	// No rendering impact: still full-screen, review still shown.
-	assert.False(got.splitActive())
-	assert.Contains(got.viewContent(), "fix output")
-	assert.Equal(viewReview, got.currentView)
-
-	// No key-handling impact: esc still returns to viewTasks (the guard
-	// checks reviewFromView, not focus).
-	res, _ := got.handleEscKey()
-	assert.Equal(viewTasks, res.(model).currentView)
-}
-
-// TestSplitTabKeyStampsQueueOriginAfterStaleTasksReview covers Finding 1's
-// knock-on effect (c): handleTabKey's split branch enters viewReview using
-// whatever review the split's background follow-fetch already loaded (not
-// a fresh dispatch through handleReviewMsg's origin-tracking guard), so if
-// m.reviewFromView is left stale from an EARLIER tasks-origin review,
-// splitActive()'s exclusion could misfire and force a genuine queue-origin
-// review full-screen. handleTabKey now stamps reviewFromView = viewQueue
-// on this transition to prevent that.
-func TestSplitTabKeyStampsQueueOriginAfterStaleTasksReview(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview())) // queue-origin review already loaded via follow-fetch
-	m.focus = focusList
-	m.currentView = viewQueue
-	m.reviewFromView = viewTasks // stale, left over from an earlier tasks-origin review
-
-	res, _ := m.handleTabKey()
-	got := res.(model)
-	assert.Equal(viewQueue, got.reviewFromView, "must stamp the real origin, not leave the stale value")
-	assert.Equal(viewReview, got.currentView)
-	assert.Equal(focusDetail, got.focus)
-	assert.True(got.splitActive(), "a genuinely queue-origin review must still render via the split pane")
-}
-
-// TestSplitMouseClickIntoDetailStampsQueueOrigin is
-// TestSplitTabKeyStampsQueueOriginAfterStaleTasksReview's mouse-click
-// counterpart: handleSplitMouse's click-into-the-detail-pane branch has
-// the identical staleness risk (same "already-loaded via follow-fetch, not
-// through the origin-tracking guard" reasoning) and needed the same fix.
-func TestSplitMouseClickIntoDetailStampsQueueOrigin(t *testing.T) {
+// TestSplitMouseClickFocusesDetail: clicking the detail pane of a loaded review
+// moves focus to it.
+func TestSplitMouseClickFocusesDetail(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withReview(splitTestReview()))
-	m.reviewFromView = viewTasks // stale
 	g := splitLayoutConfig.Geometry(150, 40, len(convertAndReflowHelpRows(m.splitFooterRows(), 150)))
 
 	res, _ := m.handleSplitMouse(mouseLeftClick(g.ListOuterW+5, 10))
 	got := res.(model)
-	assert.Equal(viewQueue, got.reviewFromView)
 	assert.Equal(focusDetail, got.focus)
 	assert.True(got.splitActive())
 }
@@ -3264,12 +2776,9 @@ func reviewNavJobs() []storage.ReviewJob {
 }
 
 // TestStepReviewNavFetchDoesNotReopenReviewAfterEsc: handleReviewMsg's
-// view-switch guard must not compare currentView against
-// m.reviewFromView, which is the Esc RETURN target rather than the fetch's
-// dispatch origin. stepReviewNav dispatches from INSIDE viewReview while
-// reviewFromView still says viewQueue, so escaping back to the queue before
-// the fetch resolved satisfied the guard (queue == queue) and yanked the
-// user back into the review view. The guard now compares against
+// view-switch guard must know that stepReviewNav dispatches from INSIDE
+// viewReview, or escaping back to the queue before the fetch resolves would
+// yank the user back into the review view. The guard compares against
 // msg.dispatchedFrom, stamped by fetchReview from currentView at
 // command-creation time.
 func TestStepReviewNavFetchDoesNotReopenReviewAfterEsc(t *testing.T) {
@@ -3282,7 +2791,6 @@ func TestStepReviewNavFetchDoesNotReopenReviewAfterEsc(t *testing.T) {
 		withTestJobs(reviewNavJobs()...),
 		withSelection(1, 2),
 	)
-	m.reviewFromView = viewQueue
 	m.currentReview = makeReview(20, &storage.ReviewJob{ID: 2})
 
 	res, cmd := m.stepReviewNav(-1)
@@ -3290,7 +2798,6 @@ func TestStepReviewNavFetchDoesNotReopenReviewAfterEsc(t *testing.T) {
 	require.NotNil(cmd, "stepping onto a done job dispatches a review fetch")
 	require.Equal(int64(6), got.selectedJobID)
 	assert.Equal(viewReview, got.currentView, "dispatched from inside the review view")
-	assert.Equal(viewQueue, got.reviewFromView, "reviewFromView is the RETURN target, not the origin")
 
 	// The user escapes back to the queue before the fetch resolves.
 	got2, _ := pressSpecial(got, tea.KeyEscape)
@@ -3319,7 +2826,6 @@ func TestStepReviewNavFetchUpdatesInPlaceWhenStillInReview(t *testing.T) {
 		withTestJobs(reviewNavJobs()...),
 		withSelection(1, 2),
 	)
-	m.reviewFromView = viewQueue
 	m.currentReview = makeReview(20, &storage.ReviewJob{ID: 2})
 
 	res, cmd := m.stepReviewNav(-1)
@@ -3351,7 +2857,7 @@ func TestReviewMsgStampsDispatchOriginFromCurrentView(t *testing.T) {
 	))
 	defer ts.Close()
 
-	for _, view := range []viewKind{viewQueue, viewReview, viewTasks} {
+	for _, view := range []viewKind{viewQueue, viewReview} {
 		m := newModel(testEndpointFromURL(ts.URL), withExternalIODisabled())
 		m.currentView = view
 		cmd := m.fetchReview(7, 1)
@@ -3451,105 +2957,6 @@ func TestPaneLogPaginateNavFailedReviewCarriesJobID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// handleJobsMsg's pagination auto-navigate block and the fix panel:
-// closeFixPanelIfJobChanged() runs once, near the top
-// of handleJobsMsg (gated on splitActive()), BEFORE this block mutates
-// m.selectedIdx/selectedJobID to step to the newly appended job. A fix panel
-// still open/pending for the job selected BEFORE that step survives the jump
-// bound to the wrong job -- an unfocused panel whose later submission would
-// fix the wrong review. The fix calls closeFixPanelIfJobChanged() again
-// immediately after each of the two mutating branches (viewReview,
-// viewKindPrompt); the viewLog branch already gets this via
-// followSelectionChange, which it calls itself.
-// ---------------------------------------------------------------------------
-
-func TestPaginationAutoNavFixPanel(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		view   viewKind
-		newJob storage.ReviewJob
-		// panelJobID is the job the open fix panel is bound to; job 2 is
-		// the job pagination navigates away from.
-		panelJobID int64
-		wantOpen   bool
-		extra      func(t *testing.T, got model, cmd tea.Cmd)
-	}{
-		{
-			// The Failed sub-case installs a synthesized review and falls
-			// through to the end of handleJobsMsg.
-			name:       "review view failed job",
-			view:       viewReview,
-			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusFailed, Error: "boom"},
-			panelJobID: 2,
-			extra: func(t *testing.T, got model, _ tea.Cmd) {
-				require.NotNil(t, got.currentReview)
-				assert.Equal(t, int64(5), got.currentReview.JobID)
-			},
-		},
-		{
-			// The Done sub-case dispatches a fetch and returns early; the
-			// early return must not skip the panel cleanup.
-			name:       "review view done job",
-			view:       viewReview,
-			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
-			panelJobID: 2,
-			extra: func(t *testing.T, _ model, cmd tea.Cmd) {
-				require.NotNil(t, cmd, "the Done sub-case dispatches a review fetch")
-			},
-		},
-		{
-			name:       "prompt view",
-			view:       viewKindPrompt,
-			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
-			panelJobID: 2,
-		},
-		{
-			// A panel already bound to the job pagination selects is left
-			// alone. The prompt arm is used because splitActive() excludes
-			// viewKindPrompt, so the earlier closeFixPanelIfJobChanged call
-			// at the top of handleJobsMsg does not run and the guard in the
-			// pagination block is what is under test.
-			name:       "prompt view keeps panel bound to new selection",
-			view:       viewKindPrompt,
-			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
-			panelJobID: 5,
-			wantOpen:   true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			m := splitModel(
-				withCurrentView(tt.view),
-				withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-				withSelection(0, 2),
-			)
-			m.paginateNav = tt.view
-			m.loadingMore = true
-			m.reviewFixPanelOpen = true
-			m.fixPromptJobID = tt.panelJobID
-			m.fixPromptText = "unsubmitted fix prompt"
-
-			res, cmd := m.handleJobsMsg(jobsMsg{append: true, jobs: []storage.ReviewJob{tt.newJob}})
-			got := res.(model)
-
-			require.Equal(t, int64(5), got.selectedJobID, "pagination must have navigated to the new job")
-			assert.Equal(t, tt.wantOpen, got.reviewFixPanelOpen)
-			wantFixJob := int64(0)
-			if tt.wantOpen {
-				wantFixJob = 5
-			}
-			assert.Equal(t, wantFixJob, got.fixPromptJobID,
-				"a panel must not stay bound to the job pagination navigated away from")
-			if tt.extra != nil {
-				tt.extra(t, got, cmd)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Enter is a no-op with the queue focused in split layout -- the
 // detail pane already follows the cursor, so focusing the detail pane on
 // Enter (the old behavior, same as tab) read as "nothing happened".
@@ -3616,76 +3023,15 @@ func TestSplitFooterListFocusOmitsEnterHint(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PR feedback fixes: fix panel visibility, stale-review guards on detail
+// PR feedback fixes: stale-review guards on detail
 // focus entry, stale review after rerun, and error text sanitization.
 // ---------------------------------------------------------------------------
-
-// TestReviewPaneFixPanelFocusedRendersInline covers Finding 1: the split
-// detail pane previously ignored m.reviewFixPanelOpen entirely, so pressing
-// F while detail-focused opened the fix prompt (handleKeyMsg routes
-// keystrokes to handleReviewFixPanelKey) but the pane kept showing only the
-// review body -- the user typed blind. The panel must now render inline,
-// below the review body, with the body's window shrunk to make room.
-func TestReviewPaneFixPanelFocusedRendersInline(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview()), withFixPanel(true, true))
-	m.fixPromptText = "add nil check"
-
-	lines := m.renderDetailPane(88, 25)
-	assert.Len(lines, 25, "total pane height must stay exactly innerH")
-	joined := strings.Join(lines, "\n")
-	assert.Contains(joined, "first finding", "review body must still render above the panel")
-	assert.Contains(joined, " > add nil check_", "focused input line must show the prompt text and cursor")
-	assert.Contains(joined, "tab: scroll review | enter: submit | esc: cancel")
-}
-
-// TestReviewPaneFixPanelUnfocusedRendersDimmed covers the unfocused variant
-// of Finding 1: panel open but keyboard focus still on the pane/list, shown
-// dimmed with the default-prompt hint.
-func TestReviewPaneFixPanelUnfocusedRendersDimmed(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview()), withFixPanel(true, false))
-
-	lines := m.renderDetailPane(88, 25)
-	assert.Len(lines, 25)
-	joined := strings.Join(lines, "\n")
-	assert.Contains(joined, "Fix (Tab to focus)")
-	assert.Contains(joined, "(blank = default)")
-	assert.Contains(joined, "F: fix | tab: focus fix panel")
-}
-
-// TestReviewPaneFixPanelReservesHeightFromScrollInfo checks that
-// reviewPaneScrollInfo's line math (shared with renderReviewPaneBody via
-// reviewPaneHeaderLines/reviewPaneBodyLines) accounts for the panel's
-// reserved rows, so the split info line's "[x-y of z lines]" stays honest
-// once the panel is showing.
-func TestReviewPaneFixPanelReservesHeightFromScrollInfo(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	rev := splitTestReview()
-	var sb strings.Builder
-	for i := range 60 {
-		fmt.Fprintf(&sb, "line %d of output\n\n", i)
-	}
-	rev.Output = sb.String()
-
-	closedM := splitModel(withReview(rev))
-	_, closedEnd, closedTotal := closedM.reviewPaneScrollInfo(88, 25)
-
-	openM := splitModel(withReview(rev), withFixPanel(true, true))
-	_, openEnd, openTotal := openM.reviewPaneScrollInfo(88, 25)
-
-	assert.Equal(closedTotal, openTotal, "total line count is unaffected by the panel")
-	assert.Less(openEnd, closedEnd, "the panel must shrink the visible body window")
-}
 
 // TestSplitTabKeyNoOpWhenSelectedReviewStale covers Finding 2: after
 // selecting a running/queued job, m.currentReview can still hold a
 // PREVIOUSLY selected job's review (the follow-fetch hasn't caught up, or
 // never will for a job with no review). tab must not enter detail focus in
-// that case -- doing so would hand review actions (close/comment/fix) to
+// that case -- doing so would hand review actions (close/comment) to
 // the wrong job.
 func TestSplitTabKeyNoOpWhenSelectedReviewStale(t *testing.T) {
 	t.Parallel()
@@ -3775,7 +3121,7 @@ func TestRerunResultThenJobDoneTriggersFollowFetch(t *testing.T) {
 
 	// The job later reports done again (rerun completed).
 	jobs := testQueueJobs()
-	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: jobs, stats: storage.JobStats{}})
+	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: jobs, stats: listing.JobStats{}})
 	got := res2.(model)
 	assert.Equal(int64(2), got.selectedJobID)
 	assert.NotNil(cmd, "splitReconcileDetail must issue a follow fetch to reload the review after rerun")
@@ -3980,7 +3326,7 @@ func TestFollowRejectsPreRerunAttemptAfterRerunClear(t *testing.T) {
 	// The job later reports done again (rerun completed): splitReconcileDetail
 	// must issue a fresh follow fetch, not skip it thinking the (correctly
 	// nil) currentReview is already loaded.
-	res3, cmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res3, cmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got2 := res3.(model)
 	assert.Equal(int64(2), got2.selectedJobID)
 	assert.NotNil(cmd, "must fetch the fresh review instead of leaving the stale one cleared forever")
@@ -4164,133 +3510,10 @@ func TestSelectedJobRerunInvalidatesFetchEvenWhileReviewLoading(t *testing.T) {
 	// thinking a nil currentReview is somehow already the answer.
 	doneJobs := testQueueJobs()
 	doneJobs[0].Status = storage.JobStatusDone // job 3
-	res3, cmd := got2.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: storage.JobStats{}})
+	res3, cmd := got2.handleJobsMsg(jobsMsg{jobs: doneJobs, stats: listing.JobStats{}})
 	got3 := res3.(model)
 	require.Equal(int64(3), got3.selectedJobID)
 	assert.NotNil(cmd, "must fetch the fresh review instead of leaving currentReview nil forever")
-}
-
-// TestRerunClearsFixPanelForRerunJob covers Finding C: the inline fix panel
-// is scoped to whatever review is on screen (fixPromptJobID stamped from
-// that review's job), so invalidating currentReview on rerun success must
-// also close the panel -- otherwise, once the view repairs back to the
-// queue and the user opens a DIFFERENT review, the stale panel renders over
-// it and submitting would target the reran job instead of the one
-// displayed. handleRerunResultMsg is reached identically whether the rerun
-// was dispatched via the key handler (handleRerunKey) or the control-socket
-// path (handleCtrlRerunJob) -- both just call rerunJob, whose returned cmd
-// produces the rerunResultMsg this handler processes -- so exercising the
-// handler directly covers both dispatch paths.
-func TestRerunClearsFixPanelForRerunJob(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(1, 2), withReview(splitTestReview())) // job 2 review loaded
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptText = "some in-progress fix text"
-	m.fixPromptJobID = 2
-
-	res, _ := m.handleRerunResultMsg(rerunResultMsg{jobID: 2})
-	got := res.(model)
-
-	assert.False(got.reviewFixPanelOpen)
-	assert.False(got.reviewFixPanelFocused)
-	assert.False(got.reviewFixPanelPending)
-	assert.Equal(int64(0), got.fixPromptJobID)
-	assert.Empty(got.fixPromptText)
-}
-
-// TestFixPanelPendingNotClearedWhenSuperseded: handleReviewMsg's
-// early-reject branch clears reviewFixPanelPending
-// (and pendingReviewOpenJobID) ONLY on a genuine jobID mismatch, never on
-// a gen-mismatch-alone rejection with the selected job UNCHANGED -- a gen
-// bump alone does not mean the underlying 'F' request was abandoned (see
-// that branch's doc comment for the full derivation: scheduleDetailFollow
-// can bump gen via a same-job bootstrap that is explicitly NOT
-// abandonment, and handleRerunResultMsg -- the other gen-bumper -- now
-// disarms both intents itself at the point it confirms a genuine
-// abandonment, rather than leaving it to this reactive path).
-//
-// The retired test used a real down-then-up cursor move to produce the gen
-// bump, believing it isolated "gen mismatch alone" -- it did not: each
-// move is ALSO a genuine (if transient) selection change, and
-// closeFixPanelIfJobChanged (called from scheduleDetailFollow on the
-// intermediate "down" move, before "up" restores the selection) already
-// clears the panel via that entirely different, job-comparison-based path
-// before handleReviewMsg ever sees the stale response. This test uses a
-// direct gen bump
-// instead, so it actually isolates handleReviewMsg's OWN rejection logic
-// from closeFixPanelIfJobChanged's independent one.
-//
-// Note on the rescue interaction:
-// reviewIntentRescuable serves a gen-stale response for the
-// SAME job when it's still the single freshest dispatch (fetchSeq
-// matches) AND an intent is armed for it -- so "gen-mismatch alone never
-// touches the panel" is not quite true, and would
-// be a lie to keep as the test's name. What this pins NOW is narrower but
-// still real: a gen-mismatched response that is ALSO NOT the freshest
-// dispatch (something newer went out since -- simulated here by advancing
-// m.reviewFetchSeq past the message's own fetchSeq) is neither cleared NOR
-// served -- it's simply dropped, exactly like a superseded response would
-// be, leaving the panel exactly as it was for whatever IS the freshest
-// dispatch to eventually resolve. See
-// TestFixPanelPendingRescuedOnGenMismatchWhenStillFreshest for the
-// sibling case this test no longer covers (rescue).
-func TestFixPanelPendingNotClearedWhenSuperseded(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(1, 2)) // job 2 selected
-	m.reviewFixPanelPending = true
-	m.fixPromptJobID = 2
-
-	oldGen := m.detailFollowGen
-	oldSeq := m.reviewFetchSeq
-	// A same-job bootstrap (e.g. maybeBootstrapDetail on a resize/L) or a
-	// same-job rerun confirmation -- either way, gen bumps with the
-	// selection unchanged. A newer dispatch (e.g. a fresh 'F' or Enter) has
-	// ALSO since gone out, superseding this message's own fetchSeq -- so
-	// it is not the single freshest one anymore, and must not be rescued.
-	m.detailFollowGen++
-	m.reviewFetchSeq++
-
-	res, _ := m.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2, gen: oldGen, fetchSeq: oldSeq,
-	})
-	got := res.(model)
-	assert.True(got.reviewFixPanelPending,
-		"a gen-mismatched, non-freshest response must NOT clear a still-valid pending fix panel")
-	assert.Equal(int64(2), got.fixPromptJobID)
-	assert.Nil(got.currentReview, "the stale response must still not populate currentReview")
-}
-
-// TestFixPanelPendingRescuedOnGenMismatchWhenStillFreshest pins the rescue
-// half of the same fix: a gen-mismatched response for the SAME still-
-// selected job that IS still the single freshest dispatch (nothing newer
-// went out since) must be served -- not silently discarded -- because
-// nothing else is guaranteed to ever serve the pending fix panel
-// otherwise (a same-job maybeBootstrapDetail bump's own
-// debounced follow can be dropped, e.g. if the layout flips back before it
-// fires).
-func TestFixPanelPendingRescuedOnGenMismatchWhenStillFreshest(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(1, 2)) // job 2 selected
-	m.reviewFixPanelPending = true
-	m.fixPromptJobID = 2
-
-	oldGen := m.detailFollowGen
-	seq := m.reviewFetchSeq // nothing newer dispatched since
-	// A same-job bootstrap bumps gen; nothing else has been dispatched.
-	m.detailFollowGen++
-
-	res, _ := m.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2, gen: oldGen, fetchSeq: seq, dispatchedFrom: viewQueue,
-	})
-	got := res.(model)
-	assert.True(got.reviewFixPanelOpen,
-		"the gen-stale response must be rescued -- nothing else was going to serve this pending fix panel")
-	assert.False(got.reviewFixPanelPending)
-	assert.NotNil(got.currentReview, "the rescued response's content must be accepted")
 }
 
 // ---------------------------------------------------------------------------
@@ -4391,7 +3614,7 @@ func TestFailedJobViaJobsMsgArrivalFocusableThroughReviewPaneBody(t *testing.T) 
 	m := splitModel(withSelection(2, 1))
 	m.currentReview = nil
 
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotNil(got.currentReview, "splitReconcileDetail's Failed branch must synthesize the review on a jobsMsg-driven arrival, not just a cursor move")
 	assert.Equal(int64(1), got.currentReview.JobID)
@@ -4971,89 +4194,6 @@ func TestReviewFollowErrMsgDiscardsStaleGen(t *testing.T) {
 // as code comments above (not tested directly).
 // ---------------------------------------------------------------------------
 
-// TestScheduleDetailFollowClosesFixPanelOnDifferentJobSelection covers
-// Finding 1(a): a mouse click selecting a DIFFERENT row while the inline
-// fix panel is open must close it (and clear fixPromptJobID), since mouse
-// selection changes route through scheduleDetailFollow without ever
-// passing through the panel's own close paths.
-func TestScheduleDetailFollowClosesFixPanelOnDifferentJobSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2 selected+loaded
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptText = "fix instructions for job 2"
-	m.fixPromptJobID = 2
-
-	firstDataY := splitFirstDataRowY(t, m, "cccc333") // job 3's row
-	res, _ := m.handleSplitMouse(mouseLeftClick(5, firstDataY))
-	got := res.(model)
-	require.Equal(int64(3), got.selectedJobID, "the click must have selected a different job")
-	assert.False(got.reviewFixPanelOpen, "the fix panel must close when the selection moves to a different job")
-	assert.False(got.reviewFixPanelFocused)
-	assert.Equal(int64(0), got.fixPromptJobID)
-	assert.Empty(got.fixPromptText)
-}
-
-// TestCtrlSelectJobClosesFixPanelOnDifferentJobSelection covers Finding
-// 1(b): the control-socket select-job path goes through the same
-// scheduleDetailFollow call and must close the panel identically.
-func TestCtrlSelectJobClosesFixPanelOnDifferentJobSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2 selected+loaded
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "fix instructions"
-
-	params, err := json.Marshal(map[string]int64{"job_id": 3})
-	require.NoError(err)
-	got, resp, _ := m.handleCtrlSelectJob(params)
-	require.True(resp.OK, "expected OK, got error: %s", resp.Error)
-	require.Equal(int64(3), got.selectedJobID)
-	assert.False(got.reviewFixPanelOpen, "control-socket reselect to a different job must close the fix panel")
-	assert.Equal(int64(0), got.fixPromptJobID)
-}
-
-// TestScheduleDetailFollowLeavesFixPanelAloneForSameJob covers Finding
-// 1(c): a selection "change" that lands on the SAME job the panel is
-// already scoped to must not close it.
-func TestScheduleDetailFollowLeavesFixPanelAloneForSameJob(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2 selected+loaded
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptJobID = 2 // matches m.selectedJobID already
-
-	got, _ := m.scheduleDetailFollow()
-	assert.True(got.reviewFixPanelOpen, "a panel already scoped to the still-selected job must not be closed")
-	assert.True(got.reviewFixPanelFocused)
-	assert.Equal(int64(2), got.fixPromptJobID)
-}
-
-// TestReconcilePassLeavesFixPanelAloneWhenJobUnchanged covers Finding
-// 1(d): an open panel on the still-selected job must survive an unrelated
-// reconcile pass (splitReconcileDetail/handleJobsMsg never call
-// scheduleDetailFollow, so this should hold trivially -- verified
-// explicitly per the request).
-func TestReconcilePassLeavesFixPanelAloneWhenJobUnchanged(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(1, 2)) // job 2: done, selected
-	m.currentReview = splitTestReview()
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptJobID = 2
-
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
-	got := res.(model)
-	assert.True(got.reviewFixPanelOpen, "an open panel on the still-selected job must survive an unrelated reconcile pass")
-	assert.Equal(int64(2), got.fixPromptJobID)
-}
-
 // TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment
 // covers Finding 2's first named path: handleJobsMsg reassigns the
 // selection when the tailed job vanishes from a refresh (e.g. filtered
@@ -5072,7 +4212,7 @@ func TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment(t *t
 	newJobs := []storage.ReviewJob{
 		{ID: 2, GitRef: "bbbb222", RepoName: "repoA", Agent: "codex", Status: storage.JobStatusDone},
 	}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: newJobs, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: newJobs, stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotEqual(int64(3), got.selectedJobID, "selection must have moved off job 3")
 	require.Equal(uint64(5), got.paneLog.seq, "seq must NOT have been bumped by this bypass path -- that's the gap")
@@ -5516,44 +4656,6 @@ func TestCommentResultStackedSkipsRefreshOnceTheSelectionMovedOn(t *testing.T) {
 	assert.Nil(refreshCmd, "a refresh whose response handleReviewMsg would drop on arrival must not be dispatched -- under the shared epoch it would supersede whatever legitimate fetch is outstanding for the selected job")
 }
 
-// TestCommentResultTasksOriginReviewUsesNonFollowPathEvenInSplit: the
-// split comment-refresh branch covers viewReview (detail focus), but a
-// TASKS-ORIGIN review is deliberately rendered FULL-SCREEN even on a
-// split-capable terminal (splitActive() returns false for it), so the
-// sequenced follow path's failures -- recorded only in m.splitDetailErr,
-// which only the split detail pane renders -- would be completely silent
-// for it. The refresh must take the plain, non-follow fetchReview path
-// instead, whose failures surface through the ordinary full-screen error
-// mechanism.
-func TestCommentResultTasksOriginReviewUsesNonFollowPathEvenInSplit(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withCurrentView(viewReview), withReview(splitTestReview())) // job 2's review loaded, split-capable terminal
-	m.reviewFromView = viewTasks                                                // tasks-origin -- rendered full-screen even in split
-
-	res, cmd := m.handleCommentResultMsg(commentResultMsg{jobID: 2})
-	got := res.(model)
-	require.NotNil(cmd, "the refresh must still dispatch")
-	// Every review fetch is ordered now, so the epoch bump no longer
-	// distinguishes the two paths -- the follow TAG does. A tasks-origin
-	// review must take the non-follow path, whose failures surface through
-	// the ordinary full-screen error mechanism rather than splitDetailErr.
-	assert.Greater(got.reviewFetchSeq, m.reviewFetchSeq, "every review fetch is stamped from the one shared epoch")
-	msg := cmd()
-	rm, ok := msg.(reviewMsg)
-	if ok {
-		assert.False(rm.follow, "a tasks-origin review must take the NON-follow path")
-	} else {
-		// A failed non-follow fetch
-		// surfaces as the typed reviewErrMsg (handled by
-		// handleReviewErrMsg), not reviewFollowErrMsg -- see
-		// reviewErrMsg's doc comment (types.go).
-		_, isErr := msg.(reviewErrMsg)
-		assert.True(isErr, "a failed non-follow fetch surfaces as reviewErrMsg, not reviewFollowErrMsg: %T", msg)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // PR review finding (handlers.go:27): log-view navigation changed
 // selectedJobID without ever routing through followSelectionChange.
@@ -5608,37 +4710,6 @@ func TestLogNavInSplitSchedulesDetailFollow(t *testing.T) {
 	assert.Equal(viewQueue, final.currentView)
 	assert.Equal(int64(3), final.selectedJobID,
 		"the detail pane's target on return to the queue is the NEW job, not the one the log view was opened for")
-}
-
-// TestLogNavFromTasksDoesNotScheduleDetailFollow confirms tasks-origin log
-// nav (logFromView == viewTasks) is unaffected by the stepLogNav fix: it
-// never reaches stepLogNav at all (handleNextKey/handlePrevKey route it to
-// nextFixLog/prevFixLog instead, which walk m.fixJobs via fixSelectedIdx),
-// so it must not touch selectedJobID or schedule a detail follow.
-func TestLogNavFromTasksDoesNotScheduleDetailFollow(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withSelection(1, 2)) // job 2 selected in the queue
-	m.currentView = viewLog
-	m.logFromView = viewTasks
-	m.fullLog.jobID = 20
-	m.fixSelectedIdx = 1
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 10, Status: storage.JobStatusDone},
-		{ID: 20, Status: storage.JobStatusRunning},
-		{ID: 30, Status: storage.JobStatusFailed},
-	}
-	prevGen := m.detailFollowGen
-	prevSelected := m.selectedJobID
-
-	res, cmd := m.handleKeyMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
-	got := res.(model)
-
-	require.NotNil(cmd, "expected a command from tasks-origin log nav")
-	assert.Equal(2, got.fixSelectedIdx, "tasks-origin log nav steps m.fixJobs, unaffected by the stepLogNav fix")
-	assert.Equal(prevSelected, got.selectedJobID, "tasks-origin log nav must not touch the queue selection")
-	assert.Equal(prevGen, got.detailFollowGen, "tasks-origin log nav must not schedule a detail follow")
 }
 
 // TestLogNavInStackedDoesNotScheduleDetailFollow confirms the stepLogNav fix
@@ -5744,96 +4815,6 @@ func TestLogPaginateNavSchedulesDetailFollow(t *testing.T) {
 // failing fetch can't loop forever) before clearing the pending flag with
 // user-visible feedback.
 // ---------------------------------------------------------------------------
-
-// TestPendingFixPanelRetriesThenClearsAfterFollowFetchFails is the
-// reviewer's exact repro: 'F' armed from the queue, its own ordinary fetch
-// superseded by a follow fetch (as a reconcile pass or debounce tick would
-// dispatch), which then fails -- with an OLDER review already loaded for
-// the job, so splitReconcileDetail alone would never retry. After the
-// first failure the pending flag must still be armed, but now with a NEW
-// fetch actually in flight to serve it (not stranded). After a SECOND
-// failure (the retry's own), the pending flag must be cleared with a
-// user-visible flash instead of left armed with nothing in flight.
-func TestPendingFixPanelRetriesThenClearsAfterFollowFetchFails(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
-	// job 2: done, with an OLDER review already loaded -- exactly the
-	// condition under which splitReconcileDetail's idempotency check would
-	// never retry on its own.
-	m := splitModel(withReview(splitTestReview()), withSelection(1, 2), withTasksEnabled(true))
-
-	// 'F' from the queue arms the pending panel and dispatches its own
-	// ordinary fetch.
-	res, ordinaryCmd := m.handleFixKey()
-	got := res.(model)
-	require.NotNil(ordinaryCmd, "'F' must dispatch its own ordinary fetch")
-	require.True(got.reviewFixPanelPending)
-	require.Equal(int64(2), got.fixPromptJobID)
-	require.False(got.fixPromptFollowRetried)
-
-	// A reconcile pass (or the debounce tick) dispatches a FOLLOW fetch for
-	// the same job, superseding 'F's own fetch -- exactly what
-	// splitReconcileDetail/handleDetailFollowTick do on an ordinary jobs
-	// refresh while 'F's fetch is still outstanding.
-	followCmd := got.dispatchReviewFollow(2)
-	require.NotNil(followCmd)
-
-	// That follow fetch FAILS.
-	firstFail := reviewFollowErrMsg{
-		jobID: 2, gen: got.detailFollowGen, fetchSeq: got.reviewFetchSeq,
-		err: errors.New("network blip"),
-	}
-	res2, retryCmd := got.handleReviewFollowErrMsg(firstFail)
-	afterFirstFail := res2.(model)
-
-	require.NotNil(retryCmd,
-		"the first follow failure must retry -- the pending panel must not be left armed with nothing in flight")
-	assert.True(afterFirstFail.reviewFixPanelPending, "still armed: the retry is now in flight to serve it")
-	assert.Equal(int64(2), afterFirstFail.fixPromptJobID)
-	assert.True(afterFirstFail.fixPromptFollowRetried, "the retry must be marked so a second failure doesn't loop")
-	require.Error(afterFirstFail.splitDetailErr, "the failure is still recorded for the pane, as before")
-
-	// The retry ALSO fails.
-	secondFail := reviewFollowErrMsg{
-		jobID: 2, gen: afterFirstFail.detailFollowGen, fetchSeq: afterFirstFail.reviewFetchSeq,
-		err: errors.New("network blip again"),
-	}
-	res3, cmd3 := afterFirstFail.handleReviewFollowErrMsg(secondFail)
-	final := res3.(model)
-
-	assert.Nil(cmd3, "bounded to one retry -- must not loop forever")
-	assert.False(final.reviewFixPanelPending, "the pending flag must be resolved, not left stranded")
-	assert.Zero(final.fixPromptJobID)
-	assert.False(final.fixPromptFollowRetried)
-	assert.NotEmpty(final.flashMessage, "the user must be told 'F' could not be served")
-	assert.Equal(final.currentView, final.flashView, "the flash must be visible on the view the user is actually on")
-	assert.True(final.flashWarning, "a failure flash should render as a warning")
-}
-
-// TestReviewFollowErrMsgNoPendingPanelUnaffected confirms a failed
-// follow fetch with NO pending 'F' request just records splitDetailErr
-// -- no retry is dispatched and no flash is shown, since there is
-// nothing pending to resolve.
-func TestReviewFollowErrMsgNoPendingPanelUnaffected(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withSelection(1, 2)) // job 2: done, no pending fix panel
-	require.False(m.reviewFixPanelPending)
-	prevFlash := m.flashMessage
-
-	res, cmd := m.handleReviewFollowErrMsg(reviewFollowErrMsg{
-		jobID: 2, gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq, err: errors.New("network error"),
-	})
-	got := res.(model)
-
-	assert.Nil(cmd, "no pending fix panel means nothing to retry")
-	require.Error(got.splitDetailErr, "the failure is still recorded exactly as before")
-	assert.False(got.reviewFixPanelPending)
-	assert.Equal(prevFlash, got.flashMessage, "no new flash when there was nothing pending to resolve")
-}
 
 // ---------------------------------------------------------------------------
 // Per-job attempt invalidation (m.jobAttemptGen).
@@ -6215,11 +5196,9 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(1, 2)) // split, viewQueue, job 2 selected
-	m.tasksEnabled = true
 
-	// 'F' on job 2 arms both intents and dispatches an ordinary fetch.
-	res, cmd := m.handleFixKey()
-	m = res.(model)
+	// Opening job 2 arms the intent and dispatches an ordinary fetch.
+	cmd := m.dispatchReviewFetch(2)
 	require.NotNil(cmd)
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
 
@@ -6229,7 +5208,7 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	// request, and it is exactly what the test does NOT deliver.
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res2.(model)
 	require.NotEqual(int64(2), m.selectedJobID, "sanity: normalization moved the selection off job 2")
@@ -6240,7 +5219,7 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	// reselects it.
 	res3, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res3.(model)
 	require.Equal(int64(2), m.selectedJobID, "sanity: the selection came back to job 2")
@@ -6256,8 +5235,6 @@ func TestNormalizationDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	assert.Equal(viewQueue, got.currentView,
 		"a follow response must not open the review view for an intent abandoned by normalization")
 	assert.Equal(focusList, got.focus, "and must not steal focus")
-	assert.False(got.reviewFixPanelOpen, "no panel may spring open")
-	assert.False(got.reviewFixPanelPending)
 }
 
 // TestNormalizationKeepsIntentWhenSelectionUnchanged is the property
@@ -6269,22 +5246,19 @@ func TestNormalizationKeepsIntentWhenSelectionUnchanged(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(1, 2))
-	m.tasksEnabled = true
 
-	res, cmd := m.handleFixKey()
-	m = res.(model)
+	cmd := m.dispatchReviewFetch(2)
 	require.NotNil(cmd)
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
 
 	// A perfectly ordinary refresh: job 2 is still there and still selected.
-	res2, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
+	res2, _ := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: listing.JobStats{}})
 	m = res2.(model)
 	require.Equal(int64(2), m.selectedJobID)
 	assert.Equal(int64(2), m.pendingReviewOpenJobID,
 		"a refresh that does not move the selection must not disarm the intent")
-	assert.True(m.reviewFixPanelPending, "nor close the pending fix panel")
 
-	// The 'F' fetch's own response still serves it.
+	// The fetch's own response still serves it.
 	res3, _ := m.handleReviewMsg(reviewMsg{
 		review: splitTestReview(), jobID: 2,
 		gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
@@ -6292,7 +5266,6 @@ func TestNormalizationKeepsIntentWhenSelectionUnchanged(t *testing.T) {
 	})
 	got := res3.(model)
 	assert.Equal(viewReview, got.currentView, "the intent must still be served")
-	assert.True(got.reviewFixPanelOpen, "and the panel must still open")
 }
 
 // TestNormalizationLeavesForeignIntentArmed guards the keying: the disarm is
@@ -6305,12 +5278,12 @@ func TestNormalizationLeavesForeignIntentArmed(t *testing.T) {
 	m := splitModel(withSelection(1, 2))
 	// An intent armed for job 9, which is not the selection.
 	m.pendingReviewOpenJobID = 9
-	m.pendingReviewOpenOrigin = viewTasks
+	m.pendingReviewOpenOrigin = viewQueue
 	m.pendingReviewOpenSeq = m.reviewFetchSeq
 
 	res, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only: selection moves off 2
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	got := res.(model)
 
@@ -6333,25 +5306,21 @@ func TestFilterResetDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(1, 2))
-	m.tasksEnabled = true
 
-	res, cmd := m.handleFixKey()
-	m = res.(model)
+	cmd := m.dispatchReviewFetch(2)
 	require.NotNil(cmd)
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
-	require.True(m.reviewFixPanelPending)
 
 	m.resetQueueForFilterChange()
 	assert.Equal(int64(0), m.pendingReviewOpenJobID,
 		"zeroing the selection abandons the intent bound to the job it deselected")
-	assert.False(m.reviewFixPanelPending, "and the pending fix panel with it")
 
 	// The post-filter refetch lands with job 2 as the only visible row, so
 	// normalization reselects exactly the job the intent was armed for.
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		seq:   m.fetchSeq,
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]},
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m2 := res2.(model)
 	require.Equal(int64(2), m2.selectedJobID, "sanity: the filtered list reselects job 2")
@@ -6366,7 +5335,6 @@ func TestFilterResetDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 
 	assert.Equal(viewQueue, got.currentView,
 		"a filter change must not end with the review view opening by itself")
-	assert.False(got.reviewFixPanelOpen, "nor with the fix panel springing open")
 }
 
 // ---------------------------------------------------------------------------
@@ -6378,106 +5346,6 @@ func TestFilterResetDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 // handlePaneLogTickMsg's own selected-job check killed the tail on a later
 // poll and splitReconcileDetail rebuilt on a later refresh.
 // ---------------------------------------------------------------------------
-
-// tailingTasksModel is the Tasks view over a split layout whose queue
-// selection is running job 3, with the detail pane actively tailing it and
-// an error recorded against that tail.
-func tailingTasksModel() model {
-	m := splitModel(withCurrentView(viewTasks), withSelection(0, 3)) // job 3: running
-	m.tasksEnabled = true
-	m.paneLog.jobID = 3
-	m.paneLog.streaming = true
-	m.paneLog.seq = 3
-	m.paneLog.lines = []logLine{{text: "job 3 buffered log line"}}
-	m.splitDetailErr = errors.New("job 3 tail failure")
-	m.fixSelectedIdx = 0
-	return m
-}
-
-func TestTasksParentKeyFollowsSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	parentID := int64(2)
-	m := tailingTasksModel()
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	prevGen := m.detailFollowGen
-
-	got, cmd := pressKey(m, 'P')
-
-	require.Equal(parentID, got.selectedJobID, "'P' moves the queue selection to the parent job")
-	require.NotNil(cmd, "the follow must be batched with the parent's review fetch")
-	assert.Greater(got.detailFollowGen, prevGen,
-		"the detail follow must be scheduled for the newly selected job")
-	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLog.seq, uint64(3),
-		"an in-flight pane-log fetch for the previous job must be invalidated")
-	require.NoError(got.splitDetailErr, "the previous job's error must not survive under the new job")
-	assert.Equal(parentID, got.pendingReviewOpenJobID,
-		"the follow's disarm must run BEFORE the dispatch re-arms the intent for the parent")
-}
-
-func TestTasksEnterFollowsSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := tailingTasksModel()
-	m.fixJobs = []storage.ReviewJob{{ID: 101, Status: storage.JobStatusDone}}
-	prevGen := m.detailFollowGen
-
-	res, cmd := m.handleKeyMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	got := res.(model)
-
-	require.Equal(int64(101), got.selectedJobID, "Enter moves the queue selection to the fix job")
-	require.NotNil(cmd)
-	assert.Greater(got.detailFollowGen, prevGen,
-		"the detail follow must be scheduled for the newly selected job")
-	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLog.seq, uint64(3))
-	assert.NoError(got.splitDetailErr)
-}
-
-// TestTasksKeysInStackedUnaffected confirms the site-21 fix is inert outside
-// split layout, like every other followSelectionChange caller.
-func TestTasksKeysInStackedUnaffected(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	parentID := int64(2)
-	m := initTestModel(
-		withCurrentView(viewTasks),
-		withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...),
-		withSelection(0, 3),
-	)
-	m.tasksEnabled = true
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	m.paneLog.jobID = 3
-	m.paneLog.streaming = true
-	m.paneLog.seq = 3
-	prevGen := m.detailFollowGen
-	require.Equal(splitlayout.Stacked, m.layout)
-
-	got, cmd := pressKey(m, 'P')
-
-	require.NotNil(cmd)
-	assert.Equal(parentID, got.selectedJobID, "the selection still moves")
-	// The selection change is an abandonment in any layout (gen bump);
-	// the dispatch that follows immediately re-arms the pending-open
-	// intent at the new gen, so the user's 'P' still opens the parent.
-	// The split-only parts -- the follow tick and pane-log invalidation
-	// -- must still not run in stacked.
-	assert.Greater(got.detailFollowGen, prevGen,
-		"the selection change abandons the old job's dispatch even in stacked")
-	assert.Equal(parentID, got.pendingReviewOpenJobID,
-		"the tasks 'P' dispatch re-arms the open intent after the abandonment")
-	assert.True(got.paneLog.streaming, "stacked mode must not touch pane-log state")
-	assert.Equal(uint64(3), got.paneLog.seq)
-}
 
 // TestEligibleReviewRowExcludesLiveJobs pins the constraint documented on
 // eligibleReviewRow (nav.go): stepReviewNav and handleJobsMsg's pagination
@@ -6670,41 +5538,6 @@ func TestNormalizeSelectionClearsWhenNothingVisible(t *testing.T) {
 	assert.Equal(-1, m.selectedIdx)
 }
 
-// TestRunningTaskPromptNotOverwrittenByReconcile: opening a running task's
-// prompt moves the selection to the fix job like the completed-task path.
-// Left on the previous queue job, split reconciliation would keep
-// following THAT job on every jobs refresh and its follow fetch would
-// replace currentReview -- swapping the displayed prompt's backing review
-// out from under the user.
-func TestRunningTaskPromptNotOverwrittenByReconcile(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withReview(splitTestReview())) // queue selection: job 2
-	m.tasksEnabled = true
-	m.currentView = viewTasks
-	m.fixJobs = []storage.ReviewJob{{
-		ID: 101, Status: storage.JobStatusRunning,
-		Agent: "codex", Prompt: "fix the null deref",
-	}}
-	m.fixSelectedIdx = 0
-
-	res, _ := m.handleTasksKey(keySpecialMsg(tea.KeyEnter))
-	m = res.(model)
-	require.Equal(viewKindPrompt, m.currentView)
-	require.Equal("fix the null deref", m.currentReview.Prompt)
-	assert.Equal(int64(101), m.selectedJobID,
-		"the selection must follow the task job so reconcile has nothing stale to follow")
-
-	// A jobs refresh lands while the prompt is displayed.
-	res, _ = m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
-	got := res.(model)
-	assert.Equal(viewKindPrompt, got.currentView)
-	require.NotNil(got.currentReview)
-	assert.Equal("fix the null deref", got.currentReview.Prompt,
-		"the displayed prompt's backing review must survive the refresh")
-}
-
 // TestAnchoredClosedReviewSurvivesHideClosedPruning: with hide-closed on,
 // closing the displayed review removes its row from the next refresh while
 // handleJobsMsg preserves the review-anchored selection -- the pane must
@@ -6721,7 +5554,7 @@ func TestAnchoredClosedReviewSurvivesHideClosedPruning(t *testing.T) {
 
 	// The refresh omits the just-closed job 2 entirely.
 	pruned := []storage.ReviewJob{testQueueJobs()[0], testQueueJobs()[2]}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: pruned, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: pruned, stats: listing.JobStats{}})
 	got := res.(model)
 	require.Equal(int64(2), got.selectedJobID, "sanity: the anchored selection is preserved")
 	_, ok := got.selectedJob()
@@ -6735,36 +5568,6 @@ func TestAnchoredClosedReviewSurvivesHideClosedPruning(t *testing.T) {
 
 	_, blocked := got.guardStaleSplitDetailAction(keyPressMsg('a'))
 	assert.False(blocked, "review actions (unclose) must not be blocked")
-}
-
-// TestLeaveSplitClosesPanelWithDiscardedReview: applyLayout's leave-split
-// discard branch nils currentReview -- an open fix panel bound to that
-// review must close with it, or the next review rendered in stacked (e.g.
-// Enter on a failed job, whose synchronous synthesis assigns
-// currentReview directly without acceptReview's wrong-job panel close)
-// shows the stale panel and submitting targets the previous job.
-func TestLeaveSplitClosesPanelWithDiscardedReview(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(withReview(splitTestReview())) // job 2's review loaded
-	m.focus = focusList                            // list focus: the leave discards the review
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "typed for job 2"
-
-	m.applyLayout(splitlayout.Stacked)
-	require.Nil(m.currentReview, "sanity: the leave discarded the review")
-	assert.False(m.reviewFixPanelOpen, "the panel must close with the review it was bound to")
-	assert.Equal(int64(0), m.fixPromptJobID)
-
-	// Selecting a failed job in stacked renders its synthesized review
-	// with no stale panel over it.
-	m.selectedIdx, m.selectedJobID = 2, 1
-	m.currentReview = synthesizeFailedReview(&m.jobs[2], nil)
-	m.currentView = viewReview
-	assert.False(m.reviewFixPanelOpen,
-		"the failed job's review must not inherit the previous job's panel")
 }
 
 // TestSupersededResponseDoesNotReopenAfterEsc: the superseded-branch
@@ -6995,7 +5798,7 @@ func TestJobsNormalizationAbandonsPromptAndReconcileSlot(t *testing.T) {
 
 	// A refresh without job 2 normalizes the selection off it.
 	remaining := []storage.ReviewJob{testQueueJobs()[0], testQueueJobs()[2]}
-	res, _ := m.handleJobsMsg(jobsMsg{jobs: remaining, stats: storage.JobStats{}})
+	res, _ := m.handleJobsMsg(jobsMsg{jobs: remaining, stats: listing.JobStats{}})
 	got := res.(model)
 	require.NotEqual(int64(2), got.selectedJobID, "sanity: normalization moved the selection")
 
@@ -7030,20 +5833,6 @@ func TestLeaveSplitDropsStaleAttemptReview(t *testing.T) {
 	m2.applyLayout(splitlayout.Stacked)
 	assert.Equal(viewReview, m2.currentView)
 	assert.NotNil(m2.currentReview)
-
-	// Control: a tasks-origin review (fix job, never resolvable in m.jobs)
-	// is preserved unconditionally -- the user is reading it.
-	m3 := splitModel()
-	m3.currentView = viewReview
-	m3.reviewFromView = viewTasks
-	m3.focus = focusDetail
-	m3.currentReview = &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("fix review"), JobID: 99, Output: "fix review",
-	}
-	m3.selectedJobID = 99
-	m3.applyLayout(splitlayout.Stacked)
-	assert.Equal(viewReview, m3.currentView)
-	assert.NotNil(m3.currentReview)
 }
 
 // TestDistractionFreeForcesStackedAtSplitDims: distraction-free is a
@@ -7259,12 +6048,10 @@ func TestPanelSynthesisRerunDoesNotSupersedeAttempt(t *testing.T) {
 	require := require.New(t)
 	m := splitModel(withTestJobs(panelSynthesisJobs()...), withSelection(1, 2),
 		withReview(splitTestReview()))
-	m.tasksEnabled = true
 	require.True(m.jobs[1].IsSynthesisJob(), "sanity: job 2 is a panel synthesis parent")
 
-	// An 'F' request for job 2 is armed and its fetch is in flight.
-	res, cmd := m.handleFixKey()
-	m = res.(model)
+	// An open request for job 2 is armed and its fetch is in flight.
+	cmd := m.dispatchReviewFetch(2)
 	require.NotNil(cmd)
 	require.Equal(int64(2), m.pendingReviewOpenJobID)
 	inflight := reviewMsg{
@@ -7285,7 +6072,6 @@ func TestPanelSynthesisRerunDoesNotSupersedeAttempt(t *testing.T) {
 		"the synthesis parent's review is still the current one and must not be cleared")
 	assert.Equal(int64(2), got.pendingReviewOpenJobID,
 		"the pending open intent must not be cancelled")
-	assert.True(got.reviewFixPanelPending, "nor the pending fix panel")
 	assert.NotContains(got.flashMessage, "open request canceled",
 		"no misleading 'job is rerunning -- open request canceled' flash: nothing was cancelled")
 	assert.Contains(got.flashMessage, "Panel rerun queued",
@@ -7297,7 +6083,7 @@ func TestPanelSynthesisRerunDoesNotSupersedeAttempt(t *testing.T) {
 	final := res3.(model)
 	require.NotNil(final.currentReview)
 	assert.Equal(int64(2), final.currentReview.JobID)
-	assert.True(final.reviewFixPanelOpen, "the still-valid request is served normally")
+	assert.Equal(viewReview, final.currentView, "the still-valid request is served normally")
 }
 
 // TestRerunDispatchRecordsPanelRunShape pins the half of the fix that decides
@@ -7352,7 +6138,6 @@ func TestReviewNavClearsPreviousJobsDetailError(t *testing.T) {
 	// testQueueJobs: job 3 running (idx0), job 2 done (idx1), job 1 failed (idx2).
 	m := splitModel(withCurrentView(viewReview), withSelection(1, 2),
 		withReview(splitTestReview()))
-	m.reviewFromView = viewQueue
 	// A reconcile follow failed while job 2's review was displayed.
 	m.splitDetailErr = errors.New("job 2 follow failure")
 	prevGen := m.detailFollowGen
@@ -7382,7 +6167,6 @@ func TestReviewPaginateNavClearsPreviousJobsDetailError(t *testing.T) {
 		}),
 		withSelection(0, 5),
 	)
-	m.reviewFromView = viewQueue
 	m.paginateNav = viewReview
 	m.loadingMore = true
 	m.splitDetailErr = errors.New("job 5 follow failure")
@@ -7590,6 +6374,62 @@ func TestRerunAgentPickerFiltersNonSchemaClassifierAgents(t *testing.T) { //noli
 	assert.Equal(t, viewRerunAgent, got.currentView)
 	assert.Contains(t, got.rerunAgentOptions, "picker-schema")
 	assert.NotContains(t, got.rerunAgentOptions, "picker-non-schema")
+}
+
+type rerunPickerStrictAgent struct {
+	*rerunPickerSchemaAgent
+}
+
+func (a *rerunPickerStrictAgent) ReviewWithSchema(
+	context.Context, string, string, string, jsontext.Value, io.Writer,
+) (jsontext.Value, error) {
+	return nil, nil
+}
+
+func (a *rerunPickerStrictAgent) WithStrictReview(config.ReviewToolPolicy, agent.ReviewMCP) agent.Agent {
+	return a
+}
+
+type rerunPickerStructuredAgent struct {
+	*rerunPickerSchemaAgent
+}
+
+func (a *rerunPickerStructuredAgent) ReviewWithSchema(
+	context.Context, string, string, string, jsontext.Value, io.Writer,
+) (jsontext.Value, error) {
+	return nil, nil
+}
+
+func TestRerunAgentPickerFiltersAgentsWithoutStrictTools(t *testing.T) { //nolint:paralleltest // global agent registry; the picker lists every registered agent
+	schemaAgent := func(name string) *rerunPickerSchemaAgent {
+		return &rerunPickerSchemaAgent{FakeAgent: &agent.FakeAgent{NameStr: name}}
+	}
+	agent.Register(&rerunPickerStrictAgent{schemaAgent("picker-strict")})
+	t.Cleanup(func() { agent.Unregister("picker-strict") })
+	agent.Register(&rerunPickerStructuredAgent{schemaAgent("picker-structured")})
+	t.Cleanup(func() { agent.Unregister("picker-structured") })
+	m := rerunPickerModel(t, rerunOKHandler)
+	m.jobs[0].JobType = storage.JobTypeReview
+	m.jobs[0].ReviewType = "custom"
+	configPath := filepath.Join(m.jobs[0].RepoPath, ".roborev.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[review.types.custom]\ntemplate = \"custom.md\"\n"), 0o600))
+
+	options, err := m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-structured", "without a tool policy both agents qualify")
+
+	m.jobs[0].ReviewType = "added-after-startup"
+	options, err = m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-structured", "the daemon decides about a type the TUI does not know")
+	m.jobs[0].ReviewType = "custom"
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[review.types.custom]\ntemplate = \"custom.md\"\n[review.types.custom.tools]\nmode = \"read-only\"\n"), 0o600))
+
+	options, err = m.availableRerunAgents(&m.jobs[0])
+	require.NoError(t, err)
+	assert.Contains(t, options, "picker-strict")
+	assert.NotContains(t, options, "picker-structured")
 }
 
 func TestRerunAgentPickerFiltersUnsupportedGoalReviewAgents(t *testing.T) { //nolint:paralleltest // global agent registry; the picker lists every registered agent
@@ -7863,7 +6703,7 @@ func TestFailedPanelRerunKeepsInterleavedRowState(t *testing.T) {
 	refreshed := synthesisParentJobs()
 	refreshed[1].Closed = &newClosed
 	refreshed[1].Verdict = &newVerdict
-	res2, _ := m.handleJobsMsg(jobsMsg{jobs: refreshed, stats: storage.JobStats{}})
+	res2, _ := m.handleJobsMsg(jobsMsg{jobs: refreshed, stats: listing.JobStats{}})
 	m = res2.(model)
 	require.Equal("F", *m.jobs[1].Verdict, "sanity: the refresh landed")
 
@@ -7932,25 +6772,6 @@ func TestSplitBackNormalizesHiddenSelectionAndRefills(t *testing.T) {
 // fix panel open, with no fresh keypress.
 func TestStackedNavigateAwayAndBackAbandonsPendingRequest(t *testing.T) {
 	t.Parallel()
-	intents := []struct {
-		name  string
-		arm   func(m model) (tea.Model, tea.Cmd)
-		armed func(m model) bool
-	}{
-		{
-			name:  "open",
-			arm:   func(m model) (tea.Model, tea.Cmd) { return m.handleEnterKey() },
-			armed: func(m model) bool { return m.pendingReviewOpenJobID != 0 },
-		},
-		{
-			name: "fix panel",
-			arm: func(m model) (tea.Model, tea.Cmd) {
-				m.tasksEnabled = true
-				return m.handleFixKey()
-			},
-			armed: func(m model) bool { return m.reviewFixPanelPending || m.fixPromptJobID != 0 },
-		},
-	}
 	// Row y math for clicks: 5 chrome rows (title, status, update, header,
 	// separator), then data rows -- job 3 at y=5 (idx 0), job 2 at y=6.
 	moves := []struct {
@@ -7961,130 +6782,36 @@ func TestStackedNavigateAwayAndBackAbandonsPendingRequest(t *testing.T) {
 		{"wheel", mouseWheelAt(0, 0, tea.MouseWheelUp), mouseWheelAt(0, 0, tea.MouseWheelDown)},
 		{"click", mouseLeftClick(4, 5), mouseLeftClick(4, 6)},
 	}
-	for _, intent := range intents {
-		for _, move := range moves {
-			t.Run(intent.name+"/"+move.name, func(t *testing.T) {
-				t.Parallel()
-				m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-					withTestJobs(testQueueJobs()...), withSelection(1, 2))
-				m.layout = splitlayout.Stacked
+	for _, move := range moves {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
+				withTestJobs(testQueueJobs()...), withSelection(1, 2))
+			m.layout = splitlayout.Stacked
 
-				res, cmd := intent.arm(m)
-				got := res.(model)
-				require.NotNil(t, cmd)
-				require.True(t, intent.armed(got))
-				seqA := got.reviewFetchSeq
-				genA := got.detailFollowGen
+			res, cmd := m.handleEnterKey()
+			got := res.(model)
+			require.NotNil(t, cmd)
+			require.NotZero(t, got.pendingReviewOpenJobID)
+			seqA := got.reviewFetchSeq
+			genA := got.detailFollowGen
 
-				away, _ := updateModel(t, got, move.away)
-				require.Equal(t, int64(3), away.selectedJobID, "sanity: selection moved away")
-				assert.False(t, intent.armed(away), "navigating away abandons the pending request")
-				back, _ := updateModel(t, away, move.back)
-				require.Equal(t, int64(2), back.selectedJobID, "sanity: selection returned")
+			away, _ := updateModel(t, got, move.away)
+			require.Equal(t, int64(3), away.selectedJobID, "sanity: selection moved away")
+			assert.Zero(t, away.pendingReviewOpenJobID, "navigating away abandons the pending request")
+			back, _ := updateModel(t, away, move.back)
+			require.Equal(t, int64(2), back.selectedJobID, "sanity: selection returned")
 
-				// The abandoned response lands with a matching jobID, but the
-				// selection changes bumped the gen and the intent is disarmed.
-				res2, _ := back.handleReviewMsg(reviewMsg{
-					review: splitTestReview(), jobID: 2,
-					fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-				})
-				final := res2.(model)
-				assert.Equal(t, viewQueue, final.currentView,
-					"an abandoned request's response must not open the review")
-				assert.False(t, final.reviewFixPanelOpen,
-					"an abandoned F's response must not spring the fix panel open")
+			// The abandoned response lands with a matching jobID, but the
+			// selection changes bumped the gen and the intent is disarmed.
+			res2, _ := back.handleReviewMsg(reviewMsg{
+				review: splitTestReview(), jobID: 2,
+				fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
 			})
-		}
+			assert.Equal(t, viewQueue, res2.(model).currentView,
+				"an abandoned request's response must not open the review")
+		})
 	}
-}
-
-// TestStackedNormalizationDisarmsPendingFixPanel is the stacked twin of
-// the normalization repro for the FIX intent: handleJobsMsg's refresh
-// normalization closed a job-mismatched fix panel only when splitActive(),
-// so in stacked a pending F for job X survived the selection moving off X
-// and sprang the panel open when a later refresh reselected X and the old
-// response finally landed.
-func TestStackedNormalizationDisarmsPendingFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	m = res.(model)
-	require.NotNil(cmd)
-	require.True(m.reviewFixPanelPending)
-	require.Equal(int64(2), m.fixPromptJobID)
-	seqA := m.reviewFetchSeq
-	genA := m.detailFollowGen
-
-	// A refresh drops job 2: normalization moves the selection off it, and
-	// nothing is in flight for job 2 that could clear the intent reactively.
-	res2, _ := m.handleJobsMsg(jobsMsg{
-		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
-	})
-	m = res2.(model)
-	require.NotEqual(int64(2), m.selectedJobID,
-		"sanity: normalization moved the selection off job 2")
-	assert.False(m.reviewFixPanelPending,
-		"normalization moving the selection off the intent's job abandons the pending fix panel, in stacked too")
-	assert.Equal(int64(0), m.fixPromptJobID)
-
-	// A later refresh brings job 2 back as the only row and reselects it.
-	res3, _ := m.handleJobsMsg(jobsMsg{
-		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
-		stats: storage.JobStats{},
-	})
-	m = res3.(model)
-	require.Equal(int64(2), m.selectedJobID,
-		"sanity: the selection came back to job 2")
-
-	// The armed-era response finally lands: nothing may spring open.
-	res4, _ := m.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	got := res4.(model)
-	assert.False(got.reviewFixPanelOpen,
-		"an abandoned F's response must not spring the fix panel open after a refresh reselects its job")
-	assert.Equal(viewQueue, got.currentView)
-}
-
-// TestStackedOpenFixPanelSurvivesRefreshNormalization guards what the
-// stacked disarm above must not erode: with the review displayed
-// full-screen, isReviewAnchored keeps the selection pinned to the displayed
-// job even when a refresh drops it from the list, so normalization is a
-// same-selection no-op -- the open panel stays, nothing is disarmed, and
-// the abandonment gen bump must not fire (it is gated on the selection
-// actually moving).
-func TestStackedOpenFixPanelSurvivesRefreshNormalization(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := initTestModel(withCurrentView(viewReview), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2),
-		withReview(splitTestReview()))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-	prevGen := m.detailFollowGen
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		jobs:  []storage.ReviewJob{testQueueJobs()[0]}, // job 3 only
-		stats: storage.JobStats{},
-	})
-	got := res.(model)
-	assert.Equal(int64(2), got.selectedJobID,
-		"review-anchored: the selection stays pinned to the displayed job")
-	assert.True(got.reviewFixPanelOpen,
-		"an open panel outside split is review-bound; normalization must not close it")
-	assert.Equal(int64(2), got.fixPromptJobID)
-	assert.Equal(prevGen, got.detailFollowGen,
-		"a same-selection refresh is not an abandonment; the gen must not bump")
 }
 
 // TestFilterResetDoomsArmedEraDispatch: resetQueueForFilterChange
@@ -8117,7 +6844,7 @@ func TestFilterResetDoomsArmedEraDispatch(t *testing.T) {
 	res2, _ := m.handleJobsMsg(jobsMsg{
 		jobs:  []storage.ReviewJob{testQueueJobs()[1]}, // job 2 only
 		seq:   m.fetchSeq,
-		stats: storage.JobStats{},
+		stats: listing.JobStats{},
 	})
 	m = res2.(model)
 	require.Equal(int64(2), m.selectedJobID, "sanity: the refetch re-selected job 2")
@@ -8129,42 +6856,6 @@ func TestFilterResetDoomsArmedEraDispatch(t *testing.T) {
 	got := res3.(model)
 	assert.Equal(viewQueue, got.currentView,
 		"a pre-reset response must not open the review after the filter refetch re-selects its job")
-}
-
-// TestSplitBootstrapClosesJobMismatchedPanel: an open panel legitimately
-// survives the selection moving under it in stacked (review-bound), but
-// split re-binds the panel to the selection-following pane -- so engaging
-// split with a panel bound to a job other than the selection must close it,
-// or a focused submit would target a job the pane does not show. A panel
-// on the selected job survives the engage untouched (the same-selection
-// no-disarm rule).
-func TestSplitBootstrapClosesJobMismatchedPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(0, 3),
-		withReview(splitTestReview())) // review + panel bound to job 2, selection on 3
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-	m.fixPromptJobID = 2
-
-	m.layout = splitlayout.Split
-	got, _ := m.maybeBootstrapDetail()
-	assert.False(got.reviewFixPanelOpen,
-		"engaging split with a panel bound to another job must close it")
-	assert.Zero(got.fixPromptJobID)
-
-	// Same-job case: the panel tracks the selection, so it survives.
-	m2 := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2),
-		withReview(splitTestReview()))
-	m2.reviewFixPanelOpen = true
-	m2.fixPromptJobID = 2
-	m2.layout = splitlayout.Split
-	got2, _ := m2.maybeBootstrapDetail()
-	assert.True(got2.reviewFixPanelOpen,
-		"a panel bound to the selected job survives the engage")
-	assert.Equal(int64(2), got2.fixPromptJobID)
 }
 
 // TestResizeDuringTransientViewResumesPaneLogOnReturn: a resize that lands
@@ -8195,27 +6886,4 @@ func TestResizeDuringTransientViewResumesPaneLogOnReturn(t *testing.T) {
 	assert.True(got.paneLog.streaming, "the paused tail must resume on return")
 	assert.False(got.paneLogPaused)
 	assert.NotNil(cmd2, "the resumed tail's first fetch must be dispatched")
-}
-
-func TestFixPanelPaneLinesShowsPlanFirstStateAndToggleHint(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withReview(splitTestReview()))
-	m.reviewFixPanelOpen = true
-	m.reviewFixPanelFocused = true
-
-	lines := m.renderReviewFixPanelPaneLines(96)
-	assert.Len(lines, reviewFixPanelPaneReserve)
-	assert.Contains(lines[0], "Plan first: off")
-	assert.Contains(lines[4], "ctrl+p: plan")
-
-	m.fixPlanFirst = true
-	lines = m.renderReviewFixPanelPaneLines(96)
-	assert.Contains(lines[0], "Plan first: on")
-
-	m.reviewFixPanelFocused = false
-	lines = m.renderReviewFixPanelPaneLines(96)
-	assert.Len(lines, reviewFixPanelPaneReserve)
-	assert.Contains(lines[0], "Plan first: on")
-	assert.NotContains(lines[4], "ctrl+p: plan")
 }

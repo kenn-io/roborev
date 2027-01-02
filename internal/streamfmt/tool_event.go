@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/kit/textcut"
 )
 
 var toolAliases = map[string]string{
@@ -35,6 +37,14 @@ var toolAliases = map[string]string{
 	"task":               "Task",
 }
 
+// shortenDetail cuts a long command or error to fit one log line.
+func shortenDetail(s string) string {
+	if len(s) > 80 {
+		return textcut.PrefixBytes(s, 77) + "..."
+	}
+	return s
+}
+
 func toolEvent(name string, input jsontext.Value) Event {
 	name = sanitizeControl(name)
 	display := canonicalToolName(name)
@@ -55,10 +65,7 @@ func toolEvent(name string, input jsontext.Value) Event {
 			fields, "filepath", "path", "targetfile", "file",
 		)
 	case "Bash":
-		event.Arg = jsonString(fields["command"])
-		if len(event.Arg) > 80 {
-			event.Arg = event.Arg[:77] + "..."
-		}
+		event.Arg = shortenDetail(jsonString(fields["command"]))
 	case "Grep":
 		pattern := jsonString(fields["pattern"])
 		path := jsonString(fields["path"])

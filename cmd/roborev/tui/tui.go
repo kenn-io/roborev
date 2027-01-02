@@ -27,9 +27,11 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -114,15 +116,15 @@ func sanitizeForDisplay(s string) string {
 }
 
 type model struct {
-	endpoint             daemon.DaemonEndpoint
+	endpoint             daemonapi.DaemonEndpoint
 	daemonVersion        string
 	client               *http.Client
 	api                  *roborevclient.Client
 	glamourStyle         gansi.StyleConfig // updated when the terminal reports its background
 	jobs                 []storage.ReviewJob
-	jobStats             storage.JobStats       // aggregate done/closed/open from server
+	jobStats             listing.JobStats       // aggregate done/closed/open from server
 	jobsErr              error                  // latest full jobs-list request failure
-	cost                 *storage.CostAggregate // approx agent spend for the active filter scope; nil = hidden
+	cost                 *jobcost.CostAggregate // approx agent spend for the active filter scope; nil = hidden
 	costSeq              int                    // fetchSeq of the stored cost; segment hides until it matches m.fetchSeq
 	status               storage.DaemonStatus
 	selectedIdx          int
@@ -167,9 +169,7 @@ type model struct {
 	loadingMore    bool     // true if currently loading more jobs (pagination)
 	loadingJobs    bool     // true if currently loading jobs (full refresh)
 	loadingStatus  bool     // true if currently loading daemon status
-	loadingFixJobs bool     // true if currently loading fix jobs
 	statusStale    bool     // true if a state change occurred while status fetch was in flight
-	fixJobsStale   bool     // true if a state change occurred while fix-jobs fetch was in flight
 	fetchGen       uint64   // monotonic generation; incremented on reconnect to discard stale responses
 	heightDetected bool     // true after first WindowSizeMsg (real terminal height known)
 	fetchSeq       int      // incremented on filter changes; stale fetch responses are discarded
@@ -184,10 +184,11 @@ type model struct {
 	filterBranchMode  bool              // True when opened via 'b' key (auto-expand repo to branches)
 
 	// Comment modal state
-	commentText     string   // The response text being typed
-	commentJobID    int64    // Job ID we're responding to
-	commentCommit   string   // Short commit SHA for display
-	commentFromView viewKind // View to return to after comment modal closes
+	commentText     string      // The response text being typed
+	commentJobID    int64       // Job ID we're responding to
+	commentDrafts   inputDrafts // Unsent text of jobs other than commentJobID
+	commentCommit   string      // Short commit SHA for display
+	commentFromView viewKind    // View to return to after comment modal closes
 
 	// Active filter (applied to queue view)
 	activeRepoFilter   []string // Empty = show all, otherwise repo root_paths to filter by
@@ -286,7 +287,6 @@ type model struct {
 
 	distractionFree   bool // hide status line, headers, footer, scroll indicator
 	clipboard         ClipboardWriter
-	tasksEnabled      bool          // Enables advanced tasks workflow in the TUI
 	mouseEnabled      bool          // Enables mouse capture and mouse-driven interactions in the TUI
 	noQuit            bool          // Suppress keyboard quit (for managed TUI instances)
 	controlSocket     string        // Socket path for runtime metadata updates (empty if disabled)
@@ -295,80 +295,17 @@ type model struct {
 	sseStop           chan struct{} // Close to stop SSE goroutine; nil when external IO disabled
 	ssePendingRefresh bool          // True when an SSE event arrived during an in-flight fetch
 
-	// Review view navigation
-	reviewFromView viewKind // View to return to when exiting review (queue or tasks)
-
-	// Fix task state
-	fixJobs              []storage.ReviewJob // Fix jobs for tasks view
-	fixSelectedIdx       int                 // Selected index in tasks view
-	fixPlanFirst         bool                // Plan before implementing an inline fix
-	fixPromptText        string              // Editable fix prompt text
-	fixPromptJobID       int64               // Parent job ID for fix prompt modal
-	fixShowHelp          bool                // Show help overlay in tasks view
-	patchText            string              // Current patch text for patch viewer
-	patchScroll          int                 // Scroll offset in patch viewer
-	patchJobID           int64               // Job ID of the patch being viewed
-	savePatchInputActive bool                // Whether the save-filename input is visible
-	savePatchInput       string              // Current text in the save-filename input
-
-	// Inline fix panel (review view)
-	reviewFixPanelOpen    bool // true when fix panel is visible in review view
-	reviewFixPanelFocused bool // true when keyboard focus is on the fix panel
-	reviewFixPanelPending bool // true when 'F' from queue; panel opens on review load
-	// fixPromptFollowRetried bounds handleReviewFollowErrMsg's retry for a
-	// pending queue-'F' request: a follow fetch that supersedes 'F's own
-	// ordinary fetch and then FAILS is the one terminal outcome
-	// acceptReview's success-only consume never sees, so without a retry
-	// the pending flag could be left armed with nothing in flight to serve
-	// it. Set true when the first such failure retries; checked on the
-	// next one to clear the flag with a flash instead of retrying forever.
-	// Reset wherever reviewFixPanelPending is (re)armed or disarmed, so it
-	// is only ever meaningful during the one pending request it was set
-	// for.
-	fixPromptFollowRetried bool
-
-	// fixPromptSeq is the reviewFetchSeq value stamped by the dispatch
-	// that most recently armed reviewFixPanelPending (handlers_review.go's
-	// queue-'F' path) -- the pending request's own per-arm IDENTITY, not
-	// just its job. Comparing jobID alone is unsound when the SAME job is
-	// armed twice: navigate away, navigate back, press 'F' again, and an
-	// older in-flight request from before the navigation can finally fail
-	// carrying the same jobID -- clearing on jobID alone would wipe out
-	// the fresh arm whose own fetch is still healthily in flight. So the
-	// stale-rejection branches refuse a clear unless the message is at
-	// least as new as the armed request (msg.fetchSeq >= fixPromptSeq).
-	//
-	// Not needed on the "this message IS the current one" paths
-	// (acceptReview's consume, handleReviewFollowErrMsg's retry-or-clear
-	// block): reviewFetchSeq only increases, so nothing armed there can
-	// exceed the current message's own fetchSeq. Reset alongside
-	// fixPromptJobID wherever that is, so it is only ever meaningful
-	// during the one pending request it was stamped for. The seq check is
-	// a conjunct alongside the jobID gate, not a replacement --
-	// defense-in-depth for dispatchReviewFetch's invariant that it always
-	// sets selectedJobID together with the armed fields.
-	fixPromptSeq uint64
-
-	worktreeConfirmJobID  int64  // Job ID pending worktree-apply confirmation
-	worktreeConfirmBranch string // Branch name for worktree confirmation prompt
-	worktreeConfirmDir    string // Folder the patch would be applied in
-	worktreeConfirmTemp   bool   // Applying needs a temporary worktree
-
 	// Column options modal
-	colOptionsIdx        int            // Cursor in modal
-	colOptionsList       []columnOption // Items in modal (columns + borders toggle)
-	colOptionsDirty      bool           // True if options changed since modal opened
-	colBordersOn         bool           // Column borders enabled
-	hiddenColumns        map[int]bool   // Set of hidden column IDs
-	columnOrder          []int          // Ordered toggleable queue columns
-	taskColumnOrder      []int          // Ordered task columns
-	colOptionsReturnView viewKind       // Return-to view from column options
+	colOptionsIdx   int            // Cursor in modal
+	colOptionsList  []columnOption // Items in modal (columns + borders toggle)
+	colOptionsDirty bool           // True if options changed since modal opened
+	colBordersOn    bool           // Column borders enabled
+	hiddenColumns   map[int]bool   // Set of hidden column IDs
+	columnOrder     []int          // Ordered toggleable queue columns
 
 	// Column width caches (avoid full-scan on every render)
 	queueColCache *colWidthCache // cached per-column max widths for queue
 	queueColGen   int            // bumped when queue data/filters/columns change
-	taskColCache  *colWidthCache // cached per-column max widths for tasks
-	taskColGen    int            // bumped when fixJobs/columns change
 
 	// Split layout state (see layout.go). layout/focus are only consulted
 	// when layout == splitlayout.Split; stacked mode behaves exactly as before.
@@ -398,9 +335,9 @@ type model struct {
 	//
 	//   - ABANDONMENT: the selection left the job an in-flight dispatch
 	//     was for, and that dispatch must never be served. The bumper must
-	//     also resolve BOTH pending intents (pendingReviewOpen*, the
-	//     pending fix panel) in the same handler -- the gen-mismatch
-	//     rejection paths deliberately resolve nothing -- and each disarm
+	//     also resolve the pending intent (pendingReviewOpen*) in
+	//     the same handler -- the gen-mismatch
+	//     rejection paths deliberately resolve nothing -- and the disarm
 	//     must be keyed on the INTENT's own jobID, never on
 	//     m.selectedJobID or other "what's on screen" state, even when the
 	//     bump itself is gated more narrowly. An intent is scoped to a
@@ -439,7 +376,7 @@ type model struct {
 	//     with NEW job IDs and leaves this row untouched
 	//     (rerunResultMsg.spawnsNewRun), so it must not bump.
 	//  2. A bump is always abandonment for that job: the bumper must also
-	//     resolve both pending intents for it, keyed on msg.jobID and
+	//     resolve the pending intent for it, keyed on msg.jobID and
 	//     unconditional on the current selection.
 	//  3. Stamping happens at dispatch, never later: fetchReview (fetch.go)
 	//     is the only constructor of reviewMsg/review*ErrMsg and reads the
@@ -548,29 +485,9 @@ type model struct {
 	// full reasoning, including the narrow case this alone doesn't cover.
 	paneReviewSeenNonTerminalJob int64
 
-	// fixPromptOrigin is the view the user was on when 'F' ARMED
-	// reviewFixPanelPending (handlers_review.go) -- the origin of the
-	// pending fix REQUEST, not of whatever response ends up serving it.
-	// The consume must compare against the request's origin: any
-	// dispatcher can produce the accepting response (e.g. a reconcile
-	// follow fetch dispatched while the user types in the comment editor
-	// carries dispatchedFrom == viewKindComment), so deciding the view
-	// switch on the response's origin can yank the user out of an
-	// unrelated view they explicitly opened.
-	//
-	// viewKind starts at iota, so this field's zero value happens to be
-	// viewQueue -- but nothing rests on that: the field is written at the
-	// one site that arms reviewFixPanelPending and cleared wherever the
-	// flag is disarmed, so it is only read while holding a value written
-	// on purpose. A renumbering of the viewKind constants would still need
-	// to revisit this field.
-	fixPromptOrigin viewKind
-
-	// pendingReviewOpenJobID/pendingReviewOpenOrigin generalize
-	// fixPromptJobID/fixPromptOrigin's "some other dispatcher's response
-	// may serve this request" pattern to the plain "open the review view"
-	// intent that has no fix panel attached. An ordinary fetch dispatched
-	// by explicit navigation can be superseded by a follow fetch for the
+	// pendingReviewOpenJobID/pendingReviewOpenOrigin record a request to
+	// open the review view, because some other dispatcher's response may
+	// serve it. An ordinary fetch dispatched by explicit navigation can be superseded by a follow fetch for the
 	// same job (splitReconcileDetail runs on every jobs refresh); a follow
 	// response never switches views by design, so without a recorded
 	// intent the explicit navigation would silently do nothing whenever
@@ -591,9 +508,9 @@ type model struct {
 	// overwrites all three fields.
 	//
 	// pendingReviewOpenSeq is this intent's per-arm IDENTITY -- the
-	// reviewFetchSeq value stamped by the dispatch that (re-)armed it,
-	// the same role fixPromptSeq plays for the fix panel (see that
-	// field's doc): a "clear because stale" check must additionally
+	// reviewFetchSeq value stamped by the dispatch that (re-)armed it.
+	// Navigating away and back can arm the same job twice, so jobID alone
+	// cannot tell the two apart: a "clear because stale" check must additionally
 	// require msg.fetchSeq >= pendingReviewOpenSeq, so an old message
 	// sharing a jobID with a just re-armed request cannot erase the fresh
 	// arm. Not needed on acceptReview's consume, where the message is
@@ -605,7 +522,7 @@ type model struct {
 	pendingReviewOpenOrigin viewKind
 	pendingReviewOpenSeq    uint64
 
-	// pendingReviewOpenRetried mirrors fixPromptFollowRetried for the plain
+	// pendingReviewOpenRetried bounds the retry for the
 	// open-review intent: a follow fetch FAILING while this intent is armed
 	// resolves the freshest dispatch for the job, but the intent's own
 	// ORIGINATING ordinary dispatch may still be in flight -- and even when
@@ -777,7 +694,7 @@ func detectCwdRepoContext(
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 
-func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
+func newModel(ep daemonapi.DaemonEndpoint, opts ...option) model {
 	var opt options
 	for _, o := range opts {
 		o(&opt)
@@ -793,18 +710,16 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 	mouseEnabled := true
 	tabWidth := 2
 	columnBorders := false
-	tasksEnabled := false
 	splitListWidth := 0
 	layoutPref := ""
 	hiddenCols := parseHiddenColumns(nil)
 	colOrder := parseColumnOrder(nil)
-	taskColOrder := parseTaskColumnOrder(nil)
 	var cwdRepoRoot, cwdRepoIdentity, cwdWorktreePath, cwdBranch string
 	var globalCfg *config.Config
 
 	if !opt.disableExternalIO {
 		// Read daemon version from runtime file
-		if info, err := daemon.GetAnyRunningDaemon(); err == nil && info.Version != "" {
+		if info, err := daemonapi.GetAnyRunningDaemon(); err == nil && info.Version != "" {
 			daemonVersion = info.Version
 		}
 
@@ -819,7 +734,6 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 				tabWidth = cfg.TabWidth
 			}
 			columnBorders = cfg.ColumnBorders
-			tasksEnabled = cfg.Advanced.TasksEnabled
 			splitListWidth = cfg.TUI.SplitListWidth
 			layoutPref = cfg.TUI.Layout
 
@@ -842,7 +756,6 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 
 			hiddenCols = parseHiddenColumns(cfg.HiddenColumns)
 			colOrder = parseColumnOrder(cfg.ColumnOrder)
-			taskColOrder = parseTaskColumnOrder(cfg.TaskColumnOrder)
 		}
 
 		cwdRepoRoot, cwdRepoIdentity, cwdWorktreePath, cwdBranch = detectCwdRepoContext(ctx, ".")
@@ -942,7 +855,6 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		panelRerunInFlight:  make(map[int64]bool),         // Panel reruns awaiting their result (suppression only)
 		clipboard:           newClipboard(),
 		mdCache:             newMarkdownCache(tabWidth),
-		tasksEnabled:        tasksEnabled,
 		mouseEnabled:        mouseEnabled,
 		splitListWidth:      splitListWidth,
 		noQuit:              opt.noQuit,
@@ -952,9 +864,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		colBordersOn:        columnBorders,
 		hiddenColumns:       hiddenCols,
 		columnOrder:         colOrder,
-		taskColumnOrder:     taskColOrder,
 		queueColCache:       &colWidthCache{gen: -1},
-		taskColCache:        &colWidthCache{gen: -1},
 		expandedPanels:      map[uuid.UUID]bool{},
 		panelMembers:        map[uuid.UUID][]storage.ReviewJob{},
 		promptCmdExpanded:   true,
@@ -998,17 +908,6 @@ func autoColorMode() bool {
 	default:
 		return !termenv.EnvNoColor()
 	}
-}
-
-func (m model) tasksWorkflowEnabled() bool {
-	return m.tasksEnabled
-}
-
-func (m model) tasksDisabledMessage() string {
-	if m.currentView == viewQueue {
-		return "Press o: Tasks workflow on"
-	}
-	return "Go queue, o: Tasks workflow on"
 }
 
 // shouldShowClassifyJobs returns the cached effective value computed
@@ -1160,7 +1059,7 @@ func (m *model) getBranchForJobCtx(ctx context.Context, job storage.ReviewJob) s
 // released to allow native terminal text selection (copy/paste).
 func mouseDisabledView(v viewKind) bool {
 	switch v {
-	case viewLog, viewReview, viewKindPrompt, viewPatch, viewCommitMsg, viewReleaseNotes:
+	case viewLog, viewReview, viewKindPrompt, viewCommitMsg, viewReleaseNotes:
 		return true
 	}
 	return false
@@ -1296,18 +1195,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result, cmd = m.handleReconnectMsg(msg)
 	case sseEventMsg:
 		result, cmd = m.handleSSEEventMsg()
-	case fixJobsMsg:
-		result, cmd = m.handleFixJobsMsg(msg)
-	case fixTriggerResultMsg:
-		result, cmd = m.handleFixTriggerResultMsg(msg)
-	case patchMsg:
-		result, cmd = m.handlePatchResultMsg(msg)
 	case panelMembersMsg:
 		result, cmd = m.handlePanelMembersMsg(msg)
-	case applyPatchResultMsg:
-		result, cmd = m.handleApplyPatchResultMsg(msg)
-	case savePatchResultMsg:
-		result, cmd = m.handleSavePatchResultMsg(msg)
 	case configSaveErrMsg:
 		m.colOptionsDirty = true
 		m.setFlash(
@@ -1407,15 +1296,6 @@ func (m model) viewContent() string {
 	if m.currentView == viewLog {
 		return m.renderLogView()
 	}
-	if m.currentView == viewTasks {
-		return m.renderTasksView()
-	}
-	if m.currentView == viewKindWorktreeConfirm {
-		return m.renderWorktreeConfirmView()
-	}
-	if m.currentView == viewPatch {
-		return m.renderPatchView()
-	}
 	if m.currentView == viewColumnOptions {
 		return m.renderColumnOptionsView()
 	}
@@ -1446,7 +1326,7 @@ func (m model) View() tea.View {
 
 // Config holds resolved parameters for running the TUI.
 type Config struct {
-	Endpoint      daemon.DaemonEndpoint
+	Endpoint      daemonapi.DaemonEndpoint
 	RepoFilter    string
 	BranchFilter  string
 	ControlSocket string // Unix socket path for external control (default: auto)
@@ -1573,9 +1453,3 @@ func Run(ctx context.Context, cfg Config) error {
 	<-cleanupDone
 	return err
 }
-
-// renderTasksView renders the background fix tasks list.
-
-// fetchPatch fetches the patch for a fix job from the daemon.
-
-// renderWorktreeConfirmView renders the worktree creation confirmation modal.

@@ -327,8 +327,10 @@ api_key = { file = "~/.config/roborev/embedding.key" }
 ```
 
 The daemon reads the file at startup, expands `~/`, and removes trailing newline
-characters. The file must be a regular file you own with mode `0600`; symlinks
-are refused. Missing, empty, unreadable, or insecure key files disable semantic
+characters. The file must be a regular file you own with mode `0600`. On macOS
+and Linux the path may be a symlink if the file it points to meets the same rule
+and other users can't change any folder on the way; Windows refuses a symlinked
+key file. Missing, empty, unreadable, or insecure key files disable semantic
 search; restart after changing the file or environment.
 
 If a configured key source is missing or cannot be read, the daemon starts
@@ -386,6 +388,11 @@ generations. It is not synchronized to PostgreSQL and is never the source of
 truth for review content or liveness. Synced daemons share vectors separately;
 see
 [Shared vectors across synced machines](#shared-vectors-across-synced-machines).
+
+The daemon checks the search database in the background at startup. Searches
+wait for the check. If the database can't open, reviews continue while the
+daemon retries. Run `roborev daemon status` to see the error category. Check the
+daemon log for the cause.
 
 On a schema mismatch or structural corruption, the daemon removes and rebuilds
 the search sidecar and its SQLite journal files. The canonical `reviews.db` is

@@ -529,6 +529,12 @@ func TestFormatter_CodexRendering(t *testing.T) {
 			},
 		},
 		{
+			// The 80-byte limit falls inside a two-byte letter.
+			name:     "Codex Command Truncation Keeps Whole Letters",
+			events:   []string{fmt.Sprintf(`{"type":"item.started","item":{"type":"command_execution","command":"bash -lc echo %s"}}`, strings.Repeat("ж", 50))},
+			contains: []string{"bash -lc echo " + strings.Repeat("ж", 31) + "..."},
+		},
+		{
 			name:     "Codex Reasoning Displayed",
 			events:   []string{`{"type":"item.completed","item":{"type":"reasoning","text":"**Reviewing error handling changes**"}}`},
 			contains: []string{"Reviewing error handling changes"},

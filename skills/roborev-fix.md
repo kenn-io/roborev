@@ -14,11 +14,9 @@ A direct user invocation may discover open failing reviews when no job IDs are
 provided. An Agent Hook invocation uses the exact job IDs supplied for its fix
 session. Continuation reminders may reuse the original IDs from conversation
 context or a handoff. Ask for IDs only when that original set is unavailable.
-It never runs `roborev fix --open`, `roborev fix --list`, or another discovery
-command.
+It never runs a command that looks for other reviews.
 
-Completed `roborev analyze` jobs have no verdict but are actionable, as they are
-for `roborev fix`. The agent also accepts worthwhile improvements from them, such
+Completed `roborev analyze` jobs have no verdict but are actionable. The agent also accepts worthwhile improvements from them, such
 as a refactor, without requiring a defect. Passing reviews, and reviews that
 ended without a verdict, are skipped.
 

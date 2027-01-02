@@ -160,6 +160,8 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | The whole branch each time | `post_commit_review = "branch"` |
 | Reviews on request | `[review] default_panel`, or `--type` and `--panel` |
 | Reviews on pull requests | `[ci] panel`; see <https://roborev.io/docs/advanced/subagent-review-panels/#ci-panels> |
+| Keep CI reviewers away from host files and logins | Global `[ci] sandbox_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Codex reviewers and synthesis run in the checker's sandbox; a review that cannot be sandboxed fails, and one on another agent moves to its Codex backup or fails. Needs Linux on amd64 with nono. See <https://roborev.io/docs/integrations/github/#sandboxing-ci-reviews> |
+| Control how long raw job logs stay on disk | Global `job_log_retention_days` in `~/.roborev/config.toml` (default `30`; `0` keeps logs forever). |
 | Verify CI findings before posting | `[ci] check = true`, off by default; Codex checks findings in a sandbox and keeps the original review if checking fails. Global `[ci] check_model` and `check_reasoning` select its model and effort. |
 | PR reviews only after a draft is marked ready | Ask whether draft PRs should be skipped. For the daemon poller, global `[ci] skip_drafts = true` in `~/.roborev/config.toml` (default `false`; no repo override). Ready PRs become eligible next poll without a push, under normal throttle, quiet-hours, and dedup rules. Active reviews are not canceled. |
 | Finish PR reviews after the PR merges | Global `[ci] complete_merged_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Unfinished reviews and retries finish on the commit they started with; pushes not picked up before the merge are not reviewed. Reviews of closed, unmerged PRs are still canceled. See <https://roborev.io/docs/integrations/github/#reviews-of-merged-prs> |
@@ -169,6 +171,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Shorter synthesized GitHub daemon comments | `[ci] comment_max_findings` caps structured findings; `0` (default) is unlimited. Stored reviews stay complete. |
 | Hide low-confidence findings in synthesized GitHub daemon comments | `[ci] comment_min_confidence` accepts a finite `0`–`1` floor for the confidence recorded by synthesis. Unset globally disables filtering. Unset in a repo inherits the global floor, and repo `0` disables it. Findings with no stored score stay visible. Synthesis is instructed to use `0.5` when no source scored a finding, so a higher floor can hide it. |
 | Silence on clean synthesized GitHub daemon reviews | `[ci] comment_when_clean = false`; default `true` posts clean comments. With `false`, filtering can suppress a new comment even when the stored review has findings. |
+| A different agent reviews each agent's commits | Set `review_avoid_author_agent = true` with distinct `review_agent` and `review_backup_agent` values (for example, `codex` and `claude-code`). Detects authors from `Co-authored-by` and `Agent-Session` commit trailers. Applies to single-agent daemon reviews for commits and ranges, excluding panels, CI, experiments, and `--local` runs. |
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
@@ -242,7 +245,7 @@ Rules that matter:
 - Type names start with a lowercase letter, use lowercase letters, digits,
     and hyphens, and are at most 64 characters. These names are reserved:
     `default`, `review`, `general`, `security`, `design`, `lookahead`,
-    `test-value`, `goal`, `fix`, `refine`, and `classify`.
+    `test-value`, `goal`, `fix`, and `classify`.
 - Keep rubrics and sources outside the snapshot directory (`.roborev/` by
     default). It is ignored by Git, and `roborev init` refuses to run while
     tracked files sit under it. Use a committed directory such as
@@ -288,7 +291,7 @@ Rules that matter:
 - When the material is not code, say so in `review_guidelines` so every
     reviewer reads it that way, and in each rubric so trial reviews read it
     that way before the guidelines take effect.
-- `fix` and `refine` are writable, code-framed workflows. For non-code
+- `$roborev-fix` and `$roborev-refine` are code-framed workflows. For non-code
     material, the user or a writing agent corrects findings. Say so before the
     user turns on the Agent Hook, which hands findings to `$roborev-fix`.
 - Local reviews read custom types, panels, hook settings, and rubrics from the
@@ -593,13 +596,12 @@ only that older commit. Verify each source at the chosen target with
 change and ends at a commit containing the sources, such as the setup commit.
 Hooks review only commits made after setup, so material committed earlier is
 reviewed only when someone asks.
-Offer one review of the commit or range that holds it. Use `--panel none` for
-a standalone custom type so a configured `default_panel` cannot replace the
-rubric with its members. When providers are restricted and budget routing is
+Offer one review of the commit or range that holds it. `--type` runs a
+standalone custom type even when `default_panel` is configured. When providers are restricted and budget routing is
 on, use a panel instead; see [Confidential material](#confidential-material).
 
 ```bash
-roborev review --from-skill --type facts --panel none --wait
+roborev review --from-skill --type facts --wait
 roborev review --from-skill --panel brief --wait
 ```
 
@@ -645,6 +647,6 @@ Finish with a short summary:
 | "I'll pick the agent I know best" | Keep the agent they run, or ask among the agents that support custom types. |
 | "The reviewer can look that up online" | Reviewers read only the repository and their prompt. Commit the source text. |
 | "Rubrics can live under `.roborev/`" | That directory is ignored and blocks `roborev init`. |
-| "`roborev fix` can apply the findings" | Fix and refine are code-framed. Prose is corrected by the user or a writing agent. |
+| "`$roborev-fix` can apply the findings" | It is code-framed. Prose is corrected by the user or a writing agent. |
 | "They said it sounds good" | Approval covers what you showed. Show the files before writing them. |
 | "The source is missing, so return `unable_to_review`" | That counts as an agent failure. Report a finding that names the missing source. |

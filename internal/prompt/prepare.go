@@ -19,11 +19,14 @@ func (b *Builder) Prepare(text string, target SnapshotTarget) (SnapshotResult, e
 		configRepo = b.resolvedConfigRepoPath()
 	}
 	threshold := config.DefaultMaxPromptSize
-	if target.IgnoreRepoConfig {
+	switch {
+	case target.IgnoreRepoConfig:
 		if b.globalCfg != nil && b.globalCfg.DefaultMaxPromptSize > 0 {
 			threshold = b.globalCfg.DefaultMaxPromptSize
 		}
-	} else {
+	case b.repoCfgSet && b.repoCfgRef != "":
+		threshold = config.ResolveMaxPromptSizeFromConfig(b.repoCfg, b.globalCfg)
+	default:
 		threshold = config.ResolveMaxPromptSize(configRepo, b.globalCfg)
 	}
 	if len(text) <= threshold {

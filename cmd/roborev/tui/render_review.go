@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
@@ -274,9 +273,6 @@ func (m model) renderReviewView() string {
 	if hint := m.foldHint(); hint != "" {
 		reviewHelpRows[0] = append(reviewHelpRows[0], helplayout.HelpItem{Key: "e", Description: hint})
 	}
-	if m.tasksWorkflowEnabled() {
-		reviewHelpRows[0] = append(reviewHelpRows[0], helplayout.HelpItem{Key: "F", Description: "fix"})
-	}
 	helpLines := len(convertAndReflowHelpRows(reviewHelpRows, m.width))
 
 	// Compute location line count (repo path + ref + branch can wrap)
@@ -296,11 +292,7 @@ func (m model) renderReviewView() string {
 			headerHeight++
 		}
 	}
-	panelReserve := 0
-	if m.reviewFixPanelOpen {
-		panelReserve = 5 // label + top border + input line + bottom border + help line
-	}
-	visibleLines := max(m.height-headerHeight-panelReserve, 1)
+	visibleLines := max(m.height-headerHeight, 1)
 
 	// Clamp scroll position to valid range
 	maxScroll := max(len(lines)-visibleLines, 0)
@@ -312,77 +304,6 @@ func (m model) renderReviewView() string {
 	end := min(start+visibleLines, len(lines))
 
 	writeScrollWindow(&b, lines[start:end], visibleLines, m.width)
-
-	// Render inline fix panel when open
-	if m.reviewFixPanelOpen {
-		planState := "off"
-		if m.fixPlanFirst {
-			planState = "on"
-		}
-		innerWidth := max(m.width-4, 18) // box inner width; total visual width = innerWidth+2 (borders)
-
-		if m.reviewFixPanelFocused {
-			// Label line
-			label := "Fix: enter instructions | Plan first: " + planState
-			if runewidth.StringWidth(label) > m.width-1 {
-				label = runewidth.Truncate(label, m.width-1, "")
-			}
-			b.WriteString(label)
-			b.WriteString("\x1b[K\n")
-
-			// Input content — show tail so cursor always visible
-			inputDisplay := m.fixPromptText
-			// lipgloss v2's Width is border-box: content wider than
-			// innerWidth-2 wraps the box to 4+ lines, overflowing the
-			// 5-line panelReserve and pushing the frame past the terminal
-			// height. " > " (3) + "_" (1) = 4 overhead, so the input
-			// itself may use innerWidth-6.
-			maxInputLen := innerWidth - 6
-			if runewidth.StringWidth(inputDisplay) > maxInputLen {
-				runes := []rune(inputDisplay)
-				for runewidth.StringWidth(string(runes)) > maxInputLen {
-					runes = runes[1:]
-				}
-				inputDisplay = string(runes)
-			}
-			content := fmt.Sprintf(" > %s_", inputDisplay)
-			boxStyle := lipgloss.NewStyle().
-				Border(lipgloss.NormalBorder()).
-				BorderForeground(adaptiveColor("125", "205")). // magenta/pink (active)
-				Width(innerWidth)
-			for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
-				b.WriteString(line)
-				b.WriteString("\x1b[K\n")
-			}
-			b.WriteString(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: cancel"))
-			b.WriteString("\x1b[K\n")
-		} else {
-			// Label line (dimmed)
-			b.WriteString(statusStyle.Render("Fix (Tab to focus) | Plan first: " + planState))
-			b.WriteString("\x1b[K\n")
-
-			inputDisplay := m.fixPromptText
-			if inputDisplay == "" {
-				inputDisplay = "(blank = default)"
-			}
-			// Border-box again: " " (1) + display must fit in innerWidth-2.
-			if runewidth.StringWidth(inputDisplay) > innerWidth-3 {
-				inputDisplay = runewidth.Truncate(inputDisplay, innerWidth-3, "")
-			}
-			content := " " + inputDisplay
-			boxStyle := lipgloss.NewStyle().
-				Border(lipgloss.NormalBorder()).
-				BorderForeground(adaptiveColor("242", "246")). // gray (inactive)
-				Foreground(adaptiveColor("242", "246")).
-				Width(innerWidth)
-			for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
-				b.WriteString(statusStyle.Render(line))
-				b.WriteString("\x1b[K\n")
-			}
-			b.WriteString(helpStyle.Render("F: fix | tab: focus fix panel"))
-			b.WriteString("\x1b[K\n")
-		}
-	}
 
 	// Status line: flash message takes priority, then scroll indicator.
 	if flash := m.renderFlash(viewReview); flash != "" {
@@ -496,7 +417,7 @@ func (m model) renderRespondView() string {
 	if m.commentText == "" {
 		// Show placeholder (styled, but we pad manually to avoid ANSI issues)
 		placeholder := "Type your comment..."
-		padded := placeholder + strings.Repeat(" ", boxWidth-2-len(placeholder))
+		padded := runewidth.FillRight(runewidth.Truncate(placeholder, boxWidth-2, ""), boxWidth-2)
 		b.WriteString("│ ")
 		b.WriteString(statusStyle.Render(padded))
 		b.WriteString(" │\x1b[K\n")
@@ -540,7 +461,7 @@ func (m model) renderRespondView() string {
 	}
 
 	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows([][]helplayout.HelpItem{
-		{{Key: "↵", Description: "submit"}, {Key: "esc", Description: "cancel"}},
+		{{Key: "↵", Description: "submit"}, {Key: "esc", Description: "close"}},
 	}, m.width), helpTableStyles))
 	b.WriteString("\x1b[K")
 	b.WriteString("\x1b[J") // Clear to end of screen to prevent artifacts

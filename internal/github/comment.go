@@ -51,9 +51,9 @@ func (c *Client) FindExistingComment(ctx context.Context, ghRepo string, prNumbe
 	}
 }
 
-// prepareBody prepends the CommentMarker and truncates to
+// PrepareBody prepends the CommentMarker and truncates to
 // review.MaxCommentLen, preserving UTF-8 safety.
-func prepareBody(body string) string {
+func PrepareBody(body string) string {
 	return review.TruncateComment(CommentMarker + "\n" + body)
 }
 
@@ -61,11 +61,11 @@ func prepareBody(body string) string {
 // CommentMarker and truncates to review.MaxCommentLen, then always
 // creates a new comment (no find/patch).
 func (c *Client) CreatePRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
-	_, err := c.createPreparedComment(ctx, ghRepo, prNumber, prepareBody(body))
+	_, err := c.createPreparedComment(ctx, ghRepo, prNumber, PrepareBody(body))
 	return err
 }
 
-// createPreparedComment posts a body that already went through prepareBody.
+// createPreparedComment posts a body that already went through PrepareBody.
 // Keeping the raw POST separate is what lets UpsertPRComment fall back to a
 // create without prepending a second marker or truncating twice.
 func (c *Client) createPreparedComment(ctx context.Context, ghRepo string, prNumber int, body string) (int64, error) {
@@ -86,7 +86,7 @@ func (c *Client) createPreparedComment(ctx context.Context, ghRepo string, prNum
 // the CommentMarker, truncates to review.MaxCommentLen, and either
 // patches an existing comment or creates a new one.
 func (c *Client) UpsertPRComment(ctx context.Context, ghRepo string, prNumber int, body string, knownID int64) (int64, error) {
-	body = prepareBody(body)
+	body = PrepareBody(body)
 
 	patched, knownErr := c.patchKnown(ctx, ghRepo, knownID, body)
 	if knownErr != nil && !isGitHubStatus(knownErr, 403) {
@@ -121,7 +121,7 @@ func (c *Client) UpsertPRComment(ctx context.Context, ghRepo string, prNumber in
 // Missing or concurrently deleted comments are successful no-ops. Other errors
 // retain the caller's normal delivery and retry behavior.
 func (c *Client) UpdateExistingPRComment(ctx context.Context, ghRepo string, prNumber int, body string, knownID int64) (int64, error) {
-	body = prepareBody(body)
+	body = PrepareBody(body)
 	patched, knownErr := c.patchKnown(ctx, ghRepo, knownID, body)
 	if knownErr != nil && !isGitHubStatus(knownErr, 403) {
 		return 0, knownErr

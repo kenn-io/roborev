@@ -18,6 +18,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 // toolsArgValue returns the value of the --allowedTools argument.
@@ -52,9 +55,9 @@ func assertTools(t *testing.T, args []string, want []string, dontWant []string) 
 }
 
 func TestClaudeHelpProbeUsesExistingWorkingDirectory(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	cmdPath := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 if ! pwd >/dev/null 2>&1; then
   echo "getcwd: cannot access parent directories" >&2
@@ -134,14 +137,6 @@ func TestClaudeBuildArgs(t *testing.T) {
 	})
 }
 
-func TestClaudePlanningCommandLine(t *testing.T) {
-	withUnsafeAgents(t, true)
-	a := NewClaudeAgent("claude").WithAgentic(true).WithReasoning(ReasoningThorough).(*ClaudeAgent)
-	a.SessionID = "implementation-session"
-
-	assert.Equal(t, "claude -p --verbose --output-format stream-json --effort high --allowedTools Read,Glob,Grep --tools Read,Glob,Grep --disallowedTools 'mcp__*' --append-system-prompt '"+claudeToolNote(claudeReadOnlyTools)+"' --permission-mode plan", a.PlanningCommandLine())
-}
-
 // TestClaudeCommandLinePastesIntoShell checks that a POSIX shell splits the
 // displayed command back into the exact words roborev runs, as when a user
 // copies it from the browser UI.
@@ -160,7 +155,6 @@ func TestClaudeCommandLinePastesIntoShell(t *testing.T) {
 	a := NewClaudeAgent("/opt/it's claude/claude").WithModel("opus").(*ClaudeAgent)
 	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(false, true)), shellWords(a.commandLine(false)))
 	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(true, true)), shellWords(a.commandLine(true)))
-	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildPlanningArgs(true)), shellWords(a.PlanningCommandLine()))
 }
 
 func TestParseModel(t *testing.T) {
@@ -475,7 +469,7 @@ func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
 func TestClaudeDangerousFlagSupport(t *testing.T) {
 	assert := assert.New(t)
 
-	cmdPath := writeTempCommand(t, "#!/bin/sh\necho \"usage "+claudeDangerousFlag+"\"; exit 1\n")
+	cmdPath := agenttest.WriteTempCommand(t, "#!/bin/sh\necho \"usage "+claudeDangerousFlag+"\"; exit 1\n")
 
 	supported, err := claudeSupportsDangerousFlag(t.Context(), cmdPath)
 	require.NoError(t, err)
@@ -487,7 +481,7 @@ func TestClaudeReviewUnsafeMissingFlagErrors(t *testing.T) {
 
 	withUnsafeAgents(t, true)
 
-	cmdPath := writeTempCommand(t, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"usage\"; exit 0; fi\nexit 0\n")
+	cmdPath := agenttest.WriteTempCommand(t, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"usage\"; exit 0; fi\nexit 0\n")
 
 	a := NewClaudeAgent(cmdPath)
 	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
@@ -509,20 +503,25 @@ func TestClaudeReviewPassesArgs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := mockAgentCLI(t, MockCLIOpts{
-				CaptureArgs: true,
-				StdoutLines: []string{`{"type":"result","result":"{\"findings\":[]}"}`},
+				CaptureArgs:  true,
+				CaptureStdin: true,
+				StdoutLines:  []string{`{"type":"result","result":"{\"findings\":[]}"}`},
 			})
 			a := NewClaudeAgent(mock.CmdPath)
 			if tt.resume {
 				a = a.WithSessionID("session-123").(*ClaudeAgent)
 			}
 			if tt.schema {
-				_, err := a.ReviewWithSchema(t.Context(), t.TempDir(), "deadbeef", "prompt", jsontext.Value(`{"type":"object"}`), nil)
+				_, err := a.ReviewWithSchema(t.Context(), t.TempDir(), "deadbeef", "Compare @file and @../file", jsontext.Value(`{"type":"object"}`), nil)
 				require.NoError(t, err)
 			} else {
-				_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+				_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "Compare @file and @../file", nil)
 				require.NoError(t, err)
 			}
+
+			stdin, err := os.ReadFile(mock.StdinFile)
+			require.NoError(t, err)
+			assert.Equal(t, `Compare @file and \@../file`, string(stdin))
 
 			args := readMockArgs(t, mock.ArgsFile)
 			if tt.resume {
@@ -547,10 +546,10 @@ func TestClaudeUntrustedCheckoutSkipsProjectConfig(t *testing.T) {
 	}{
 		{name: "local", mark: func(_ *testing.T, ctx context.Context) context.Context { return ctx }},
 		{name: "untrusted", mark: func(_ *testing.T, ctx context.Context) context.Context {
-			return WithUntrustedCheckout(ctx)
+			return launch.WithUntrustedCheckout(ctx)
 		}, untrusted: true},
 		{name: "ci", mark: func(t *testing.T, ctx context.Context) context.Context {
-			ciCtx, cleanup, err := WithCIReview(ctx)
+			ciCtx, cleanup, err := launch.WithCIReview(ctx)
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
 			return ciCtx
@@ -851,7 +850,7 @@ if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
 echo '{"type":"system","subtype":"init"}'
 exit 0
 `
-	cmdPath := writeTempCommand(t, script)
+	cmdPath := agenttest.WriteTempCommand(t, script)
 
 	a := NewClaudeAgent(cmdPath)
 	result, err := a.Review(
@@ -871,7 +870,7 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Reviewing
 echo '{"type":"result","result":"LGTM"}'
 exit 0
 `
-	cmdPath := writeTempCommand(t, script)
+	cmdPath := agenttest.WriteTempCommand(t, script)
 
 	a := NewClaudeAgent(cmdPath)
 	var output strings.Builder
@@ -896,7 +895,7 @@ func TestClaudeReviewErrorResult(t *testing.T) {
 		{name: "non-zero exit", message: "quota exceeded", exitCode: 1, want: []string{"quota exceeded", "failed"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+			cmdPath := agenttest.WriteTempCommand(t, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"result","is_error":true,"result":"","error":{"message":"%s"}}'
@@ -963,7 +962,7 @@ echo '{"type":"system","session_id":"session-a"}'
 while [ ! -f %q ]; do sleep 0.01; done
 echo '{"type":"result","result":"{\"findings\":[]}","usage":{"input_tokens":100,"output_tokens":10},"total_cost_usd":0.25}'
 `, release)
-	a := NewClaudeAgent(writeTempCommand(t, script))
+	a := NewClaudeAgent(agenttest.WriteTempCommand(t, script))
 	// The subprocess waits for the reader to receive progress before it exits.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	reader, writer := io.Pipe()
@@ -1037,43 +1036,6 @@ func TestClaudeSchemaWaitErrorKeepsStderrAndExitError(t *testing.T) {
 	}
 }
 
-func TestFilterEnv(t *testing.T) {
-	tests := []struct {
-		name     string
-		env      []string
-		keys     []string
-		expected []string
-	}{
-		{
-			name:     "SingleKey",
-			env:      []string{"PATH=/bin", "KEY=secret", "OTHER=val"},
-			keys:     []string{"KEY"},
-			expected: []string{"PATH=/bin", "OTHER=val"},
-		},
-		{
-			name:     "MultipleKeys",
-			env:      []string{"PATH=/bin", "KEY1=s1", "KEY2=s2", "HOME=/home"},
-			keys:     []string{"KEY1", "KEY2"},
-			expected: []string{"PATH=/bin", "HOME=/home"},
-		},
-		{
-			name:     "ExactMatchOnly",
-			env:      []string{"PRE_KEY=1", "KEY=1", "KEY_POST=1"},
-			keys:     []string{"KEY"},
-			expected: []string{"PRE_KEY=1", "KEY_POST=1"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-
-			got := filterEnv(tt.env, tt.keys...)
-			assert.Equal(tt.expected, got)
-		})
-	}
-}
-
 func TestClaudeClassify_BuildsArgs(t *testing.T) {
 	a := NewClaudeAgent("claude")
 	got := a.classifyArgs([]byte(`{"type":"object"}`))
@@ -1108,7 +1070,7 @@ func TestClaudeClassify_BuildsArgs(t *testing.T) {
 }
 
 func TestClaudeToolsRetriesFailedEffortProbe(t *testing.T) {
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 if [ ! -f "$0.probed" ]; then
     : > "$0.probed"
@@ -1123,14 +1085,14 @@ echo '--tools'
 
 func TestClaudeSchemaWithInheritedStdout(t *testing.T) {
 	// A wrapper exits successfully while its child still holds the output pipe.
-	command := writeTempCommand(t, `#!/bin/sh
+	command := agenttest.WriteTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 sleep 1 2>/dev/null &
 printf '%s\n' '{"type":"result","result":"{\"ok\":true}"}'
 `)
-	prev := subprocessWaitDelay
-	subprocessWaitDelay = 50 * time.Millisecond
-	t.Cleanup(func() { subprocessWaitDelay = prev })
+	prev := launch.SubprocessWaitDelay
+	launch.SubprocessWaitDelay = 50 * time.Millisecond
+	t.Cleanup(func() { launch.SubprocessWaitDelay = prev })
 
 	agent := &ClaudeAgent{Command: command}
 	got, err := agent.runSchema(t.Context(), t.TempDir(), "prompt", nil, nil, nil)
@@ -1253,7 +1215,7 @@ func TestNpmClaudeExe(t *testing.T) {
 }
 
 func TestClaudeSchemaRunsSetPWDToRepo(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 	tests := []struct {
 		name string
 		call func(context.Context, *ClaudeAgent, string) error
@@ -1280,7 +1242,7 @@ echo '{"type":"result","result":"{}"}'
 			// through a symlink makes only a PWD of repoPath survive.
 			repo := filepath.Join(t.TempDir(), "repo-link")
 			require.NoError(t, os.Symlink(t.TempDir(), repo))
-			require.NoError(t, tt.call(t.Context(), NewClaudeAgent(writeTempCommand(t, script)), repo))
+			require.NoError(t, tt.call(t.Context(), NewClaudeAgent(agenttest.WriteTempCommand(t, script)), repo))
 			got, err := os.ReadFile(pwdFile)
 			require.NoError(t, err)
 			assert.Equal(t, repo, string(got))

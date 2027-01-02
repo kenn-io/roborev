@@ -82,24 +82,28 @@ jobs:
               - '**/*_{windows,darwin}_*.go'
               - 'internal/procutil/loginpath_unix*.go'
               # Credential helper cancellation exercises Unix subprocess cleanup.
-              - 'internal/daemon/ci_git_timeout_test.go'
+              - 'internal/daemon/cipoll/ci_git_timeout_test.go'
               # Exercises filesystem error handling that differs on Windows.
-              - 'cmd/roborev/analyze_integration_test.go'
+              - 'cmd/roborev/fix/analyze_integration_test.go'
               # Hook executable selection and checkout paths differ across operating systems.
-              - 'cmd/roborev/agent_hook_test.go'
+              - 'cmd/roborev/hooks/agent_hook_test.go'
               - 'internal/daemon/agent_hook.go'
               - 'internal/daemon/server_agent_hook_snooze_test.go'
+              # Secret-file access checks use Windows ACLs instead of POSIX permissions.
+              - 'internal/daemon/web_page_request_test.go'
+              # Data-path error fixtures exercise platform-specific filesystem behavior.
+              - 'internal/mcpconfig/**'
             # Files with the integration build tag. internal/storage uses the
             # postgres tag for files with the same naming.
             integration:
               - 'cmd/**/*integration*.go'
-              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
-              - 'cmd/roborev/list_test.go'
+              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/**/*integration*.go'
+              - 'cmd/roborev/jobs/list_test.go'
               - 'internal/agent/{kilo,opencode}_test.go'
-              - 'internal/daemon/worker_snapshot_test.go'
+              - 'internal/daemon/workerpool/worker_snapshot_test.go'
             postgres:
               - 'internal/storage/**'
-              - 'internal/daemon/*{sync,postgres}*.go'
+              - 'internal/daemon/**/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'
@@ -128,6 +132,7 @@ jobs:
               - 'packages/roborev-ui/**'
               - 'internal/web/**'
               - 'internal/daemon/browser_*.go'
+              - 'internal/daemon/browser/**'
               - 'pkg/client/openapi.yaml'
               - 'Makefile'
               - '.github/workflows/ci.yml'
@@ -168,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -218,7 +223,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -483,14 +488,14 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -o pipefail
-          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.25.0
+          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.28.0
           test -x "$RUNNER_TEMP/kata-bin/kata"
           export PATH="$RUNNER_TEMP/kata-bin:$PATH"
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \
@@ -530,11 +535,10 @@ jobs:
           if (-not '${{ matrix.package }}') {
             $packages = go list -tags integration ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev' })
+            $packages = @($packages | Where-Object { $_ -notin 'go.kenn.io/roborev/internal/daemon', 'go.kenn.io/roborev/cmd/roborev/service', 'go.kenn.io/roborev/cmd/roborev/setup', 'go.kenn.io/roborev/cmd/roborev/fix' })
           }
           $testArgs = @()
           if ('${{ matrix.pattern }}') { $testArgs = @('-run', '${{ matrix.pattern }}') }
-          if ('${{ matrix.skip }}') { $testArgs += @('-skip', '${{ matrix.skip }}') }
           $jsonFile = "gotestsum/$env:SUITE.json"
           # go test on Windows can exit 1 due to temp .exe cleanup
           # ("go: remove ...\.exe: Access is denied") even when all
@@ -628,14 +632,12 @@ jobs:
             pattern: &daemon-n-s '^Test[N-S]'
           - os: windows-latest
             runner: windows-2025
-            shard: windows-cli-other
-            package: ./cmd/roborev
-            skip: &cli-refine '^TestRefine'
+            shard: windows-cli
+            package: ./cmd/roborev/service ./cmd/roborev/setup
           - os: windows-latest
             runner: windows-2025
-            shard: windows-cli-refine
-            package: ./cmd/roborev
-            pattern: *cli-refine
+            shard: windows-cli-fix
+            package: ./cmd/roborev/fix
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps: *test-steps
@@ -762,7 +764,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
 
       - name: Start PostgreSQL
         run: |
@@ -773,7 +775,7 @@ jobs:
             image=postgres:$PG_TAG
             kit-retry 3 5 docker pull "$image"
           fi
-          docker run -d --name roborev-postgres --pull never \
+          docker run -d --name roborev-postgres --user postgres --pull never \
             -e POSTGRES_USER=roborev_test \
             -e POSTGRES_PASSWORD=roborev_test_password \
             -e POSTGRES_DB=roborev_test \
@@ -836,7 +838,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go
@@ -855,6 +857,8 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: lint-${{ steps.golangci.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           path: |
             ${{ github.workspace }}/custom-gcl
             ~/.cache/golangci-lint

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"slices"
 	"strings"
@@ -67,7 +68,7 @@ const (
 	JobTypeTask       = "task"        // Run/analyze/design/custom prompt
 	JobTypeInsights   = "insights"    // Historical review insights analysis
 	JobTypeCompact    = "compact"     // Consolidated review verification
-	JobTypeFix        = "fix"         // Background fix using worktree
+	JobTypeFix        = "fix"         // Background fix saved by an older release; never created or run
 	JobTypeClassify   = "classify"    // Routing classifier that decides whether to enqueue a design review
 	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
@@ -303,7 +304,11 @@ func (j ReviewJob) IsGoalReviewJob() bool {
 	return j.JobType == JobTypeGoalReview
 }
 
-// IsFixJob returns true if this is a background fix job.
+// FixJobRemovedMessage explains why a fix job saved by an older release cannot run.
+const FixJobRemovedMessage = "background fix jobs were removed; use the roborev-fix skill in your agent session"
+
+// IsFixJob returns true if this is a background fix job saved by an older
+// release. Current releases show these jobs but never create or run them.
 func (j ReviewJob) IsFixJob() bool {
 	return j.JobType == JobTypeFix
 }
@@ -612,4 +617,23 @@ func RubricID(reviewType string, digest *string) string {
 		return ""
 	}
 	return reviewType + "@" + (*digest)[:16]
+}
+
+// BatchReviewResult holds the output of a single review job within a panel run.
+type BatchReviewResult struct {
+	JobID                 int64          `json:"job_id"`
+	Agent                 string         `json:"agent"`
+	ReviewType            string         `json:"review_type"`
+	PanelMemberName       string         `json:"panel_member_name,omitempty"`
+	Output                string         `json:"output"`
+	VerdictBool           *int           `json:"verdict_bool,omitempty"`
+	StructuredOutput      jsontext.Value `json:"structured_output,omitempty"`
+	MinSeverity           string         `json:"min_severity,omitempty"`
+	Status                string         `json:"status"` // "done", "failed", "skipped", etc.
+	Error                 string         `json:"error"`
+	SkipReason            string         `json:"skip_reason,omitempty"`
+	PanelMemberConfigJSON string         `json:"panel_member_config_json,omitempty"`
+	StartedAt             string         `json:"started_at,omitempty"`
+	FinishedAt            string         `json:"finished_at,omitempty"`
+	TokenUsage            string         `json:"token_usage,omitempty"`
 }

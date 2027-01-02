@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -64,13 +65,6 @@ func TestDroidBuildArgs(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestDroidPlanningCommandLine(t *testing.T) {
-	withUnsafeAgents(t, true)
-	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*cliAgent)
-
-	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
 }
 
 func TestDroidReview(t *testing.T) {
@@ -148,7 +142,7 @@ func TestDroidReview(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.unixOnly {
-				skipIfWindows(t)
+				agenttest.SkipIfWindows(t)
 			}
 			if tt.globalUnsafe {
 				withUnsafeAgents(t, true)
@@ -196,7 +190,7 @@ func TestDroidReview(t *testing.T) {
 }
 
 func TestDroidCommandOverrideRunsConfiguredExecutable(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}})
 	cfg := &config.Config{DroidCmd: mock.CmdPath}

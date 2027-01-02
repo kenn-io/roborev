@@ -171,30 +171,7 @@ func (m model) handleJobsMsg(msg jobsMsg) (tea.Model, tea.Cmd) {
 
 	// The selection reassignments above (a selected job that vanished from
 	// the refreshed list, or became hidden by a filter) don't go through
-	// followSelectionChange -- splitReconcileDetail below is the authority
-	// for the detail pane's CONTENT on this path -- but the fix panel is
-	// keyed to a job rather than to content, so it needs the same treatment
-	// scheduleDetailFollow gives it on every other selection change.
-	// splitActive() rather than layout: a tasks-origin review renders
-	// full-screen with a selection that legitimately isn't the displayed
-	// job's, and stacked mode can show one job's review while the queue
-	// selection sits elsewhere.
-	if m.splitActive() {
-		m.closeFixPanelIfJobChanged()
-	} else if m.reviewFixPanelPending &&
-		m.selectedJobID != normalizePrevSelected &&
-		m.fixPromptJobID == normalizePrevSelected {
-		// Outside split only the PENDING half of the fix intent is
-		// selection-bound: F was pressed with the selection on the intent's
-		// job and no review on screen yet, so a normalization that moves the
-		// selection off it abandons the request exactly like the
-		// pending-open disarm below (same keying, same rule). An OPEN panel
-		// is different outside split -- it is bound to the review displayed
-		// full-screen, whose viewReview branch above re-syncs the selection
-		// to it -- so it is deliberately left alone here.
-		m.closeFixPanel()
-	}
-	// The pending-open intent gets the same treatment. Waiting for the
+	// followSelectionChange, so abandon the pending-open intent here. Waiting for the
 	// reactive clear (a message for the old job arriving with a
 	// mismatched jobID) is not enough: when nothing is in flight for the
 	// old job, nothing arrives, the intent waits for the selection to
@@ -265,20 +242,13 @@ func (m model) handleJobsMsg(msg jobsMsg) (tea.Model, tea.Cmd) {
 				// below replace currentReview for the new job, so the
 				// selection change must go through the shared transition
 				// (dropping the old job's splitDetailErr and pending
-				// intents). This jump changes the DISPLAYED review, so
-				// outside split a panel bound to the previous job -- open
-				// or pending -- must also close; followSelectionChange
-				// only closes the pending half there, hence the explicit
-				// close below.
+				// intent).
 				prevSelected := m.selectedJobID
 				m.selectedIdx = nextIdx
 				m.updateSelectedJobID()
 				m.reviewScroll = 0
 				job := m.jobs[nextIdx]
 				m, navFollowCmd = m.followSelectionChange(prevSelected)
-				if m.layout != splitlayout.Split {
-					m.closeFixPanelIfJobChanged()
-				}
 				switch job.Status {
 				case storage.JobStatusDone:
 					cmd := m.dispatchReviewFetch(job.ID)
@@ -308,13 +278,6 @@ func (m model) handleJobsMsg(msg jobsMsg) (tea.Model, tea.Cmd) {
 				m.promptScroll = 0
 				job := m.jobs[nextIdx]
 				m, navFollowCmd = m.followSelectionChange(prevSelected)
-				// This jump changes the displayed content, so outside
-				// split a panel bound to the previous job -- open or
-				// pending -- must close; followSelectionChange only
-				// closes the pending half there.
-				if m.layout != splitlayout.Split {
-					m.closeFixPanelIfJobChanged()
-				}
 				if job.Status == storage.JobStatusDone {
 					promptCmd := m.dispatchPromptFetch(job.ID)
 					return m, tea.Batch(navFollowCmd, promptCmd)
@@ -650,35 +613,6 @@ func (m model) handleBranchesMsg(
 	return m, nil
 }
 
-// handleFixJobsMsg processes fix job list results.
-func (m model) handleFixJobsMsg(
-	msg fixJobsMsg,
-) (tea.Model, tea.Cmd) {
-	if msg.gen < m.fetchGen {
-		return m, nil // discard pre-reconnect response
-	}
-	m.loadingFixJobs = false
-	if msg.err != nil {
-		m.err = msg.err
-	} else {
-		m.fixJobs = msg.jobs
-		m.taskColGen++
-		if m.fixSelectedIdx >= len(m.fixJobs) &&
-			len(m.fixJobs) > 0 {
-			m.fixSelectedIdx = len(m.fixJobs) - 1
-		}
-	}
-	// A state-mutating handler requested a refresh while this fetch was
-	// in flight. The data we just received predates that mutation, so
-	// dispatch a follow-up fetch to pick up the latest state.
-	if m.fixJobsStale {
-		m.fixJobsStale = false
-		m.loadingFixJobs = true
-		return m, m.fetchFixJobs()
-	}
-	return m, nil
-}
-
 // releaseReconcileFetch clears splitReconcileDetail's duplicate-dispatch
 // suppression slot when the response to the dispatch that set it arrives,
 // identified by that dispatch's own fetch epoch. Called
@@ -735,86 +669,18 @@ func (m *model) acceptReview(msg reviewMsg) {
 	if m.paneReviewSeenNonTerminalJob == msg.jobID {
 		m.paneReviewSeenNonTerminalJob = 0
 	}
-	// The inline fix panel is scoped to the job it was opened for
-	// (fixPromptJobID). The detail pane now shows a DIFFERENT job, so a
-	// panel left open (or pending) over it would submit a fix against the
-	// job the user is no longer looking at -- the same hazard
-	// scheduleDetailFollow closes for selection changes, closed here for
-	// the other half of the split's two-speed model: the CONTENT changing
-	// under a panel whose job didn't. Living on the acceptance path means
-	// it can never drift from the ordering rule that decides which
-	// content wins. The queue-'F' flow is unaffected: it sets
-	// fixPromptJobID to the job it fetches, so the arriving review is
-	// that same job and the panel is left alone (and opened just below).
-	if (m.reviewFixPanelOpen || m.reviewFixPanelPending) && m.fixPromptJobID != msg.jobID {
-		m.closeFixPanel()
-	}
-	// Consume a queue-initiated pending fix panel ('F' from the queue sets
-	// reviewFixPanelPending and dispatches a fetch for that job). Done on
-	// the shared acceptance path rather than only for non-follow
-	// responses, so whichever dispatch's response actually lands first for
-	// that job opens the panel -- a follow fetch overtaking the 'F' fetch
-	// no longer strands the pending flag.
-	//
-	// Opening the panel WITHOUT the view/focus switch produces a panel the
-	// keyboard cannot reach: handleKeyMsg routes to the panel only when
-	// currentView == viewReview, and normalizeSplitState pins focus =
-	// focusList while currentView is viewQueue -- so the pane would render
-	// a panel that LOOKS focused while every keystroke went to the queue
-	// ('f' opening the filter modal, 'a' closing the review, 'q' quitting,
-	// ... instead of typing the fix prompt). That was only reachable once
-	// a FOLLOW response could consume the pending flag (an ordinary
-	// response performs the switch itself just below), which is exactly
-	// what moving this consume onto the shared path enabled: split, list
-	// focus, 'F' on a job whose review isn't loaded, and a jobs refresh
-	// whose reconcile fetch overtakes the 'F' fetch.
-	//
-	// A guarded switch, not an unconditional one: the pending flag IS
-	// explicit user intent to open the panel, but that intent doesn't
-	// override the guard's actual purpose, which is about WHEN the intent
-	// is served -- a user who pressed 'F' and then opened the comment
-	// editor while the fetch was in flight is mid-typing in a view they
-	// chose afterward, and yanking them into the review view is precisely
-	// the surprise the guard exists to prevent (the transient-view case
-	// has its own named test).
-	//
-	// Guarded on the origin of the request that ARMED the flag
-	// (fixPromptOrigin), NOT on msg.dispatchedFrom: the accepting
-	// response need not be the 'F' fetch at all -- any later dispatcher's
-	// response can supersede it and consume the flag -- so the armed
-	// origin is the only value that describes the user's actual request
-	// no matter which dispatcher's response lands first.
-	// jobID-only matching is sound here (no fixPromptSeq check needed,
-	// unlike the two stale-rejection branches below): acceptReview only
-	// ever runs for a message whose fetchSeq equals the CURRENT
-	// m.reviewFetchSeq (handleReviewMsg's caller already established that
-	// by not taking the superseded branch), and fixPromptSeq can never
-	// exceed whatever was true of reviewFetchSeq at its own arm time -- so
-	// it is provably <= msg.fetchSeq here. See fixPromptSeq's doc comment,
-	// tui.go.
-	if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID {
-		origin := m.fixPromptOrigin
-		m.reviewFixPanelPending = false
-		m.reviewFixPanelOpen = true
-		m.reviewFixPanelFocused = true
-		m.fixPromptOrigin = 0
-		m.fixPromptFollowRetried = false
-		m.fixPromptSeq = 0
-		m.openReviewViewFrom(origin)
-	}
-	// The plain "open the review view" intent -- pendingReviewOpenJobID
-	// generalizes the pattern just above to every ordinary dispatch, not
-	// only the queue-'F' fix-panel one. Consumed on the shared acceptance
-	// path regardless of msg.follow, for the same reason: whichever
-	// dispatcher's response lands this job's content FIRST performs the
-	// transition. A follow response never switches views on its own (see
-	// the early return just below), so without this consume a follow that
-	// beat the superseded ordinary response would leave nothing to ever
-	// open the review. See pendingReviewOpenJobID's doc comment, tui.go.
-	// Redundant (harmless) with the fix-panel branch above when both are
-	// armed for the same job -- openReviewViewFrom is idempotent.
-	// jobID-only matching is sound here for the same reason as above
-	// (pendingReviewOpenSeq is provably <= msg.fetchSeq at this point).
+	// Serve a pending request to open this job's review
+	// (pendingReviewOpenJobID). Consumed on the shared acceptance path
+	// regardless of msg.follow, so whichever dispatcher's response lands this
+	// job's content FIRST performs the transition. A follow response never
+	// switches views on its own, so without this consume a follow that beat
+	// the superseded ordinary response would leave nothing to ever open the
+	// review. The origin is the one recorded when the request was armed, not
+	// the response's: a user who opened another view meanwhile must not be
+	// pulled out of it. See pendingReviewOpenJobID's doc comment, tui.go.
+	// jobID-only matching is sound here: acceptReview only runs for a message
+	// whose fetchSeq equals the CURRENT m.reviewFetchSeq, so
+	// pendingReviewOpenSeq is provably <= msg.fetchSeq.
 	if m.pendingReviewOpenJobID == msg.jobID {
 		origin := m.pendingReviewOpenOrigin
 		m.pendingReviewOpenJobID = 0
@@ -826,9 +692,8 @@ func (m *model) acceptReview(msg reviewMsg) {
 
 // openReviewViewFrom performs the guarded switch into the review view for
 // a request that originated on view `origin`. Split out from openReviewView
-// so the pending fix-panel consume can pass the origin of the request that
-// ARMED it rather than of whatever response happens to serve it -- see
-// fixPromptOrigin's doc comment (tui.go).
+// so the pending-open consume can pass the origin of the request that ARMED
+// it rather than of whatever response happens to serve it.
 func (m *model) openReviewViewFrom(origin viewKind) {
 	if m.currentView == origin || m.currentView == viewReview {
 		m.currentView = viewReview
@@ -842,21 +707,10 @@ func (m *model) openReviewViewFrom(origin viewKind) {
 // response carries: a view the user explicitly navigated to after the
 // fetch was dispatched -- e.g. Enter on a done job from the queue, then
 // quickly 'c' before the review lands -- must not be yanked into the
-// review view out from under the user. An allowlist of "queue-origin"
-// views (viewQueue/viewReview/viewTasks) is NOT sound here: viewQueue and
-// viewTasks are mutually reachable via 'T'/Esc while a fetch from EITHER
-// one is still in flight, so an allowlist would let a fetch dispatched
-// from the queue resolve into viewReview even after the user explicitly
-// switched to Tasks (and the mirror case, tasks -> queue). Instead,
-// compare against the fetch's true dispatch origin, carried on the message
-// itself (msg.dispatchedFrom, stamped by fetchReview from currentView at
-// command-creation time). m.reviewFromView is NOT that origin -- it is the
-// Esc RETURN target, and the two diverge exactly when the review view
-// dispatches its own fetch: arrow-key review nav runs with currentView ==
-// viewReview while reviewFromView still says viewQueue, so comparing
-// against it re-opened the review for a user who had already escaped back
-// to the queue. Only switch when the user is still on the exact origin
-// view, or already in viewReview.
+// review view out from under the user. Compare against the fetch's true
+// dispatch origin, carried on the message itself (msg.dispatchedFrom,
+// stamped by fetchReview from currentView at command-creation time): only
+// switch when the user is still on that view, or already in viewReview.
 func (m *model) openReviewView(msg reviewMsg) {
 	m.openReviewViewFrom(msg.dispatchedFrom)
 }
@@ -883,7 +737,7 @@ func (m *model) openReviewView(msg reviewMsg) {
 // the currently-selected job (that is what put the message in the
 // gen-mismatch branch rather than the jobID-mismatch one), and (b) has had
 // no rerun of that job confirmed, THAT THIS TUI OBSERVED, since it was
-// armed -- enforced twice: handleRerunResultMsg disarms both intents
+// armed -- enforced twice: handleRerunResultMsg disarms the intent
 // unconditionally on its own msg.jobID, and callers only reach this
 // function after the per-job attempt gate has already accepted the
 // message. "This TUI observed" is deliberate: a rerun triggered by the
@@ -896,8 +750,7 @@ func (m model) reviewIntentRescuable(jobID int64, fetchSeq uint64) bool {
 	if fetchSeq != m.reviewFetchSeq {
 		return false
 	}
-	return (m.reviewFixPanelPending && m.fixPromptJobID == jobID) ||
-		m.pendingReviewOpenJobID == jobID
+	return m.pendingReviewOpenJobID == jobID
 }
 
 // handleReviewMsg processes review fetch results. Acceptance is gated on
@@ -910,7 +763,7 @@ func (m model) handleReviewMsg(
 	m.releaseReconcileFetch(msg.fetchSeq)
 	// Three staleness reasons, three treatments. msg.jobID !=
 	// m.selectedJobID: the selection moved on since dispatch --
-	// unconditional abandonment, content and both pending intents are
+	// unconditional abandonment, content and the pending intent are
 	// dropped below. msg.gen != m.detailFollowGen with the job unchanged:
 	// content is stale and rejected, but a gen bump alone does not mean
 	// the REQUEST was abandoned (an incidental same-job bootstrap bumps
@@ -928,14 +781,6 @@ func (m model) handleReviewMsg(
 		// diverged from. The msg.fetchSeq >= <field>Seq conjunct is
 		// defense-in-depth for that unstated invariant across the
 		// dispatch call sites, not load-bearing.
-		if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID &&
-			msg.fetchSeq >= m.fixPromptSeq {
-			m.reviewFixPanelPending = false
-			m.fixPromptJobID = 0
-			m.fixPromptOrigin = 0
-			m.fixPromptFollowRetried = false
-			m.fixPromptSeq = 0
-		}
 		if m.pendingReviewOpenJobID == msg.jobID &&
 			msg.fetchSeq >= m.pendingReviewOpenSeq {
 			m.pendingReviewOpenJobID = 0
@@ -949,7 +794,7 @@ func (m model) handleReviewMsg(
 		// confirmed rerun has since superseded. Dropped outright and
 		// unconditionally -- no rescue (that would serve content the user
 		// explicitly replaced) and nothing to disarm
-		// (handleRerunResultMsg disarmed both intents when it bumped, and
+		// (handleRerunResultMsg disarmed the intent when it bumped, and
 		// any intent armed since carries the post-bump stamp). See
 		// m.jobAttemptGen's contract, clause 4 (tui.go), for why this
 		// sits after the jobID gate and before the gen gate.
@@ -973,13 +818,9 @@ func (m model) handleReviewMsg(
 		// form of "a just-submitted comment disappears when an older
 		// in-flight fetch lands after the comment refresh".
 		//
-		// reviewFixPanelPending is deliberately NOT cleared here (unlike
-		// the jobID/gen rejection above): the job and attempt are still
-		// current, only this particular request lost the race, and the
-		// newer response for the same job will consume the pending flag
-		// on the acceptance path.
-		//
-		// pendingReviewOpenJobID is left untouched for the same reason --
+		// pendingReviewOpenJobID is left armed: the job and attempt are still
+		// current, only this particular request lost the race, and the newer
+		// response for the same job consumes it on the acceptance path --
 		// see its doc comment (tui.go) -- EXCEPT when this fallback below
 		// actually performs the switch, in which case the intent it was
 		// tracking has now been served.
@@ -1046,14 +887,6 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 		// pending intent requires the JOB to have genuinely moved on.
 		// The msg.fetchSeq >= <field>Seq conjunct is defense-in-depth,
 		// not load-bearing, same reasoning as there.
-		if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID &&
-			msg.fetchSeq >= m.fixPromptSeq {
-			m.reviewFixPanelPending = false
-			m.fixPromptJobID = 0
-			m.fixPromptOrigin = 0
-			m.fixPromptFollowRetried = false
-			m.fixPromptSeq = 0
-		}
 		if m.pendingReviewOpenJobID == msg.jobID &&
 			msg.fetchSeq >= m.pendingReviewOpenSeq {
 			m.pendingReviewOpenJobID = 0
@@ -1076,9 +909,8 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 		// still-armed intent -- in which case this FAILURE is treated as
 		// current instead of silently discarded,
 		// falling through to record it in splitDetailErr and resolve
-		// whichever intent is armed (retry, for the fix panel; clear +
-		// flash, for the plain open-review intent) exactly as the
-		// un-rescued "current failure" path below already does.
+		// the intent exactly as the un-rescued "current failure" path
+		// below already does.
 		if !m.reviewIntentRescuable(msg.jobID, msg.fetchSeq) {
 			return m, nil
 		}
@@ -1088,12 +920,9 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 	// older, now-superseded error arriving late. Drop it without touching
 	// splitDetailErr, which the newer request/response already owns.
 	//
-	// reviewFixPanelPending is deliberately left untouched here too, for
-	// the same reason handleReviewMsg's mirror-image branch leaves it
-	// alone on a superseded SUCCESS: the job/attempt is still current,
-	// only this particular response lost the race, and the newer
-	// dispatch's own eventual response -- success or (per the retry
-	// below) failure -- is what resolves the pending flag.
+	// The pending-open intent stays armed here too, as in handleReviewMsg's
+	// superseded branch: the newer dispatch's own eventual response resolves
+	// it.
 	if msg.fetchSeq != m.reviewFetchSeq {
 		return m, nil
 	}
@@ -1104,67 +933,8 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 	// so the next reconcile pass must still retry (see that field's doc
 	// comment).
 
-	// A pending queue-'F' request armed against this same
-	// job normally gets served by acceptReview when SOME review response
-	// for the job lands -- but reviewFixPanelPending is deliberately left
-	// armed (just above, and in handleReviewMsg's fetchSeq-superseded
-	// branch) whenever a NEWER dispatch has superseded an older one, on
-	// the assumption that the newer dispatch will eventually resolve and
-	// consume it. A follow fetch FAILING is that newer dispatch resolving
-	// -- as an outcome acceptReview's success-only consume never sees. Left
-	// unhandled, an already-loaded (merely stale) review for this job makes
-	// splitReconcileDetail's Done-branch idempotency check skip re-fetching
-	// entirely, so nothing else would ever try again: the panel stays armed
-	// with nothing in flight to serve it, and the user's deliberate 'F' is
-	// silently swallowed.
-	//
-	// The user's 'F' was a deliberate action and the review is very likely
-	// still fetchable (this is far more often a transient hiccup than a
-	// permanent failure), so retry once -- automatically, since the user
-	// already asked for this by pressing 'F' and has no simpler way to ask
-	// again while the panel isn't even open yet -- before giving up.
-	// Bounded to exactly one retry so a persistently failing fetch can't
-	// loop forever; the second failure clears the pending flag with
-	// user-visible feedback instead of leaving it silently stranded.
-	if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID {
-		if !m.fixPromptFollowRetried {
-			m.fixPromptFollowRetried = true
-			cmd := m.dispatchReviewFollow(msg.jobID)
-			// Re-stamp the identity at the RETRY's own dispatch,
-			// mirroring the arm site (handlers_review.go). Otherwise
-			// fixPromptSeq keeps pointing at the original (now-dead)
-			// dispatch, and that dispatch's own long-in-flight, gen-stale
-			// response would pass the `msg.fetchSeq >= fixPromptSeq`
-			// guard and wrongly clear the retry still in flight.
-			m.fixPromptSeq = m.reviewFetchSeq
-			return m, cmd
-		}
-		m.reviewFixPanelPending = false
-		m.fixPromptJobID = 0
-		m.fixPromptOrigin = 0
-		m.fixPromptFollowRetried = false
-		m.fixPromptSeq = 0
-		m.setWarningFlash(
-			fmt.Sprintf("Could not load review to fix job #%d: %v", msg.jobID, msg.err),
-			3*time.Second, m.currentView,
-		)
-		m.markFlashError(telemetry.EventReviewViewed, msg.jobID)
-		// The 'F' fetch is an ordinary dispatch, so dispatchReviewFetch
-		// armed the plain open intent alongside this panel. The panel's
-		// terminal failure resolves BOTH: left armed, the block below
-		// would start its own retry chain against a review that just
-		// failed twice, and a late success would pop the review open
-		// after the user was already told the fix couldn't load.
-		if m.pendingReviewOpenJobID == msg.jobID {
-			m.pendingReviewOpenJobID = 0
-			m.pendingReviewOpenOrigin = 0
-			m.pendingReviewOpenSeq = 0
-		}
-		return m, nil
-	}
-	// The plain "open the review" intent needs the same handling as the
-	// fix panel above: a follow failure resolves the freshest dispatch for
-	// this job, and left unhandled nothing would EVER resolve the intent --
+	// A pending "open the review" intent must be resolved here: a follow
+	// failure resolves the freshest dispatch for this job, and left unhandled nothing would EVER resolve the intent --
 	// reconcile cannot re-arm it on its own, because splitReconcileDetail
 	// dispatches through dispatchReviewFollow, the one dispatcher that
 	// deliberately never touches pendingReviewOpen* (a follow is not a
@@ -1178,7 +948,7 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 	// content loaded (precisely because this follow failed), the
 	// superseded branch cannot serve the open. The user's deliberate
 	// navigation would be swallowed despite its own request succeeding. So
-	// retry once, exactly like the fix panel above: a fresh follow whose
+	// retry once: a fresh follow whose
 	// success serves the intent via acceptReview's consume (which runs
 	// regardless of msg.follow). Bounded by pendingReviewOpenRetried
 	// (reset at each arm) so a persistently failing fetch can't loop; the
@@ -1193,9 +963,8 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 		if !m.pendingReviewOpenRetried {
 			m.pendingReviewOpenRetried = true
 			cmd := m.dispatchReviewFollow(msg.jobID)
-			// Re-stamp the identity at the RETRY's own dispatch, mirroring
-			// the fix panel's re-stamp above: otherwise pendingReviewOpenSeq
-			// keeps pointing at the original (now-dead) dispatch, and that
+			// Re-stamp the identity at the RETRY's own dispatch: otherwise
+			// pendingReviewOpenSeq keeps pointing at the original (now-dead) dispatch, and that
 			// dispatch's own long-in-flight, gen-stale response would pass
 			// the `msg.fetchSeq >= pendingReviewOpenSeq` guard and wrongly
 			// clear the retry still in flight.
@@ -1203,10 +972,8 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 			return m, cmd
 		}
 		// Terminal: clear AND surface a warning flash targeted at
-		// pendingReviewOpenOrigin (the view the request was issued FROM,
-		// e.g. the tasks view for its 'P' key) -- not m.currentView,
-		// because the user may be elsewhere by now, and not splitDetailErr,
-		// because a tasks-origin request never renders the split pane. The
+		// pendingReviewOpenOrigin (the view the request was issued FROM) --
+		// not m.currentView, because the user may be elsewhere by now. The
 		// origin view is the one feedback channel guaranteed visible if the
 		// user is still on (or returns to) the view where they made the
 		// request.
@@ -1230,8 +997,8 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 // (a newer dispatch is already in flight to serve it), a fetch that itself
 // FAILS is a first-party signal that THIS attempt cannot be served --
 // nothing is left in flight for it. Typed with jobID/gen/seq so the
-// staleness gates and the pending intents can be resolved; a generic,
-// jobID-less error could not be tied back to either intent, leaving both
+// staleness gates and the pending intent can be resolved; a generic,
+// jobID-less error could not be tied back to the intent, leaving it
 // silently armed indefinitely.
 //
 // Same staleness shape as handleReviewMsg/handleReviewFollowErrMsg
@@ -1246,18 +1013,11 @@ func (m model) handleReviewFollowErrMsg(msg reviewFollowErrMsg) (tea.Model, tea.
 // Deliberate asymmetry with handleReviewFollowErrMsg: that handler retries
 // once before giving up, this one does not -- there is no
 // separately-typed content to protect by retrying (an ordinary fetch's
-// only two possible outcomes for the caller are "opened" or "didn't"), and
-// a pending fix panel armed alongside pendingReviewOpenJobID (as
-// handleFixKey's queue-'F' path always arms both together) still gets
-// visible feedback for free, riding on the flash below.
+// only two possible outcomes for the caller are "opened" or "didn't").
 func (m model) handleReviewErrMsg(msg reviewErrMsg) (tea.Model, tea.Cmd) {
 	if msg.jobID != m.selectedJobID {
 		// Same defense-in-depth conjunct as handleReviewMsg's matching
 		// branch.
-		if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID &&
-			msg.fetchSeq >= m.fixPromptSeq {
-			m.closeFixPanel()
-		}
 		if m.pendingReviewOpenJobID == msg.jobID &&
 			msg.fetchSeq >= m.pendingReviewOpenSeq {
 			m.pendingReviewOpenJobID = 0
@@ -1280,7 +1040,7 @@ func (m model) handleReviewErrMsg(msg reviewErrMsg) (tea.Model, tea.Cmd) {
 		// SUPERSEDED: a newer dispatch (from any call site, ordinary or
 		// follow) has since gone out or already landed for this job -- its
 		// own eventual response, success or failure, is what resolves
-		// either intent. Leave both armed.
+		// the intent. Leave it armed.
 		return m, nil
 	}
 
@@ -1291,12 +1051,6 @@ func (m model) handleReviewErrMsg(msg reviewErrMsg) (tea.Model, tea.Cmd) {
 	m.err = msg.err
 	reconnectCmd := m.handleConnectionError(msg.err)
 
-	// The pending fix panel ('F') is resolved the same way a selection
-	// change resolves it (closeFixPanel) -- this job's own dispatch is
-	// what would have opened it, and it just failed outright.
-	if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID {
-		m.closeFixPanel()
-	}
 	// No silent clear for the plain "open the review" intent, matching
 	// handleReviewFollowErrMsg's own resolve-on-failure treatment (see
 	// its doc comment): clear AND flash on pendingReviewOpenOrigin, the
@@ -1803,10 +1557,10 @@ func (m model) handleRerunResultMsg(
 	//
 	// So for this job, a confirmed rerun is NOT abandonment, and running
 	// the block below would be wrong three ways: it clears a review that is
-	// still current (forcing a refetch and closing an open fix panel), it
+	// still current (forcing a refetch), it
 	// bumps jobAttemptGen and so drops a still-correct in-flight fetch
 	// (which then only heals on the next reconcile pass), and it cancels
-	// the user's pending open/fix intent with a "Job #N is rerunning"
+	// the user's pending open intent with a "Job #N is rerunning"
 	// flash that is simply untrue of the job they asked about.
 	//
 	// This is stated as a CODE exception rather than a documented one
@@ -1858,15 +1612,6 @@ func (m model) handleRerunResultMsg(
 		m.currentResponses = nil
 		m.reviewScroll = 0
 		m.splitDetailErr = nil
-		// The inline fix panel is scoped to whatever review is displayed
-		// (fixPromptJobID is stamped from the loaded review's job when the
-		// panel opens), so a review invalidated here can leave a stale
-		// panel behind: once normalizeSplitState repairs the view back to
-		// the queue and the user opens a DIFFERENT review, the old panel
-		// would render over it, and submitting would target the reran job
-		// instead of the one on screen. closeFixPanel resets
-		// reviewFixPanelOpen/Focused/Pending and fixPromptJobID together.
-		m.closeFixPanel()
 	}
 	// Invalidate every in-flight review fetch for THIS job, whether or not
 	// it is the selected one. The counter is keyed by job, so bumping it
@@ -1877,8 +1622,8 @@ func (m model) handleRerunResultMsg(
 	// What this covers: a follow fetch in flight for the selected job while
 	// currentReview is still nil (the debounced follow hasn't resolved yet)
 	// and a rerun of that job confirms; and equally a regular (non-follow)
-	// fetch dispatched before the rerun (queue Enter, stepReviewNav, tasks
-	// 'P', ...). Left un-invalidated, either response later lands looking
+	// fetch dispatched before the rerun (queue Enter, stepReviewNav, ...).
+	// Left un-invalidated, either response later lands looking
 	// perfectly current, populates currentReview with the OLD attempt's
 	// content, and blocks the rerun's real result from ever being fetched
 	// -- splitReconcileDetail/handleDetailFollowTick see currentReview.JobID
@@ -1908,22 +1653,19 @@ func (m model) handleRerunResultMsg(
 		m.reconcileFetchJobID = 0
 		m.reconcileFetchSeq = 0
 	}
-	// Disarm BOTH pending intents for THIS job, keyed on msg.jobID alone
+	// Disarm the pending-open intent for THIS job, keyed on msg.jobID alone
 	// and never on the selection. A confirmed rerun of job X abandons any
 	// intent armed for X regardless of what is selected right now: the
 	// user asked for a fresh attempt, so whatever content an in-flight
-	// 'F'/'P'/Enter dispatch for X was waiting to serve belongs to the
+	// Enter dispatch for X was waiting to serve belongs to the
 	// superseded attempt. A selection-gated disarm would skip exactly the
 	// reruns that target an unselected job (the control socket can target
 	// any job by ID; TUI 'r' can race the selection moving), leaving the
 	// intent armed and rescuable -- a later incidental gen bump would
 	// then get the previous attempt's review served for a job that is
-	// currently re-running. Per-job disarms have no cross-job cost: both
-	// fields are keyed on jobID, so clearing them for X cannot affect an
-	// intent armed for any other job.
-	if m.reviewFixPanelPending && m.fixPromptJobID == msg.jobID {
-		m.closeFixPanel()
-	}
+	// currently re-running. The disarm has no cross-job cost: the intent is
+	// keyed on jobID, so clearing it for X cannot affect an intent armed for
+	// any other job.
 	if m.pendingReviewOpenJobID == msg.jobID {
 		origin := m.pendingReviewOpenOrigin
 		m.pendingReviewOpenJobID = 0
@@ -1973,10 +1715,7 @@ func (m model) handleCommentResultMsg(
 	if msg.err != nil {
 		m.err = msg.err
 	} else {
-		if m.commentJobID == msg.jobID {
-			m.commentText = ""
-			m.commentJobID = 0
-		}
+		m.clearPostedComment(msg.jobID, msg.comment)
 		// A synthesized failed-job review has no persisted review row
 		// (ID == 0): the refresh fetch below would 404 against
 		// /api/review and the just-created comment would never appear.
@@ -2001,18 +1740,6 @@ func (m model) handleCommentResultMsg(
 			cmd := m.dispatchFailedCommentsFetch(msg.jobID)
 			return m, cmd
 		}
-		// splitActive() -- not the coarser m.layout == splitlayout.Split -- is
-		// the knob: it encodes "the split pane is actually rendering",
-		// including the tasks-origin exclusion. A tasks-origin review is
-		// rendered full-screen even on a split-capable terminal, and the
-		// follow path's failures land only in m.splitDetailErr, which
-		// only the split pane renders -- routed down the follow path, a
-		// failed comment refresh on a tasks-origin review would be
-		// completely silent. splitActive() routes it to the else branch,
-		// whose plain fetchReview failures surface through the ordinary
-		// full-screen error mechanism. For every non-tasks-origin case
-		// splitActive() reduces to m.layout == splitlayout.Split here, so only
-		// the tasks-origin review behaves differently.
 		if m.splitActive() {
 			// A one-shot dispatch triggered by this single
 			// commentResultMsg, not splitReconcileDetail's every-refresh
@@ -2028,7 +1755,7 @@ func (m model) handleCommentResultMsg(
 			// job would advance the epoch and supersede a legitimate
 			// fetch for the job that IS selected. splitActive()
 			// already constrains currentView to viewQueue/viewReview
-			// (list or detail focus, queue-origin only), so this branch
+			// (list or detail focus), so this branch
 			// needs no separate currentView check of its own.
 			if m.currentReview != nil && m.currentReview.JobID == msg.jobID &&
 				msg.jobID == m.selectedJobID {
@@ -2038,14 +1765,11 @@ func (m model) handleCommentResultMsg(
 		} else if m.currentView == viewReview &&
 			m.currentReview != nil &&
 			m.currentReview.JobID == msg.jobID {
-			// Stacked mode, OR a tasks-origin review rendered full-screen
-			// even while layout == splitlayout.Split (see above):
-			// a plain non-follow fetch (ordered by the same epoch as
+			// Stacked mode: a plain non-follow fetch (ordered by the same epoch as
 			// every other review fetch, but not follow-TAGGED), whose
 			// failures surface through the ordinary full-screen error
 			// mechanism rather than m.splitDetailErr (which only the
-			// split detail pane renders, and which neither of these two
-			// cases displays).
+			// split detail pane renders).
 			//
 			// Gated on msg.jobID == m.selectedJobID as well as on the
 			// review being the DISPLAYED one. The selection gate has a
@@ -2086,16 +1810,6 @@ func (m model) handleClipboardResultMsg(
 	return m, nil
 }
 
-// handleSavePatchResultMsg processes save-patch-to-file results.
-func (m model) handleSavePatchResultMsg(msg savePatchResultMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		m.err = fmt.Errorf("save patch failed: %w", msg.err)
-	} else {
-		m.setFlash("Saved to "+msg.path, 3*time.Second, viewPatch)
-	}
-	return m, nil
-}
-
 // handleSSEEventMsg processes real-time events from the daemon's NDJSON stream.
 // Triggers an immediate data refresh and re-subscribes for the next event.
 // If a fetch is already in flight, sets a pending flag so the refresh runs
@@ -2115,11 +1829,6 @@ func (m model) handleSSEEventMsg() (tea.Model, tea.Cmd) {
 	if cmd := m.requestFetchStatus(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if m.tasksWorkflowEnabled() && (m.currentView == viewTasks || m.hasActiveFixJobs()) {
-		if cmd := m.requestFetchFixJobs(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
 	return m, tea.Batch(cmds...)
 }
 
@@ -2135,11 +1844,6 @@ func (m *model) consumeSSEPendingRefresh() tea.Cmd {
 	cmds := []tea.Cmd{m.fetchJobs()}
 	if cmd := m.requestFetchStatus(); cmd != nil {
 		cmds = append(cmds, cmd)
-	}
-	if m.tasksWorkflowEnabled() && (m.currentView == viewTasks || m.hasActiveFixJobs()) {
-		if cmd := m.requestFetchFixJobs(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -2198,12 +1902,6 @@ func (m model) handleReconnectMsg(msg reconnectMsg) (tea.Model, tea.Cmd) {
 	m.loadingStatus = true
 	m.statusStale = false
 	cmds = append(cmds, m.fetchStatus())
-	m.loadingFixJobs = false
-	m.fixJobsStale = false
-	if m.tasksWorkflowEnabled() {
-		m.loadingFixJobs = true
-		cmds = append(cmds, m.fetchFixJobs())
-	}
 	if cmd := m.fetchUnloadedBranches(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2323,11 +2021,6 @@ func (m model) handleTickMsg(
 	if cmd := m.startFetchStatus(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	if m.tasksWorkflowEnabled() && (m.currentView == viewTasks || m.hasActiveFixJobs()) {
-		if cmd := m.startFetchFixJobs(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
 	return m, tea.Batch(cmds...)
 }
 
@@ -2414,105 +2107,4 @@ func (m model) handleErrMsg(
 		return m, cmd
 	}
 	return m, nil
-}
-
-// handleFixTriggerResultMsg processes fix job trigger results.
-func (m model) handleFixTriggerResultMsg(
-	msg fixTriggerResultMsg,
-) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		m.err = msg.err
-		m.setFlash(fmt.Sprintf(
-			"Fix failed: %v", msg.err,
-		), 3*time.Second, viewTasks)
-		m.markFlashError(telemetry.EventFindingFixed, 0)
-		return m, nil
-	} else if msg.warning != "" {
-		m.setFlash(msg.warning, 5*time.Second, viewTasks)
-		return m, m.requestFetchFixJobs()
-	} else {
-		m.setFlash(fmt.Sprintf(
-			"Fix job #%d enqueued", msg.job.ID,
-		), 3*time.Second, viewTasks)
-		return m, m.requestFetchFixJobs()
-	}
-}
-
-// handlePatchResultMsg processes patch fetch results.
-func (m model) handlePatchResultMsg(
-	msg patchMsg,
-) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		m.setFlash(fmt.Sprintf(
-			"Patch fetch failed: %v", msg.err,
-		), 3*time.Second, viewTasks)
-	} else {
-		m.patchText = msg.patch
-		m.patchJobID = msg.jobID
-		m.patchScroll = 0
-		m.currentView = viewPatch
-	}
-	return m, nil
-}
-
-// handleApplyPatchResultMsg processes patch application results.
-func (m model) handleApplyPatchResultMsg(
-	msg applyPatchResultMsg,
-) (tea.Model, tea.Cmd) {
-	var actionCmd tea.Cmd
-	if msg.success && !msg.commitFailed {
-		actionCmd = m.reportAction(telemetry.EventFindingFixed, nil)
-	}
-	if msg.confirmDir != "" {
-		m.worktreeConfirmJobID = msg.jobID
-		m.worktreeConfirmBranch = msg.branch
-		m.worktreeConfirmDir = msg.confirmDir
-		m.worktreeConfirmTemp = msg.needWorktree
-		m.currentView = viewKindWorktreeConfirm
-		return m, nil
-	}
-	if msg.rebase {
-		m.setFlash(fmt.Sprintf(
-			"Patch for job #%d doesn't apply cleanly"+
-				" - triggering rebase", msg.jobID,
-		), 5*time.Second, viewTasks)
-		cmds := []tea.Cmd{m.triggerRebase(msg.jobID)}
-		if cmd := m.requestFetchFixJobs(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		return m, tea.Batch(cmds...)
-	} else if msg.commitFailed {
-		detail := fmt.Sprintf(
-			"Job #%d: %v", msg.jobID, msg.err,
-		)
-		if msg.worktreeDir != "" {
-			detail += fmt.Sprintf(
-				" (worktree kept at %s)", msg.worktreeDir,
-			)
-		}
-		m.setFlash(detail, 8*time.Second, viewTasks)
-		m.markFlashError(telemetry.EventFindingFixed, 0)
-	} else if msg.err != nil {
-		m.setFlash(fmt.Sprintf(
-			"Apply failed: %v", msg.err,
-		), 3*time.Second, viewTasks)
-		m.markFlashError(telemetry.EventFindingFixed, 0)
-	} else {
-		m.setFlash(fmt.Sprintf(
-			"Patch from job #%d applied and committed",
-			msg.jobID,
-		), 3*time.Second, viewTasks)
-		cmds := []tea.Cmd{actionCmd}
-		if cmd := m.requestFetchFixJobs(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		if msg.parentJobID > 0 {
-			cmds = append(
-				cmds,
-				m.markParentClosed(msg.parentJobID),
-			)
-		}
-		return m, tea.Batch(cmds...)
-	}
-	return m, actionCmd
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -65,20 +66,6 @@ func TestACPAgentCommandLine(t *testing.T) {
 
 	agentic := agent.WithAgentic(true)
 	assert.Equal(t, agent.CommandLine(), agentic.CommandLine())
-}
-
-func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
-	acpAgent := NewACPAgent("acp-agent")
-	acpAgent.Args = []string{"--quiet"}
-	acpAgent.Mode = "auto-approve"
-	acpAgent.ReadOnlyMode = "plan"
-	acpAgent.AutoApproveMode = "auto-approve"
-	acpAgent.Agentic = true
-
-	commandLine := CommandLineForPlanning(acpAgent)
-	assert.Contains(t, commandLine, "ACP mode: plan")
-	assert.NotContains(t, commandLine, "auto-approve")
-	assert.Contains(t, commandLine, "acp-agent --quiet")
 }
 
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
@@ -998,7 +985,7 @@ func TestACPTerminalOnlyLimitsOutputWhenRequested(t *testing.T) {
 }
 
 func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
-	cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho 'acp boot failed: missing credentials' >&2\nexit 3\n")
+	cmd := agenttest.WriteTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\necho 'acp boot failed: missing credentials' >&2\nexit 3\n")
 
 	_, err := NewACPAgent(cmd).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
 
@@ -1034,7 +1021,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
 			repo := t.TempDir()
-			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			_, err = agent.Review(ctx, repo, "sample-sha", "Compare @file and @../file", io.Discard)
 			require.NoError(t, err)
 			data, err := os.ReadFile(promptFile)
 			require.NoError(t, err)
@@ -1045,7 +1032,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			text := request.Prompt[0].Text.Text
 			assert.Contains(t, text, "sample-sha")
 			assert.Contains(t, text, repo)
-			assert.Contains(t, text, "sample instructions")
+			assert.Contains(t, text, `Compare @file and \@../file`)
 			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
 		})
 	}

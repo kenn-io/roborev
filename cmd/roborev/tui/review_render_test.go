@@ -534,7 +534,7 @@ func TestFoldedReviewToggle(t *testing.T) {
 	finished := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
 	review := &storage.Review{JobID: 1, Job: &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone, FinishedAt: &finished}, StructuredOutput: structured, Output: doc.Markdown("")}
 	for _, split := range []bool{false, true} {
-		m := setupRenderModel(viewReview, review, withDimensions(200, 40), withTasksEnabled(true))
+		m := setupRenderModel(viewReview, review, withDimensions(200, 40))
 		if split {
 			m.currentView = viewQueue
 			m.layout = splitlayout.Split
@@ -545,20 +545,20 @@ func TestFoldedReviewToggle(t *testing.T) {
 		if split {
 			assert.Regexp(t, `y copy *▕ e expand *▕`, stripANSI(m.renderSplit()))
 			m.focus = focusDetail
-			assert.Regexp(t, `y copy *▕ e expand *▕`, stripANSI(m.renderSplit()))
+			assert.Regexp(t, `y copy *▕ e expand`, stripANSI(m.renderSplit()))
 		} else {
-			assert.Regexp(t, `y copy *▕ e expand *▕`, stripANSI(m.renderReviewView()))
+			assert.Regexp(t, `y copy *▕ e expand`, stripANSI(m.renderReviewView()))
 		}
 		m, _ = updateModel(t, m, keyPressMsg('e'))
 		content := m.reviewContentString(review)
 		assert.Contains(t, content, "nit problem")
 		assert.NotContains(t, content, "1 nit hidden")
 		if split {
-			assert.Regexp(t, `y copy *▕ e collapse *▕`, stripANSI(m.renderSplit()))
+			assert.Regexp(t, `y copy *▕ e collapse`, stripANSI(m.renderSplit()))
 			m.focus = focusList
 			assert.Regexp(t, `y copy *▕ e collapse *▕`, stripANSI(m.renderSplit()))
 		} else {
-			assert.Regexp(t, `y copy *▕ e collapse *▕`, stripANSI(m.renderReviewView()))
+			assert.Regexp(t, `y copy *▕ e collapse`, stripANSI(m.renderReviewView()))
 		}
 		m, _ = updateModel(t, m, keyPressMsg('e'))
 		assert.Contains(t, m.reviewContentString(review), "1 nit hidden")
@@ -630,11 +630,4 @@ func TestAcceptedReviewStartsFolded(t *testing.T) {
 	m.acceptReview(reviewMsg{jobID: 2, review: &other})
 	assert.Contains(t, m.reviewContentString(&other), "1 nit hidden")
 	assert.Equal(t, "expand", m.foldHint())
-}
-
-func TestPatchDisplayControls(t *testing.T) {
-	t.Parallel()
-	m := initTestModel(withDimensions(120, 30))
-	m.patchText = "+exe.\u202epng"
-	assert.Contains(t, m.renderPatchView(), "+exe.png")
 }

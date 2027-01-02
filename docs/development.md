@@ -61,8 +61,11 @@ release contract; roborev does not stamp it.
 
 `docker/release/Dockerfile` builds the web bundle and a `CGO_ENABLED=0` binary
 with `Distribution` set to `docker` and no telemetry key. The runtime stage is
-Debian rather than Alpine: `internal/proctrack` uses purego, which links the
-binary against the glibc loader even without cgo.
+distroless Debian 13 with glibc: `internal/proctrack` uses purego, which links
+the binary against the glibc loader even without cgo.
+`docker/release/unpack-packages.sh` adds Git, tini, and the shell and tools that
+hooks and agents use. It takes them from the same Debian release and needs no
+emulation for a foreign architecture.
 
 ```bash
 docker buildx bake image --load --set image.tags=roborev:local
@@ -115,11 +118,20 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | Path | Purpose |
 |------|---------|
 | `cmd/roborev/main.go` | CLI entry point, Cobra command registration |
+| `cmd/roborev/cli/` | Exit errors, command identity and client config that every command shares |
+| `cmd/roborev/clitest/` | Test fixtures that command packages share: mock daemon, Git repositories, stand-in processes |
+| `cmd/roborev/fix/`, `review/`, `jobs/`, `hooks/`, `setup/`, `service/`, `report/`, `data/`, `export/`, `ci/` | One package per group of commands; each package comment names its commands |
+| `cmd/roborev/lifecycle/` | Choosing, starting, stopping and recovering the daemon a command talks to |
+| `cmd/roborev/session/` | Root flags, daemon requests, job polling and usage reporting that commands share |
 | `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
+| `internal/daemonapi/` | Finding and calling the daemon: runtime records, endpoints, HTTP client, request and response types |
 | `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
-| `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/daemon/workerpool/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/storage/cistore/`, `jobcost/` | Pull request panels and review attempts; job costs and token usage |
+| `internal/storage/listing/` | Listing, filtering, sorting and counting jobs and repositories |
+| `internal/storage/reports/` | Read-only questions about stored reviews: exports, analytics, summaries, experiment results |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
-| `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
+| `internal/storage/pgsync/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/pgsync/schemas/postgres_v*.sql`) |
 | `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
 | `internal/config/config.go` | Global/repo config structs and `Resolve*` helpers |
 | `internal/prompt/prompt.go`, `prepare.go` | Prompt construction and inline vs. snapshot-file transport |
@@ -158,15 +170,16 @@ To add an agent:
     to `internal/config/config.go`, and document it in `docs/configuration.md`.
 1. Check the sites that switch on the agent name, and extend them if your agent
     shares an output format: `internal/streamfmt/decoder.go`,
-    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog.go`,
-    `internal/daemon/normalize.go`, `internal/daemon/review_invocations.go` and
+    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog/joblog.go`,
+    `internal/daemon/joblog/normalize.go`,
+    `internal/daemon/workerpool/review_invocations.go` and
     `internal/tokens/schema_usage.go`.
 1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
     `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
     out of `allowedAgents` is deliberate for agents that cannot run in Actions.
-1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
-    `cmd/roborev/review.go`.
+1. Add the agent to the `--agent` help strings in
+    `cmd/roborev/setup/init_cmd.go` and `cmd/roborev/review/review.go`.
 1. Add the agent to `expectedAgents` in
     `internal/agent/agent_test_assert_helpers_test.go` and to the fallback
     order in `internal/agent/spec_test.go`. If the spec has a
@@ -182,7 +195,7 @@ Core tables: `repos`, `commits`, `review_jobs`, `reviews`, `responses`,
 mirror tables).
 
 Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
-| `rebased`.
+| `rebased` | `skipped`.
 
 ### Migrations
 
@@ -193,13 +206,14 @@ Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
     in `internal/storage/db.go`; do not change either or the helpers `migrate()`
     calls. A migration is recorded only after it finishes, so make it safe to
     rerun. The daemon refuses a database at a newer version than it knows.
-- **PostgreSQL** (`internal/storage/postgres.go` and
-    `internal/storage/schemas/postgres_v*.sql`): Keep schema changes minimal and
-    update both SQLite and PostgreSQL when synced tables or columns change.
+- **PostgreSQL** (`internal/storage/pgsync/postgres.go` and
+    `internal/storage/pgsync/schemas/postgres_v*.sql`): Keep schema changes
+    minimal and update both SQLite and PostgreSQL when synced tables or columns
+    change.
 
 ## Review Event Hooks
 
-Hook dispatch lives in `internal/daemon/hooks.go` (see
+Hook dispatch lives in `internal/daemon/hookrun/hooks.go` (see
 [Branch Filtering](guides/hooks.md#branch-filtering) for user configuration).
 
 - **Central branch allowlist**: Every hook accepts an optional `branches` glob
@@ -209,9 +223,9 @@ Hook dispatch lives in `internal/daemon/hooks.go` (see
     for local reviews and the PR base (target) branch for CI reviews—never the
     fork-controlled head ref, so a fork author cannot trigger hooks scoped to
     `main`. CI jobs store the base branch in `ci_base_branch` and leave `branch`
-    empty so branch-scoped local flows (fix/refine discovery, fix-ref selection,
-    session reuse) never treat a CI review as local work on the base branch;
-    event construction merges the two via `ReviewJob.HookBranch()`.
+    empty so branch-scoped local flows (fix discovery, session reuse) never
+    treat a CI review as local work on the base branch; event construction
+    merges the two via `ReviewJob.HookBranch()`.
 
 ## Bundled Skills
 
@@ -222,10 +236,8 @@ Embedded agent skills live under `internal/skills/`.
     binary evidence, etc.), update `roborev-setup-review`. The skill carries its
     own list of supported capabilities and does not read documentation at
     runtime.
-- **CLI parity**: When modifying a CLI command with a skill counterpart (`fix`,
-    `refine`, `review`, `respond`, `snooze`), keep flags, default values (such
-    as `--max-iterations`), and review/fix/commit/re-review loop semantics in
-    sync.
+- **CLI parity**: When modifying a CLI command with a skill counterpart
+    (`review`, `respond`, `snooze`), keep flags and default values in sync.
 - **Source of truth and generation**: `internal/skills/derive.go` derives the
     Droid and Grok skills in memory, and writes the derived `claude/` skills
     (`roborev-fix`, `roborev-kata-swarm`, `roborev-refine`, `roborev-respond`,
@@ -234,7 +246,9 @@ Embedded agent skills live under `internal/skills/`.
     (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
     `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
     `go generate ./internal/skills/` to regenerate the checked-in `claude/`
-    variants.
+    variants. It also adds the new files to `shipped_files.sha256`, which lets
+    an update tell an older skill from one that somebody edited. Never remove
+    lines from it.
 
 ## Conventions
 
@@ -254,6 +268,19 @@ go test ./internal/agent/  # Test specific package
 
 Ordinary unit tests are deterministic and offline. They do not authenticate to
 Codex, contact a model, or run the live skill conformance evaluation.
+
+Write property tests with [Hegel](https://pkg.go.dev/hegel.dev/go/hegel), not
+`testing/quick` or another library. Hegel has no engine for Intel Macs, so put
+properties in a file with this build constraint and keep deterministic tests in
+unconstrained files:
+
+```go
+//go:build (darwin && arm64) || ((linux || windows) && (amd64 || arm64))
+```
+
+Hegel shrinks a failing input and saves it under the package's ignored `.hegel/`
+directory, so the next local run tries it first. With `CI=true` it uses a fixed
+seed and saves nothing.
 
 ### CI on pull requests and on main
 

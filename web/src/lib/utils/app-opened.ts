@@ -174,3 +174,9 @@ export function reportErrorShown(
     properties: { surface: "web", kind },
   });
 }
+
+export function reportPromoNotice(
+  event: "beta_notice_shown" | "beta_notice_clicked",
+): void {
+  getReporter().reportVisit({ event, properties: {} });
+}

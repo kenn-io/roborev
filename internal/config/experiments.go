@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -153,7 +154,11 @@ func validateMaterializedExperimentConfigs(
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		effectiveCfg.experimentOverlay = cloneExperimentMap(definitions[id].Config)
-		if err := ValidateEffectiveReviewConfig(global, effectiveCfg); err != nil {
+		settings, err := decodeExperimentSettings(definitions[id].Config)
+		if err != nil {
+			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+		}
+		if err := errors.Join(ValidateEffectiveReviewConfig(global, effectiveCfg), CheckReasoningAgents(settings)); err != nil {
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		if check == nil {
@@ -441,6 +446,9 @@ func experimentalArmConfig(
 	overlaidRaw, err := applyExperimentOverlay(global, cloneExperimentMap(rawRepo), definition.Config)
 	if err != nil {
 		return nil, nil, err
+	}
+	if _, err := decodeExperimentSettings(definition.Config); err != nil {
+		return nil, nil, fmt.Errorf("experiment %q config: %w", id, err)
 	}
 	overlaidCfg, err := decodeExperimentRepoConfig(overlaidRaw)
 	if err != nil {
@@ -741,14 +749,30 @@ func globalExperimentConfigMap(global *Config) (map[string]any, error) {
 	return rawGlobal, nil
 }
 
+// decodeExperimentSettings decodes an experiment's own settings and rejects
+// keys that name no setting.
+func decodeExperimentSettings(raw map[string]any) (*RepoConfig, error) {
+	data, err := tomlv2.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var cfg RepoConfig
+	if err := tomlv2.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// decodeExperimentRepoConfig decodes a repository's settings with an
+// experiment applied. It ignores unknown keys, as LoadRepoConfig does, so a
+// setting that a newer release removed cannot break the experiment.
 func decodeExperimentRepoConfig(raw map[string]any) (*RepoConfig, error) {
 	data, err := tomlv2.Marshal(raw)
 	if err != nil {
 		return nil, err
 	}
 	var cfg RepoConfig
-	decoder := tomlv2.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := tomlv2.Unmarshal(data, &cfg); err != nil {
 		return nil, err
 	}
 	if rawCI, ok := raw["ci"].(map[string]any); ok {

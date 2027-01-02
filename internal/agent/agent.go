@@ -123,23 +123,6 @@ type Agent interface {
 	CommandLine() string
 }
 
-type planningCommandLineProvider interface {
-	PlanningCommandLine() string
-}
-
-// CommandLineForPlanning returns the representative command line used for a
-// read-only planning pass, without applying the global unsafe-agent override.
-func CommandLineForPlanning(a Agent) string {
-	planningAgent := a.WithAgentic(false)
-	if sessionAgent, ok := planningAgent.(SessionAgent); ok {
-		planningAgent = sessionAgent.WithSessionID("")
-	}
-	if provider, ok := planningAgent.(planningCommandLineProvider); ok {
-		return provider.PlanningCommandLine()
-	}
-	return planningAgent.CommandLine()
-}
-
 // CommandAgent is an agent that uses an external command
 type CommandAgent interface {
 	Agent
@@ -374,30 +357,6 @@ func applyResolvedCommand(a Agent) Agent {
 		return a
 	}
 	return cloner.WithCommand(command)
-}
-
-// syncWriter wraps an io.Writer with mutex protection for concurrent writes.
-// This is needed because io.MultiWriter sends both stdout and stderr to the
-// same output concurrently, which could race if the underlying writer isn't
-// thread-safe.
-type syncWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-// newSyncWriter creates a thread-safe wrapper around an io.Writer.
-// Returns nil if w is nil.
-func newSyncWriter(w io.Writer) *syncWriter {
-	if w == nil {
-		return nil
-	}
-	return &syncWriter{w: w}
-}
-
-func (sw *syncWriter) Write(p []byte) (n int, err error) {
-	sw.mu.Lock()
-	defer sw.mu.Unlock()
-	return sw.w.Write(p)
 }
 
 // Unregister removes an agent from the registry (useful for testing)

@@ -5,6 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"go.kenn.io/roborev/cmd/roborev/cli"
 )
 
 // Apply configures documentation after the entire command tree exists.
@@ -52,7 +54,7 @@ func Apply(root *cobra.Command, stableCommandPath func(*cobra.Command) string, c
 		}
 		help, ok := roborevCommandHelp[strings.TrimPrefix(cmd.CommandPath(), "roborev ")]
 		if !ok {
-			help, ok = roborevCommandHelp[strings.TrimPrefix(stableCommandPath(cmd), "roborev ")]
+			help, ok = roborevCommandHelp[strings.TrimPrefix(cli.StableCommandPath(cmd), "roborev ")]
 		}
 		if ok {
 			if help.long != "" {
@@ -66,10 +68,10 @@ func Apply(root *cobra.Command, stableCommandPath func(*cobra.Command) string, c
 				cmd.Example = help.example
 			}
 		}
-		if stableCommandPath(cmd) == "roborev list" {
+		if cli.StableCommandPath(cmd) == "roborev list" {
 			cmd.Aliases = append(cmd.Aliases, "ls")
 		}
-		if stableCommandPath(cmd) == "roborev close" {
+		if cli.StableCommandPath(cmd) == "roborev close" {
 			cmd.Aliases = append(cmd.Aliases, "resolve")
 		}
 		cmd.Long = canonicalCommandText(cmd.Long)
@@ -89,7 +91,7 @@ func Apply(root *cobra.Command, stableCommandPath func(*cobra.Command) string, c
 var roborevCommandGroups = map[string]string{
 	"job": "review", "report": "review", "hook": "setup", "agent": "setup", "signing": "setup", "storage": "maintenance", "cli": "setup",
 	"review": "review", "wait": "review", "list": "review", "show": "review", "search": "review", "analyze": "review", "insights": "review", "tui": "review", "ui": "review", "summary": "review", "cost": "review", "stream": "review", "log": "review", "enqueue": "review", "prompt": "review",
-	"fix": "fix", "refine": "fix", "run": "fix", "comment": "fix", "respond": "fix", "close": "fix", "compact": "fix", "kata": "fix",
+	"run": "fix", "comment": "fix", "respond": "fix", "close": "fix", "compact": "fix", "kata": "fix",
 	"init": "setup", "doctor": "setup", "quickstart": "setup", "check-agents": "setup", "config": "setup", "install-hook": "setup", "uninstall-hook": "setup", "agent-hook": "setup", "skills": "setup", "mcp": "setup", "signing-init": "setup", "help": "setup", "completion": "setup",
 	"daemon": "data", "status": "data", "pause": "data", "unpause": "data", "cancel": "data", "snooze": "data", "repo": "data", "export": "data", "sync": "data", "ci": "data", "post-commit": "data", "remap": "data",
 	"update": "maintenance", "version": "maintenance", "backfill-tokens": "maintenance", "backfill-verdicts": "maintenance", "legacy-reviews": "maintenance", "verify-web-assets": "maintenance",
@@ -124,18 +126,17 @@ Agent workflow (replace job 42 with the ID returned by review or job list):
   roborev review HEAD                 # 3. enqueue a review; records a job ID
   roborev wait --job 42                # 4. wait for that existing job
   roborev show --job 42                # 5. read findings
-  roborev fix 42                      # 6. run a foreground agent to edit and commit
-  roborev comment --job 42 "Fixed and verified the findings"  # 7. record evidence
-  roborev close 42                    # 8. resolve any remaining open review
-A fix closes its completed job automatically. Review the resulting commit again
-when you need fresh verification. Use fix --list to preview candidate jobs;
-refine automates repeated review and fix cycles. These agent flows can edit code.
+  roborev comment --job 42 "Fixed and verified the findings"  # 6. after fixing, record evidence
+  roborev close 42                    # 7. resolve the review
+Fix the findings yourself between steps 5 and 6, or use the bundled roborev-fix
+and roborev-refine skills. Review the resulting commit again when you need fresh
+verification.
 
 IDs and refs:
   Job IDs are positive integers from review/job list, scoped to the daemon.
   job show, job wait and job comment try a local git ref first, then a numeric
   job ID; use --job to force a job ID. job show/wait default to HEAD.
-  fix, job close and job cancel take job IDs. review takes git refs, not job IDs.
+  job close and job cancel take job IDs. review takes git refs, not job IDs.
 
 Repository and server:
   Start in the git checkout. Commands with --repo can target another repository;

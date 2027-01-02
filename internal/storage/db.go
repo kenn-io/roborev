@@ -14,6 +14,7 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/kit/atomicfile"
 	"modernc.org/sqlite"
 
 	"go.kenn.io/roborev/internal/config"
@@ -237,7 +238,7 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	attempts      jobAttempts
+	Attempts      jobAttempts
 	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
@@ -265,16 +266,24 @@ func Open(dbPath string) (*DB, error) {
 		return nil, err
 	}
 
-	// Queue in-process writers fairly; busy_timeout covers other processes.
-	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)", dbPath, sqliteWriteWait.Milliseconds()))
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
+	info, err := os.Stat(dbPath)
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Size() == 0 {
+		if err := createDatabase(dbPath); err != nil {
+			return nil, fmt.Errorf("create database: %w", err)
+		}
 	}
-	db := sql.OpenDB(newWriteGateConnector(connector))
+	return open(dbPath, "FULL")
+}
+
+func open(dbPath, synchronous string) (*DB, error) {
+	db, err := openPool(dbPath, synchronous)
+	if err != nil {
+		return nil, err
+	}
 
 	wrapped := &DB{DB: db}
 
-	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
+	if err := wrapped.RunSchemaMigrations(context.Background(), SchemaMigrations); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -289,7 +298,7 @@ func Open(dbPath string) (*DB, error) {
 	}
 	if done != "done" {
 		log.Printf("Database migration: converting historical reviews")
-		if err := wrapped.migrateLegacyReviews(); err != nil {
+		if err := wrapped.MigrateLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
 		}
@@ -308,7 +317,7 @@ func Open(dbPath string) (*DB, error) {
 
 	if done != "done" {
 		log.Printf("Database migration: restoring archived reviews")
-		if err := wrapped.restoreLegacyReviews(); err != nil {
+		if err := wrapped.RestoreLegacyReviews(); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("restore legacy reviews: %w", err)
 		}
@@ -327,6 +336,59 @@ func Open(dbPath string) (*DB, error) {
 	return wrapped, nil
 }
 
+func openPool(dbPath, synchronous string) (*sql.DB, error) {
+	// Queue in-process writers fairly; busy_timeout covers other processes.
+	// The driver applies _journal_mode after the synchronous pragma.
+	connector, err := sqlite.NewConnector(fmt.Sprintf("%s?_journal_mode=WAL&_pragma=busy_timeout(%d)&_pragma=synchronous(%s)", dbPath, sqliteWriteWait.Milliseconds(), synchronous))
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	return sql.OpenDB(newWriteGateConnector(connector)), nil
+}
+
+// Build without syncing in the staging file so a retry after an interrupted
+// first start never has to migrate a partially built database.
+func createDatabase(dbPath string) error {
+	f, err := atomicfile.Create(dbPath, atomicfile.WithCreatePerm(0o644), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Abort() }()
+	db, err := open(databaseURI(f.TempName()).String(), "OFF")
+	if err != nil {
+		return err
+	}
+	// Close alone can silently leave committed pages in the WAL.
+	var busy, pages, copied int
+	err = db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &copied)
+	if err == nil && busy != 0 {
+		err = errors.New("database checkpoint busy")
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	// Read the empty database so SQLite discards stale logs before it
+	// can replay them into the new file. SQLite decides which side of
+	// a symlink holds the logs on this platform.
+	empty, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return err
+	}
+	_, err = empty.Exec("SELECT 1 FROM sqlite_schema")
+	if err := errors.Join(err, empty.Close()); err != nil {
+		return err
+	}
+	return f.Commit()
+}
+
+func databaseURI(absPath string) *url.URL {
+	uriPath := filepath.ToSlash(absPath)
+	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return &url.URL{Scheme: "file", Path: uriPath}
+}
+
 // OpenReadOnly opens an existing database without creating directories,
 // changing journal settings, running migrations, or performing backfills.
 func OpenReadOnly(dbPath string) (*DB, error) {
@@ -334,11 +396,7 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	uriPath := filepath.ToSlash(absPath)
-	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	dsn := url.URL{Scheme: "file", Path: uriPath}
+	dsn := databaseURI(absPath)
 	query := dsn.Query()
 	query.Set("mode", "ro")
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
@@ -1051,7 +1109,7 @@ func (db *DB) migrate() error {
 	// call (after all pre-agent gates) and it syncs across machines. Rows that
 	// predate the column keep the default 0 and are not backfilled — a historical
 	// run that recorded token usage is still counted via the token_usage fallback
-	// in costEligible, and command_line is too unreliable a signal to seed from
+	// in CostEligible, and command_line is too unreliable a signal to seed from
 	// (it is written before some pre-agent failures, so it would re-introduce the
 	// over-count this marker exists to avoid).
 	err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'agent_invoked'`).Scan(&count)
@@ -1449,7 +1507,7 @@ func (db *DB) migrate() error {
 	// and ID as a stable tie-breaker. Keep that first page from sorting the
 	// entire job history. This is created after the legacy table rebuild so the
 	// rebuilt table cannot drop it during the same migration run.
-	jobListPositionExpr := sqliteNormalizedTimestampExpr("enqueued_at")
+	jobListPositionExpr := SqliteNormalizedTimestampExpr("enqueued_at")
 	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_review_jobs_enqueued_position
 		ON review_jobs (` + jobListPositionExpr + ` DESC, id DESC)`); err != nil {
 		return fmt.Errorf("create idx_review_jobs_enqueued_position: %w", err)
@@ -2683,6 +2741,57 @@ func (db *DB) migrateRepoNames() error {
 		}
 	}
 	if _, err := tx.Exec("INSERT INTO sync_state (key, value) VALUES (?, 'done')", stateKey); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateCIPanelHistory replaces the original all-history uniqueness constraint
+// with ownership of one active row. No tables reference ci_pr_panels, and it is
+// not sync-replicated, so this rebuild needs no foreign-key or PostgreSQL changes.
+func (db *DB) migrateCIPanelHistory() error {
+	var oldConstraint int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_index_list('ci_pr_panels') WHERE origin = 'u'`).Scan(&oldConstraint); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if oldConstraint > 0 {
+		if _, err := tx.Exec(`CREATE TABLE ci_pr_panels_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			github_repo TEXT NOT NULL,
+			pr_number INTEGER NOT NULL,
+			head_sha TEXT NOT NULL,
+			panel_run_uuid TEXT NOT NULL,
+			synthesis_job_id INTEGER,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			posting_claimed_at TIMESTAMP,
+			posted_at TIMESTAMP,
+			retired_at TIMESTAMP,
+			outcome TEXT,
+			first_attempt_at TEXT,
+			attempt_count INTEGER,
+			synthesis_agent TEXT,
+			synthesis_model TEXT,
+			allow_stale_post INTEGER NOT NULL DEFAULT 0
+		)`); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`INSERT INTO ci_pr_panels_history (` + CiPanelColumns + `) SELECT ` + CiPanelColumns + ` FROM ci_pr_panels`,
+			`DROP TABLE ci_pr_panels`,
+			`ALTER TABLE ci_pr_panels_history RENAME TO ci_pr_panels`,
+		} {
+			if _, err := tx.Exec(statement); err != nil {
+				return fmt.Errorf("migrate CI panel history: %w", err)
+			}
+		}
+	}
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_ci_panels_active_head
+		ON ci_pr_panels(github_repo, pr_number, head_sha) WHERE retired_at IS NULL`); err != nil {
 		return err
 	}
 	return tx.Commit()

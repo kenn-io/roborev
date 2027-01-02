@@ -1670,6 +1670,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        context:
+          $ref: "#/components/schemas/SuppliedPanelContext"
+          description: Context for the prompts roborev builds
         git_ref:
           description: Commit or range resolved once for every reviewer and synthesis
           minLength: 1
@@ -3194,31 +3197,6 @@ components:
         - closed_reviews
         - resolution_rate
       type: object
-    FixJobRequest:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/FixJobRequest.json
-          format: uri
-          readOnly: true
-          type: string
-        git_ref:
-          type: string
-        parent_job_id:
-          format: int64
-          type: integer
-        plan_first:
-          type: boolean
-        prompt:
-          type: string
-        stale_job_id:
-          format: int64
-          type: integer
-      required:
-        - parent_job_id
-      type: object
     GoalGateRequest:
       additionalProperties: false
       properties:
@@ -3360,22 +3338,6 @@ components:
       required:
         - session_id
       type: object
-    JobIDRequest:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/JobIDRequest.json
-          format: uri
-          readOnly: true
-          type: string
-        job_id:
-          format: int64
-          type: integer
-      required:
-        - job_id
-      type: object
     JobInvocationsOutputBody:
       additionalProperties: false
       properties:
@@ -3435,21 +3397,6 @@ components:
         - skipped
         - closed
         - open
-      type: object
-    JobStatusOutputBody:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/JobStatusOutputBody.json
-          format: uri
-          readOnly: true
-          type: string
-        status:
-          type: string
-      required:
-        - status
       type: object
     JobTypeStats:
       additionalProperties: false
@@ -4063,6 +4010,22 @@ components:
         - skipped
         - applied
         - rebased
+      type: object
+    PanelCommentOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/PanelCommentOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        comment:
+          description: Pull request comment in Markdown
+          type: string
+      required:
+        - comment
       type: object
     PanelEnqueueResponse:
       additionalProperties: false
@@ -6035,6 +5998,9 @@ components:
           type:
             - string
             - "null"
+        nit:
+          description: True for a minor style or naming suggestion. Omitted when false.
+          type: boolean
         problem:
           type: string
         severity:
@@ -6057,6 +6023,9 @@ components:
           type:
             - string
             - "null"
+        unlikely:
+          description: True when the reviewer considers the triggering conditions unlikely. Omitted when false.
+          type: boolean
       required:
         - severity
         - problem
@@ -6131,11 +6100,27 @@ components:
           description: Restate the kept findings in plain words
           type: boolean
       type: object
+    SuppliedPanelContext:
+      additionalProperties: false
+      properties:
+        additional:
+          description: Markdown shown before the diff, such as pull request discussion
+          type: string
+        guidelines:
+          description: Project review guidelines
+          type: string
+        pull_request:
+          $ref: "#/components/schemas/SuppliedPanelPullRequest"
+          description: Pull request text shown with a commit range
+      type: object
     SuppliedPanelMember:
       additionalProperties: false
       properties:
         agent:
           minLength: 1
+          type: string
+        instructions:
+          description: Reviewer instructions added to the end of the prompt
           type: string
         min_severity:
           type: string
@@ -6149,6 +6134,7 @@ components:
         reasoning:
           type: string
         review_prompt:
+          description: Complete review prompt; omit it to have roborev build one for the review type
           minLength: 1
           type: string
         review_settings:
@@ -6157,7 +6143,6 @@ components:
           type: string
       required:
         - name
-        - review_prompt
         - review_settings
         - agent
       type: object
@@ -7784,31 +7769,6 @@ paths:
       summary: Get daemon health
       tags:
         - daemon
-  /api/job/applied:
-    post:
-      operationId: mark-job-applied
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/JobIDRequest"
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/JobStatusOutputBody"
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Mark a fix job as applied
-      tags:
-        - jobs
   /api/job/cancel:
     post:
       operationId: cancel-job
@@ -7832,49 +7792,6 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Cancel a queued or running job
-      tags:
-        - jobs
-  /api/job/fix:
-    post:
-      operationId: create-fix-job
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FixJobRequest"
-        required: true
-      responses:
-        "201":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReviewJob"
-          description: HTTP 201 response
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-          description: HTTP 400 response
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-          description: HTTP 404 response
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-          description: HTTP 500 response
-        "503":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-          description: HTTP 503 response
-      summary: Create a background fix job
       tags:
         - jobs
   /api/job/invocations:
@@ -7985,54 +7902,6 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Get or stream in-memory job output
-      tags:
-        - jobs
-  /api/job/patch:
-    get:
-      operationId: get-job-patch
-      parameters:
-        - description: Job ID
-          explode: false
-          in: query
-          name: job_id
-          schema:
-            description: Job ID
-            type: string
-      responses:
-        "200":
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Get a stored fix patch
-      tags:
-        - jobs
-  /api/job/rebased:
-    post:
-      operationId: mark-job-rebased
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/JobIDRequest"
-        required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/JobStatusOutputBody"
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Mark a fix job as rebased
       tags:
         - jobs
   /api/job/rerun:
@@ -8614,6 +8483,35 @@ paths:
       summary: Backfill legacy review verdicts
       tags:
         - maintenance
+  /api/panel/comment:
+    get:
+      operationId: get-panel-comment
+      parameters:
+        - description: Panel to render after its synthesis finishes
+          explode: false
+          in: query
+          name: panel_run
+          required: true
+          schema:
+            description: Panel to render after its synthesis finishes
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PanelCommentOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Render a finished panel as a pull request comment
+      tags:
+        - reviews
   /api/panel/enqueue:
     post:
       operationId: enqueue-supplied-panel

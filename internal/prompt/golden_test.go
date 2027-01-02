@@ -8,12 +8,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -209,54 +207,6 @@ func TestGoldenPrompt_DirtyReview(t *testing.T) {
 	assertGolden(t, scrubDynamic(prompt), "dirty_review.golden")
 }
 
-func TestGoldenPrompt_AddressVariants(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("foo.go", "package foo\n", "add foo")
-	b := NewBuilder(nil).ForRepo(r.dir, 0)
-
-	tests := []struct {
-		name        string
-		jobID       int64
-		responses   []storage.Response
-		minSeverity string
-		golden      string
-	}{
-		{
-			name:  "with_split_responses",
-			jobID: 42,
-			responses: []storage.Response{
-				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-				{Responder: "alice", Response: "Doc comments are optional here", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
-			},
-			minSeverity: "medium",
-			golden:      "address_with_split_responses.golden",
-		},
-		{
-			name:  "without_severity",
-			jobID: 99,
-			responses: []storage.Response{
-				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-			},
-			golden: "address_without_severity.golden",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			review := &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("- Medium: foo.go:1 missing doc comment"),
-				JobID:       tt.jobID,
-				Agent:       "test",
-				Output:      "- Medium: foo.go:1 missing doc comment",
-				Job:         &storage.ReviewJob{GitRef: sha},
-			}
-			prompt, err := b.BuildAddressPrompt(review, tt.responses, tt.minSeverity)
-			require.NoError(t, err)
-			assertGolden(t, scrubDynamic(prompt), tt.golden)
-		})
-	}
-}
-
 func TestGoldenPrompt_SingleWithPreviousReviews(t *testing.T) {
 	r := newGoldenTestRepo(t)
 	parent1 := r.commitFile("a.txt", "a1\n", "alpha 1")
@@ -281,7 +231,7 @@ func TestGoldenPrompt_SingleWithPreviousReviews(t *testing.T) {
 
 // TestSinglePromptPreviousReviewsCarrySuppressionInstruction reproduces
 // issue #1031: a single-commit review whose parent commit has stored
-// findings — the roborev fix loop shape — receives those findings as
+// findings — the usual shape after a fix — receives those findings as
 // context, but the previous_reviews section must also tell the reviewer
 // to judge them against the current code, so a review of a fix commit
 // neither re-raises the resolved finding nor asks to undo the fix,

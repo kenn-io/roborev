@@ -62,7 +62,7 @@ Names must start with a lowercase letter and contain only lowercase letters,
 digits, and hyphens. Names may not replace built-in types or their aliases:
 `default`, `review`, `general`, `security`, `design`, `lookahead`, `test-value`,
 and `exhaustive`. Names used by other built-in workflows are also reserved:
-`fix`, `refine`, and `classify`.
+`fix` and `classify`.
 
 A repository definition replaces a global definition with the same name. Its
 fields are not merged individually.
@@ -439,10 +439,10 @@ well as repository configuration: omitting a repository setting can inherit a
 global selection. Keep your usual correctness reviews in those automatic
 selections.
 
-A custom type has no per-type setting that excludes it from `fix` or `refine`
+A custom type has no per-type setting that excludes it from `/roborev-fix`
 discovery. An open failing standalone simplify review, or a failing panel parent
 containing it, can be picked up. After reading the suggestions and deciding what
-to apply, close that job before running broad fix/refine discovery:
+to apply, close that job before running `/roborev-fix` without job IDs:
 
 ```bash
 roborev show 123
@@ -451,14 +451,14 @@ roborev close 123
 
 Use the job ID returned by your review; for a panel, close the parent. Closing
 records your decision, not proof that every suggestion was implemented. Do not
-pass that job explicitly to `roborev fix` or an automated fixing agent.
+pass that job explicitly to `/roborev-fix`.
 
-`fix` does not iterate, but it can enqueue a review of its fix commit. `refine`
-re-reviews fixes in a loop. Those enqueue requests do not preserve the original
-custom type; configured default panels or post-commit hooks can still run it
-again if they include it. CI also reruns its selected panel or matrix on new
-heads. Keeping simplify out of those selections and closing its one-shot review
-are separate steps; there is no configuration switch that enforces both.
+A commit that fixes findings gets its usual post-commit review, and
+`/roborev-refine` re-reviews in a loop. Those reviews do not preserve the
+original custom type; configured default panels or post-commit hooks can still
+run it again if they include it. CI also reruns its selected panel or matrix on
+new heads. Keeping simplify out of those selections and closing its one-shot
+review are separate steps; there is no configuration switch that enforces both.
 
 ## Document review example
 

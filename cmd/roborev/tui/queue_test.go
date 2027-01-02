@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -226,9 +227,8 @@ func TestTUIQueueCtrlJFetchesReview(t *testing.T) {
 	m.selectedIdx = 0
 	m.selectedJobID = 1
 
-	m2, cmd := pressCtrl(m, 'j')
+	_, cmd := pressCtrl(m, 'j')
 
-	assert.Equal(t, viewQueue, m2.reviewFromView)
 	assert.NotNil(t, cmd, "expected fetchReview command for ctrl+j activation")
 }
 
@@ -386,124 +386,6 @@ func TestTUIQueueDistractionFreePreservesLastJob(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestTUITasksMouseClickSelectsRow(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.width = 140
-	m.height = 24
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusQueued},
-		{ID: 102, Status: storage.JobStatusRunning},
-		{ID: 103, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	m2, _ := updateModel(t, m, mouseLeftClick(2, 4))
-	assert.Equal(t, 1, m2.fixSelectedIdx)
-}
-
-func TestTUITasksMouseWheelScrollsSelection(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusQueued},
-		{ID: 102, Status: storage.JobStatusRunning},
-		{ID: 103, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	m2, _ := updateModel(t, m, mouseWheelDown())
-	assert.Equal(t, 1, m2.fixSelectedIdx)
-
-	m3, _ := updateModel(t, m2, mouseWheelUp())
-	assert.Equal(t, 0, m3.fixSelectedIdx)
-}
-
-func TestTUITasksParentShortcutOpensParentReview(t *testing.T) {
-	t.Parallel()
-	parentID := int64(77)
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	m.fixSelectedIdx = 0
-
-	m2, cmd := pressKey(m, 'P')
-	assert.NotNil(t, cmd, "expected fetchReview command for parent shortcut")
-	assert.Equal(t, m2.selectedJobID, parentID)
-	assert.Equal(t, viewTasks, m2.reviewFromView)
-}
-
-func TestTUITasksParentShortcutWithoutParentShowsFlash(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	m2, cmd := pressKey(m, 'P')
-	assert.Nil(t, cmd, "expected no command when task has no parent")
-	assert.Equal(t, "No parent review for this task", m2.flashMessage)
-	assert.Equal(t, viewTasks, m2.flashView)
-}
-
-func TestTUITasksCtrlJFetchesReview(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-	m.fixSelectedIdx = 0
-
-	m2, cmd := pressCtrl(m, 'j')
-
-	assert.EqualValues(t, 101, m2.selectedJobID)
-	assert.Equal(t, viewTasks, m2.reviewFromView)
-	assert.NotNil(t, cmd, "expected fetchReview command for ctrl+j activation")
-}
-
-func TestTUITasksViewShowsQueuedColumn(t *testing.T) {
-	t.Parallel()
-	enqueued := time.Date(2026, time.February, 25, 16, 42, 0, 0, time.Local)
-	started := enqueued.Add(30 * time.Second)
-	finished := started.Add(1 * time.Minute)
-	parentID := int64(42)
-
-	m := newTuiModel("http://localhost")
-	m.width = 140
-	m.height = 24
-	m.fixJobs = []storage.ReviewJob{
-		{
-			ID:            1001,
-			Status:        storage.JobStatusDone,
-			ParentJobID:   &parentID,
-			RepoName:      "repo-alpha",
-			Branch:        "feature/tasks-view",
-			GitRef:        "abc1234",
-			CommitSubject: "Fix flaky task tests",
-			EnqueuedAt:    enqueued,
-			StartedAt:     &started,
-			FinishedAt:    &finished,
-		},
-	}
-
-	out := stripANSI(m.renderTasksView())
-	assert.Contains(t, out, "Queued")
-	assert.Contains(t, out, "Elapsed")
-	assert.False(t, !strings.Contains(out, "Branch") || !strings.Contains(out, "Repo"))
-	assert.Contains(t, out, "Ref/Subject")
-	assert.Contains(t, out, enqueued.Format("Jan 02 15:04"))
-	assert.Contains(t, out, "1m0s")
-	assert.False(t, !strings.Contains(out, "feature/task") || !strings.Contains(out, "repo-alpha"))
-	assert.Contains(t, out, "abc1234 Fix flaky task tests")
 }
 
 func TestTUIQueueNavigationBoundaries(t *testing.T) {
@@ -1815,34 +1697,34 @@ func TestTUIClosedHideClosedStats(t *testing.T) {
 		name           string
 		initialJobs    []storage.ReviewJob
 		initialPending map[int64]pendingState
-		initialStats   storage.JobStats
+		initialStats   listing.JobStats
 		msg            tea.Msg
 		wantPending    bool
-		wantStats      *storage.JobStats
+		wantStats      *listing.JobStats
 	}{
 		{
 			name:           "HideClosed stats not double counted",
 			initialJobs:    []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-			initialStats:   storage.JobStats{Done: 10, Closed: 6, Open: 4},
+			initialStats:   listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			initialPending: map[int64]pendingState{1: {newState: true, seq: 1}},
 			msg: jobsMsg{
 				jobs:  []storage.ReviewJob{},
-				stats: storage.JobStats{Done: 10, Closed: 6, Open: 4},
+				stats: listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			},
 			wantPending: false,
-			wantStats:   &storage.JobStats{Closed: 6, Open: 4},
+			wantStats:   &listing.JobStats{Closed: 6, Open: 4},
 		},
 		{
 			name:           "HideClosed pending not cleared when server lags",
 			initialJobs:    []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-			initialStats:   storage.JobStats{Done: 10, Closed: 6, Open: 4},
+			initialStats:   listing.JobStats{Done: 10, Closed: 6, Open: 4},
 			initialPending: map[int64]pendingState{1: {newState: true, seq: 1}},
 			msg: jobsMsg{
 				jobs:  []storage.ReviewJob{makeJob(1, withClosed(new(false)))},
-				stats: storage.JobStats{Done: 10, Closed: 5, Open: 5},
+				stats: listing.JobStats{Done: 10, Closed: 5, Open: 5},
 			},
 			wantPending: true,
-			wantStats:   &storage.JobStats{Closed: 6, Open: 4},
+			wantStats:   &listing.JobStats{Closed: 6, Open: 4},
 		},
 	}
 
@@ -2014,33 +1896,6 @@ func TestTUIQueueAgentColumnCapped(t *testing.T) {
 	assert.LessOrEqual(t, maxRun, 12)
 }
 
-func TestTUITasksFlexOvershootHandled(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.width = 50
-	m.height = 20
-	m.fixJobs = []storage.ReviewJob{
-		{
-			ID:            1,
-			Status:        storage.JobStatusDone,
-			Branch:        strings.Repeat("b", 40),
-			RepoName:      "",
-			CommitSubject: "",
-		},
-	}
-	m.fixSelectedIdx = 0
-
-	output := m.renderTasksView()
-	assert.Contains(t, output, "roborev tasks")
-
-	for line := range strings.SplitSeq(output, "\n") {
-		clean := strings.ReplaceAll(line, "\x1b[K", "")
-		clean = strings.ReplaceAll(clean, "\x1b[J", "")
-		assert.LessOrEqual(t, lipgloss.Width(clean), m.width+1)
-	}
-}
-
 func TestTUIQueueFlexOvershootHandled(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -2103,40 +1958,6 @@ func TestTUIQueueFlexColumnsGetContentWidth(t *testing.T) {
 	assert.Contains(t, stripANSI(output), "my-project-repo")
 }
 
-func TestTUITasksStaleSelectionNoPanic(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.currentView = viewTasks
-	m.width = 120
-	m.height = 20
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone},
-	}
-
-	m.fixSelectedIdx = 5
-
-	output := m.renderTasksView()
-	assert.Contains(t, output, "roborev tasks")
-}
-
-func TestTUITasksNarrowWidthFlexAllocation(t *testing.T) {
-	t.Parallel()
-	for _, w := range []int{20, 30, 40} {
-		t.Run(fmt.Sprintf("width=%d", w), func(t *testing.T) {
-			m := newTuiModel("http://localhost")
-			m.currentView = viewTasks
-			m.width = w
-			m.height = 20
-			m.fixJobs = []storage.ReviewJob{
-				{ID: 1, Status: storage.JobStatusDone, Branch: "main", RepoName: "r"},
-			}
-			m.fixSelectedIdx = 0
-
-			_ = m.renderTasksView()
-		})
-	}
-}
-
 func TestColumnOptionsModalOpenClose(t *testing.T) {
 	t.Parallel()
 	m := newTuiModel("localhost:7373")
@@ -2149,9 +1970,6 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 	assert.NotEmpty(t, m2.colOptionsList, "expected non-empty colOptionsList")
 
 	require.GreaterOrEqual(t, len(m2.colOptionsList), 3)
-	tasks := m2.colOptionsList[0]
-	assert.Equal(t, colOptionTasksWorkflow, tasks.id)
-	assert.Equal(t, "Tasks workflow", tasks.name)
 	borders := m2.colOptionsList[len(m2.colOptionsList)-2]
 	assert.Equal(t, colOptionBorders, borders.id)
 	assert.Equal(t, "Column borders", borders.name)
@@ -2171,17 +1989,16 @@ func TestColumnOptionsToggle(t *testing.T) {
 	m.hiddenColumns = map[int]bool{}
 
 	m, _ = updateModel(t, m, keyPressMsg('o'))
-	m, _ = updateModel(t, m, keySpecialMsg(tea.KeyDown))
 
-	assert.Equal(t, colRef, m.colOptionsList[1].id)
-	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled initially")
+	assert.Equal(t, colRef, m.colOptionsList[0].id)
+	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled initially")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.False(t, m.colOptionsList[1].enabled, "expected Ref to be disabled after toggle")
+	assert.False(t, m.colOptionsList[0].enabled, "expected Ref to be disabled after toggle")
 	assert.True(t, m.hiddenColumns[colRef], "expected colRef in hiddenColumns")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled after second toggle")
+	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled after second toggle")
 	assert.False(t, m.hiddenColumns[colRef], "expected colRef removed from hiddenColumns")
 }
 
@@ -2386,48 +2203,6 @@ func TestQueueColWidthCacheReuse(t *testing.T) {
 	m.renderQueueView()
 	assert.Equal(t, cachedGen, m.queueColCache.gen, "cache gen should not change on re-render without invalidation")
 	assert.Equal(t, cachedWidthsPtr, fmt.Sprintf("%p", m.queueColCache.contentWidths))
-}
-
-func TestTaskColWidthCacheInvalidation(t *testing.T) {
-	t.Parallel()
-	parentID := int64(42)
-	m := newTuiModel("http://localhost")
-	m.width = 120
-	m.height = 24
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusQueued, ParentJobID: &parentID, RepoName: "r"},
-	}
-
-	m.renderTasksView()
-	origGen := m.taskColCache.gen
-
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID, RepoName: "a-longer-repo-name"},
-	}
-	m.taskColGen++
-
-	m.renderTasksView()
-	assert.NotEqual(t, origGen, m.taskColCache.gen, "task cache gen should have advanced after invalidation")
-}
-
-func TestTaskColWidthCacheReuse(t *testing.T) {
-	t.Parallel()
-	parentID := int64(42)
-	m := newTuiModel("http://localhost")
-	m.width = 120
-	m.height = 24
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID, RepoName: "myrepo", Branch: "main", GitRef: "def5678"},
-	}
-
-	m.renderTasksView()
-	require.NotNil(t, m.taskColCache.contentWidths, "the first render populates the cache")
-	cachedWidthsPtr := fmt.Sprintf("%p", m.taskColCache.contentWidths)
-	cachedGen := m.taskColCache.gen
-
-	m.renderTasksView()
-	assert.Equal(t, cachedGen, m.taskColCache.gen, "task cache gen should not change on re-render without invalidation")
-	assert.Equal(t, cachedWidthsPtr, fmt.Sprintf("%p", m.taskColCache.contentWidths), "task cache content widths should remain stable on re-render")
 }
 
 func TestStatusLabel(t *testing.T) {
@@ -2967,7 +2742,7 @@ func TestMemberCloseDoesNotTouchParentStatsOrSelection(t *testing.T) {
 	m := seededPanelModel(t)
 	m.expandedPanels[testUUID("R")] = true
 	m.hideClosed = true
-	m.jobStats = storage.JobStats{Open: 5, Closed: 2}
+	m.jobStats = listing.JobStats{Open: 5, Closed: 2}
 	closed := false
 	m.panelMembers[testUUID("R")][0].Closed = &closed // member 11 is closable
 	m.selectedJobID = 11
@@ -3631,8 +3406,8 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 		name   string
 		height int
 	}{
-		{"short", 20},
-		{"standard", 24},
+		{"short", 19},
+		{"standard", 23},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newTuiModel("localhost:7373")
@@ -3647,7 +3422,6 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 			lines := drawScreen(t, m)
 
 			text := strings.Join(lines, "\n")
-			assert.Contains(t, text, "Tasks workflow")
 			assert.Contains(t, text, "Mouse interactions")
 			assert.Contains(t, text, "close")
 			assert.Contains(t, lines[len(lines)-1], "close")

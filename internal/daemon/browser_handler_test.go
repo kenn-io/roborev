@@ -20,32 +20,20 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/daemon/browser"
+	"go.kenn.io/roborev/internal/daemon/daemontest"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
-
-func TestProjectBrowserReviewJobDisplaysFixPlanPrompt(t *testing.T) {
-	t.Parallel()
-	job := storage.ReviewJob{
-		JobType: storage.JobTypeFix,
-		Prompt:  prompt.EncodeFixPlan("planning instructions", "implementation instructions"),
-	}
-
-	projected := projectBrowserReviewJob(job, BrowserPrincipal{})
-
-	assert.Equal(t,
-		"## Planning Prompt\n\nplanning instructions\n\n## Implementation Prompt\n\nimplementation instructions",
-		projected.Prompt,
-	)
-}
 
 func TestProjectBrowserReviewJobKeepsFindingCounts(t *testing.T) {
 	t.Parallel()
 	counts := &storage.FindingCounts{Critical: 1, High: 2, Medium: 3, Low: 4}
 	job := storage.ReviewJob{JobType: storage.JobTypeReview, FindingCounts: counts}
 
-	body, err := json.Marshal(projectBrowserReviewJob(job, BrowserPrincipal{}))
+	body, err := json.Marshal(projectBrowserReviewJob(job, browser.BrowserPrincipal{}))
 	require.NoError(t, err)
 
 	var decoded struct {
@@ -55,7 +43,7 @@ func TestProjectBrowserReviewJobKeepsFindingCounts(t *testing.T) {
 	assert.Equal(t, counts, decoded.FindingCounts)
 }
 
-func newBrowserHandlerFixture(t *testing.T, authToken string) (http.Handler, *BrowserSessionManager) {
+func newBrowserHandlerFixture(t *testing.T, authToken string) (http.Handler, *browser.BrowserSessionManager) {
 	t.Helper()
 	core := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -66,32 +54,32 @@ func newBrowserHandlerFixture(t *testing.T, authToken string) (http.Handler, *Br
 
 func newBrowserHandlerFixtureWithCore(
 	t *testing.T, authToken string, core http.Handler,
-) (http.Handler, *BrowserSessionManager) {
+) (http.Handler, *browser.BrowserSessionManager) {
 	return newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(t, authToken, core, 0, "")
 }
 
 func newBrowserHandlerFixtureWithCoreAndTTL(
 	t *testing.T, authToken string, core http.Handler, ttl time.Duration,
-) (http.Handler, *BrowserSessionManager) {
+) (http.Handler, *browser.BrowserSessionManager) {
 	return newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(t, authToken, core, ttl, "")
 }
 
 func newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(
 	t *testing.T, authToken string, core http.Handler, ttl time.Duration, basePath string,
-) (http.Handler, *BrowserSessionManager) {
+) (http.Handler, *browser.BrowserSessionManager) {
 	t.Helper()
 	authentication := "local"
 	if authToken != "" {
 		authentication = "token"
 	}
-	policy, err := NewBrowserPolicy(BrowserEndpoint{
+	policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{
 		Address:        "127.0.0.1:7374",
 		Origin:         "http://127.0.0.1:7374",
 		Enabled:        true,
-		authentication: authentication,
+		Authentication: authentication,
 	}, "")
 	require.NoError(t, err)
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
+	sessions, err := browser.NewBrowserSessionManager(browser.BrowserSessionConfig{
 		Origin:     "http://127.0.0.1:7374",
 		AuthToken:  authToken,
 		AllowLocal: authToken == "",
@@ -111,16 +99,16 @@ func newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(
 	return handler, sessions
 }
 
-func newProxyBrowserHandlerFixture(t *testing.T, basePath string) (http.Handler, *BrowserSessionManager) {
+func newProxyBrowserHandlerFixture(t *testing.T, basePath string) (http.Handler, *browser.BrowserSessionManager) {
 	t.Helper()
-	policy, err := NewBrowserPolicy(BrowserEndpoint{
+	policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{
 		Address:        "127.0.0.1:7374",
 		Origin:         "https://reviews.example.com",
 		Enabled:        true,
-		authentication: "proxy",
+		Authentication: "proxy",
 	}, "")
 	require.NoError(t, err)
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
+	sessions, err := browser.NewBrowserSessionManager(browser.BrowserSessionConfig{
 		Origin:     "https://reviews.example.com",
 		AllowProxy: true,
 		CookiePath: joinBrowserPath(basePath, "/"),
@@ -146,7 +134,7 @@ func TestBrowserHandlerNormalizesPrefixedRequests(t *testing.T) {
 		_, _ = w.Write([]byte(request.URL.Path))
 	})
 	handler, sessions := newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(
-		t, testBrowserAuthToken, core, 0, "/roborev-ci",
+		t, daemontest.BrowserAuthToken, core, 0, "/roborev-ci",
 	)
 
 	request := authenticatedBrowserRequest(t, sessions, http.MethodGet, "/roborev-ci/api/status")
@@ -158,7 +146,7 @@ func TestBrowserHandlerNormalizesPrefixedRequests(t *testing.T) {
 
 func TestBrowserHandlerRedirectsBarePrefixedPath(t *testing.T) {
 	handler, _ := newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(
-		t, testBrowserAuthToken, http.NotFoundHandler(), 0, "/roborev-ci",
+		t, daemontest.BrowserAuthToken, http.NotFoundHandler(), 0, "/roborev-ci",
 	)
 	request := browserRequest(t.Context(), http.MethodGet, "/roborev-ci", nil)
 	recorder := httptest.NewRecorder()
@@ -171,7 +159,7 @@ func TestBrowserHandlerRejectsPathsOutsidePrefix(t *testing.T) {
 	coreCalled := false
 	core := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { coreCalled = true })
 	handler, _ := newBrowserHandlerFixtureWithCoreAndTTLAndBasePath(
-		t, testBrowserAuthToken, core, 0, "/roborev-ci",
+		t, daemontest.BrowserAuthToken, core, 0, "/roborev-ci",
 	)
 	request := browserRequest(t.Context(), http.MethodGet, "/roborev-cinema/api/status", nil)
 	recorder := httptest.NewRecorder()
@@ -181,27 +169,27 @@ func TestBrowserHandlerRejectsPathsOutsidePrefix(t *testing.T) {
 }
 
 func authenticatedBrowserRequest(
-	t *testing.T, sessions *BrowserSessionManager, method, path string,
+	t *testing.T, sessions *browser.BrowserSessionManager, method, path string,
 ) *http.Request {
 	t.Helper()
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), method, path, nil)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 	return request
 }
 
 func authenticatedBrowserMutationRequest(
-	t *testing.T, sessions *BrowserSessionManager, path string, body any,
+	t *testing.T, sessions *browser.BrowserSessionManager, path string, body any,
 ) *http.Request {
 	t.Helper()
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPost, path, body)
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	return request
 }
 
@@ -242,11 +230,11 @@ func TestBrowserHandlerProxyBootstrapCreatesRemoteSession(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &credentials))
 	assert.NotEmpty(t, credentials.Session)
 	assert.NotEmpty(t, credentials.CSRF)
-	assert.Equal(t, WebSessionCapabilities{
+	assert.Equal(t, daemonapi.WebSessionCapabilities{
 		CancelAnyJob: false, CancelReviewJob: true, RerunJob: false,
 	}, credentials.Capabilities)
 	cookies := recorder.Result().Cookies()
@@ -256,7 +244,7 @@ func TestBrowserHandlerProxyBootstrapCreatesRemoteSession(t *testing.T) {
 
 	mutation := proxyBrowserRequest(t.Context(), http.MethodPost, "/reviews/api/comment", map[string]any{})
 	mutation.AddCookie(cookies[0])
-	mutation.Header.Set(WebSessionHeader, credentials.Session)
+	mutation.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	mutationRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(mutationRecorder, mutation)
 	assert.Equal(t, http.StatusForbidden, mutationRecorder.Code)
@@ -298,7 +286,7 @@ func TestBrowserHandlerBootstrapStaleCookie(t *testing.T) {
 	}{
 		{name: "local session renews", want: http.StatusOK},
 		{name: "proxy session renews", proxy: true, want: http.StatusOK},
-		{name: "token session requires login", authToken: testBrowserAuthToken, want: http.StatusUnauthorized},
+		{name: "token session requires login", authToken: daemontest.BrowserAuthToken, want: http.StatusUnauthorized},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -339,7 +327,7 @@ func TestBrowserHandlerProxySessionStatus(t *testing.T) {
 }
 
 func TestBrowserHandlerHostRunsBeforeAuthentication(t *testing.T) {
-	handler, _ := newBrowserHandlerFixture(t, testBrowserAuthToken)
+	handler, _ := newBrowserHandlerFixture(t, daemontest.BrowserAuthToken)
 	request := browserRequest(t.Context(), http.MethodGet, "/api/status", nil)
 	request.Host = "attacker.test"
 	recorder := httptest.NewRecorder()
@@ -349,12 +337,12 @@ func TestBrowserHandlerHostRunsBeforeAuthentication(t *testing.T) {
 }
 
 func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
-	handler, sessions := newBrowserHandlerFixture(t, testBrowserAuthToken)
-	login := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/login", WebLoginRequest{Token: testBrowserAuthToken})
+	handler, sessions := newBrowserHandlerFixture(t, daemontest.BrowserAuthToken)
+	login := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/login", WebLoginRequest{Token: daemontest.BrowserAuthToken})
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, login)
 	require.Equal(t, http.StatusOK, recorder.Code)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &credentials))
 	assert.NotEmpty(t, credentials.Session)
 	assert.NotEmpty(t, credentials.CSRF)
@@ -374,7 +362,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 
 	status := browserRequest(t.Context(), http.MethodGet, "/api/status", nil)
 	status.AddCookie(cookies[0])
-	status.Header.Set(WebSessionHeader, credentials.Session)
+	status.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	statusRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(statusRecorder, status)
 	assert.Equal(t, http.StatusOK, statusRecorder.Code)
@@ -385,7 +373,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 	handler.ServeHTTP(unauthorizedAnalytics, analytics)
 	assert.Equal(t, http.StatusUnauthorized, unauthorizedAnalytics.Code)
 	analytics.AddCookie(cookies[0])
-	analytics.Header.Set(WebSessionHeader, credentials.Session)
+	analytics.Header.Set(daemonapi.WebSessionHeader, credentials.Session)
 	authorizedAnalytics := httptest.NewRecorder()
 	handler.ServeHTTP(authorizedAnalytics, analytics)
 	assert.Equal(t, http.StatusOK, authorizedAnalytics.Code)
@@ -436,23 +424,23 @@ func TestBrowserHandlerCommandLineRequiresLocalSession(t *testing.T) {
 				origin = "https://reviews.example.com"
 				newRequest = proxyBrowserRequest
 			}
-			policy, err := NewBrowserPolicy(BrowserEndpoint{
-				Address: "127.0.0.1:7374", Origin: origin, Enabled: true, authentication: mode,
+			policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{
+				Address: "127.0.0.1:7374", Origin: origin, Enabled: true, Authentication: mode,
 			}, "")
 			require.NoError(t, err)
-			sessionConfig := BrowserSessionConfig{
+			sessionConfig := browser.BrowserSessionConfig{
 				Origin: origin, AllowLocal: mode == "local", AllowProxy: mode == "proxy", Entropy: rand.Reader,
 			}
 			if mode == "token" {
-				sessionConfig.AuthToken = testBrowserAuthToken
+				sessionConfig.AuthToken = daemontest.BrowserAuthToken
 			}
-			sessions, err := NewBrowserSessionManager(sessionConfig)
+			sessions, err := browser.NewBrowserSessionManager(sessionConfig)
 			require.NoError(t, err)
 			handler, err := server.newBrowserHandler(server.httpServer.Handler, http.NotFoundHandler(), policy, sessions, "")
 			require.NoError(t, err)
 			login := newRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
 			if mode == "token" {
-				login = newRequest(t.Context(), http.MethodPost, "/api/ui/session/login", WebLoginRequest{Token: testBrowserAuthToken})
+				login = newRequest(t.Context(), http.MethodPost, "/api/ui/session/login", WebLoginRequest{Token: daemontest.BrowserAuthToken})
 			}
 			login.Header.Set("Sec-Fetch-Site", "same-origin")
 			login.Header.Set("Sec-Fetch-Mode", "cors")
@@ -460,7 +448,7 @@ func TestBrowserHandlerCommandLineRequiresLocalSession(t *testing.T) {
 			loginResponse := httptest.NewRecorder()
 			handler.ServeHTTP(loginResponse, login)
 			require.Equal(t, http.StatusOK, loginResponse.Code, loginResponse.Body.String())
-			var session WebSessionCredentials
+			var session daemonapi.WebSessionCredentials
 			require.NoError(t, json.Unmarshal(loginResponse.Body.Bytes(), &session))
 			cookies := loginResponse.Result().Cookies()
 			require.Len(t, cookies, 1)
@@ -470,7 +458,7 @@ func TestBrowserHandlerCommandLineRequiresLocalSession(t *testing.T) {
 					assert := assert.New(t)
 					request := newRequest(t.Context(), http.MethodGet, path, nil)
 					request.AddCookie(cookies[0])
-					request.Header.Set(WebSessionHeader, session.Session)
+					request.Header.Set(daemonapi.WebSessionHeader, session.Session)
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
 					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -511,7 +499,7 @@ func TestBrowserHandlerOmitsInternalJobMetadata(t *testing.T) {
 			http.NotFound(w, request)
 		}
 	})
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, core)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, core)
 
 	for _, path := range []string{"/api/jobs", "/api/review"} {
 		request := authenticatedBrowserRequest(t, sessions, http.MethodGet, path)
@@ -559,7 +547,7 @@ func TestBrowserHandlerProjectsFailureReasonOnlyForFailedJobs(t *testing.T) {
 			"has_more": false, "next_cursor": nil,
 		}))
 	})
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, core)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, core)
 	request := authenticatedBrowserRequest(t, sessions, http.MethodGet, "/api/jobs")
 	recorder := httptest.NewRecorder()
 
@@ -584,7 +572,7 @@ func TestBrowserHandlerRejectsRawJobLogs(t *testing.T) {
 				coreCalled = true
 				_, _ = w.Write([]byte(`{"type":"thread.started","thread_id":"` + secret + `"}`))
 			})
-			handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, core)
+			handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, core)
 			request := authenticatedBrowserRequest(t, sessions, http.MethodGet, path)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)
@@ -610,7 +598,7 @@ func TestBrowserHandlerProjectsSafeTokenUsage(t *testing.T) {
 			"has_more": false, "next_cursor": nil,
 		})
 	})
-	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, core)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, core)
 	request := authenticatedBrowserRequest(t, sessions, http.MethodGet, "/api/jobs")
 	recorder := httptest.NewRecorder()
 
@@ -637,7 +625,7 @@ func TestBrowserHandlerProjectsSafeTokenUsage(t *testing.T) {
 }
 
 func TestBrowserHandlerRateLimitsRepeatedLoginAttempts(t *testing.T) {
-	handler, _ := newBrowserHandlerFixture(t, testBrowserAuthToken)
+	handler, _ := newBrowserHandlerFixture(t, daemontest.BrowserAuthToken)
 
 	first := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/login", WebLoginRequest{Token: "wrong"})
 	firstResponse := httptest.NewRecorder()
@@ -652,18 +640,18 @@ func TestBrowserHandlerRateLimitsRepeatedLoginAttempts(t *testing.T) {
 }
 
 func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
-	handler, sessions := newBrowserHandlerFixture(t, testBrowserAuthToken)
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	handler, sessions := newBrowserHandlerFixture(t, daemontest.BrowserAuthToken)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
 
 	mutation := browserRequest(t.Context(), http.MethodPost, "/api/job/cancel", map[string]int{"job_id": 7})
 	mutation.AddCookie(sessions.Cookie(credentials.Ambient))
-	mutation.Header.Set(WebSessionHeader, credentials.Tab)
+	mutation.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, mutation)
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
 
-	mutation.Header.Set(WebCSRFHeader, credentials.CSRF)
+	mutation.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, mutation)
 	assert.Equal(t, http.StatusOK, recorder.Code)
@@ -693,8 +681,8 @@ func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
 	require.NoError(t, err)
 	request := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	request.Header.Set("Origin", "http://127.0.0.1:7374")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -705,21 +693,21 @@ func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	server, db, tempDir := newTestServer(t)
 	markerFile := filepath.Join(tempDir, "remote-comment-hook")
 	server.configWatcher.Config().Hooks = []config.HookConfig{{
-		Event: "review.commented", Command: touchCmd(markerFile),
+		Event: "review.commented", Command: daemontest.TouchCmd(markerFile),
 	}}
 	job := createTestJob(t, db, tempDir, "abc123", "test")
 	_, eventCh := server.broadcaster.Subscribe("")
 	handler, sessions := newBrowserHandlerFixtureWithCore(
-		t, testBrowserAuthToken, server.httpServer.Handler,
+		t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 	)
-	credentials, err := sessions.Login(testBrowserAuthToken)
+	credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 	require.NoError(t, err)
-	request := browserRequest(t.Context(), http.MethodPost, "/api/comment", AddCommentRequest{
+	request := browserRequest(t.Context(), http.MethodPost, "/api/comment", daemonapi.AddCommentRequest{
 		JobID: job.ID, Commenter: "reviewer", Comment: "Run a local command",
 	})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
-	request.Header.Set(WebSessionHeader, credentials.Tab)
-	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	request.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, request)
@@ -732,7 +720,7 @@ func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	assert.Equal(t, "browser_remote", source)
 	server.hookRunner.WaitUntilIdle()
 	assert.NoFileExists(t, markerFile)
-	var event Event
+	var event daemonapi.Event
 	select {
 	case event = <-eventCh:
 	default:
@@ -748,7 +736,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		server, db, tempDir := newTestServer(t)
 		markerFile := filepath.Join(tempDir, "remote-close-hook")
 		server.configWatcher.Config().Hooks = []config.HookConfig{{
-			Event: "review.closed", Command: touchCmd(markerFile),
+			Event: "review.closed", Command: daemontest.TouchCmd(markerFile),
 		}}
 		job := createTestJob(t, db, tempDir, "close-review", "test")
 		_, err := db.ExecContext(t.Context(),
@@ -758,10 +746,10 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "PASS"))
 		_, eventCh := server.broadcaster.Subscribe("")
 		handler, sessions := newBrowserHandlerFixtureWithCore(
-			t, testBrowserAuthToken, server.httpServer.Handler,
+			t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/review/close", CloseReviewRequest{
+			t, sessions, "/api/review/close", daemonapi.CloseReviewRequest{
 				JobID: job.ID, Closed: true,
 			},
 		)
@@ -782,15 +770,15 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		server, db, tempDir := newTestServer(t)
 		markerFile := filepath.Join(tempDir, "remote-cancel-hook")
 		server.configWatcher.Config().Hooks = []config.HookConfig{{
-			Event: "review.canceled", Command: touchCmd(markerFile),
+			Event: "review.canceled", Command: daemontest.TouchCmd(markerFile),
 		}}
 		job := createTestJob(t, db, tempDir, "cancel-review", "test")
 		_, eventCh := server.broadcaster.Subscribe("")
 		handler, sessions := newBrowserHandlerFixtureWithCore(
-			t, testBrowserAuthToken, server.httpServer.Handler,
+			t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/job/cancel", CancelJobRequest{JobID: job.ID},
+			t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: job.ID},
 		)
 		recorder := httptest.NewRecorder()
 
@@ -810,7 +798,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		testutil.InitTestGitRepo(t, tempDir)
 		markerFile := filepath.Join(tempDir, "remote-running-cancel-hook")
 		server.configWatcher.Config().Hooks = []config.HookConfig{{
-			Event: "review.canceled", Command: touchCmd(markerFile),
+			Event: "review.canceled", Command: daemontest.TouchCmd(markerFile),
 		}}
 		started := make(chan struct{})
 		finished := make(chan struct{})
@@ -832,7 +820,7 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 		require.Equal(t, job.ID, claimed.ID)
 		go func() {
 			defer close(finished)
-			server.workerPool.processJob("remote-browser-worker", claimed)
+			server.workerPool.ProcessJob("remote-browser-worker", claimed)
 		}()
 		t.Cleanup(func() {
 			server.workerPool.CancelJob(job.ID)
@@ -846,13 +834,13 @@ func TestBrowserHandlerRemoteReviewMutationsDoNotRunHooks(t *testing.T) {
 			default:
 				return false
 			}
-		}, workerStartTimeout, 10*time.Millisecond)
+		}, jobtest.WorkerStartTimeout, 10*time.Millisecond)
 
 		handler, sessions := newBrowserHandlerFixtureWithCore(
-			t, testBrowserAuthToken, server.httpServer.Handler,
+			t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 		)
 		request := authenticatedBrowserMutationRequest(
-			t, sessions, "/api/job/cancel", CancelJobRequest{JobID: job.ID},
+			t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: job.ID},
 		)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
@@ -954,11 +942,11 @@ func TestBrowserHandlerRemoteSessionRestrictsPrivilegedJobMutations(t *testing.T
 			})
 			require.NoError(t, err)
 			if tt.startState != storage.JobStatusQueued {
-				setJobStatus(t, db, job.ID, tt.startState)
+				jobtest.SetJobStatus(t, db, job.ID, tt.startState)
 			}
 
 			handler, sessions := newBrowserHandlerFixtureWithCore(
-				t, testBrowserAuthToken, server.httpServer.Handler,
+				t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 			)
 			body := map[string]any{"job_id": job.ID}
 			if tt.path == "/api/job/rerun" {
@@ -995,10 +983,10 @@ func TestBrowserHandlerRemoteSessionRejectsPanelCancellation(t *testing.T) {
 			}
 
 			handler, sessions := newBrowserHandlerFixtureWithCore(
-				t, testBrowserAuthToken, server.httpServer.Handler,
+				t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 			)
 			request := authenticatedBrowserMutationRequest(
-				t, sessions, "/api/job/cancel", CancelJobRequest{JobID: jobID},
+				t, sessions, "/api/job/cancel", daemonapi.CancelJobRequest{JobID: jobID},
 			)
 			recorder := httptest.NewRecorder()
 
@@ -1019,14 +1007,14 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 	startStream := func(
 		t *testing.T,
 		handler http.Handler,
-		sessions *BrowserSessionManager,
-		credentials SessionCredentials,
+		sessions *browser.BrowserSessionManager,
+		credentials browser.SessionCredentials,
 	) (context.CancelFunc, <-chan struct{}) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
 		request := browserRequest(t.Context(), http.MethodGet, "/api/stream/events", nil).WithContext(ctx)
 		request.AddCookie(sessions.Cookie(credentials.Ambient))
-		request.Header.Set(WebSessionHeader, credentials.Tab)
+		request.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
 		done := make(chan struct{})
 		go func() {
 			handler.ServeHTTP(httptest.NewRecorder(), request)
@@ -1042,8 +1030,8 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 				close(started)
 				<-request.Context().Done()
 			})
-			handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, core)
-			credentials, err := sessions.Login(testBrowserAuthToken)
+			handler, sessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, core)
+			credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 			require.NoError(t, err)
 			cancel, done := startStream(t, handler, sessions, credentials)
 			defer cancel()
@@ -1056,8 +1044,8 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 
 			logout := browserRequest(t.Context(), http.MethodDelete, "/api/ui/session", nil)
 			logout.AddCookie(sessions.Cookie(credentials.Ambient))
-			logout.Header.Set(WebSessionHeader, credentials.Tab)
-			logout.Header.Set(WebCSRFHeader, credentials.CSRF)
+			logout.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+			logout.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, logout)
 			require.Equal(t, http.StatusNoContent, recorder.Code)
@@ -1078,9 +1066,9 @@ func TestBrowserHandlerStreamsStopWithSession(t *testing.T) {
 				<-request.Context().Done()
 			})
 			handler, sessions := newBrowserHandlerFixtureWithCoreAndTTL(
-				t, testBrowserAuthToken, core, 50*time.Millisecond,
+				t, daemontest.BrowserAuthToken, core, 50*time.Millisecond,
 			)
-			credentials, err := sessions.Login(testBrowserAuthToken)
+			credentials, err := sessions.Login(daemontest.BrowserAuthToken)
 			require.NoError(t, err)
 			cancel, done := startStream(t, handler, sessions, credentials)
 			defer cancel()
@@ -1113,10 +1101,10 @@ func TestBrowserHandlerRemoteSessionRejectsPrivilegedPanelMembers(t *testing.T) 
 			startState := storage.JobStatusQueued
 			if path == "/api/job/rerun" {
 				startState = storage.JobStatusDone
-				setJobStatus(t, db, synth.ID, startState)
+				jobtest.SetJobStatus(t, db, synth.ID, startState)
 			}
 			handler, sessions := newBrowserHandlerFixtureWithCore(
-				t, testBrowserAuthToken, server.httpServer.Handler,
+				t, daemontest.BrowserAuthToken, server.httpServer.Handler,
 			)
 			body := map[string]any{"job_id": synth.ID}
 			if path == "/api/job/rerun" {
@@ -1201,7 +1189,7 @@ func TestBrowserHandlerOriginlessBootstrapKeepsLocalTrustBoundary(t *testing.T) 
 				request.RemoteAddr = "192.0.2.10:50000"
 			},
 		},
-		{name: "remote authentication configured", auth: testBrowserAuthToken},
+		{name: "remote authentication configured", auth: daemontest.BrowserAuthToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1271,7 +1259,7 @@ func TestBrowserSessionOpenAPIDocumentsJSONErrors(t *testing.T) {
 }
 
 func TestProjectBrowserReviewJobReadable(t *testing.T) {
-	body, err := json.Marshal(projectBrowserReviewJob(storage.ReviewJob{JobType: storage.JobTypeReview}, BrowserPrincipal{}))
+	body, err := json.Marshal(projectBrowserReviewJob(storage.ReviewJob{JobType: storage.JobTypeReview}, browser.BrowserPrincipal{}))
 	require.NoError(t, err)
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(body, &fields))
@@ -1292,8 +1280,8 @@ func TestBrowserHandlerRecheckAgents(t *testing.T) {
 	request := func(method, path string) *http.Request {
 		r := browserRequest(t.Context(), method, path, nil)
 		r.AddCookie(sessions.Cookie(credentials.Ambient))
-		r.Header.Set(WebSessionHeader, credentials.Tab)
-		r.Header.Set(WebCSRFHeader, credentials.CSRF)
+		r.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+		r.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 		return r
 	}
 	for _, path := range []string{"/api/status?recheck=1", "/api/ui/settings?recheck=1"} {
@@ -1308,14 +1296,14 @@ func TestBrowserHandlerRecheckAgents(t *testing.T) {
 		if which == "origin" {
 			r.Header.Set("Origin", "http://wrong.example")
 		} else {
-			r.Header.Del(WebCSRFHeader)
+			r.Header.Del(daemonapi.WebCSRFHeader)
 		}
 		w := httptest.NewRecorder()
 		local.ServeHTTP(w, r)
 		require.Equal(t, http.StatusForbidden, w.Code)
 		require.Zero(t, probes.Load())
 	}
-	remote, remoteSessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
+	remote, remoteSessions := newBrowserHandlerFixtureWithCore(t, daemontest.BrowserAuthToken, server.httpServer.Handler)
 	r := authenticatedBrowserMutationRequest(t, remoteSessions, "/api/ui/agents/recheck", nil)
 	w := httptest.NewRecorder()
 	remote.ServeHTTP(w, r)
@@ -1340,8 +1328,8 @@ func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
 	require.NoError(t, err)
 	r := browserRequest(t.Context(), http.MethodPost, "/api/ui/agents/recheck", nil)
 	r.AddCookie(sessions.Cookie(credentials.Ambient))
-	r.Header.Set(WebSessionHeader, credentials.Tab)
-	r.Header.Set(WebCSRFHeader, credentials.CSRF)
+	r.Header.Set(daemonapi.WebSessionHeader, credentials.Tab)
+	r.Header.Set(daemonapi.WebCSRFHeader, credentials.CSRF)
 	w := httptest.NewRecorder()
 	local.ServeHTTP(w, r)
 	require.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
@@ -1358,12 +1346,12 @@ func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
 
 func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
 	const origin = "http://server.example:7374"
-	policy, err := NewBrowserPolicy(BrowserEndpoint{
+	policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{
 		Address: "0.0.0.0:7374", Origin: origin, AllowedOrigins: []string{origin},
-		nonLoopback: true, authentication: "token",
+		NonLoopback: true, Authentication: "token",
 	}, "")
 	require.NoError(t, err)
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{Origin: origin, AuthToken: testBrowserAuthToken, Entropy: rand.Reader, Clock: time.Now})
+	sessions, err := browser.NewBrowserSessionManager(browser.BrowserSessionConfig{Origin: origin, AuthToken: daemontest.BrowserAuthToken, Entropy: rand.Reader, Clock: time.Now})
 	require.NoError(t, err)
 	handler, err := (&Server{}).newBrowserHandler(http.NotFoundHandler(), http.NotFoundHandler(), policy, sessions, "")
 	require.NoError(t, err)
@@ -1378,7 +1366,7 @@ func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, first.Code)
 	assert.Empty(t, first.Header().Values("Set-Cookie"))
 	login := httptest.NewRecorder()
-	handler.ServeHTTP(login, request("/api/ui/session/login", WebLoginRequest{Token: testBrowserAuthToken}))
+	handler.ServeHTTP(login, request("/api/ui/session/login", WebLoginRequest{Token: daemontest.BrowserAuthToken}))
 	require.Equal(t, http.StatusOK, login.Code)
 	cookies := login.Result().Cookies()
 	require.Len(t, cookies, 1)
@@ -1388,7 +1376,7 @@ func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
 	result := httptest.NewRecorder()
 	handler.ServeHTTP(result, restored)
 	require.Equal(t, http.StatusOK, result.Code)
-	var credentials WebSessionCredentials
+	var credentials daemonapi.WebSessionCredentials
 	require.NoError(t, json.Unmarshal(result.Body.Bytes(), &credentials))
 	assert.False(t, credentials.Capabilities.EditSettings)
 	assert.NotEmpty(t, credentials.Session)
@@ -1396,9 +1384,9 @@ func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
 
 func TestBrowserBootstrapMissingFetchMetadataBoundaries(t *testing.T) {
 	const origin = "http://server.example:7374"
-	policy, err := NewBrowserPolicy(BrowserEndpoint{
+	policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{
 		Address: "127.0.0.1:7374", Origin: "http://127.0.0.1:7374",
-		AllowedOrigins: []string{origin, "https://secure.example", "http://other.example"}, authentication: "token",
+		AllowedOrigins: []string{origin, "https://secure.example", "http://other.example"}, Authentication: "token",
 	}, "")
 	require.NoError(t, err)
 	tests := []struct {
@@ -1447,7 +1435,7 @@ func TestBrowserBootstrapMissingFetchMetadataDoesNotEnableLocalOrProxy(t *testin
 	const origin = "http://server.example:7374"
 	for _, auth := range []string{"local", "proxy"} {
 		t.Run(auth, func(t *testing.T) {
-			policy, err := NewBrowserPolicy(BrowserEndpoint{Address: "127.0.0.1:7374", Origin: origin, AllowedOrigins: []string{origin}, authentication: auth}, "")
+			policy, err := browser.NewBrowserPolicy(browser.BrowserEndpoint{Address: "127.0.0.1:7374", Origin: origin, AllowedOrigins: []string{origin}, Authentication: auth}, "")
 			require.NoError(t, err)
 			request := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
 			request.Host = "server.example:7374"

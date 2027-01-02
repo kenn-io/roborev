@@ -81,8 +81,6 @@ enabled browser listener; status reports the published address.`, example: `  ro
 	"mcp install": {long: `Register roborev's MCP server in coding-agent configuration. The default
 stdio transport starts an installed executable; HTTP connects to an existing
 daemon MCP endpoint. --dry-run prints the merged config without writing it.`, example: `  roborev mcp install --agent codex --dry-run`},
-	"refine": {example: `  roborev refine --list
-  roborev refine --max-iterations 5`},
 	"export": {long: `Export stored review content or CI metrics as JSON for downstream tools.
 Subcommands define their own filters and resumable cursors. Persist each
 returned next_cursor only after consuming its data.`, example: `  roborev export reviews

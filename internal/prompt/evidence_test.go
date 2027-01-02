@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -140,4 +142,46 @@ func TestEvidenceFileNameTrimsLongNames(t *testing.T) {
 	assert.LessOrEqual(len(got), 255)
 	assert.True(utf8.ValidString(got), "trimming must not split a character")
 	assert.True(strings.HasSuffix(got, ".pdf"), got)
+}
+
+func TestSecurityBinaryEvidenceMatchesSecurityDiffWithBaseGitattributes(t *testing.T) {
+	if exec.CommandContext(t.Context(), "git", "--attr-source="+git.EmptyTreeSHA, "--version").Run() != nil {
+		t.Skip("git binary lacks --attr-source (requires Git 2.42+)")
+	}
+	repo := testutil.NewTestRepoWithCommit(t)
+	rawV1 := "\x00\x01\x02\x03raw-v1\x00"
+	rawV2 := "\x00\x01\x02\x03raw-v2\x00"
+	utf16V1 := "\xff\xfeh\x00i\x00\n\x00"
+	utf16V2 := "\xff\xfeb\x00y\x00e\x00\n\x00"
+	repo.CommitFiles(map[string]string{
+		".gitattributes": "raw.bin diff\nhidden.py -diff\n",
+		"raw.bin":        rawV1,
+		"utf16.txt":      utf16V1,
+		"hidden.py":      "safe = True\n",
+	}, "base attributes")
+	head := repo.CommitFiles(map[string]string{
+		"raw.bin":   rawV2,
+		"utf16.txt": utf16V2,
+		"hidden.py": "safe = False\n",
+	}, "modify raw binary, utf16, and hidden text")
+
+	builder := NewBuilderWithConfig(nil, &config.Config{}).
+		WithContext(t.Context()).
+		ForRepo(repo.Path(), 0).
+		WithBinaryEvidence(true)
+
+	result, err := builder.BuildWithSnapshot(head, 0, "test", "security", "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result.Cleanup)
+	defer result.Cleanup()
+
+	assert.Contains(t, result.Prompt, "+safe = False", "security diff ignores base -diff on text")
+	assert.Contains(t, result.Prompt, "-hi", "ordinary UTF-16 decodes inline in security reviews")
+	assert.Contains(t, result.Prompt, "+bye", "ordinary UTF-16 decodes inline in security reviews")
+	assert.NotContains(t, result.Prompt, `"hidden.py" (`, "visible text is not mislabeled as binary evidence")
+	assert.NotContains(t, result.Prompt, `"utf16.txt" (`, "inline-decoded UTF-16 is not mislabeled as binary evidence")
+	saved := savedEvidencePath(t, result.Prompt, "raw.bin")
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Equal(t, rawV2, string(data))
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
 )
 
 // controlRequest is the JSON envelope for incoming control commands.
@@ -44,7 +45,7 @@ type stateSnapshot struct {
 	SelectedJobID   int64            `json:"selected_job_id"`
 	JobCount        int              `json:"job_count"`
 	VisibleJobCount int              `json:"visible_job_count"`
-	Stats           storage.JobStats `json:"stats"`
+	Stats           listing.JobStats `json:"stats"`
 	Layout          string           `json:"layout"`
 	Focus           string           `json:"focus"`
 }
@@ -87,12 +88,6 @@ func (v viewKind) String() string {
 		return "help"
 	case viewLog:
 		return "log"
-	case viewTasks:
-		return "tasks"
-	case viewKindWorktreeConfirm:
-		return "worktree-confirm"
-	case viewPatch:
-		return "patch"
 	case viewColumnOptions:
 		return "column-options"
 	case viewReleaseNotes:
@@ -110,8 +105,6 @@ func parseViewKind(s string) viewKind {
 	switch s {
 	case "queue":
 		return viewQueue
-	case "tasks":
-		return viewTasks
 	default:
 		return -1
 	}

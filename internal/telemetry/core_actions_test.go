@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
@@ -48,7 +49,7 @@ func coreActionCapture(t *testing.T) (*telemetry.Reporter, func() []testutil.Pos
 		if strings.Contains(body, `"surface":"cli"`) {
 			ctx = disconnected
 		}
-		request := httptest.NewRequestWithContext(ctx, http.MethodPost, daemon.TelemetryEventsPath, strings.NewReader(body))
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, daemonapi.TelemetryEventsPath, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		handler.ServeHTTP(recorder, request)
 		return recorder

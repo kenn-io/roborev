@@ -1,111 +1,12 @@
 package storage
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestPatchIDSyncRoundTrip(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err, "GetMachineID failed")
-
-	repo, err := db.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err, "GetOrCreateRepo failed")
-	commit, err := db.GetOrCreateCommit(
-		repo.ID, "patchid-sync-sha", "Author", "Subject", time.Now(),
-	)
-	require.NoError(t, err, "GetOrCreateCommit failed")
-
-	// Enqueue a job with a patch_id
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:   repo.ID,
-		CommitID: commit.ID,
-		GitRef:   "patchid-sync-sha",
-		Agent:    "test",
-		PatchID:  "deadbeef9999",
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-
-	// Complete the job so it becomes sync-eligible
-	_, err = db.ClaimJob("worker-sync")
-	require.NoError(t, err, "ClaimJob: %v")
-
-	err = completeReviewFixture(db, job.ID, "test", "prompt", "output")
-	require.NoError(t, err, "CompleteJob: %v")
-
-	// Verify patch_id appears in GetJobsToSync
-	syncJobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err, "GetJobsToSync: %v")
-
-	var found *SyncableJob
-	for i := range syncJobs {
-		if syncJobs[i].ID == job.ID {
-			found = &syncJobs[i]
-			break
-		}
-	}
-	assert.NotNil(t, found)
-	assert.Equal(t, "deadbeef9999", found.PatchID)
-
-	// Simulate pull: upsert back into a fresh DB via UpsertPulledJob
-	db2 := openTestDB(t)
-
-	repo2, err := db2.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err, "db2 GetOrCreateRepo: %v")
-
-	commitID2 := int64(0)
-	if found.CommitSHA != "" {
-		c, err := db2.GetOrCreateCommit(
-			repo2.ID, found.CommitSHA,
-			found.CommitAuthor, found.CommitSubject, found.CommitTimestamp,
-		)
-		require.NoError(t, err, "db2 GetOrCreateCommit: %v")
-
-		commitID2 = c.ID
-	}
-
-	pulledJob := PulledJob{
-		UUID:            found.UUID,
-		RepoIdentity:    found.RepoIdentity,
-		GitRef:          found.GitRef,
-		Agent:           found.Agent,
-		Model:           found.Model,
-		Reasoning:       found.Reasoning,
-		JobType:         found.JobType,
-		ReviewType:      found.ReviewType,
-		PatchID:         found.PatchID,
-		Status:          found.Status,
-		Agentic:         found.Agentic,
-		EnqueuedAt:      found.EnqueuedAt,
-		StartedAt:       found.StartedAt,
-		FinishedAt:      found.FinishedAt,
-		Prompt:          found.Prompt,
-		DiffContent:     found.DiffContent,
-		Error:           found.Error,
-		SourceMachineID: found.SourceMachineID,
-		UpdatedAt:       found.UpdatedAt,
-	}
-
-	cid := &commitID2
-	err = db2.UpsertPulledJob(pulledJob, repo2.ID, cid)
-	require.NoError(t, err, "UpsertPulledJob: %v")
-
-	// Verify patch_id survived the round trip
-	var patchIDVal sql.NullString
-	err = db2.QueryRowContext(t.Context(),
-		`SELECT patch_id FROM review_jobs WHERE uuid = ?`, found.UUID,
-	).Scan(&patchIDVal)
-	require.NoError(t, err, "query patch_id in db2: %v")
-
-	assert.False(t, !patchIDVal.Valid || patchIDVal.String != "deadbeef9999")
-}
 
 func TestRemapJobGitRef_RunningJob(t *testing.T) {
 	t.Parallel()
@@ -168,13 +69,14 @@ func TestRemapJob_RunningJob(t *testing.T) {
 
 	setJobStatus(t, db, job.ID, JobStatusRunning)
 
-	n, err := db.RemapJob(
+	n, running, err := db.RemapJob(
 		repo.ID, "rjrun-oldsha", "rjrun-newsha",
 		"patchRJRUN", "author", "subject", time.Now(),
 	)
 	require.NoError(t, err, "RemapJob: %v")
 
 	assert.Equal(t, 0, n)
+	assert.Equal(t, []int64{job.ID}, running)
 
 	got, err := db.GetJobByID(job.ID)
 	require.NoError(t, err, "GetJobByID: %v")
@@ -183,76 +85,106 @@ func TestRemapJob_RunningJob(t *testing.T) {
 	assert.Equal(t, JobStatusRunning, got.Status)
 }
 
-func TestRemapTriggersResync(t *testing.T) {
+func TestRemapSkipsIdenticalSHA(t *testing.T) {
 	t.Parallel()
-	// After remapping a synced job, updated_at should exceed synced_at,
-	// causing GetJobsToSync to include it again.
+	assert := assert.New(t)
 	db := openTestDB(t)
 
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err, "GetMachineID: %v")
-
-	repo, err := db.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err, "GetOrCreateRepo: %v")
-
-	commit, err := db.GetOrCreateCommit(
-		repo.ID, "resync-oldsha", "Author", "Subject", time.Now(),
-	)
-	require.NoError(t, err, "GetOrCreateCommit: %v")
+	repo := createRepo(t, db, "/tmp/test-remap-identical-sha")
+	commit := createCommit(t, db, repo.ID, "same-sha")
 
 	job, err := db.EnqueueJob(EnqueueOpts{
 		RepoID:   repo.ID,
 		CommitID: commit.ID,
-		GitRef:   "resync-oldsha",
+		GitRef:   "same-sha",
 		Agent:    "test",
-		PatchID:  "patchRESYNC",
+		PatchID:  "patchSAME",
 	})
-	require.NoError(t, err, "EnqueueJob: %v")
+	require.NoError(t, err)
+	setJobStatus(t, db, job.ID, JobStatusDone)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET synced_at = '2026-06-01 10:00:00' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
 
-	// Complete and mark synced
-	_, err = db.ClaimJob("worker-resync")
-	require.NoError(t, err, "ClaimJob: %v")
+	n, err := db.RemapJobGitRef(repo.ID, "same-sha", "same-sha", "patchSAME", commit.ID)
+	require.NoError(t, err)
+	assert.Zero(n)
 
-	err = completeReviewFixture(db, job.ID, "test", "prompt", "output")
-	require.NoError(t, err, "CompleteJob: %v")
+	n, running, err := db.RemapJob(repo.ID, "same-sha", "same-sha", "patchSAME", "author", "subject", time.Now())
+	require.NoError(t, err)
+	assert.Zero(n)
+	assert.Empty(running)
 
-	// Set synced_at to a past time so remap's updated_at is guaranteed later
-	pastTime := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	var ownerGitRef string
+	var syncedAt string
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT COALESCE(owner_git_ref, ''), COALESCE(synced_at, '') FROM review_jobs WHERE id = ?`, job.ID).
+		Scan(&ownerGitRef, &syncedAt))
+	assert.Empty(ownerGitRef, "identical-SHA remap must not set owner_git_ref")
+	assert.Equal("2026-06-01 10:00:00", syncedAt, "identical-SHA remap must not clear synced_at")
+}
+
+func TestRemapPeerJobKeepsOwnerMappingSeparate(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+
+	_, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerMachineID := "11111111-1111-1111-1111-111111111111"
+
+	repo := createRepo(t, db, "/tmp/test-remap-peer-override")
+	commitA := createCommit(t, db, repo.ID, "sha-owner-a")
+
+	job, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:   repo.ID,
+		CommitID: commitA.ID,
+		GitRef:   "sha-owner-a",
+		Agent:    "test",
+		PatchID:  "patchP",
+	})
+	require.NoError(t, err)
+	setJobStatus(t, db, job.ID, JobStatusDone)
 	_, err = db.ExecContext(t.Context(),
-		`UPDATE review_jobs SET synced_at = ?, updated_at = ? WHERE id = ?`,
-		pastTime, pastTime, job.ID,
-	)
-	require.NoError(t, err, "set synced_at: %v")
+		`UPDATE review_jobs SET source_machine_id = ?, synced_at = '2026-06-01 10:00:00', updated_at = '2026-06-01 09:00:00' WHERE id = ?`,
+		peerMachineID, job.ID)
+	require.NoError(t, err)
 
-	// Verify job is NOT returned by GetJobsToSync (updated_at == synced_at)
-	preJobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err, "GetJobsToSync (pre): %v")
+	// First local rebase A -> B1 records owner A separately without touching sync metadata.
+	n, running, err := db.RemapJob(repo.ID, "sha-owner-a", "sha-local-b1", "patchP", "Alice", "Commit", time.Now())
+	require.NoError(t, err)
+	assert.Equal(1, n)
+	assert.Empty(running)
 
-	for _, j := range preJobs {
-		assert.NotEqual(t, j.ID, job.ID)
-	}
+	var gitRef, ownerGitRef, syncedAt, updatedAt string
+	var ownerCommitID int64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT git_ref, COALESCE(owner_git_ref, ''), COALESCE(owner_commit_id, 0), COALESCE(synced_at, ''), updated_at FROM review_jobs WHERE id = ?`, job.ID).
+		Scan(&gitRef, &ownerGitRef, &ownerCommitID, &syncedAt, &updatedAt))
+	assert.Equal("sha-local-b1", gitRef)
+	assert.Equal("sha-owner-a", ownerGitRef)
+	assert.Equal(commitA.ID, ownerCommitID)
+	assert.Equal("2026-06-01 10:00:00", syncedAt)
+	assert.Equal("2026-06-01 09:00:00", updatedAt)
 
-	// Remap the job — this sets updated_at to time.Now() which is after pastTime
-	newCommit := createCommit(t, db, repo.ID, "resync-newsha")
-	n, err := db.RemapJobGitRef(
-		repo.ID, "resync-oldsha", "resync-newsha",
-		"patchRESYNC", newCommit.ID,
-	)
-	require.NoError(t, err, "RemapJobGitRef: %v")
+	// Second local rebase B1 -> B2 keeps original owner A in owner_git_ref/owner_commit_id.
+	n, _, err = db.RemapJob(repo.ID, "sha-local-b1", "sha-local-b2", "patchP", "Alice", "Commit", time.Now())
+	require.NoError(t, err)
+	assert.Equal(1, n)
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT git_ref, COALESCE(owner_git_ref, ''), COALESCE(owner_commit_id, 0) FROM review_jobs WHERE id = ?`, job.ID).
+		Scan(&gitRef, &ownerGitRef, &ownerCommitID))
+	assert.Equal("sha-local-b2", gitRef)
+	assert.Equal("sha-owner-a", ownerGitRef)
+	assert.Equal(commitA.ID, ownerCommitID)
 
-	assert.Equal(t, 1, n)
-
-	// Now GetJobsToSync should include it again
-	postJobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err, "GetJobsToSync (post): %v")
-
-	found := false
-	for _, j := range postJobs {
-		if j.ID == job.ID {
-			found = true
-			assert.Equal(t, "resync-newsha", j.GitRef)
-			break
-		}
-	}
-	assert.True(t, found)
+	// Rebasing back onto owner A clears the override columns.
+	n, _, err = db.RemapJob(repo.ID, "sha-local-b2", "sha-owner-a", "patchP", "Alice", "Commit", time.Now())
+	require.NoError(t, err)
+	assert.Equal(1, n)
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT git_ref, COALESCE(owner_git_ref, ''), COALESCE(owner_commit_id, 0) FROM review_jobs WHERE id = ?`, job.ID).
+		Scan(&gitRef, &ownerGitRef, &ownerCommitID))
+	assert.Equal("sha-owner-a", gitRef)
+	assert.Empty(ownerGitRef)
+	assert.Zero(ownerCommitID)
 }

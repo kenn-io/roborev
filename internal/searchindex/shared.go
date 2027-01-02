@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 
-	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 )
 
 // sharedLookupPage is how many pending documents one shared-vector lookup
@@ -25,10 +25,10 @@ const sharedLookupPage = 256
 // each other's instead of embedding the same text again.
 type SharedVectors interface {
 	LookupSearchVectors(
-		ctx context.Context, space string, keys []storage.SearchVectorKey,
-	) (map[storage.SearchVectorKey][]storage.SearchVectorChunk, error)
+		ctx context.Context, space string, keys []pgsync.SearchVectorKey,
+	) (map[pgsync.SearchVectorKey][]pgsync.SearchVectorChunk, error)
 	PublishSearchVectors(
-		ctx context.Context, space string, key storage.SearchVectorKey, chunks []storage.SearchVectorChunk,
+		ctx context.Context, space string, key pgsync.SearchVectorKey, chunks []pgsync.SearchVectorChunk,
 	) (bool, error)
 }
 
@@ -81,8 +81,8 @@ func sharedSpace(space embedmodel.Descriptor) (string, error) {
 
 // sharedKey keys shared rows by the mirror's content_hash, the SHA-256 of the
 // exact text that was embedded.
-func sharedKey(reviewUUID, contentHash string) storage.SearchVectorKey {
-	return storage.SearchVectorKey{ReviewUUID: reviewUUID, ContentSHA256: contentHash}
+func sharedKey(reviewUUID, contentHash string) pgsync.SearchVectorKey {
+	return pgsync.SearchVectorKey{ReviewUUID: reviewUUID, ContentSHA256: contentHash}
 }
 
 // pendingContentHash returns the content_hash a pending document was read
@@ -122,7 +122,7 @@ func (r *Reconciler) publishPending(ctx context.Context, shared SharedVectors, s
 		if err != nil {
 			return err
 		}
-		keys := make([]storage.SearchVectorKey, len(docs))
+		keys := make([]pgsync.SearchVectorKey, len(docs))
 		for i, doc := range docs {
 			keys[i] = doc.key
 		}
@@ -149,14 +149,14 @@ type sharingStore struct {
 	index   *Index
 	shared  SharedVectors
 	space   string
-	keys    map[string]storage.SearchVectorKey
+	keys    map[string]pgsync.SearchVectorKey
 	scanned *string
 }
 
 func newSharingStore(store vector.Store[string, string], index *Index, shared SharedVectors, space string) *sharingStore {
 	return &sharingStore{
 		Store: store, index: index, shared: shared, space: space,
-		keys: make(map[string]storage.SearchVectorKey),
+		keys: make(map[string]pgsync.SearchVectorKey),
 	}
 }
 
@@ -219,7 +219,7 @@ func (s *sharingStore) importShared(
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]storage.SearchVectorKey, 0, len(reviewUUIDs))
+	keys := make([]pgsync.SearchVectorKey, 0, len(reviewUUIDs))
 	for _, doc := range pending {
 		reviewUUID, ok := reviewUUIDs[doc.Doc]
 		contentHash := pendingContentHash(doc)
@@ -258,7 +258,7 @@ func (s *sharingStore) importShared(
 // importableVectors accepts shared chunks only when they line up with the
 // local split of content and every vector can take part in cosine distance.
 // The store checks dimensions when saving.
-func importableVectors(content string, shared []storage.SearchVectorChunk) ([]vector.ChunkVector, bool) {
+func importableVectors(content string, shared []pgsync.SearchVectorChunk) ([]vector.ChunkVector, bool) {
 	chunks := vector.Split(content, searchSplit)
 	if len(chunks) == 0 || len(chunks) != len(shared) {
 		return nil, false
@@ -285,10 +285,10 @@ func usableVector(values []float32) bool {
 	return squaredNorm > 0
 }
 
-func sharedChunks(vectors []vector.ChunkVector) []storage.SearchVectorChunk {
-	chunks := make([]storage.SearchVectorChunk, len(vectors))
+func sharedChunks(vectors []vector.ChunkVector) []pgsync.SearchVectorChunk {
+	chunks := make([]pgsync.SearchVectorChunk, len(vectors))
 	for i, cv := range vectors {
-		chunks[i] = storage.SearchVectorChunk{Index: cv.ChunkIndex, Vector: cv.Vector}
+		chunks[i] = pgsync.SearchVectorChunk{Index: cv.ChunkIndex, Vector: cv.Vector}
 	}
 	return chunks
 }
@@ -323,8 +323,8 @@ func (index *Index) reviewUUIDs(ctx context.Context, docKeys []string) (map[stri
 }
 
 type sharedDocument struct {
-	key    storage.SearchVectorKey
-	chunks []storage.SearchVectorChunk
+	key    pgsync.SearchVectorKey
+	chunks []pgsync.SearchVectorChunk
 }
 
 // coveredSharedDocuments reads the current vectors of the given reviews in

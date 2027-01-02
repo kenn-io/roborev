@@ -111,6 +111,10 @@ describe("canRerunJob", () => {
     ).toBe(false);
     expect(canRerunJob(makeJob({ status: "skipped" }))).toBe(true);
   });
+
+  it("does not offer reruns for background fixes from older releases", () => {
+    expect(canRerunJob(makeJob({ job_type: "fix" }))).toBe(false);
+  });
 });
 
 describe("canCancelJob", () => {
@@ -266,4 +270,8 @@ describe("panelReviewHeader", () => {
 
 it("shows both ends of a reviewed range", () => {
   expect(shortRef("e5a4145abcde..123456789abc")).toBe("e5a4145a..12345678");
+  // A task label whose eighth and ninth UTF-16 units are one emoji.
+  expect(shortRef("Review 📄 parser")).toBe("Review ");
+  // A first character longer than the cut.
+  expect(shortRef("👨‍👩‍👧‍👦 task")).toBe("👨‍👩‍👧‍👦 task");
 });

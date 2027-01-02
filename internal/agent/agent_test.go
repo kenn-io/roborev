@@ -8,13 +8,13 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent/agenttest"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testenv"
 )
@@ -89,41 +89,6 @@ func TestAvailableAgents(t *testing.T) {
 	for _, name := range expectedAgents {
 		assert.Contains(t, agents, name)
 	}
-}
-
-func TestSyncWriter(t *testing.T) {
-	t.Run("nil input returns nil", func(t *testing.T) {
-		sw := newSyncWriter(nil)
-		assert.Nil(t, sw)
-	})
-
-	t.Run("wraps writer correctly", func(t *testing.T) {
-		var buf bytes.Buffer
-		sw := newSyncWriter(&buf)
-		require.NotNil(t, sw)
-
-		n, err := sw.Write([]byte("hello"))
-		require.NoError(t, err)
-		assert.Equal(t, 5, n)
-		assert.Equal(t, "hello", buf.String())
-	})
-
-	t.Run("concurrent writes are safe", func(t *testing.T) {
-		var buf bytes.Buffer
-		sw := newSyncWriter(&buf)
-
-		var wg sync.WaitGroup
-		for i := range 100 {
-			wg.Add(1)
-			go func(n int) {
-				defer wg.Done()
-				sw.Write([]byte("x"))
-			}(i)
-		}
-		wg.Wait()
-
-		assert.Equal(t, 100, buf.Len())
-	})
 }
 
 func TestTestAgentStreaming(t *testing.T) {
@@ -365,46 +330,6 @@ var agentFixtures = []agentTestDef{
 	{"omp", func(s string) Agent { return NewOmpAgent(s) }, "--model", "", "anthropic/claude-sonnet-4-5", false, false},
 }
 
-func TestCommandLineForPlanningIgnoresGlobalUnsafeMode(t *testing.T) {
-	withUnsafeAgents(t, true)
-	tests := []struct {
-		name     string
-		agent    Agent
-		unsafe   string
-		readOnly string
-	}{
-		{"claude", NewClaudeAgent("claude"), claudeDangerousFlag, "--permission-mode plan"},
-		{"codex", NewCodexAgent("codex"), codexDangerousFlag, "--sandbox read-only"},
-		{"copilot", NewCopilotAgent("copilot"), "", "--available-tools=view,glob,grep,skill"},
-		{"cursor", NewCursorAgent("cursor"), "--force", "--mode plan"},
-		{"droid", NewDroidAgent("droid"), "--auto", "droid exec --tag roborev"},
-		{"gemini", NewGeminiAgent("gemini"), "--approval-mode yolo", "--approval-mode plan"},
-		{"grok", NewGrokAgent("grok"), "--always-approve", "--sandbox read-only"},
-		{"muse", NewMuseAgent("muse"), "--yolo", `-c run.toolset=["read_file","search"] -c hooks={}`},
-		{"omp", NewOmpAgent("omp"), "--approval-mode yolo", "--tools " + ompReadOnlyTools + " --no-tools --approval-mode always-ask"},
-		{"kilo", NewKiloAgent("kilo"), "--auto", "--agent plan"},
-		{"kiro", NewKiroAgent("kiro"), "--trust-all-tools", "--no-interactive"},
-		{"opencode", NewOpenCodeAgent("opencode"), "--write", "--agent plan"},
-		{"pi", NewPiAgent("pi"), "--write", "--tools " + piReadOnlyTools},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			commandLine := CommandLineForPlanning(tt.agent)
-			if tt.unsafe != "" {
-				assert.NotContains(t, commandLine, tt.unsafe)
-			}
-			assert.Contains(t, commandLine, tt.readOnly)
-		})
-	}
-}
-
-func TestCommandLineForPlanningClearsSession(t *testing.T) {
-	agentWithSession := NewCodexAgent("codex").WithSessionID("previous-session")
-	commandLine := CommandLineForPlanning(agentWithSession)
-	assert.NotContains(t, commandLine, "resume")
-	assert.NotContains(t, commandLine, "previous-session")
-}
-
 func assertArgsNotContain(t *testing.T, cmdLine, flag string) {
 	t.Helper()
 	for token := range strings.FieldsSeq(cmdLine) {
@@ -553,7 +478,7 @@ func assertArgsContain(t *testing.T, cmdLine, flag, value string) {
 }
 
 func TestSmartAgentReviewPassesModelFlag(t *testing.T) {
-	skipIfWindows(t)
+	agenttest.SkipIfWindows(t)
 
 	for _, tt := range agentFixtures {
 		if !tt.supportsSmartReview {

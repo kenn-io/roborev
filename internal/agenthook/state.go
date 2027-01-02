@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/textcut"
 	"mvdan.cc/sh/v3/syntax"
 
 	"go.kenn.io/roborev/internal/config"
@@ -1835,11 +1836,7 @@ func shortReviewRef(ref string) string {
 }
 
 func shortCommitSHA(sha string) string {
-	sha = strings.TrimSpace(sha)
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
+	return textcut.PrefixBytes(strings.TrimSpace(sha), 12)
 }
 
 // formatReviewJobIDs names the exact daemon-selected reviews in reminder context.
@@ -1891,10 +1888,7 @@ func sanitizeLabel(raw string) string {
 	}, raw)
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
 	const maxRunes = 64
-	if runes := []rune(cleaned); len(runes) > maxRunes {
-		cleaned = strings.TrimSpace(string(runes[:maxRunes]))
-	}
-	return cleaned
+	return strings.TrimSpace(textcut.PrefixRunes(cleaned, maxRunes))
 }
 
 // quotedLabel returns raw sanitized and wrapped in quotes so it renders as a
@@ -2562,9 +2556,10 @@ func cleanShellToken(token string) string {
 // countsAsFailedReview reports whether job is a review whose F verdict should
 // drive the failed-review reminder. Review (single/range/dirty), synthesis, and
 // compact jobs produce meaningful P/F verdicts; task, insights, fix, and classify
-// jobs do not. A fix job in particular stores a verdict parsed from its own output
-// (see storage.DB.CompleteFixJob), so counting it would make the hook keep
-// prompting $roborev-fix for a job that is not a failing review. The empty
+// jobs do not. Background fix
+// jobs saved by older releases can hold a verdict parsed from their own output,
+// so counting them would make the hook keep prompting $roborev-fix for a job
+// that is not a failing review. The empty
 // job_type is counted for legacy jobs recorded before job_type existed.
 //
 // Design reviews do not count either. They grade a written design, so their

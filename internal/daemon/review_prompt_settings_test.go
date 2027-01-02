@@ -15,8 +15,12 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -51,14 +55,14 @@ func TestSuppliedReviewSettingsIgnoreCheckoutPolicy(t *testing.T) {
 		if run == 1 {
 			// Invalid local policy cannot replace, hide, or prevent a frozen rerun.
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("not valid TOML ["), 0o600))
-			_, err := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+			_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 			require.NoError(t, err)
 		}
-		claimed, err := db.ClaimJob(testWorkerID)
+		claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		assert.Equal("supplied-model", claimed.Model)
-		server.workerPool.processJob(testWorkerID, claimed)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 		stored, err := db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -74,7 +78,7 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	server.workerPool.retryBackoff = 0
+	server.workerPool.RetryBackoff = 0
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target\n", "target")
 	primaryCalls, backupCalls := 0, 0
@@ -89,21 +93,21 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 		backupCalls++
 		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: head, Agent: "supplied-primary", Model: "primary-model", Reasoning: "high",
-		ReviewPrompt: "Review the change.", ReviewSettings: &SuppliedReviewSettings{BackupAgent: "supplied-backup", BackupModel: "backup-model"},
+		ReviewPrompt: "Review the change.", ReviewSettings: &daemonapi.SuppliedReviewSettings{BackupAgent: "supplied-backup", BackupModel: "backup-model"},
 	})
 	// Re-reading this config must not replace the selected agent or backup.
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("invalid TOML ["), 0o600))
 	for _, want := range []string{"supplied-primary", "supplied-primary", "supplied-backup"} {
-		claimed, err := db.ClaimJob(testWorkerID)
+		claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, claimed)
 		require.Equal(t, want, claimed.Agent)
 		if want == "supplied-backup" {
 			assert.Equal("backup-model", claimed.Model)
 		}
-		server.workerPool.processJob(testWorkerID, claimed)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	}
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
@@ -112,7 +116,7 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 	assert.Equal(1, backupCalls)
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
-	exported, err := db.GetJobsToSync(machineID, 10)
+	exported, err := pgsync.GetJobsToSync(db, machineID, 10)
 	require.NoError(t, err)
 	require.Len(t, exported, 1)
 	e := exported[0]
@@ -121,27 +125,27 @@ func TestSuppliedReviewSettingsRetainExecutionAcrossImport(t *testing.T) {
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(localRepo.ID, e.CommitSHA, e.CommitAuthor, e.CommitSubject, e.CommitTimestamp)
 	require.NoError(t, err)
-	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+	require.NoError(t, pgsync.UpsertPulledJob(db, pgsync.PulledJob{
 		UUID: e.UUID, GitRef: e.GitRef, Agent: e.Agent, Model: e.Model, Source: e.Source, Prompt: e.Prompt, JobType: e.JobType,
 		Status: e.Status, EnqueuedAt: e.EnqueuedAt, FinishedAt: e.FinishedAt, UpdatedAt: e.UpdatedAt, SourceMachineID: e.SourceMachineID,
 		PanelMemberConfigJSON: e.PanelMemberConfigJSON,
 	}, localRepo.ID, &commit.ID))
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, e.UUID).Scan(&job.ID))
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
-	claimed, err := db.ClaimJob(testWorkerID)
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	assert.Equal("supplied-primary", claimed.Agent)
 	assert.Equal("primary-model", claimed.Model)
 	assert.Equal("high", claimed.Reasoning)
 	assert.Equal("supplied-backup", claimed.BackupAgent)
-	server.workerPool.processJob(testWorkerID, claimed)
-	claimed, err = db.ClaimJob(testWorkerID)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
+	claimed, err = db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, "supplied-backup", claimed.Agent)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err = db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -155,23 +159,23 @@ func TestSuppliedReviewSettingsEnforceToolPolicy(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile(".roborev.toml", "invalid TOML [", "target")
 	calls := 0
-	agent.RegisterForTest(t, &strictWorkerTestAgent{
-		structuredWorkerTestAgent: &structuredWorkerTestAgent{name: "supplied-strict-tools", result: jsontext.Value(testutil.ReviewFixtureJSON("No issues found."))},
-		onReview:                  func(path string) { calls++; assert.FileExists(t, path) },
+	agent.RegisterForTest(t, &jobtest.StrictWorkerTestAgent{
+		StructuredWorkerTestAgent: &jobtest.StructuredWorkerTestAgent{NameValue: "supplied-strict-tools", Result: jsontext.Value(testutil.ReviewFixtureJSON("No issues found."))},
+		OnReview:                  func(path string) { calls++; assert.FileExists(t, path) },
 	})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: head, Agent: "supplied-strict-tools", ReviewPrompt: "Review the change.",
-		ReviewSettings: &SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "read-only"}},
+		ReviewSettings: &daemonapi.SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "read-only"}},
 	})
-	claimed, err := db.ClaimJob(testWorkerID)
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
 	assert.Equal(t, 1, calls)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID, Agent: "test"}})
+	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID, Agent: "test"}})
 	require.ErrorContains(t, err, "cannot change agents")
 }
 
@@ -179,23 +183,23 @@ func TestSuppliedReviewSettingsRejectInvalidRequests(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, prompt string
-		settings     SuppliedReviewSettings
+		settings     daemonapi.SuppliedReviewSettings
 		want         string
 	}{
 		{name: "missing prompt", want: "requires review_prompt"},
 		{name: "dynamic context", prompt: prompt.PriorRangeReviewsFilePathPlaceholder, want: "prior review context"},
-		{name: "tool mode", prompt: "Review.", settings: SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "write"}}, want: "read-only"},
-		{name: "backup pairing", prompt: "Review.", settings: SuppliedReviewSettings{BackupModel: "model"}, want: "backup_model requires backup_agent"},
-		{name: "unsupported tools", prompt: "Review.", settings: SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "read-only"}}, want: "does not support"},
+		{name: "tool mode", prompt: "Review.", settings: daemonapi.SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "write"}}, want: "read-only"},
+		{name: "backup pairing", prompt: "Review.", settings: daemonapi.SuppliedReviewSettings{BackupModel: "model"}, want: "backup_model requires backup_agent"},
+		{name: "unsupported tools", prompt: "Review.", settings: daemonapi.SuppliedReviewSettings{Tools: &config.ReviewToolPolicy{Mode: "read-only"}}, want: "does not support"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, db, _ := newTestServer(t)
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target", "target")
-			w := enqueueRaw(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "test", ReviewPrompt: tc.prompt, ReviewSettings: &tc.settings})
+			w := enqueueRaw(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "test", ReviewPrompt: tc.prompt, ReviewSettings: &tc.settings})
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 			assert.Contains(t, w.Body.String(), tc.want)
-			jobs, err := db.ListJobs("", "", 10, 0)
+			jobs, err := listing.ListJobs(db, "", "", 10, 0)
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
 		})
@@ -214,7 +218,7 @@ func TestSuppliedReviewSettingsIgnoreCommitExclusions(t *testing.T) {
 			if rangeReview {
 				ref = base + ".." + head
 			}
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}})
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: ref, Agent: "test", ReviewPrompt: "Review.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
 			assert.Equal(t, ref, job.GitRef)
 		})
 	}
@@ -253,11 +257,11 @@ func TestSuppliedReviewSettingsControlBinaryEvidence(t *testing.T) {
 				}
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
-			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review the binary.", ReviewSettings: &SuppliedReviewSettings{BinaryEvidence: tc.enabled, ExcludePatterns: tc.excludes}})
-			claimed, err := db.ClaimJob(testWorkerID)
+			job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: name, ReviewPrompt: "Review the binary.", ReviewSettings: &daemonapi.SuppliedReviewSettings{BinaryEvidence: tc.enabled, ExcludePatterns: tc.excludes}})
+			claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 			require.NoError(t, err)
 			require.NotNil(t, claimed)
-			server.workerPool.processJob(testWorkerID, claimed)
+			server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 			stored, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)
 			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
@@ -278,11 +282,11 @@ func TestSuppliedReviewSettingsEmptyBackupStaysEmpty(t *testing.T) {
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "supplied-no-backup", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		return "", errors.New("context window exceeded")
 	}})
-	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "supplied-no-backup", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}})
-	claimed, err := db.ClaimJob(testWorkerID)
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "supplied-no-backup", ReviewPrompt: "Review.", ReviewSettings: &daemonapi.SuppliedReviewSettings{}})
+	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	server.workerPool.processJob(testWorkerID, claimed)
+	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusFailed, stored.Status)
@@ -294,9 +298,9 @@ func TestSuppliedReviewSettingsSameAgentKeepsPrimaryModel(t *testing.T) {
 	server, _, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target", "target")
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
+	job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: head, Agent: "test", Model: "primary-model", ReviewPrompt: "Review.",
-		ReviewSettings: &SuppliedReviewSettings{BackupAgent: "test", BackupModel: "backup-model"},
+		ReviewSettings: &daemonapi.SuppliedReviewSettings{BackupAgent: "test", BackupModel: "backup-model"},
 	})
 	assert.Equal(t, "primary-model", job.Model)
 	assert.Empty(t, job.BackupAgent)

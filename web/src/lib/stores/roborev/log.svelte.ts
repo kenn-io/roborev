@@ -188,7 +188,6 @@ export function createLogStore(opts: LogStoreOptions) {
     activeLogOwner = logOwner;
     connectedJobId = jobId;
     streaming = true;
-    lines = [];
     if (previousOwner !== undefined) workflow.stopLog(previousOwner);
     void runStream(jobId, logOwner);
     return logOwner;

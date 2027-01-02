@@ -256,6 +256,7 @@ func TestRepoConfigLoadersRejectGlobalOnlyFixGuidelines(t *testing.T) {
 		"ci.check_reasoning":         "[ci]\ncheck_reasoning = \"high\"\n",
 		"ci.label_reasoning":         "[ci]\nlabel_reasoning = \"high\"\n",
 		"ci.complete_merged_reviews": "[ci]\ncomplete_merged_reviews = true\n",
+		"ci.sandbox_reviews":         "[ci]\nsandbox_reviews = true\n",
 	} {
 		t.Run(key, func(t *testing.T) {
 			dir := newCommittedRepo(t, ".roborev.toml", contents)
@@ -593,7 +594,6 @@ func TestResolveReasoning(t *testing.T) {
 	}
 
 	runTests(t, "Review", ResolveReviewReasoning, "review_reasoning", "thorough", "standard")
-	runTests(t, "Refine", ResolveRefineReasoning, "refine_reasoning", "standard", "thorough")
 	runTests(t, "Fix", ResolveFixReasoning, "fix_reasoning", "standard", "thorough")
 }
 
@@ -1402,11 +1402,6 @@ func TestResolveAgentForWorkflow(t *testing.T) {
 		{"cli > repo level-specific", "droid", M{"review_agent_fast": "claude"}, nil, "review", "fast", "droid"},
 		{"cli > everything", "droid", M{"review_agent_fast": "claude"}, &Config{ReviewAgentFast: "gemini"}, "review", "fast", "droid"},
 
-		// Refine workflow isolation
-		{"refine uses refine_agent not review_agent", "", M{"review_agent": "claude", "refine_agent": "gemini"}, nil, "refine", "fast", "gemini"},
-		{"refine level-specific", "", M{"refine_agent": "codex", "refine_agent_fast": "claude"}, nil, "refine", "fast", "claude"},
-		{"review config ignored for refine", "", M{"review_agent_fast": "claude"}, &Config{DefaultAgent: "codex"}, "refine", "fast", "codex"},
-
 		// Level isolation
 		{"fast config ignored for standard", "", M{"review_agent_fast": "claude", "review_agent": "codex"}, nil, "review", "standard", "codex"},
 		{"standard config used for standard", "", M{"review_agent_standard": "claude"}, nil, "review", "standard", "claude"},
@@ -1425,7 +1420,6 @@ func TestResolveAgentForWorkflow(t *testing.T) {
 		{"fix standard level selects fix_agent_standard", "", M{"fix_agent_standard": "claude", "fix_agent": "codex"}, nil, "fix", "standard", "claude"},
 		{"fix default reasoning (standard) selects level-specific", "", nil, &Config{FixAgentStandard: "claude", FixAgent: "codex"}, "fix", "standard", "claude"},
 		{"fix isolated from review", "", M{"review_agent": "claude"}, &Config{DefaultAgent: "codex"}, "fix", "fast", "codex"},
-		{"fix isolated from refine", "", M{"refine_agent": "claude"}, &Config{DefaultAgent: "codex"}, "fix", "fast", "codex"},
 
 		// Design workflow
 		{"design uses design_agent", "", M{"design_agent": "claude"}, nil, "design", "fast", "claude"},
@@ -1762,9 +1756,6 @@ func TestResolveModelForWorkflow(t *testing.T) {
 		// CLI wins all
 		{"cli > everything", "o1", M{"review_model_fast": "gpt-4"}, &Config{ReviewModelFast: "claude-3"}, "review", "fast", "o1"},
 
-		// Refine workflow isolation
-		{"refine uses refine_model", "", M{"review_model": "gpt-4", "refine_model": "claude-3"}, nil, "refine", "fast", "claude-3"},
-
 		// Fix workflow
 		{"fix uses fix_model", "", M{"fix_model": "gpt-4"}, nil, "fix", "fast", "gpt-4"},
 		{"fix level-specific model", "", M{"fix_model": "gpt-4", "fix_model_fast": "claude-3"}, nil, "fix", "fast", "claude-3"},
@@ -1898,7 +1889,6 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 
 		// Global backup agent
 		{"global backup only", nil, &Config{ReviewBackupAgent: "test"}, "review", "test"},
-		{"global backup for refine", nil, &Config{RefineBackupAgent: "claude"}, "refine", "claude"},
 		{"global backup for fix", nil, &Config{FixBackupAgent: "codex"}, "fix", "codex"},
 		{"global backup for security", nil, &Config{SecurityBackupAgent: "gemini"}, "security", "gemini"},
 		{"global backup for design", nil, &Config{DesignBackupAgent: "droid"}, "design", "droid"},
@@ -1908,9 +1898,6 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 		{"repo backup only", M{"review_backup_agent": "test"}, nil, "review", "test"},
 
 		// Different workflows resolve independently
-		{"review backup doesn't affect refine", M{"review_backup_agent": "claude"}, nil, "refine", ""},
-		{"each workflow has own backup", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "review", "claude"},
-		{"each workflow has own backup - refine", M{"review_backup_agent": "claude", "refine_backup_agent": "codex"}, nil, "refine", "codex"},
 
 		{"unknown workflow", M{"review_backup_agent": "test"}, nil, "unknown", "test"},
 
@@ -1924,7 +1911,6 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 		{"global workflow-specific overrides default", nil, &Config{DefaultBackupAgent: "test", ReviewBackupAgent: "claude"}, "review", "claude"},
 		{"global default used when workflow not set", nil, &Config{DefaultBackupAgent: "test", ReviewBackupAgent: "claude"}, "fix", "test"},
 		{"repo backup_agent generic", M{"backup_agent": "gemini"}, nil, "review", "gemini"},
-		{"repo backup_agent generic for any workflow", M{"backup_agent": "gemini"}, nil, "refine", "gemini"},
 		{"repo workflow-specific overrides repo generic", M{"backup_agent": "codex", "review_backup_agent": "gemini"}, nil, "review", "gemini"},
 		{"repo generic overrides global workflow-specific", M{"backup_agent": "gemini"}, &Config{ReviewBackupAgent: "global"}, "review", "gemini"},
 		{"repo generic overrides global default", M{"backup_agent": "gemini"}, &Config{DefaultBackupAgent: "global"}, "review", "gemini"},
@@ -1952,7 +1938,6 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 
 		// Global backup model
 		{"global backup model only", nil, &Config{ReviewBackupModel: "gpt-4"}, "review", "gpt-4"},
-		{"global backup model for refine", nil, &Config{RefineBackupModel: "claude-3"}, "refine", "claude-3"},
 		{"global backup model for fix", nil, &Config{FixBackupModel: "o3-mini"}, "fix", "o3-mini"},
 		{"global backup model for security", nil, &Config{SecurityBackupModel: "gpt-4"}, "security", "gpt-4"},
 		{"global backup model for design", nil, &Config{DesignBackupModel: "claude-3"}, "design", "claude-3"},
@@ -1962,9 +1947,6 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 		{"repo backup model only", M{"review_backup_model": "gpt-4"}, nil, "review", "gpt-4"},
 
 		// Different workflows resolve independently
-		{"review backup model doesn't affect refine", M{"review_backup_model": "gpt-4"}, nil, "refine", ""},
-		{"each workflow has own backup model", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "review", "gpt-4"},
-		{"each workflow has own backup model - refine", M{"review_backup_model": "gpt-4", "refine_backup_model": "claude-3"}, nil, "refine", "claude-3"},
 
 		{"unknown workflow", M{"review_backup_model": "gpt-4"}, nil, "unknown", "gpt-4"},
 
@@ -1974,7 +1956,6 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 		{"global workflow-specific overrides default", nil, &Config{DefaultBackupModel: "gpt-4", ReviewBackupModel: "claude-3"}, "review", "claude-3"},
 		{"global default used when workflow not set", nil, &Config{DefaultBackupModel: "gpt-4", ReviewBackupModel: "claude-3"}, "fix", "gpt-4"},
 		{"repo backup_model generic", M{"backup_model": "repo-model"}, nil, "review", "repo-model"},
-		{"repo backup_model generic for any workflow", M{"backup_model": "repo-model"}, nil, "refine", "repo-model"},
 		{"repo workflow-specific overrides repo generic", M{"backup_model": "generic", "review_backup_model": "specific"}, nil, "review", "specific"},
 		{"repo generic overrides global workflow-specific", M{"backup_model": "repo"}, &Config{ReviewBackupModel: "global"}, "review", "repo"},
 		{"repo generic overrides global default", M{"backup_model": "repo"}, &Config{DefaultBackupModel: "global"}, "review", "repo"},
@@ -2257,14 +2238,6 @@ func TestRepoConfigValidateRejectsInvalidMinSeverity(t *testing.T) {
 		set  func(*RepoConfig)
 	}{
 		{
-			name: "fix", key: "fix_min_severity",
-			set: func(cfg *RepoConfig) { cfg.FixMinSeverity = "urgent" },
-		},
-		{
-			name: "refine", key: "refine_min_severity",
-			set: func(cfg *RepoConfig) { cfg.RefineMinSeverity = "urgent" },
-		},
-		{
 			name: "review", key: "review_min_severity",
 			set: func(cfg *RepoConfig) { cfg.ReviewMinSeverity = "urgent" },
 		},
@@ -2294,7 +2267,6 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 		set  func(*Config)
 	}{
 		{name: "review reasoning", key: "review_reasoning", set: func(cfg *Config) { cfg.ReviewReasoning = "urgent" }},
-		{name: "refine reasoning", key: "refine_reasoning", set: func(cfg *Config) { cfg.RefineReasoning = "urgent" }},
 		{name: "fix reasoning", key: "fix_reasoning", set: func(cfg *Config) { cfg.FixReasoning = "urgent" }},
 		{name: "classify reasoning", key: "classify_reasoning", set: func(cfg *Config) { cfg.ClassifyReasoning = "urgent" }},
 		{name: "analysis default reasoning", key: "analyze_reasoning", set: func(cfg *Config) { cfg.AnalyzeReasoning = "urgent" }},
@@ -2302,8 +2274,6 @@ func TestConfigValidateRejectsInvalidReasoningAndSeverity(t *testing.T) {
 			cfg.Analyze = map[string]AnalyzeConfig{"refactor": {Reasoning: "urgent"}}
 		}},
 		{name: "review severity", key: "review_min_severity", set: func(cfg *Config) { cfg.ReviewMinSeverity = "urgent" }},
-		{name: "refine severity", key: "refine_min_severity", set: func(cfg *Config) { cfg.RefineMinSeverity = "urgent" }},
-		{name: "fix severity", key: "fix_min_severity", set: func(cfg *Config) { cfg.FixMinSeverity = "urgent" }},
 		{name: "ci check reasoning", key: "ci.check_reasoning", set: func(cfg *Config) { cfg.CI.CheckReasoning = "invalid" }},
 		{name: "ci label reasoning", key: "ci.label_reasoning", set: func(cfg *Config) { cfg.CI.LabelReasoning = "invalid" }},
 		{name: "ci severity", key: "ci.min_severity", set: func(cfg *Config) { cfg.CI.MinSeverity = "urgent" }},
@@ -2357,7 +2327,6 @@ func TestRepoConfigValidateRejectsInvalidReasoning(t *testing.T) {
 		set  func(*RepoConfig)
 	}{
 		{name: "review", key: "review_reasoning", set: func(cfg *RepoConfig) { cfg.ReviewReasoning = "urgent" }},
-		{name: "refine", key: "refine_reasoning", set: func(cfg *RepoConfig) { cfg.RefineReasoning = "urgent" }},
 		{name: "fix", key: "fix_reasoning", set: func(cfg *RepoConfig) { cfg.FixReasoning = "urgent" }},
 		{name: "classify", key: "classify_reasoning", set: func(cfg *RepoConfig) { cfg.ClassifyReasoning = "urgent" }},
 		{name: "ci", key: "ci.reasoning", set: func(cfg *RepoConfig) { cfg.CI.Reasoning = "urgent" }},
@@ -2546,20 +2515,16 @@ func TestSaveGlobalPersistsBoolsSetBackToFalse(t *testing.T) {
 	testenv.SetDataDir(t)
 
 	cfg := &Config{HideClosedByDefault: true}
-	cfg.Advanced.TasksEnabled = true
 	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 	loaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.True(t, loaded.HideClosedByDefault)
-	assert.True(t, loaded.Advanced.TasksEnabled)
 
 	loaded.HideClosedByDefault = false
-	loaded.Advanced.TasksEnabled = false
 	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), loaded))
 	reloaded, err := LoadGlobal()
 	require.NoError(t, err)
 	assert.False(t, reloaded.HideClosedByDefault)
-	assert.False(t, reloaded.Advanced.TasksEnabled)
 }
 
 func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
@@ -2569,7 +2534,6 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 	cfg.DefaultAgent = "claude-code"
 	cfg.HideClosedByDefault = true
 	cfg.MouseEnabled = false
-	cfg.Advanced.TasksEnabled = true
 	require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
 
 	data, err := os.ReadFile(GlobalConfigPath())
@@ -2579,7 +2543,6 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 		"default_agent = 'claude-code'",
 		"# Hide closed reviews by default in the TUI queue.\nhide_closed_by_default = true",
 		"# Enable mouse support in the TUI.\nmouse_enabled = false",
-		"[advanced]\n# Enable the advanced Tasks workflow in the TUI.\ntasks_enabled = true",
 		"max_workers = 4",
 	} {
 		require.Contains(t, got, want, "saved config missing documented setting %q:\n%s", want, got)
@@ -3053,10 +3016,6 @@ func TestResolveMinSeverity(t *testing.T) {
 		})
 	}
 
-	runTests(t, "Fix", ResolveFixMinSeverity, "fix_min_severity",
-		func(v string) *Config { return &Config{FixMinSeverity: v} })
-	runTests(t, "Refine", ResolveRefineMinSeverity, "refine_min_severity",
-		func(v string) *Config { return &Config{RefineMinSeverity: v} })
 	runTests(t, "Review", ResolveReviewMinSeverity, "review_min_severity",
 		func(v string) *Config { return &Config{ReviewMinSeverity: v} })
 }
@@ -3257,35 +3216,6 @@ func TestValidateFixCommitIdentity(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestSeverityInstruction(t *testing.T) {
-	tests := []struct {
-		name        string
-		minSeverity string
-		wantEmpty   bool
-		wantSubstr  string
-	}{
-		{name: "empty returns empty", minSeverity: "", wantEmpty: true},
-		{name: "low returns empty", minSeverity: "low", wantEmpty: true},
-		{name: "unknown returns empty", minSeverity: "bogus", wantEmpty: true},
-		{name: "medium", minSeverity: "medium", wantSubstr: "Medium, High, and Critical"},
-		{name: "high", minSeverity: "high", wantSubstr: "High and Critical"},
-		{name: "critical", minSeverity: "critical", wantSubstr: "Only include Critical"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := SeverityInstruction(tt.minSeverity)
-			if tt.wantEmpty {
-				assert.Empty(t, got, "SeverityInstruction(%q) = %q, want empty", tt.minSeverity, got)
-				return
-			}
-			require.NotEmpty(t, got, "SeverityInstruction(%q) = empty, want non-empty", tt.minSeverity)
-			assert.Contains(t, got, tt.wantSubstr, "SeverityInstruction(%q) = %q, missing %q", tt.minSeverity, got, tt.wantSubstr)
-			assert.Contains(t, got, SeverityThresholdMarker, "SeverityInstruction(%q) missing threshold marker %q", tt.minSeverity, SeverityThresholdMarker)
 		})
 	}
 }
@@ -4003,6 +3933,26 @@ func TestResolveIsolateReviews(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newTempRepo(t, tc.repo)
 			assert.Equal(t, tc.want, ResolveIsolateReviews(dir, tc.global))
+		})
+	}
+}
+
+func TestResolveReviewAvoidAuthorAgent(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name   string
+		global *Config
+		repo   *RepoConfig
+		want   bool
+	}{
+		{name: "nil defaults"},
+		{name: "defaults", global: DefaultConfig(), repo: &RepoConfig{}},
+		{name: "global true", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{}, want: true},
+		{name: "repo true", global: &Config{}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &on}, want: true},
+		{name: "repo false wins", global: &Config{ReviewAvoidAuthorAgent: true}, repo: &RepoConfig{ReviewAvoidAuthorAgent: &off}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ResolveReviewAvoidAuthorAgentFromConfig(tc.repo, tc.global))
 		})
 	}
 }

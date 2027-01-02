@@ -11,6 +11,8 @@ import (
 	"log"
 	"slices"
 	"strings"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 const (
@@ -283,11 +285,6 @@ func (a *GrokAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(args, " ")
 }
 
-// PlanningCommandLine returns Grok's representative read-only planning command.
-func (a *GrokAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.buildPlanningArgs(""), " ")
-}
-
 // errGrokSandboxRefused marks a Grok run that exited before doing any
 // work because Grok could not apply the requested sandbox profile.
 var errGrokSandboxRefused = errors.New("grok refused to start its sandbox")
@@ -482,13 +479,13 @@ func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.
 		args = a.buildArgs(effectiveAgentic(ctx, a.Agentic), promptPath)
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "grok",
 		Command: a.Command,
 		Args:    args,
 		Dir:     repoPath,
 		Output:  output,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			if sw == nil {
 				return parseGrokStreamingJSON(r, nil)
 			}
@@ -501,7 +498,7 @@ func (a *GrokAgent) run(ctx context.Context, repoPath, prompt string, output io.
 
 	if runResult.WaitErr != nil {
 		return "", a.wrapSandboxRefusal(ctx,
-			formatStreamingCLIWaitError("grok", runResult, runResult.Stderr),
+			launch.FormatStreamingCLIWaitError("grok", runResult, runResult.Stderr),
 			runResult.Stderr,
 		)
 	}
@@ -679,7 +676,7 @@ func (a *GrokAgent) runSchemaOnce(
 		args = append(args, "--prompt-file", promptPath)
 	}
 
-	res := runBufferedCLI(ctx, bufferedCLISpec{
+	res := launch.RunBufferedCLI(ctx, launch.BufferedCLISpec{
 		Command:      a.Command,
 		Args:         args,
 		Dir:          repoPath,

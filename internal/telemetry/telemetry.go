@@ -43,6 +43,8 @@ const (
 	EventSearchEmpty        = "search_empty"
 	EventAgentActive        = "agent_active"
 	EventAgentCallCount     = "agent_call_count"
+	EventBetaNoticeShown    = "beta_notice_shown"
+	EventBetaNoticeClicked  = "beta_notice_clicked"
 	PropertyCallCountBucket = "call_count_bucket"
 
 	PropertyScreen = "screen"
@@ -146,6 +148,8 @@ func allowedEventOptions() []posthog.Option {
 	actionSurface := posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI, SurfaceCLI))
 	return []posthog.Option{
 		posthog.WithAllowedEvent(EventSetupFinished),
+		posthog.WithAllowedEvent(EventBetaNoticeShown),
+		posthog.WithAllowedEvent(EventBetaNoticeClicked),
 		posthog.WithAllowedEvent(EventReviewViewed, actionSurface),
 		posthog.WithAllowedEvent(EventFindingFixed, posthog.RequireProperty(PropertySurface, posthog.AllowStringValues(SurfaceTUI, SurfaceCLI))),
 		posthog.WithAllowedEvent(EventReviewClosed, actionSurface),
@@ -216,7 +220,7 @@ func DurationBucket(elapsed time.Duration) string {
 // events carry no install age.
 func loadOrCreateInstall(database *storage.DB) (string, time.Time, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	id, err := database.GetOrCreateSyncStateValueWith(installIDMetadataKey, randomInstallID,
+	id, err := storage.GetOrCreateSyncStateValueWith(database, installIDMetadataKey, randomInstallID,
 		map[string]string{installedAtKey: now})
 	if err != nil {
 		return "", time.Time{}, err

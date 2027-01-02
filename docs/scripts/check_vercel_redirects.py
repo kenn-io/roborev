@@ -28,6 +28,18 @@ LEGACY_PERMANENT = {
     "/integrations/git-worktrees/": "/docs/guides/repository-management/",
 }
 
+# Pages for removed features.
+REMOVED_PERMANENT = {
+    "/guides/auto-fixing/": "/docs/guides/agent-skills/",
+    "/guides/auto-fixing.md": "/docs/guides/agent-skills.md",
+    "/docs/guides/auto-fixing/": "/docs/guides/agent-skills/",
+    "/docs/guides/auto-fixing.md": "/docs/guides/agent-skills.md",
+    "/advanced/background-tasks/": "/docs/guides/agent-skills/",
+    "/advanced/background-tasks.md": "/docs/guides/agent-skills.md",
+    "/docs/advanced/background-tasks/": "/docs/guides/agent-skills/",
+    "/docs/advanced/background-tasks.md": "/docs/guides/agent-skills.md",
+}
+
 # Hydrated media used to be served from the site root; the README, older
 # release binaries, and external links still point there.
 ASSET_PERMANENT = {
@@ -58,7 +70,7 @@ def docs_tier_redirects() -> dict[str, str]:
 
 
 def expected_permanent() -> dict[str, str]:
-    return {**LEGACY_PERMANENT, **ASSET_PERMANENT, **docs_tier_redirects()}
+    return {**LEGACY_PERMANENT, **REMOVED_PERMANENT, **ASSET_PERMANENT, **docs_tier_redirects()}
 
 
 def render_vercel_json() -> str:

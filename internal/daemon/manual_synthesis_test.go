@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/events"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
+	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -20,7 +23,7 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-func enqueueHeldPanel(t *testing.T, server *Server) PanelEnqueueResponse {
+func enqueueHeldPanel(t *testing.T, server *Server) daemonapi.PanelEnqueueResponse {
 	t.Helper()
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", panelTOML)
@@ -30,7 +33,7 @@ func enqueueHeldPanel(t *testing.T, server *Server) PanelEnqueueResponse {
 		"repo_path": repo.Path(), "git_ref": "HEAD", "panel": "trio", "hold_synthesis": true,
 	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	var panel PanelEnqueueResponse
+	var panel daemonapi.PanelEnqueueResponse
 	testutil.DecodeJSON(t, w, &panel)
 	return panel
 }
@@ -44,19 +47,19 @@ func requestSynthesis(t *testing.T, server *Server, run uuid.UUID) *httptest.Res
 	return w
 }
 
-func finishHeldMembers(t *testing.T, server *Server, panel PanelEnqueueResponse) {
+func finishHeldMembers(t *testing.T, server *Server, panel daemonapi.PanelEnqueueResponse) {
 	t.Helper()
 	for range panel.MemberJobIDs {
-		job, err := server.db.ClaimJob(testWorkerID)
+		job, err := server.db.ClaimJob(jobtest.TestWorkerID)
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		require.Equal(t, storage.PanelRoleMember, job.PanelRole)
-		server.workerPool.processJob(testWorkerID, job)
+		server.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 		finished, err := server.db.GetJobByID(job.ID)
 		require.NoError(t, err)
 		require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
 	}
-	job, err := server.db.ClaimJob(testWorkerID)
+	job, err := server.db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "member completion must not release held synthesis")
 }
@@ -74,10 +77,10 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 	reopened, err := storage.Open(filepath.Join(dir, "test.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	restarted := newServerWithLogs(reopened, config.DefaultConfig(), "", events.NewMemoryErrorLog(), events.NewMemoryActivityLog())
 	t.Cleanup(func() { require.NoError(t, restarted.Close()) })
 	restarted.sweepStuckPanels(t.Context())
-	job, err := reopened.ClaimJob(testWorkerID)
+	job, err := reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job, "the recovery sweep must preserve the hold")
 
@@ -94,35 +97,35 @@ func TestManualSynthesisSurvivesRestartAndStartsOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	job, err = reopened.ClaimJob(testWorkerID)
+	job, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	require.Equal(t, panel.ID, job.ID)
 	none, err := reopened.ClaimJob("another-worker")
 	require.NoError(t, err)
 	assert.Nil(t, none)
-	restarted.workerPool.processJob(testWorkerID, job)
+	restarted.workerPool.ProcessJob(jobtest.TestWorkerID, job)
 	finished, err := reopened.GetJobByID(panel.ID)
 	require.NoError(t, err)
 	require.Equal(t, storage.JobStatusDone, finished.Status, finished.Error)
 	w := requestSynthesis(t, restarted, panel.PanelRunUUID)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	none, err = reopened.ClaimJob(testWorkerID)
+	none, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, none, "replaying the request must not rerun synthesis")
 
-	rerun, err := restarted.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: panel.ID}})
+	rerun, err := restarted.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: panel.ID}})
 	require.NoError(t, err)
 	members, err := reopened.GetPanelMembers(*rerun.Body.RunUUID)
 	require.NoError(t, err)
-	next := PanelEnqueueResponse{PanelRunUUID: *rerun.Body.RunUUID}
+	next := daemonapi.PanelEnqueueResponse{PanelRunUUID: *rerun.Body.RunUUID}
 	for _, member := range members {
 		next.MemberJobIDs = append(next.MemberJobIDs, member.ID)
 	}
 	finishHeldMembers(t, restarted, next)
 	w = requestSynthesis(t, restarted, next.PanelRunUUID)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	job, err = reopened.ClaimJob(testWorkerID)
+	job, err = reopened.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	assert.Equal(t, rerun.Body.JobID, job.ID)
@@ -137,7 +140,7 @@ func TestManualSynthesisDoesNotReviveCanceledPanel(t *testing.T) {
 	w = requestSynthesis(t, server, panel.PanelRunUUID)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	server.sweepStuckPanels(t.Context())
-	job, err := db.ClaimJob(testWorkerID)
+	job, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	assert.Nil(t, job)
 	w = requestSynthesis(t, server, uuid.New())
@@ -175,7 +178,7 @@ func TestHoldSynthesisRejectsInsightsWithoutCreatingJob(t *testing.T) {
 	before := countJobs()
 
 	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
 		RepoPath:      repoDir,
 		GitRef:        "insights",
 		Branch:        "main",

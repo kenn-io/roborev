@@ -24,9 +24,11 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/jobcost"
+	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/update"
@@ -55,7 +57,7 @@ func (m model) tickInterval() time.Duration {
 type jobsPageResult struct {
 	Jobs    []storage.ReviewJob `json:"jobs"`
 	HasMore bool                `json:"has_more"`
-	Stats   storage.JobStats    `json:"stats"`
+	Stats   listing.JobStats    `json:"stats"`
 }
 
 type repoListResult struct {
@@ -231,7 +233,7 @@ func (m model) fetchJobs() tea.Cmd {
 			params.Set("closed", "false")
 		}
 
-		// Exclude fix jobs — they belong in the Tasks view, not the queue
+		// Fix jobs saved by older releases are not reviews
 		params.Set("exclude_job_type", "fix")
 
 		// Metadata-only rows: completed jobs' prompts are never rendered
@@ -330,7 +332,7 @@ func (m model) fetchCost() tea.Cmd {
 		if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
 			return costMsg{cost: nil, seq: seq}
 		}
-		var c storage.CostAggregate
+		var c jobcost.CostAggregate
 		if err := decodeAPIBody(resp.Body, &c); err != nil {
 			return costMsg{cost: nil, seq: seq}
 		}
@@ -402,7 +404,7 @@ func (m model) reportAppOpened() tea.Cmd {
 	if !m.telemetryEnabled {
 		return nil
 	}
-	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	client, url := m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath
 	return func() tea.Msg {
 		m.telemetryGate.PostAppOpened(m.apiContext(), client, url, telemetry.SurfaceTUI)
 		return nil
@@ -422,7 +424,7 @@ func (m model) reportSessionEnded(elapsed time.Duration) {
 	var sends telemetry.SendGroup
 	sends.Go(func() {
 		defer cancel()
-		m.telemetryGate.PostSessionEnded(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, telemetry.SurfaceTUI, elapsed)
+		m.telemetryGate.PostSessionEnded(ctx, m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath, telemetry.SurfaceTUI, elapsed)
 	})
 	sends.Wait(telemetry.ExitWaitLimit)
 }
@@ -446,7 +448,7 @@ func (m model) postScreen(screen string) tea.Cmd {
 	if !m.telemetryEnabled {
 		return nil
 	}
-	client, url := m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath
+	client, url := m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath
 	day := time.Now().UTC().Format(time.DateOnly)
 	return func() tea.Msg {
 		err := m.telemetryGate.PostScreenViewed(m.apiContext(), client, url, screen, telemetry.SurfaceTUI)
@@ -471,7 +473,7 @@ func (m model) fetchReleaseNotes() tea.Cmd {
 				"fetch release notes: %s", readErrorBody(resp.Body, resp.Status),
 			)}
 		}
-		var result daemon.ReleaseNotesResponse
+		var result daemonapi.ReleaseNotesResponse
 		if err := json.UnmarshalRead(io.LimitReader(resp.Body, 2<<20), &result); err != nil {
 			return releaseNotesErrMsg{err: fmt.Errorf("decode release notes: %w", err)}
 		}
@@ -483,7 +485,7 @@ func (m model) fetchReleaseNotes() tea.Cmd {
 // This is called after consecutive connection failures to handle daemon restarts.
 func (m model) tryReconnect() tea.Cmd {
 	return func() tea.Msg {
-		info, err := daemon.GetAnyRunningDaemon()
+		info, err := daemonapi.GetAnyRunningDaemon()
 		if err != nil {
 			return reconnectMsg{err: err}
 		}
@@ -798,29 +800,6 @@ func (m model) loadResponses(jobID int64, review *storage.Review) []storage.Resp
 	return responses
 }
 
-func (m model) loadPatch(jobID int64) (string, error) {
-	jobIDParam := strconv.FormatInt(jobID, 10)
-	resp, err := m.api.GetJobPatchWithResponse(
-		m.apiContext(),
-		&daemonclient.GetJobPatchRequestOptions{Query: &daemonclient.GetJobPatchQuery{JobID: &jobIDParam}},
-	)
-	if err != nil && resp == nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, resp.Body)
-		if errors.Is(err, errNotFound) {
-			return "", fmt.Errorf("no patch available")
-		}
-		return "", fmt.Errorf("fetch patch: %w", err)
-	}
-	patch := string(resp.Body)
-	if patch == "" {
-		return "", fmt.Errorf("empty patch")
-	}
-	return patch, nil
-}
-
 func (m model) loadComments(
 	query *daemonclient.ListCommentsQuery,
 	out any,
@@ -863,22 +842,6 @@ func (m model) fetchFailedJobComments(jobID int64, seq uint64) tea.Cmd {
 		}
 		return failedCommentsMsg{jobID: jobID, responses: result.Responses, seq: seq}
 	}
-}
-
-func (m model) loadJob(jobID int64) (*storage.ReviewJob, error) {
-	params := neturl.Values{}
-	params.Set("id", fmt.Sprintf("%d", jobID))
-
-	result, err := m.loadJobsPage(params)
-	if err != nil {
-		return nil, fmt.Errorf("fetch job: %w", err)
-	}
-	for i := range result.Jobs {
-		if result.Jobs[i].ID == jobID {
-			return &result.Jobs[i], nil
-		}
-	}
-	return nil, fmt.Errorf("job %d not found", jobID)
 }
 
 // dispatchReviewFetch is the ONE entry point for an ordinary (non-follow)
@@ -987,7 +950,7 @@ func (m model) fetchReview(jobID int64, fetchSeq uint64) tea.Cmd {
 		if err != nil {
 			// Typed, not the generic errMsg:
 			// jobID/gen/fetchSeq let handleReviewErrMsg resolve
-			// pendingReviewOpenJobID/the pending fix panel for THIS job on a
+			// pendingReviewOpenJobID for THIS job on a
 			// genuine failure, the same way handleReviewFollowErrMsg already
 			// does for a follow's failure. fetchReviewFollow below re-tags
 			// this into reviewFollowErrMsg for its own wrapped call.
@@ -1097,7 +1060,7 @@ func (m model) fetchReviewForPrompt(jobID int64, promptSeq uint64) tea.Cmd {
 
 // fetchPanelMembers loads a panel run's member rows via GET /api/jobs?panel_run.
 // The generated client has no panel_run param, so this issues a raw request like
-// fetchJobLog (and show.go's fetchPanelRun). The endpoint returns the full
+// fetchJobLog (and jobs/show.go's fetchPanelRun). The endpoint returns the full
 // run (members + synthesis); keep only members, sorted by member index. On error
 // the msg carries err and the handler leaves the panel uncached so a later
 // expand retries.
@@ -1497,57 +1460,6 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 	}
 }
 
-func (m model) fetchPatch(jobID int64) tea.Cmd {
-	return func() tea.Msg {
-		patch, err := m.loadPatch(jobID)
-		if err != nil {
-			return patchMsg{jobID: jobID, err: err}
-		}
-		return patchMsg{jobID: jobID, patch: patch}
-	}
-}
-
-// fetchFixJobs fetches fix jobs from the daemon.
-func (m model) fetchFixJobs() tea.Cmd {
-	gen := m.fetchGen
-	return func() tea.Msg {
-		params := neturl.Values{}
-		params.Set("job_type", "fix")
-		params.Set("limit", "200")
-		params.Set("omit_stats", "true")
-		params.Set("omit_prompt", "true")
-
-		result, err := m.loadJobsPage(params)
-		if err != nil {
-			return fixJobsMsg{err: err, gen: gen}
-		}
-		return fixJobsMsg{jobs: result.Jobs, gen: gen}
-	}
-}
-
-// startFetchFixJobs dispatches fetchFixJobs if no fix-jobs fetch is already
-// in flight, and sets the loadingFixJobs flag. Returns nil if skipped.
-func (m *model) startFetchFixJobs() tea.Cmd {
-	if m.loadingFixJobs {
-		return nil
-	}
-	m.loadingFixJobs = true
-	return m.fetchFixJobs()
-}
-
-// requestFetchFixJobs is like startFetchFixJobs but for handlers that follow
-// state-mutating operations (fix enqueue, patch apply). If a fetch is already
-// in flight, it marks the current data as stale so handleFixJobsMsg will
-// dispatch a follow-up fetch when the in-flight one returns.
-func (m *model) requestFetchFixJobs() tea.Cmd {
-	if m.loadingFixJobs {
-		m.fixJobsStale = true
-		return nil
-	}
-	m.loadingFixJobs = true
-	return m.fetchFixJobs()
-}
-
 func (m model) reportAction(event string, props map[string]any) tea.Cmd {
 	if !m.telemetryEnabled {
 		return nil
@@ -1560,7 +1472,7 @@ func (m model) reportAction(event string, props map[string]any) tea.Cmd {
 			props = make(map[string]any)
 		}
 		props[telemetry.PropertySurface] = telemetry.SurfaceTUI
-		_, err := m.telemetryGate.PostEvent(ctx, m.client, m.endpoint.BaseURL()+daemon.TelemetryEventsPath, event, props)
+		_, err := m.telemetryGate.PostEvent(ctx, m.client, m.endpoint.BaseURL()+daemonapi.TelemetryEventsPath, event, props)
 		if event == telemetry.EventReviewViewed {
 			return screenDeliveryMsg{day: day, err: err}
 		}

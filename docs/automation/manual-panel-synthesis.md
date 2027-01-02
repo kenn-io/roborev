@@ -60,10 +60,27 @@ insights job, or a goal review. It does not supply panel policy: the panel's
 normal configuration still applies. Without `hold_synthesis`, panels synthesize
 automatically as before, including CI and post-commit panels.
 
+## Get the pull request comment
+
+To post a finished panel yourself, call
+`GET /api/panel/comment?panel_run=<panel_run_uuid>`. The `comment` field holds
+the Markdown that the CI poller writes: the reviewed commit, a verdict line,
+findings at or above the synthesis `min_severity`, and the reviewers. Nits and
+unlikely findings are folded. If synthesis failed or was skipped, the comment
+shows each reviewer's result or skip reason instead.
+
+Post the text unchanged. It starts with the hidden marker that identifies
+RoboRev's comments and is cut to fit GitHub's length limit.
+
+RoboRev does not post this comment or change the panel. The poller's comment
+settings, such as `comment_max_findings`, do not apply. The route returns
+`409 Conflict` until synthesis finishes, `410 Gone` for a canceled panel, and
+`404 Not Found` for an unknown panel.
+
 ## Supply a panel through the API
 
-To choose every reviewer's prompt and policy without editing `.roborev.toml`,
-send a complete panel to `POST /api/panel/enqueue`:
+To choose every reviewer and its policy without editing `.roborev.toml`, send a
+complete panel to `POST /api/panel/enqueue`:
 
 ```json
 {
@@ -72,9 +89,9 @@ send a complete panel to `POST /api/panel/enqueue`:
   "hold_synthesis": true,
   "members": [
     {
-      "name": "correctness",
+      "name": "security",
       "agent": "codex",
-      "review_prompt": "Review this range for correctness. Inspect the diff with git.",
+      "review_type": "security",
       "review_settings": {}
     },
     {
@@ -96,23 +113,47 @@ returns `201 Created` with the same panel UUID, member job IDs, and synthesis
 job as a configured panel. Use the result, cancellation, and synthesis endpoints
 above. Go callers use `EnqueueSuppliedPanel` through `pkg/client`.
 
-Every member needs a unique `name`, an `agent`, a nonempty `review_prompt`, and
-`review_settings`. An empty settings object opts out of repository policy; it
-does not inherit the checkout's exclusions or tool configuration. The
+Every member needs a unique `name`, an `agent`, and `review_settings`. An empty
+settings object opts out of repository policy; it does not inherit the
+checkout's exclusions or tool configuration. The
 [supplied review settings](supplied-review-prompts.md#execution-settings)
-describe the fields and prompt placeholders. Include the review instructions and
-discussion context the agent needs. All supplied members vote in synthesis.
+describe the fields and prompt placeholders. All supplied members vote in
+synthesis.
 
-Each member can also set `model`, `provider`, `reasoning`, `review_type`, and
-`min_severity`. Synthesis accepts `model`, `provider`, `reasoning`,
-`instructions`, `tools`, `backup_agent`, `backup_model`, `min_severity`, and
-`check`. Omitted execution choices resolve from the daemon's review
-configuration at enqueue time: members use their `review_type`, and synthesis
-uses the default review type's model and reasoning, not `synthesis_model` or
-`synthesis_reasoning`. Send explicit values to choose them independently of
-those defaults. Empty backup choices stay empty; local backup settings cannot
-fill them. A supplied synthesis tool policy must be supported by both its
-primary and backup agents, just as for members.
+A member without a `review_prompt` gets the prompt RoboRev builds for its
+`review_type`: the built-in review instructions, commit messages, and the diff,
+minus the member's `exclude_patterns`. Add project guidelines, pull request
+text, and discussion for those prompts with `context`:
+
+```json
+"context": {
+  "guidelines": "Public functions need doc comments.",
+  "pull_request": { "title": "Export files", "description": "Saves every file." },
+  "additional": "## Discussion\n\nThe maintainer asked for streaming writes."
+}
+```
+
+RoboRev reads none of this from the repository or the daemon's configuration.
+`pull_request` appears only when `git_ref` is a range. If an agent cannot read
+the whole change, RoboRev replaces that member with reviews of parts of the
+diff, split by file. The original member job is then `skipped`, and
+`GET /api/jobs?panel_run=<panel_run_uuid>` lists the parts. Custom review types
+need a `review_prompt`.
+
+A `review_prompt` replaces all of that, so include the instructions, discussion,
+and diff-reading directions the agent needs. RoboRev never splits it. Use
+`instructions` to add reviewer instructions to the end of either prompt.
+
+Each member can also set `instructions`, `model`, `provider`, `reasoning`,
+`review_type`, and `min_severity`. Synthesis accepts `model`, `provider`,
+`reasoning`, `instructions`, `tools`, `backup_agent`, `backup_model`,
+`min_severity`, and `check`. Omitted execution choices resolve from the daemon's
+review configuration at enqueue time: members use their `review_type`, and
+synthesis uses the default review type's model and reasoning, not
+`synthesis_model` or `synthesis_reasoning`. Send explicit values to choose them
+independently of those defaults. Empty backup choices stay empty; local backup
+settings cannot fill them. A supplied synthesis tool policy must be supported by
+both its primary and backup agents, just as for members.
 
 RoboRev resolves the commit or range once for the whole panel. Members and
 synthesis run in fresh checkouts of that head. Branch labels are inferred from

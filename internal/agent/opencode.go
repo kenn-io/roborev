@@ -8,14 +8,16 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/roborev/internal/agent/launch"
 )
 
 var openCodeDriver = &cliDriver{
 	name:           "opencode",
 	defaultCommand: "opencode",
-	commandLine: func(a *cliAgent, _, planning bool) string {
+	commandLine: func(a *cliAgent, agentic bool) string {
 		args := openCodeBuildArgs(a)
-		if planning {
+		if !agentic {
 			args = append(args, "--agent", "plan")
 		}
 		return a.Command + " " + strings.Join(args, " ")
@@ -46,11 +48,11 @@ func openCodeReview(
 	output io.Writer,
 ) (string, error) {
 	args := openCodeBuildArgs(a)
-	if planningReadOnly(ctx) {
+	if !effectiveAgentic(ctx, a.Agentic) {
 		args = append(args, "--agent", "plan")
 	}
 
-	runResult, runErr := runStreamingCLI(ctx, streamingCLISpec{
+	runResult, runErr := launch.RunStreamingCLI(ctx, launch.StreamingCLISpec{
 		Name:    "opencode",
 		Command: a.Command,
 		Args:    args,
@@ -60,8 +62,8 @@ func openCodeReview(
 		// opencode prints sqlite-migration progress to stderr
 		// on every invocation, drowning the live log with
 		// noise. Skip stderr streaming; the full stderr is
-		// still captured by runStreamingCLI and surfaced via
-		// formatDetailedCLIWaitError on non-zero exit.
+		// still captured by RunStreamingCLI and surfaced via
+		// FormatDetailedCLIWaitError on non-zero exit.
 		StreamStderr: false,
 		DrainStdout:  true,
 		Parse:        parseOpenCodeJSON,
@@ -71,7 +73,7 @@ func openCodeReview(
 	}
 
 	if runResult.WaitErr != nil {
-		return "", formatDetailedCLIWaitError(runResult, detailedCLIWaitErrorOptions{
+		return "", launch.FormatDetailedCLIWaitError(runResult, launch.DetailedCLIWaitErrorOptions{
 			AgentName:     "opencode",
 			Stderr:        runResult.Stderr,
 			PartialOutput: runResult.Result,
@@ -104,7 +106,7 @@ type opencodePart struct {
 // raw lines to the output writer (for live rendering + log capture),
 // and extracts the final result text from "text" events.
 func parseOpenCodeJSON(
-	r io.Reader, sw *syncWriter,
+	r io.Reader, sw *launch.SyncWriter,
 ) (string, error) {
 	textParts := newTrailingReviewText()
 

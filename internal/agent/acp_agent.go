@@ -10,7 +10,9 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"go.kenn.io/kit/agentcli"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
@@ -113,16 +115,6 @@ func (a *ACPAgent) CommandName() string {
 
 func (a *ACPAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(a.Args, " ")
-}
-
-// PlanningCommandLine describes the ACP mode negotiated for a read-only plan.
-func (a *ACPAgent) PlanningCommandLine() string {
-	planningAgent := a.withPlanningMode()
-	commandLine := planningAgent.CommandLine()
-	if planningAgent.Mode == "" {
-		return commandLine + " (ACP mode negotiation disabled)"
-	}
-	return fmt.Sprintf("%s (ACP mode: %s)", commandLine, planningAgent.Mode)
 }
 
 func (a *ACPAgent) WithReasoning(level ReasoningLevel) Agent {
@@ -228,7 +220,7 @@ func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string, info *acp.Im
 	if info != nil && info.Name == "Antigravity ACP Server" && !a.mutatingOperationsAllowed() {
 		notice = "\n\n" + readOnlyReviewNotice
 	}
-	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
+	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, agentcli.EscapeClaudeMentions(prompt))
 }
 
 func (a *ACPAgent) withPlanningMode() *ACPAgent {
@@ -251,14 +243,14 @@ func (a *ACPAgent) runPrompt(
 	// Build the command with arguments
 	cmd := procutil.CommandContext(ctx, a.Command, a.Args...)
 	procutil.HideConsole(cmd)
-	// ACP agents do not go through configureSubprocess, so strip forge
-	// credentials here too (see forge_env.go). There is no opt-out, so log
+	// ACP agents do not go through ConfigureSubprocess, so strip forge
+	// credentials here too (see launch/forge_env.go). There is no opt-out, so log
 	// what was removed to keep a resulting auth failure diagnosable.
-	cmd.Env = append(StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command), hookSuppressEnvEntry)
-	if isCIReview(ctx) {
-		cmd.Env = ciReviewEnv(cmd.Env, ciReviewDir(ctx), repoPath)
+	cmd.Env = append(launch.StripUntrustedEnvLogged(cmd.Environ(), "acp agent "+a.Command), launch.HookSuppressEnvEntry)
+	if launch.IsCIReview(ctx) {
+		cmd.Env = launch.CIReviewEnv(cmd.Env, launch.CIReviewDir(ctx), repoPath)
 	}
-	cmd.Env = untrustedCheckoutEnv(ctx, cmd.Env)
+	cmd.Env = launch.UntrustedCheckoutEnv(ctx, cmd.Env)
 
 	// Keep the agent's stderr so a crash or startup failure explains itself
 	// instead of surfacing only as a closed ACP connection. This defer runs
@@ -267,7 +259,7 @@ func (a *ACPAgent) runPrompt(
 	// that inherited stderr from holding that wait open.
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	cmd.WaitDelay = streamingCLIWaitDelay
+	cmd.WaitDelay = launch.StreamingCLIWaitDelay
 	defer func() {
 		if msg := strings.TrimSpace(stderr.String()); err != nil && msg != "" {
 			err = fmt.Errorf("%w\nstderr: %s", err, msg)
@@ -330,7 +322,7 @@ func (a *ACPAgent) runPrompt(
 	// Defer cleanup in proper order: terminals -> pipes -> process
 	// Create a client that handles agent responses
 	client := &acpClient{
-		ciReviewDir:    ciReviewDir(ctx),
+		ciReviewDir:    launch.CIReviewDir(ctx),
 		agent:          a,
 		output:         output,
 		result:         &bytes.Buffer{},

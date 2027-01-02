@@ -1,7 +1,6 @@
 package main_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cli "go.kenn.io/roborev/cmd/roborev"
+	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/internal/repopath"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -34,7 +34,7 @@ func TestRepoLinkedWorktreePaths(t *testing.T) {
 	require.NoError(t, err)
 	sub := filepath.Join(canonical, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
-	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("identifier") == sub {
 				w.WriteHeader(http.StatusNotFound)
@@ -88,7 +88,7 @@ func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 	worktree := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", worktree)
 	t.Chdir(worktree)
-	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			t.Error("unexpected repository lookup")
 			w.WriteHeader(http.StatusNotFound)
@@ -157,14 +157,14 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 	require.NoError(t, os.Mkdir("src", 0o755))
 	for _, name := range []string{"src", filepath.Join(dir, "project.git")} {
 		t.Run(name, func(t *testing.T) {
-			cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": testutil.RegisteredPath("unused", ""),
 				"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, name, r.URL.Query().Get("repo"))
-					cli.WriteSearchResponse(t, w, cli.EmptySearchResponse("issues", "lexical"))
+					clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("issues", "lexical"))
 				},
 			}})
-			_, _, err := cli.ExecuteSearchCmd(t, "--repo", name, "issues")
+			err := clitest.RunCLI(t, cli.NewRootCmd(), "search", "--repo", name, "issues").Err
 			require.NoError(t, err)
 		})
 	}
@@ -201,7 +201,7 @@ func TestRepoFilterCheckout(t *testing.T) {
 					t.Skip(err)
 				}
 			}
-			cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
 					for i, path := range tc.registered {
@@ -240,11 +240,11 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	t.Chdir(linked)
 
 	var named bool
-	cli.NewMockDaemon(t, cli.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{
 			"/api/search": func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, repo.Dir, r.URL.Query().Get("repo"))
-				cli.WriteSearchResponse(t, w, cli.EmptySearchResponse("issues", "lexical"))
+				clitest.WriteSearchResponse(t, w, clitest.EmptySearchResponse("issues", "lexical"))
 			},
 			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 				path := r.URL.Query().Get("identifier")
@@ -264,7 +264,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 			},
 		},
 	})
-	_, _, err = cli.ExecuteSearchCmd(t, "--repo", ".", "issues")
+	err = clitest.RunCLI(t, cli.NewRootCmd(), "search", "--repo", ".", "issues").Err
 	require.NoError(t, err)
 	for _, path := range []string{src, linked} {
 		cmd := cli.RepoCmd()
@@ -290,7 +290,7 @@ func TestRepoDeleteRedirectedBarePath(t *testing.T) {
 	if err := os.Symlink(root, old); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Query().Get("identifier") {
 			case old:
@@ -320,7 +320,7 @@ func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	nested := filepath.Join(linked, "component")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(nested)
-	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Query().Get("identifier")
 			if path == linked {
@@ -374,7 +374,7 @@ func TestRepoNestedStoredPath(t *testing.T) {
 				t.Errorf("unexpected mutation: %s", r.URL.Path)
 				w.WriteHeader(http.StatusBadRequest)
 			}
-			cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 				"/api/repos/move":   unexpected,
 				"/api/repos/delete": unexpected,
 				"/api/repos/merge":  unexpected,
@@ -419,46 +419,6 @@ func TestRepoNestedStoredPath(t *testing.T) {
 	}
 }
 
-func TestDoctorExplicitRepo(t *testing.T) {
-	repo := testutil.NewGitRepo(t)
-	outside := t.TempDir()
-	for _, path := range []string{outside, filepath.Join(repo.Root, "missing")} {
-		root := cli.NewRootCmd()
-		var stderr, stdout bytes.Buffer
-		root.SetErr(&stderr)
-		root.SetOut(&stdout)
-		require.Equal(t, 4, cli.ExecuteCLI(root, []string{"doctor", "--json", "--repo", path}), stderr.String())
-		assert.Empty(t, stdout.String())
-		var failure struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure))
-		assert.Contains(t, failure.Error.Message, path)
-	}
-	t.Run("symlinks", func(t *testing.T) {
-		sub := filepath.Join(repo.Root, "sub")
-		require.NoError(t, os.Mkdir(sub, 0o755))
-		alias := filepath.Join(outside, "alias")
-		escape := filepath.Join(repo.Root, "escape")
-		if err := os.Symlink(sub, alias); err != nil {
-			t.Skipf("symlink unavailable: %v", err)
-		}
-		require.NoError(t, os.Symlink(outside, escape))
-		cmd := cli.DoctorCmd()
-		require.NoError(t, cmd.Flags().Set("repo", escape))
-		_, err := cli.DoctorRepoRoot(cmd)
-		require.Error(t, err)
-		require.NoError(t, cmd.Flags().Set("repo", alias))
-		want, err := filepath.EvalSymlinks(repo.Root)
-		require.NoError(t, err)
-		got, err := cli.DoctorRepoRoot(cmd)
-		require.NoError(t, err)
-		assert.Equal(t, want, got)
-	})
-}
-
 func TestRepoRenameSyncedName(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.Mkdir("project", 0o755))
@@ -466,7 +426,7 @@ func TestRepoRenameSyncedName(t *testing.T) {
 		Identifier string
 		ByPath     bool `json:"by_path"`
 	}
-	cli.NewMockDaemon(t, cli.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("by_path") == "true" {
 				w.Header().Set("Content-Type", "application/problem+json")
