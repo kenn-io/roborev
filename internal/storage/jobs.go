@@ -1697,11 +1697,11 @@ func (db *DB) CancelJob(jobID int64) error {
 }
 
 type ReenqueueOpts struct {
-	Agent         string
-	Model         string
-	Provider      string
-	Reasoning     string
-	ReviewType    string
+	Agent                 string
+	Model                 string
+	Provider              string
+	Reasoning             string
+	ReviewType            string
 	MinSeverity           string
 	BackupAgent           string
 	BackupModel           string
