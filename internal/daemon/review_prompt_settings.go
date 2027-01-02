@@ -125,11 +125,11 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 	if _, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, plan.Agent, cfg, plan.BackupAgent); err != nil {
 		return storage.ReenqueueOpts{}, err
 	}
-	if err := config.ValidateModelSpec(plan.Agent, plan.Model); err != nil {
+	if err := workerpool.ValidateJobExecutionModel(job, "", plan.Agent, plan.Model, cfg); err != nil {
 		return storage.ReenqueueOpts{}, err
 	}
 	if plan.BackupAgent != "" {
-		if err := config.ValidateModelSpec(plan.BackupAgent, plan.BackupModel); err != nil {
+		if err := workerpool.ValidateJobExecutionModel(job, "", plan.BackupAgent, plan.BackupModel, cfg); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
 	}

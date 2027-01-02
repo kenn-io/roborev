@@ -134,10 +134,11 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 		}
 	}
 	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(configPath, cfg)
-	backup, backupErr := config.ResolveBackupClassifyAgent(configPath, cfg)
+	backup, backupModel, backupErr := ResolveClassifyBackup(configPath, primary, cfg)
 	if backupErr != nil {
 		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
 		backup = ""
+		backupModel = ""
 	}
 
 	tryAgent := func(name, model string) (bool, string, string, error) {
@@ -160,7 +161,7 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 			resolvedName := agent.CanonicalName(selectedName)
 			switch {
 			case backup != "" && resolvedName == agent.CanonicalName(backup):
-				model = config.ResolveBackupClassifyModel(configPath, cfg)
+				model = backupModel
 			case resolvedName != agent.CanonicalName(primary):
 				model = ""
 			}
@@ -203,9 +204,7 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 	if err != nil &&
 		proctrack.FromContext(ctx).Breach() == nil &&
 		backup != "" &&
-		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
-		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
 		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
 			workerID, primary, config.RedactProxyURL(primaryModel), err, backup, config.RedactProxyURL(backupModel))
 		yes, reason, _, err = tryAgent(backup, backupModel)

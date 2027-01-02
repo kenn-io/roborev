@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/joblog"
+	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/listing"
@@ -887,5 +889,145 @@ review_backup_model = "sonnet"
 		okRec := postRerun(t, map[string]any{"job_id": job.ID})
 		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
 		require.NoError(t, db.CancelJob(job.ID))
+	})
+
+	t.Run("analysis rerun validates configured backup before discarding completed review", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "invalid configured backup")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:       dbRepo.ID,
+			GitRef:       sha,
+			Agent:        "test",
+			JobType:      storage.JobTypeTask,
+			Prompt:       "analyze code",
+			AnalysisType: "complexity",
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"keep analysis","verdict":"pass","findings":[]}`))
+
+		rec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		afterJob, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusDone, afterJob.Status)
+		afterReview, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.Contains(t, afterReview.Output, "keep analysis")
+
+		// Fixing the configured backup allows the analysis rerun to succeed.
+		repo.WriteFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet"
+`)
+		okRec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		require.NoError(t, db.CancelJob(job.ID))
+	})
+
+	t.Run("ACP backup without model override rejects credentialed default model on rerun", func(t *testing.T) {
+		fakeACP := filepath.Join(t.TempDir(), "fake-acp-rerun")
+		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", fmt.Sprintf(`
+review_backup_agent = "acp.custom"
+
+[acp.custom]
+command = %q
+model = "sonnet@https://user:acprerunpw@proxy.example"
+`, fakeACP), "credentialed ACP backup default")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: dbRepo.ID, GitRef: sha, Agent: "test"})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"keep acp review","verdict":"pass","findings":[]}`))
+
+		rec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "acprerunpw")
+
+		afterReview, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.Contains(t, afterReview.Output, "keep acp review")
+
+		// An explicit safe backup model override allows the rerun to proceed.
+		repo.WriteFile(".roborev.toml", fmt.Sprintf(`
+review_backup_agent = "acp.custom"
+review_backup_model = "safe-model"
+
+[acp.custom]
+command = %q
+model = "sonnet@https://user:acprerunpw@proxy.example"
+`, fakeACP))
+		okRec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		require.NoError(t, db.CancelJob(job.ID))
+	})
+
+	t.Run("classifier rerun validates classify backup rather than design backup", func(t *testing.T) {
+		const schemaAgent = "rerun-classify-schema"
+		agent.RegisterForTest(t, &jobtest.FakeSchemaAgent{NameValue: schemaAgent})
+
+		repo := testutil.NewGitRepo(t)
+		// Unrelated invalid design_backup_model must not block classifier rerun,
+		// while an invalid classify_backup_model must be rejected.
+		repo.CommitFile(".roborev.toml", `
+design_backup_agent = "claude-code"
+design_backup_model = "sonnet@"
+classify_backup_agent = "claude-code"
+classify_backup_model = "sonnet@"
+`, "invalid classify and design backups")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		classifyID, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{
+			RepoID:     dbRepo.ID,
+			GitRef:     sha,
+			Agent:      schemaAgent,
+			JobType:    storage.JobTypeClassify,
+			ReviewType: "design",
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, classifyID, claimed.ID)
+		_, err = db.FailJob(classifyID, "", "failed")
+		require.NoError(t, err)
+
+		// Default rerun (no explicit agent) and explicit-agent rerun must both
+		// reject an invalid classify_backup_model.
+		badDefault := postRerun(t, map[string]any{"job_id": classifyID})
+		require.Equal(t, http.StatusBadRequest, badDefault.Code, badDefault.Body.String())
+		badExplicit := postRerun(t, map[string]any{"job_id": classifyID, "agent": schemaAgent})
+		require.Equal(t, http.StatusBadRequest, badExplicit.Code, badExplicit.Body.String())
+
+		// Fixing classify_backup_model while leaving design_backup_model invalid
+		// must allow the classifier rerun.
+		repo.WriteFile(".roborev.toml", `
+design_backup_agent = "claude-code"
+design_backup_model = "sonnet@"
+classify_backup_agent = "claude-code"
+classify_backup_model = "sonnet"
+`)
+		okRec := postRerun(t, map[string]any{"job_id": classifyID})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		require.NoError(t, db.CancelJob(classifyID))
 	})
 }

@@ -2667,6 +2667,106 @@ func ResolveBackupModelForJob(job *storage.ReviewJob, cfg *config.Config) string
 	return resolution.ModelForSelectedAgent(backup, "")
 }
 
+// ResolveClassifyBackup returns the distinct classifier backup agent and model
+// that classifier execution will use on failover from primaryAgent.
+func ResolveClassifyBackup(configPath, primaryAgent string, cfg *config.Config) (string, string, error) {
+	backup, err := config.ResolveBackupClassifyAgent(configPath, cfg)
+	if err != nil {
+		return "", "", err
+	}
+	if backup == "" || agent.CanonicalName(backup) == agent.CanonicalName(primaryAgent) {
+		return "", "", nil
+	}
+	return backup, config.ResolveBackupClassifyModel(configPath, cfg), nil
+}
+
+// ResolveJobBackup returns the effective failover backup agent and model that
+// worker execution would use for job when running with primaryAgent. Both
+// worker failover and rerun preflight validation call this function so they
+// cannot diverge across ordinary, analysis, synthesis, classifier, frozen, or
+// supplied jobs.
+func ResolveJobBackup(job *storage.ReviewJob, primaryAgent string, cfg *config.Config) (string, string) {
+	if job.JobType == storage.JobTypeClassify {
+		configRoot := daemonapi.GoalReviewConfigRepoPath(job)
+		primary := strings.TrimSpace(primaryAgent)
+		if primary == "" || primary == storage.AutoDesignAgentSentinel {
+			resolved, err := config.ResolveClassifyAgent("", configRoot, cfg)
+			if err != nil {
+				return "", ""
+			}
+			primary = resolved
+		}
+		backup, backupModel, err := ResolveClassifyBackup(configRoot, primary, cfg)
+		if err != nil || backup == "" {
+			return "", ""
+		}
+		return backup, backupModel
+	}
+	backupAgent := ResolveBackupAgentForJob(job, primaryAgent, cfg)
+	if backupAgent == "" {
+		return "", ""
+	}
+	return backupAgent, ResolveBackupModelForJob(job, cfg)
+}
+
+// ValidateJobExecutionModel validates the explicit model spec for agentName,
+// and when model is empty for a named ACP agent, validates that agent's
+// effective default [acp.<name>].model from the job's snapshot or config.
+func ValidateJobExecutionModel(
+	job *storage.ReviewJob, resolutionPath, agentName, model string, cfg *config.Config,
+) error {
+	if err := config.ValidateModelSpec(agentName, model); err != nil {
+		return err
+	}
+	if strings.TrimSpace(model) != "" {
+		return nil
+	}
+	acpName := agent.ACPConfigName(agentName)
+	if acpName == "" {
+		return nil
+	}
+	var (
+		acpCfg config.ACPAgentConfig
+		found  bool
+	)
+	if events.HasSuppliedReviewSettings(job) {
+		acpCfg, found = config.ResolveACPAgentConfigFromConfig(acpName, nil, cfg)
+	} else {
+		ciRepoCfg, snapshotted, err := CiACPRepoConfig(job)
+		if err != nil {
+			return err
+		}
+		if snapshotted {
+			acpCfg, found = config.ResolveACPAgentConfigFromConfig(acpName, ciRepoCfg, cfg)
+		} else {
+			acpCfg, found = config.ResolveACPAgentConfig(
+				acpName, cmp.Or(resolutionPath, daemonapi.GoalReviewConfigRepoPath(job)), cfg,
+			)
+		}
+	}
+	if !found || strings.TrimSpace(acpCfg.Model) == "" {
+		return nil
+	}
+	return config.ValidateModelSpec(agentName, acpCfg.Model)
+}
+
+// ValidateJobExecutionPlan validates both the primary target and the effective
+// failover backup target that worker execution would run for job.
+func ValidateJobExecutionPlan(
+	job *storage.ReviewJob, resolutionPath, primaryAgent, primaryModel string, cfg *config.Config,
+) error {
+	if err := ValidateJobExecutionModel(job, resolutionPath, primaryAgent, primaryModel, cfg); err != nil {
+		return err
+	}
+	backupAgent, backupModel := ResolveJobBackup(job, primaryAgent, cfg)
+	if backupAgent != "" {
+		if err := ValidateJobExecutionModel(job, resolutionPath, backupAgent, backupModel, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ResolveBackupModel returns the frozen experiment value when present.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) ResolveBackupModel(job *storage.ReviewJob) string {
@@ -3142,12 +3242,13 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 	}
 	explicit := len(s.Fallbacks) > 0
 	if target.Agent == "" {
-		backup := agent.CanonicalName(wp.ResolveBackupAgent(job))
+		backupAgent, backupModel := ResolveJobBackup(job, job.Agent, wp.CfgGetter.Config())
+		backup := agent.CanonicalName(backupAgent)
 		explicit = explicit || (job.JobType == storage.JobTypeSynthesis && backup == current.Agent)
 		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
 			return false
 		}
-		target = config.FallbackTarget{Agent: backup, Model: wp.ResolveBackupModel(job), Provider: s.Progress.Primary.Provider}
+		target = config.FallbackTarget{Agent: backup, Model: backupModel, Provider: s.Progress.Primary.Provider}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
 		for _, tried := range s.Fallbacks {
