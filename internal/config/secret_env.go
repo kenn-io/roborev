@@ -6,28 +6,35 @@ import (
 	"strings"
 )
 
-// nonDaemonEnvKeys are non-secret environment variables that agent
-// subprocesses may need and that must never be stripped even when referenced
-// inside daemon settings (such as sync.postgres_url or github_app_private_key).
+// nonDaemonEnvKeys are non-secret system/path environment variables that must
+// never be stripped even when referenced inside daemon settings (such as
+// sync.postgres_url or github_app_private_key).
 var nonDaemonEnvKeys = map[string]struct{}{
-	"HOME":                {},
-	"USERPROFILE":         {},
-	"USER":                {},
-	"USERNAME":            {},
+	"HOME":             {},
+	"USERPROFILE":      {},
+	"PATH":             {},
+	"TMPDIR":           {},
+	"TEMP":             {},
+	"TMP":              {},
+	"XDG_CONFIG_HOME":  {},
+	"XDG_DATA_HOME":    {},
+	"XDG_STATE_HOME":   {},
+	"XDG_CACHE_HOME":   {},
+	"PWD":              {},
+	"USER":             {},
+	"USERNAME":         {},
+	"SHELL":            {},
+	"LANG":             {},
+	"TERM":             {},
+	"ROBOREV_DATA_DIR": {},
+}
+
+// nonSecretSyncURLEnvKeys are additional non-secret environment variables
+// (regions, login name, and standard TLS CA bundle paths) kept for agent
+// subprocesses when referenced inside sync.postgres_url. They are NOT exempted
+// when referenced directly by github_app_private_key.
+var nonSecretSyncURLEnvKeys = map[string]struct{}{
 	"LOGNAME":             {},
-	"PATH":                {},
-	"TMPDIR":              {},
-	"TEMP":                {},
-	"TMP":                 {},
-	"PWD":                 {},
-	"SHELL":               {},
-	"LANG":                {},
-	"TERM":                {},
-	"XDG_CONFIG_HOME":     {},
-	"XDG_DATA_HOME":       {},
-	"XDG_STATE_HOME":      {},
-	"XDG_CACHE_HOME":      {},
-	"ROBOREV_DATA_DIR":    {},
 	"AWS_REGION":          {},
 	"AWS_DEFAULT_REGION":  {},
 	"SSL_CERT_FILE":       {},
@@ -42,15 +49,16 @@ var nonDaemonEnvKeys = map[string]struct{}{
 // GitHub App private key). Agent subprocesses strip these variables so reviews
 // of untrusted code cannot read daemon credentials from the inherited
 // environment. Every variable referenced anywhere in sync.postgres_url is
-// stripped except the fixed non-secret list in nonDaemonEnvKeys. Search
-// embeddings API keys (search.embeddings.api_key) are left intact.
+// stripped except nonDaemonEnvKeys and nonSecretSyncURLEnvKeys; inline
+// github_app_private_key only exempts nonDaemonEnvKeys. Search embeddings API
+// keys (search.embeddings.api_key) are left intact.
 func (c *Config) DaemonSecretEnvKeys() []string {
 	if c == nil {
 		return nil
 	}
 	seen := make(map[string]struct{})
 	var keys []string
-	add := func(key string) {
+	add := func(key string, allowSyncExtra bool) {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			return
@@ -62,13 +70,18 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		if _, skip := nonDaemonEnvKeys[lookupKey]; skip {
 			return
 		}
+		if allowSyncExtra {
+			if _, skip := nonSecretSyncURLEnvKeys[lookupKey]; skip {
+				return
+			}
+		}
 		if _, ok := seen[key]; ok {
 			return
 		}
 		seen[key] = struct{}{}
 		keys = append(keys, key)
 	}
-	collectExpanded := func(raw string, skipFileSelector bool) {
+	collectExpanded := func(raw string, skipFileSelector, allowSyncExtra bool) {
 		if raw == "" || !strings.Contains(raw, "$") {
 			return
 		}
@@ -76,12 +89,12 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 			if skipFileSelector && strings.HasPrefix(name, "file:") {
 				return ""
 			}
-			add(name)
+			add(name, allowSyncExtra)
 			return ""
 		})
 	}
 	if c.Sync.Enabled {
-		collectExpanded(c.Sync.PostgresURL, true)
+		collectExpanded(c.Sync.PostgresURL, true, true)
 	}
 	// github_app_private_key can be either a file path (e.g.,
 	// "$HOME/.config/review/app.pem" or "${KEY_FILE_PATH}") or an inline PEM /
@@ -92,7 +105,7 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		expanded := strings.TrimSpace(os.ExpandEnv(rawKey))
 		looksLikePath := strings.ContainsAny(rawKey, `/\`) || strings.HasPrefix(rawKey, "~")
 		if strings.HasPrefix(expanded, "-----BEGIN") || (expanded == "" && !looksLikePath) {
-			collectExpanded(rawKey, false)
+			collectExpanded(rawKey, false, false)
 		}
 	}
 	return keys

@@ -157,6 +157,30 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	}
 	assert.Equal(t, []string{"MY_INLINE_PEM"}, inlinePemCfg.DaemonSecretEnvKeys())
 
+	// Sync-URL-only exceptions (CA bundle vars, LOGNAME, AWS regions) must NOT
+	// exempt github_app_private_key if someone stores inline key material there.
+	for _, syncOnlyVar := range []string{
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+		"NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "LOGNAME",
+		"AWS_REGION", "AWS_DEFAULT_REGION",
+	} {
+		t.Run("github_app_private_key strips "+syncOnlyVar, func(t *testing.T) {
+			t.Setenv(syncOnlyVar, "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----")
+			keyCfg := &Config{
+				Sync: SyncConfig{
+					Enabled:     true,
+					PostgresURL: "host=db.${" + syncOnlyVar + "}.example/db",
+				},
+				CI: CIConfig{
+					GitHubAppConfig: GitHubAppConfig{
+						GitHubAppPrivateKey: "${" + syncOnlyVar + "}",
+					},
+				},
+			}
+			assert.Equal(t, []string{syncOnlyVar}, keyCfg.DaemonSecretEnvKeys())
+		})
+	}
+
 	// Embeddings provider keys (including Azure/OAuth/custom vars) must NOT be
 	// stripped so coding agents keep their provider credentials.
 	for _, providerVar := range []string{"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "VOYAGE_API_KEY"} {
