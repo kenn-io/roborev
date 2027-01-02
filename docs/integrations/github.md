@@ -1145,6 +1145,10 @@ route, which reads the host's current Codex login outside the sandbox. Tests
 that start TCP loopback servers cannot run in this sandbox; the checker keeps
 findings it cannot try.
 
+A review with more than three findings is checked by up to four Codex sessions
+at once, so it finishes sooner but uses more tokens. The job log shows each
+session's output when that session ends.
+
 A finding drops only when one verdict supplies evidence and a reason to drop it.
 Missing or duplicate verdicts keep the finding. If every finding drops, the
 stored review says "No issues found." A checker failure or timeout posts the

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -213,13 +214,11 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 					assert.NoError(t, os.WriteFile(filepath.Join(checkerRepo, "fixture.txt"), []byte("checker dirtied this"), 0o600))
 					if skipRewrite.Load() {
 						// Any attempted rewrite setup must fail and appear in the log.
-						for _, name := range []string{"rewrite", "rewrite-source"} {
-							assert.NoError(t, os.WriteFile(filepath.Join(roots[0], name), []byte("setup blocked"), 0o600))
-						}
+						assert.NoError(t, os.WriteFile(filepath.Join(roots[0], "rewrite"), []byte("setup blocked"), 0o600))
 					}
 				} else if phase == 2 {
 					assert.Equal(t, "label-model", request.Model)
-					labelRepo := filepath.Join(roots[0], "label-source", "repo")
+					labelRepo := filepath.Join(roots[0], "source", "repo")
 					content, err := os.ReadFile(filepath.Join(labelRepo, "fixture.txt"))
 					assert.NoError(t, err)
 					assert.Equal(t, "committed contents", string(content))
@@ -231,7 +230,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 						return
 					}
 				} else {
-					rewriteRepo := filepath.Join(roots[0], "rewrite-source", "repo")
+					rewriteRepo := filepath.Join(roots[0], "source", "repo")
 					rewriteWork = filepath.Join(roots[0], "rewrite")
 					assert.NotEqual(t, checkerRepo, rewriteRepo)
 					content, err := os.ReadFile(filepath.Join(rewriteRepo, "fixture.txt"))
@@ -396,6 +395,49 @@ echo 'OK rewrite read-only'
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, calls.Load(), "kept findings below the threshold only call the checker")
 	assert.NotContains(t, output.String(), "CI rewrite failed;")
+
+	// Four findings take two sessions, which must be open at the same time.
+	bothOpen := make(chan struct{})
+	var sessions atomic.Int32
+	parallelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		final := `{"verdicts":[{"finding":2,"keep":true,"evidence":"","reason":""},{"finding":4,"keep":false,"evidence":"refuted","reason":"refuted"}]}`
+		if strings.Contains(string(body), "by their numbers in that file: 1, 3.") {
+			final = `{"verdicts":[{"finding":1,"keep":false,"evidence":"refuted","reason":"refuted"},{"finding":3,"keep":true,"evidence":"","reason":""}]}`
+		} else {
+			assert.Contains(t, string(body), "by their numbers in that file: 2, 4.")
+		}
+		if sessions.Add(1) == 2 {
+			close(bothOpen)
+		}
+		select {
+		case <-bothOpen:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []map[string]any{
+			{"type": "response.created", "response": map[string]any{"id": "resp_test"}},
+			{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": "msg_test", "content": []any{map[string]any{"type": "output_text", "text": final}}}},
+			{"type": "response.completed", "response": map[string]any{"id": "resp_test", "usage": map[string]any{"input_tokens": 11, "output_tokens": 2, "total_tokens": 13}}},
+		} {
+			encoded, err := json.Marshal(event)
+			assert.NoError(t, err) //nolint:testifylint // Runs in the HTTP server goroutine.
+			_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event["type"], encoded)
+			assert.NoError(t, err)
+		}
+	}))
+	defer parallelServer.Close()
+	tc.Pool.ciCheckUpstream = parallelServer.URL
+	four := doc
+	four.Findings = append(slices.Clone(doc.Findings), structuredreview.Finding{Severity: "high", Kind: "defect", Confidence: .9, Problem: "fourth issue", Fix: "fix", Sources: []int{1}})
+	usageLog := tokens.NewCodexUsageCaptureWriter()
+	split, err := tc.Pool.runCICheck(t.Context(), job, reviewplan.CiCheckConfig{Model: "test-model", Reasoning: "high"}, four, nil, usageLog)
+	require.NoError(t, err)
+	assert.Equal(t, doc.Findings[1:], split.Findings)
+	require.NotNil(t, usageLog.Usage())
+	assert.EqualValues(t, 22, usageLog.Usage().InputTokens)
 
 	failureServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "synthetic provider failure", http.StatusBadRequest)

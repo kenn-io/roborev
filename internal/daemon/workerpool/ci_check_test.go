@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -472,4 +474,92 @@ func TestCICheckSandbox(t *testing.T) {
 	wp := &WorkerPool{CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
 	got := wp.ciCheckSandbox(&storage.ReviewJob{ID: 42}, sandbox.Job{})
 	assert.Equal(t, "job-42", got.Label)
+}
+
+func TestCheckFindingGroups(t *testing.T) {
+	keepAll := func(numbers string) jsontext.Value {
+		var verdicts []string
+		for number := range strings.SplitSeq(numbers, ", ") {
+			verdicts = append(verdicts, fmt.Sprintf(`{"finding":%s,"keep":true}`, number))
+		}
+		return jsontext.Value(`{"verdicts":[` + strings.Join(verdicts, ",") + `]}`)
+	}
+	for _, tc := range []struct {
+		findings int
+		want     []string
+	}{
+		{1, []string{"1"}},
+		{3, []string{"1, 2, 3"}},
+		{7, []string{"1, 4, 7", "2, 5", "3, 6"}},
+		{17, []string{"1, 5, 9, 13, 17", "2, 6, 10, 14", "3, 7, 11, 15", "4, 8, 12, 16"}},
+	} {
+		t.Run(fmt.Sprintf("%d findings", tc.findings), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				got := make([]string, len(tc.want))
+				started := time.Now()
+				raw, err := checkFindingGroups(t.Context(), tc.findings, io.Discard, func(_ context.Context, group int, findings string, _ io.Writer) (jsontext.Value, error) {
+					got[group-1] = findings
+					time.Sleep(time.Minute)
+					return keepAll(findings), nil
+				})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+				assert.Equal(t, time.Minute, time.Since(started), "sessions must run at the same time")
+				checked, err := ApplyCICheck(structuredreview.Document{Findings: make([]structuredreview.Finding, tc.findings)}, raw, io.Discard)
+				require.NoError(t, err)
+				for _, finding := range checked.Check.Findings {
+					assert.Len(t, finding.Verdicts, 1)
+				}
+			})
+		})
+	}
+
+	t.Run("ignores verdicts on another session's findings", func(t *testing.T) {
+		raw, err := checkFindingGroups(t.Context(), 4, io.Discard, func(_ context.Context, group int, _ string, _ io.Writer) (jsontext.Value, error) {
+			if group == 1 {
+				return jsontext.Value(`{"verdicts":[{"finding":1,"keep":true},{"finding":2,"keep":false,"evidence":"wrong session","reason":"wrong session"},{"finding":3,"keep":true}]}`), nil
+			}
+			return jsontext.Value(`{"verdicts":[{"finding":2,"keep":true},{"finding":4,"keep":false,"evidence":"refuted","reason":"refuted"}]}`), nil
+		})
+		require.NoError(t, err)
+		checked, err := ApplyCICheck(structuredreview.Document{Findings: make([]structuredreview.Finding, 4)}, raw, io.Discard)
+		require.NoError(t, err)
+		var outcomes []string
+		for _, finding := range checked.Check.Findings {
+			outcomes = append(outcomes, finding.Outcome)
+		}
+		assert.Equal(t, []string{structuredreview.CheckKept, structuredreview.CheckKept, structuredreview.CheckKept, structuredreview.CheckDropped}, outcomes)
+	})
+
+	t.Run("counts every session's tokens", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			capture := tokens.NewCodexUsageCaptureWriter()
+			_, err := checkFindingGroups(t.Context(), 6, capture, func(_ context.Context, group int, findings string, out io.Writer) (jsontext.Value, error) {
+				fmt.Fprintf(out, `{"type":"thread.started","thread_id":"session-%d"}`+"\n", group)
+				time.Sleep(time.Duration(group) * time.Second)
+				fmt.Fprintf(out, `{"type":"turn.completed","usage":{"input_tokens":%d,"output_tokens":1}}`+"\n", group*10)
+				return keepAll(findings), nil
+			})
+			require.NoError(t, err)
+			require.NotNil(t, capture.Usage())
+			assert.EqualValues(t, 30, capture.Usage().InputTokens)
+		})
+	})
+
+	t.Run("one failed session stops the others and keeps their logs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var out bytes.Buffer
+			_, err := checkFindingGroups(t.Context(), 6, &out, func(ctx context.Context, group int, _ string, out io.Writer) (jsontext.Value, error) {
+				fmt.Fprintf(out, "session %d\n", group)
+				if group == 1 {
+					return nil, errors.New("provider failed")
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+			require.EqualError(t, err, "provider failed")
+			assert.Contains(t, out.String(), "session 1\n")
+			assert.Contains(t, out.String(), "session 2\n")
+		})
+	})
 }
