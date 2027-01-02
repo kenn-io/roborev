@@ -1339,7 +1339,7 @@ func resolveRerunOpts(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
 		if job.AnalysisType != "" && storageName == job.Agent {
-			if err := validateRerunExecution(job, storageName, job.Model, resolution, cfg); err != nil {
+			if err := validateRerunExecution(job, storageName, job.Model, cfg); err != nil {
 				return storage.ReenqueueOpts{}, err
 			}
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
@@ -1356,7 +1356,7 @@ func resolveRerunOpts(
 		if job.JobType == storage.JobTypeClassify {
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
-		if err := validateRerunExecution(job, storageName, model, resolution, cfg); err != nil {
+		if err := validateRerunExecution(job, storageName, model, cfg); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
 		return storage.ReenqueueOpts{
@@ -1365,8 +1365,9 @@ func resolveRerunOpts(
 		}, nil
 	}
 
-	backupAgent, backupModel := effectiveRerunBackup(job, job.Agent, resolution, cfg)
+	backupAgent := workerpool.ResolveBackupAgentForJob(job, job.Agent, cfg)
 	if backupAgent != "" {
+		backupModel := workerpool.ResolveBackupModelForJob(job, cfg)
 		if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
@@ -1397,14 +1398,14 @@ func resolveRerunOpts(
 func validateRerunExecution(
 	job *storage.ReviewJob,
 	primaryAgent, primaryModel string,
-	resolution agent.WorkflowConfig,
 	cfg *config.Config,
 ) error {
 	if err := config.ValidateModelSpec(primaryAgent, primaryModel); err != nil {
 		return err
 	}
-	backupAgent, backupModel := effectiveRerunBackup(job, primaryAgent, resolution, cfg)
+	backupAgent := workerpool.ResolveBackupAgentForJob(job, primaryAgent, cfg)
 	if backupAgent != "" {
+		backupModel := workerpool.ResolveBackupModelForJob(job, cfg)
 		if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
 			return err
 		}
@@ -1432,45 +1433,6 @@ func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path,
 		model = override
 	}
 	return model, nil
-}
-
-// effectiveRerunBackup mirrors workerpool.ResolveBackupAgent/ResolveBackupModel
-// so rerun validation only checks a backup agent and model that would actually
-// be used on failover.
-func effectiveRerunBackup(job *storage.ReviewJob, primaryAgent string, resolution agent.WorkflowConfig, cfg *config.Config) (string, string) {
-	if job.Source == storage.JobSourceRebuttal {
-		return "", ""
-	}
-	storedBackup := strings.TrimSpace(job.BackupAgent)
-	if (job.FrozenExperimentPlan != nil || events.HasSuppliedReviewSettings(job)) && storedBackup == "" {
-		return "", ""
-	}
-	if storedBackup != "" {
-		return storedBackup, job.BackupModel
-	}
-	if job.JobType == storage.JobTypeSynthesis {
-		return "", ""
-	}
-	backup := strings.TrimSpace(resolution.BackupAgent)
-	if backup == "" {
-		return "", ""
-	}
-	resolved, err := agent.GetAvailableExactWithConfigFromConfig(resolution.RepoConfig, backup, cfg)
-	if err != nil {
-		return "", ""
-	}
-	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
-		return "", ""
-	}
-	hasFallbacks := len(workerpool.JobFallbacks(job).Fallbacks) > 0
-	if resolution.AgentMatches(resolved.Name(), primaryAgent) && !hasFallbacks {
-		return "", ""
-	}
-	res := resolution
-	if hasFallbacks {
-		res.PreferredAgent = ""
-	}
-	return resolved.Name(), res.ModelForSelectedAgent(resolved.Name(), "")
 }
 
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {

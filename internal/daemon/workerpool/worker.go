@@ -2569,10 +2569,12 @@ func failoverWorkflow(job *storage.ReviewJob) string {
 	return reviewplan.WorkflowForJob(job.JobType, job.ReviewType)
 }
 
-// ResolveBackupAgent determines the backup agent for a job. A frozen
-// experiment plan is authoritative, including an explicit empty backup.
-// Ordinary jobs retain the workflow-config fallback.
-func (wp *WorkerPool) ResolveBackupAgent(job *storage.ReviewJob) string {
+// ResolveBackupAgentForJob determines the backup agent for a job against
+// primaryAgent using the exact failover resolution path the worker executes.
+// A frozen experiment plan or supplied review settings are authoritative,
+// including an explicit empty backup. Ordinary jobs retain the workflow-config
+// fallback without per-reasoning-level overrides.
+func ResolveBackupAgentForJob(job *storage.ReviewJob, primaryAgent string, cfg *config.Config) string {
 	if job.Source == storage.JobSourceRebuttal {
 		return ""
 	}
@@ -2594,7 +2596,6 @@ func (wp *WorkerPool) ResolveBackupAgent(job *storage.ReviewJob) string {
 	if job.JobType == storage.JobTypeSynthesis {
 		return ""
 	}
-	cfg := wp.CfgGetter.Config()
 	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
@@ -2616,15 +2617,22 @@ func (wp *WorkerPool) ResolveBackupAgent(job *storage.ReviewJob) string {
 	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
 		return ""
 	}
-	if resolution.AgentMatches(resolved.Name(), job.Agent) && len(JobFallbacks(job).Fallbacks) == 0 {
+	if resolution.AgentMatches(resolved.Name(), primaryAgent) && len(JobFallbacks(job).Fallbacks) == 0 {
 		return ""
 	}
 	return resolved.Name()
 }
 
-// ResolveBackupModel returns the frozen experiment value when present.
+// ResolveBackupAgent determines the backup agent for a job. A frozen
+// experiment plan is authoritative, including an explicit empty backup.
 // Ordinary jobs retain the workflow-config fallback.
-func (wp *WorkerPool) ResolveBackupModel(job *storage.ReviewJob) string {
+func (wp *WorkerPool) ResolveBackupAgent(job *storage.ReviewJob) string {
+	return ResolveBackupAgentForJob(job, job.Agent, wp.CfgGetter.Config())
+}
+
+// ResolveBackupModelForJob determines the backup model for a job using the
+// exact failover resolution path the worker executes.
+func ResolveBackupModelForJob(job *storage.ReviewJob, cfg *config.Config) string {
 	// Stored backup agent present => use the stored model, even if empty. Never
 	// fall through to the workflow backup model, which is resolved for a
 	// different agent (the user's F7 guardrail).
@@ -2637,7 +2645,6 @@ func (wp *WorkerPool) ResolveBackupModel(job *storage.ReviewJob) string {
 	if job.JobType == storage.JobTypeSynthesis {
 		return ""
 	}
-	cfg := wp.CfgGetter.Config()
 	configRoot := daemonapi.GoalReviewConfigRepoPath(job)
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", configRoot, cfg, failoverWorkflow(job), "",
@@ -2658,6 +2665,12 @@ func (wp *WorkerPool) ResolveBackupModel(job *storage.ReviewJob) string {
 		resolution.PreferredAgent = ""
 	}
 	return resolution.ModelForSelectedAgent(backup, "")
+}
+
+// ResolveBackupModel returns the frozen experiment value when present.
+// Ordinary jobs retain the workflow-config fallback.
+func (wp *WorkerPool) ResolveBackupModel(job *storage.ReviewJob) string {
+	return ResolveBackupModelForJob(job, wp.CfgGetter.Config())
 }
 
 // BroadcastFailed sends a review.failed event for a job

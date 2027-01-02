@@ -135,6 +135,12 @@ Restart the daemon after editing `postgres_url`. Updating only the contents of a
 referenced password file does not require a restart; roborev reads it again on
 the next connection attempt.
 
+When sync is enabled, every environment variable referenced anywhere in
+`postgres_url` is stripped from review agent subprocesses so untrusted code
+cannot read sync credentials. A fixed list of non-secret variables that agents
+may need is kept: `HOME`, `USERPROFILE`, `USER`, `LOGNAME`, `PATH`, `TMPDIR`,
+`TEMP`, `TMP`, `AWS_REGION`, and `AWS_DEFAULT_REGION`.
+
 ## Changing Sync Servers
 
 When you change the `postgres_url` to a different server or reset the database,

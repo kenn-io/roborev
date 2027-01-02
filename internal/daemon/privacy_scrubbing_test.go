@@ -835,4 +835,57 @@ review_backup_model = "sonnet"
 		assert.Equal(t, "test", requeued.Agent)
 		require.NoError(t, db.CancelJob(job.ID))
 	})
+
+	t.Run("rerun backup check matches worker when job reasoning has a tier agent override", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		// With review_agent_high = "claude-code", resolving workflow config
+		// at reasoning="high" makes claude-code the preferred agent and picks
+		// review_model_high ("sonnet"), while the worker ignores job.Reasoning
+		// and resolves backup model from review_backup_model ("sonnet@").
+		repo.CommitFile(".roborev.toml", `
+review_agent = "test"
+review_agent_high = "claude-code"
+review_model_high = "sonnet"
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "tier agent hides invalid backup if reasoning is passed")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:    dbRepo.ID,
+			GitRef:    sha,
+			Agent:     "test",
+			Reasoning: "high",
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"keep me","verdict":"pass","findings":[]}`))
+
+		rec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		afterJob, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusDone, afterJob.Status)
+		afterReview, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.Contains(t, afterReview.Output, "keep me")
+
+		// Opposite direction: invalid review_model_high with a valid worker
+		// backup model must allow the rerun instead of refusing it.
+		repo.WriteFile(".roborev.toml", `
+review_agent = "test"
+review_agent_high = "claude-code"
+review_model_high = "sonnet@"
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet"
+`)
+		okRec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		require.NoError(t, db.CancelJob(job.ID))
+	})
 }
