@@ -16,13 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemon/reviewplan"
 	reviewpkg "go.kenn.io/roborev/internal/review"
-	"go.kenn.io/roborev/internal/sandbox"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/jobcost"
 	"go.kenn.io/roborev/internal/tokens"
@@ -466,10 +463,4 @@ func TestCICheckUsesRepositoryAuthForDefaultBranchReviews(t *testing.T) {
 	tc.Pool.ProcessSynthesisJob(t.Context(), jobtest.TestWorkerID, job)
 	assert.Equal(t, []string{"AUTH_FOR=acme/api"}, gotEnv,
 		"the checker can fetch private dependencies for a landed-commit review")
-}
-
-func TestCICheckSandbox(t *testing.T) {
-	wp := &WorkerPool{CfgGetter: daemontest.NewStaticConfig(config.DefaultConfig())}
-	got := wp.ciCheckSandbox(&storage.ReviewJob{ID: 42}, sandbox.Job{})
-	assert.Equal(t, "job-42", got.Label)
 }

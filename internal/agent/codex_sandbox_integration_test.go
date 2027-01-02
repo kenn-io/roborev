@@ -38,7 +38,7 @@ func TestCodexSandboxIntegration(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(secrets, "auth.json"), []byte(`{"tokens":{"access_token":"sandbox-test-token"}}`), 0o600))
 
 	logs := t.TempDir()
-	probe := fmt.Sprintf("#!/bin/bash\n[[ \"$CODEX_HOME\" == %q/job/.codex-run-v1-* && -d \"$CODEX_HOME\" ]] && echo OK codex-home\n", logs)
+	probe := fmt.Sprintf("#!/bin/bash\n[[ \"$CODEX_HOME\" == %q/.codex-home-* && -d \"$CODEX_HOME\" ]] && echo OK codex-home\n", repo)
 	tmp := filepath.Join(repo, "tmp")
 
 	var key atomic.Value
@@ -148,7 +148,23 @@ func TestCodexSandboxIntegration(t *testing.T) {
 		return files
 	}
 	assert.Len(t, rollouts(), 1)
+	kept, err := filepath.Glob(filepath.Join(logs, "job", ".codex-run-v1-*", "*"))
+	require.NoError(t, err)
+	assert.Len(t, kept, 2, "only the sessions and their label are kept: %v", kept)
 	assert.Zero(t, unauthorized.Load())
+	t.Run("filed by date", func(t *testing.T) {
+		dated := t.TempDir()
+		b := a.WithSandbox(&CodexSandbox{Job: job, Upstream: server.URL, LogDir: dated})
+		_, err := b.Review(t.Context(), repo, "HEAD", "Run the supplied probe.", nil)
+		require.NoError(t, err)
+		files, err := filepath.Glob(filepath.Join(dated, "*", "*", "*", "*"))
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		assert.Regexp(t, `/\d{4}/\d{2}/\d{2}/rollout-.*\.jsonl$`, filepath.ToSlash(files[0]))
+		data, err := os.ReadFile(files[0])
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "session_meta")
+	})
 	t.Run("cancellation", func(t *testing.T) {
 		cancelling.Store(true)
 		_, err := a.Review(ctx, repo, "HEAD", "review", nil)
