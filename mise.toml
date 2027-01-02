@@ -40,7 +40,11 @@ run = "kennlint install-scripts"
 [tasks.api-generate]
 description = "Generate the OpenAPI document and the API clients"
 tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
-run = ["go generate ./pkg/client/generated", "bun run --cwd web generate"]
+run = [
+  "go run ./internal/daemon_client/openapi_generate -format yaml -o pkg/client/openapi.yaml",
+  "cd pkg/client/generated && oapi-codegen -config config.yaml ../openapi.yaml",
+  "bun run --cwd web generate",
+]
 
 [tasks.api-check]
 description = "Check that the generated API files match the daemon routes"
