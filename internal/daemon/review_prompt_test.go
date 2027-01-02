@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
@@ -124,4 +125,86 @@ func TestFreshCloneFindsExactLegacyHistory(t *testing.T) {
 	_, err = db.GetOrCreateRepo(fresh.Root, origin, "remote")
 	require.NoError(t, err)
 	lookup()
+}
+
+func TestPatchIDFallbackLookupAcrossClonesAndReset(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+	const origin = "https://example.com/team/widgets.git"
+
+	// Create two clones sharing the same origin identity and starting history.
+	cloneA := testutil.NewGitRepo(t)
+	cloneA.AddRemote("origin", origin)
+	cloneA.CommitFile("base.txt", "base\n", "base")
+	cloneA.Run("checkout", "-b", "feature")
+	oldSHA := cloneA.CommitFile("feature.txt", "feature change\n", "add feature")
+	patchID := git.GetPatchID(cloneA.Root, oldSHA)
+	require.NotEmpty(t, patchID)
+
+	cloneB := testutil.NewGitRepo(t)
+	cloneB.AddRemote("origin", origin)
+	cloneB.CommitFile("base.txt", "base\n", "base")
+	cloneB.CommitFile("main2.txt", "advance main\n", "advance main")
+	cloneB.Run("checkout", "-b", "feature")
+	rebasedSHA := cloneB.CommitFile("feature.txt", "feature change\n", "add feature")
+	require.NotEqual(t, oldSHA, rebasedSHA)
+	require.Equal(t, patchID, git.GetPatchID(cloneB.Root, rebasedSHA))
+
+	repoA, err := db.GetOrCreateRepo(cloneA.Root, origin, "remote")
+	require.NoError(t, err)
+	_, err = db.GetOrCreateRepo(cloneB.Root, origin, "remote")
+	require.NoError(t, err)
+
+	// Fork with different identity must not match via patch-id fallback.
+	fork := testutil.NewGitRepo(t)
+	fork.AddRemote("origin", "https://example.com/fork/widgets.git")
+	fork.CommitFile("base.txt", "base\n", "base")
+	forkSHA := fork.CommitFile("feature.txt", "feature change\n", "add feature")
+	require.Equal(t, patchID, git.GetPatchID(fork.Root, forkSHA))
+	_, err = db.GetOrCreateRepo(fork.Root, "https://example.com/fork/widgets.git", "remote")
+	require.NoError(t, err)
+
+	// Seed a completed review on cloneA for oldSHA with its patch-id.
+	jobA, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  repoA.ID,
+		GitRef:  oldSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Agent:   "test",
+		PatchID: patchID,
+	})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, jobA.ID, "worker", "prompt", "review output"))
+
+	// cloneB (rebased onto main2 -> rebasedSHA) finds cloneA's review via patch-id fallback.
+	revB, err := server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: rebasedSHA, Repo: cloneB.Root})
+	require.NoError(t, err)
+	assert.Equal(t, jobA.ID, revB.Body.JobID)
+
+	listB, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{ID: -1, Repo: []string{cloneB.Root}, SharedHistory: true, GitRef: rebasedSHA})
+	require.NoError(t, err)
+	require.Len(t, listB.Body.Jobs, 1)
+	assert.Equal(t, jobA.ID, listB.Body.Jobs[0].ID)
+
+	// Fork with a different repository identity must not find cloneA's review.
+	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: forkSHA, Repo: fork.Root})
+	require.Error(t, err)
+
+	// If rebasedSHA gets its own queued (unreviewed) job, lookup must NOT
+	// return oldSHA's review behind the pending job.
+	repoB, err := db.GetRepoByPath(cloneB.Root)
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  repoB.ID,
+		GitRef:  rebasedSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Agent:   "test",
+		PatchID: patchID,
+	})
+	require.NoError(t, err)
+	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: rebasedSHA, Repo: cloneB.Root})
+	require.Error(t, err)
 }

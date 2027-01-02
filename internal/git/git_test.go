@@ -2442,6 +2442,50 @@ func TestGetPatchID(t *testing.T) {
 	assert.Empty(t, GetPatchID(repo.Dir, "HEAD"))
 }
 
+func TestGetPatchIDPreservesWhitespaceAndRebaseStability(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	defaultBranch := GetCurrentBranch(repo.Dir)
+	require.NotEmpty(t, defaultBranch)
+	base := repo.HeadSHA()
+
+	// Indentation-sensitive Python change on branch a.
+	repo.Run("checkout", "-b", "a")
+	repo.CommitFile("calc.py", "def f(x):\n    if x:\n        return 1\n    return 0\n", "indented return")
+	aSHA := repo.HeadSHA()
+	aPatch := GetPatchID(repo.Dir, aSHA)
+	require.NotEmpty(t, aPatch)
+
+	// Same tokens with changed indentation (different semantics in Python).
+	repo.Run("checkout", "-b", "b", base)
+	repo.CommitFile("calc.py", "def f(x):\n    if x:\n    return 1\n    return 0\n", "unindented return")
+	bSHA := repo.HeadSHA()
+	bPatch := GetPatchID(repo.Dir, bSHA)
+	require.NotEmpty(t, bPatch)
+
+	if patchIDFlag() == "--verbatim" {
+		assert.NotEqual(t, aPatch, bPatch, "indentation change must produce a different patch-id with --verbatim")
+	}
+
+	// Clean rebase of branch a onto an unrelated commit keeps the same patch-id.
+	repo.Run("checkout", defaultBranch)
+	repo.CommitFile("unrelated.txt", "hello\n", "advance default branch")
+	main2 := repo.HeadSHA()
+	repo.Run("checkout", "a")
+	repo.Run("rebase", defaultBranch)
+	rebasedA := repo.HeadSHA()
+	require.NotEqual(t, aSHA, rebasedA)
+	assert.Equal(t, aPatch, GetPatchID(repo.Dir, rebasedA), "clean rebase must keep the same patch-id")
+
+	// GetRangePatchIDs and FirstParentRangeCommits find the rebased commit.
+	rangeIDs, err := GetRangePatchIDs(t.Context(), repo.Dir, main2+".."+rebasedA)
+	require.NoError(t, err)
+	assert.Equal(t, rebasedA, rangeIDs[aPatch])
+
+	commits, err := FirstParentRangeCommits(t.Context(), repo.Dir, main2, rebasedA)
+	require.NoError(t, err)
+	assert.Equal(t, []string{rebasedA}, commits)
+}
+
 func TestShortRef(t *testing.T) {
 	const fullSHA = "8ef9037c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60"
 	tests := []struct {

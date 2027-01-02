@@ -145,6 +145,18 @@ func PostCommitCmd() *cobra.Command {
 					batch = postcommit.PlanStoredBatch(
 						ctx, root, batchSize, flushBranch, flushHead,
 					)
+					// If a quiet-period flush fires after the branch was
+					// renamed, follow the branch that now sits at quietHead so
+					// the waiting commits are reviewed instead of silently
+					// dropped.
+					if quietHead != "" && batch.Head == "" {
+						if renamed := findBranchAtHead(ctx, root, flushBranch, quietHead); renamed != "" {
+							flushBranch = renamed
+							batch = postcommit.PlanStoredBatch(
+								ctx, root, batchSize, flushBranch, flushHead,
+							)
+						}
+					}
 				} else {
 					batch = postcommit.PlanBatch(ctx, root, batchSize, quietPeriod > 0)
 				}
@@ -220,6 +232,10 @@ func PostCommitCmd() *cobra.Command {
 			// Compare the planned tip, rather than resolving the branch separately:
 			// git can advance the ref even while its post-commit hook waits on our lock.
 			if quietHead != "" && batch.Head != quietHead {
+				hookLog(root, "skip", fmt.Sprintf(
+					"quiet flush skipped branch=%s expected_head=%s current_head=%s",
+					flushBranch, git.ShortSHA(quietHead), git.ShortSHA(batch.Head),
+				))
 				return nil
 			}
 			testHookAfterBatchPlan()
@@ -521,6 +537,22 @@ func shortResponseBody(body []byte) string {
 		return string(body)
 	}
 	return textcut.PrefixBytes(string(body), 200) + "..."
+}
+
+func findBranchAtHead(ctx context.Context, root, excludeBranch, targetHead string) string {
+	branches, err := git.BranchesContaining(ctx, root, targetHead)
+	if err != nil {
+		return ""
+	}
+	for _, b := range branches {
+		if b == excludeBranch {
+			continue
+		}
+		if sha, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+b); err == nil && sha == targetHead {
+			return b
+		}
+	}
+	return ""
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postcommit.Decision) error {

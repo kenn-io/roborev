@@ -2149,6 +2149,7 @@ const EmptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type ListJobsOptions struct {
 	GitRef             string
+	PatchID            string
 	RangeFallback      bool
 	GitRefsOrRanges    bool
 	ActiveOrJobIDs     []int64
@@ -2191,7 +2192,7 @@ func (o ListJobsOptions) Selective(statusFilter, repoFilter string) bool {
 	// range in enqueue order, so closed pages need the closed-position index.
 	// Done status does not narrow closed reviews, which belong to done jobs.
 	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.RepoPaths) == 1 || len(o.RepoIDs) == 1 ||
-		(o.Branch != "" && !o.BranchEmpty && !o.BranchIncludeEmpty) || o.GitRef != "" || o.PanelRun != uuid.Nil()
+		(o.Branch != "" && !o.BranchEmpty && !o.BranchIncludeEmpty) || o.GitRef != "" || o.PatchID != "" || o.PanelRun != uuid.Nil()
 }
 
 // WithFailedReviewsInWindow selects completed review, range, dirty, or
@@ -2213,6 +2214,11 @@ func WithRangeFallback() ListJobsOption {
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
 	return func(o *ListJobsOptions) { o.GitRef = ref }
+}
+
+// WithPatchID filters jobs by patch-id.
+func WithPatchID(patchID string) ListJobsOption {
+	return func(o *ListJobsOptions) { o.PatchID = patchID }
 }
 
 // WithActiveOrJobIDs selects active jobs, previously observed jobs, and the
@@ -2436,7 +2442,7 @@ func (o ListJobsOptions) AppendHistoryFilter(conditions []string, args []any) ([
 	if o.historyCheckout != 0 {
 		// A ref lookup must select the same job as ReviewByRef, even when
 		// a newer fix or classifier has inherited the same ref.
-		if o.GitRef != "" && !o.RangeFallback {
+		if (o.GitRef != "" && !o.RangeFallback) || o.PatchID != "" {
 			conditions = append(conditions, latestRefReviewSQL)
 		}
 		conditions = append(conditions, `(j.repo_id = ? OR j.job_type = 'compact' OR

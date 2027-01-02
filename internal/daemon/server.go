@@ -1677,7 +1677,8 @@ func (s *Server) humaListJobs(
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
-	scope := append(remoteJobOptions(ctx), historyOpts...)
+	baseScope := append(remoteJobOptions(ctx), historyOpts...)
+	scope := slices.Clone(baseScope)
 	if input.GitRef != "" {
 		scope = append(scope, storage.WithGitRef(input.GitRef))
 		if input.RangeFallback && input.SharedHistory {
@@ -1720,16 +1721,6 @@ func (s *Server) humaListJobs(
 		scope = append(scope, storage.WithRepoPrefix(repoPrefix))
 	}
 
-	listOpts := slices.Clone(scope)
-	if input.OmitPrompt == "true" {
-		listOpts = append(listOpts, storage.WithoutPrompt())
-	}
-	if input.IncludeFindings == "true" {
-		listOpts = append(listOpts, storage.WithFindingCounts())
-	}
-	if input.Closed == "true" || input.Closed == "false" {
-		listOpts = append(listOpts, storage.WithClosed(input.Closed == "true"))
-	}
 	if input.Cursor != "" && input.Before > 0 {
 		return nil, huma.Error400BadRequest("cursor and before are mutually exclusive")
 	}
@@ -1760,13 +1751,30 @@ func (s *Server) humaListJobs(
 			sort.AsOf = time.Now()
 		}
 	}
-	listOpts = append(listOpts, storage.WithSort(sort))
-	if position != nil {
-		listOpts = append(listOpts, storage.WithSortAfter(*position))
-	} else if input.Before > 0 {
-		listOpts = append(
-			listOpts, storage.WithBeforeCursor(input.Before),
-		)
+
+	buildListOpts := func(sOpts []storage.ListJobsOption) []storage.ListJobsOption {
+		opts := slices.Clone(sOpts)
+		if input.OmitPrompt == "true" {
+			opts = append(opts, storage.WithoutPrompt())
+		}
+		if input.IncludeFindings == "true" {
+			opts = append(opts, storage.WithFindingCounts())
+		}
+		if input.Closed == "true" || input.Closed == "false" {
+			opts = append(opts, storage.WithClosed(input.Closed == "true"))
+		}
+		opts = append(opts, storage.WithSort(sort))
+		if position != nil {
+			opts = append(opts, storage.WithSortAfter(*position))
+		} else if input.Before > 0 {
+			opts = append(opts, storage.WithBeforeCursor(input.Before))
+		}
+		if input.PanelRun != uuid.Nil() {
+			opts = append(opts, storage.WithPanelRun(input.PanelRun))
+		} else if input.IncludePanelMembers != "true" {
+			opts = append(opts, storage.WithExcludePanelRole(storage.PanelRoleMember))
+		}
+		return opts
 	}
 
 	// Panels: panel_run returns a full run (members + synthesis) for
@@ -1776,14 +1784,7 @@ func (s *Server) humaListJobs(
 	// mechanism that fix jobs use via exclude_job_type.
 	// include_panel_members opts back in for callers that need every job
 	// that ran, such as the doctor's failed-job scan.
-	if input.PanelRun != uuid.Nil() {
-		listOpts = append(listOpts, storage.WithPanelRun(input.PanelRun))
-	} else if input.IncludePanelMembers != "true" {
-		listOpts = append(
-			listOpts,
-			storage.WithExcludePanelRole(storage.PanelRoleMember),
-		)
-	}
+	listOpts := buildListOpts(scope)
 
 	jobs, err := listing.ListJobs(s.db,
 		input.Status, repo, fetchLimit, offset, listOpts...,
@@ -1795,6 +1796,26 @@ func (s *Server) humaListJobs(
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list jobs: %v", err),
 		)
+	}
+	if len(jobs) == 0 && input.SharedHistory && input.GitRef != "" &&
+		len(repoPaths) > 0 && input.GitRef != "dirty" && !strings.Contains(input.GitRef, "..") {
+		if patchID := git.GetPatchID(repoPaths[0], input.GitRef); patchID != "" {
+			// Replace the exact git_ref / range_fallback filter with patch_id
+			// while keeping every other caller filter.
+			patchScope := append(slices.Clone(baseScope), storage.WithPatchID(patchID))
+			refCount := 1
+			if input.RangeFallback {
+				refCount = 2
+			}
+			patchScope = append(patchScope, scope[len(baseScope)+refCount:]...)
+			patchJobs, patchErr := listing.ListJobs(s.db,
+				input.Status, repo, fetchLimit, offset, buildListOpts(patchScope)...,
+			)
+			if patchErr == nil && len(patchJobs) > 0 {
+				jobs = patchJobs
+				scope = patchScope
+			}
+		}
 	}
 
 	hasMore := false
@@ -1919,7 +1940,11 @@ func (s *Server) humaGetReview(
 				ids = []int64{id}
 			}
 		}
-		review, err = s.db.LookupReviewByRef(ctx, input.SHA, ids, input.RangeFallback)
+		var patchIDFn func() string
+		if input.Repo != "" && input.SHA != "dirty" && !strings.Contains(input.SHA, "..") {
+			patchIDFn = func() string { return git.GetPatchID(input.Repo, input.SHA) }
+		}
+		review, err = s.db.LookupReviewByRefWithPatchID(ctx, input.SHA, ids, input.RangeFallback, patchIDFn)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",

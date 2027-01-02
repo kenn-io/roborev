@@ -241,7 +241,8 @@ _roborev_remap
 	require.NoError(t, Install(dir, hookPostRewrite, false))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "post-rewrite hook v4")
+	assert.Contains(t, string(data), PostRewriteVersionMarker)
+	assert.Contains(t, string(data), `_roborev_remap "$@"`)
 	require.NoError(t, Uninstall(path))
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
@@ -481,10 +482,11 @@ func TestGenerateEmbeddableHooks(t *testing.T) {
 	cases := []struct {
 		hookName string
 		funcName string
+		funcCall string
 		marker   string
 	}{
-		{hookPostCommit, "_roborev_hook", PostCommitVersionMarker},
-		{hookPostRewrite, "_roborev_remap", PostRewriteVersionMarker},
+		{hookPostCommit, "_roborev_hook", "_roborev_hook", PostCommitVersionMarker},
+		{hookPostRewrite, "_roborev_remap", `_roborev_remap "$@"`, PostRewriteVersionMarker},
 	}
 	for _, tc := range cases {
 		t.Run(tc.hookName, func(t *testing.T) {
@@ -497,7 +499,7 @@ func TestGenerateEmbeddableHooks(t *testing.T) {
 			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
 			content = strings.TrimSuffix(content, roborevHookEndMarker+"\n")
 			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
-			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
+			assert.Equal(t, tc.funcCall, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
 		})
 	}
 }

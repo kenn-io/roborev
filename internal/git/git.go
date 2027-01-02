@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -243,17 +244,44 @@ func LocalBranchSet(
 
 // OldestFirstParentCommit returns the first pending commit, or the tip if the range is empty or unreadable.
 func OldestFirstParentCommit(ctx context.Context, repoPath, checkpoint, tip string) string {
-	if !isFullObjectID(checkpoint) || !isFullObjectID(tip) || checkpoint == tip {
+	commits, err := FirstParentRangeCommits(ctx, repoPath, checkpoint, tip)
+	if err != nil || len(commits) == 0 {
 		return tip
 	}
-	cmd := newGitCmdContext(ctx, "rev-list", "--first-parent", "--reverse", checkpoint+".."+tip)
+	return commits[0]
+}
+
+// FirstParentRangeCommits returns commits on the first-parent chain from
+// start (exclusive) to end (inclusive), oldest first. When start is empty, it
+// lists the first-parent history ending at end.
+func FirstParentRangeCommits(ctx context.Context, repoPath, start, end string) ([]string, error) {
+	if !isFullObjectID(end) {
+		return nil, fmt.Errorf("invalid end commit %q", end)
+	}
+	revRange := end
+	if start != "" {
+		if !isFullObjectID(start) {
+			return nil, fmt.Errorf("invalid start commit %q", start)
+		}
+		if start == end {
+			return nil, nil
+		}
+		revRange = start + ".." + end
+	}
+	cmd := newGitCmdContext(ctx, "rev-list", "--first-parent", "--reverse", revRange)
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
-	if err != nil || len(out) == 0 {
-		return tip
+	if err != nil {
+		return nil, fmt.Errorf("first-parent rev-list %s: %w", revRange, err)
 	}
-	first, _, _ := strings.Cut(string(out), "\n")
-	return first
+	var commits []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		sha := strings.TrimSpace(line)
+		if sha != "" {
+			commits = append(commits, sha)
+		}
+	}
+	return commits, nil
 }
 
 // UnheldCommits reports missing commits and commits unreachable from worktree HEADs and local refs other than remote-tracking refs.
@@ -2929,15 +2957,38 @@ func getRemoteURLByName(ctx context.Context, repoPath, name string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GetPatchID returns the stable patch-id for a commit. Patch-ids are
-// content-based hashes of the diff, so two commits with the same code
-// change (e.g. before and after a rebase) share the same patch-id.
+var (
+	patchIDFlagOnce sync.Once
+	cachedPatchFlag string
+)
+
+// patchIDFlag returns "--verbatim" when Git supports it (2.39+), preserving
+// whitespace differences that are semantically significant in languages such
+// as Python, YAML, and Makefiles. Older Git versions fall back to "--stable".
+func patchIDFlag() string {
+	patchIDFlagOnce.Do(func() {
+		cmd := newGitCmd("patch-id", "--verbatim")
+		cmd.Stdin = strings.NewReader("")
+		if err := cmd.Run(); err == nil {
+			cachedPatchFlag = "--verbatim"
+		} else {
+			cachedPatchFlag = "--stable"
+		}
+	})
+	return cachedPatchFlag
+}
+
+// GetPatchID returns the patch-id for a commit using --verbatim on Git 2.39+
+// (falling back to --stable on older Git). Patch-ids are content-based hashes
+// of the diff, so two commits with the same code change (e.g. before and after
+// a clean rebase) share the same patch-id while whitespace changes produce a
+// different patch-id on Git 2.39+.
 // Returns "" for merge commits, empty commits, or on any error.
 func GetPatchID(repoPath, sha string) string {
 	show := newGitCmd("show", "--no-color", sha)
 	show.Dir = repoPath
 
-	patchID := newGitCmd("patch-id", "--stable")
+	patchID := newGitCmd("patch-id", patchIDFlag())
 	patchID.Dir = repoPath
 
 	pipe, err := show.StdoutPipe()
@@ -2969,6 +3020,56 @@ func GetPatchID(repoPath, sha string) string {
 		return ""
 	}
 	return fields[0]
+}
+
+// GetRangePatchIDs returns a map of patch-id to commit SHA for non-merge
+// commits in revRange. Uses the same patch-id mode as GetPatchID in a single
+// git log | git patch-id pipeline.
+func GetRangePatchIDs(ctx context.Context, repoPath, revRange string) (map[string]string, error) {
+	logCmd := newGitCmdContext(ctx, "log", "-p", "--no-color", "--no-merges", revRange)
+	logCmd.Dir = repoPath
+
+	patchID := newGitCmdContext(ctx, "patch-id", patchIDFlag())
+	patchID.Dir = repoPath
+
+	pipe, err := logCmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	patchID.Stdin = pipe
+
+	var out bytes.Buffer
+	patchID.Stdout = &out
+
+	if err := logCmd.Start(); err != nil {
+		return nil, err
+	}
+	if err := patchID.Start(); err != nil {
+		pipe.Close()
+		_ = logCmd.Wait()
+		return nil, err
+	}
+
+	logErr := logCmd.Wait()
+	patchErr := patchID.Wait()
+	if logErr != nil {
+		return nil, logErr
+	}
+	if patchErr != nil {
+		return nil, patchErr
+	}
+
+	ids := make(map[string]string)
+	for line := range strings.SplitSeq(out.String(), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if _, exists := ids[fields[0]]; !exists {
+			ids[fields[0]] = fields[1]
+		}
+	}
+	return ids, nil
 }
 
 func getAnyRemoteURL(ctx context.Context, repoPath string) string {

@@ -48,6 +48,26 @@ func FilterReachableJobs(
 		}
 		return lineageMatcher != nil && lineageMatcher.Matches(ref)
 	}
+	var lineagePatchIDs map[string]string
+	lineagePatchIDsLoaded := false
+	patchIDMatches := func(patchID string) bool {
+		if patchID == "" {
+			return false
+		}
+		if !lineagePatchIDsLoaded {
+			lineagePatchIDsLoaded = true
+			revRange := "HEAD"
+			if defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot); err == nil &&
+				!git.IsOnBaseBranch(worktreeRoot, matchBranch, defaultBranch) {
+				if mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, "HEAD"); err == nil && mergeBase != "" {
+					revRange = mergeBase + "..HEAD"
+				}
+			}
+			lineagePatchIDs, _ = git.GetRangePatchIDs(ctx, worktreeRoot, revRange)
+		}
+		_, ok := lineagePatchIDs[patchID]
+		return ok
+	}
 	var detachedRefs map[string]struct{}
 	if matchBranch == "" {
 		detachedRefs = detachedHeadReviewRefs(ctx, worktreeRoot)
@@ -58,7 +78,7 @@ func FilterReachableJobs(
 			filtered = append(filtered, j)
 			continue
 		}
-		if allowBranchlessLineage && branchlessJobMatchesCurrentLineage(j, lineageMatches) {
+		if allowBranchlessLineage && branchlessJobMatchesCurrentLineage(j, lineageMatches, patchIDMatches) {
 			filtered = append(filtered, j)
 			continue
 		}
@@ -79,7 +99,7 @@ func branchMatch(matchBranch, jobBranch string) bool {
 	return jobBranch == matchBranch
 }
 
-func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches func(string) bool) bool {
+func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches func(string) bool, patchIDMatches func(string) bool) bool {
 	if strings.TrimSpace(job.Branch) != "" {
 		return false
 	}
@@ -90,13 +110,18 @@ func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches fu
 	if ref == "" || ref == "dirty" {
 		return true
 	}
+	isRange := false
 	if _, end, ok := git.ParseRange(ref); ok {
+		isRange = true
 		ref = strings.TrimSpace(end)
 	}
 	if ref == "" {
 		return false
 	}
-	return lineageMatches != nil && lineageMatches(ref)
+	if lineageMatches != nil && lineageMatches(ref) {
+		return true
+	}
+	return !isRange && patchIDMatches != nil && patchIDMatches(job.PatchID)
 }
 
 func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string]struct{} {

@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -135,4 +136,41 @@ func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
 	require.Len(t, jobs, 2)
 	assert.Equal(t, int64(2), jobs[0].ID)
 	assert.Equal(t, int64(3), jobs[1].ID)
+}
+
+func TestFilterFixablePatchIDFallbackAcrossRebasedClones(t *testing.T) {
+	cloneA := clitest.CreateTestRepo(t, map[string]string{"base.txt": "base\n"})
+	cloneA.Run("checkout", "-b", "feature")
+	shaA := cloneA.CommitFile("feat.txt", "same change\n", "feature work")
+	patchID := git.GetPatchID(cloneA.Dir, shaA)
+	require.NotEmpty(t, patchID)
+
+	// Clone B has the same branch rebased onto a newer main commit (different SHA, same patch-id).
+	cloneB := clitest.CreateTestRepo(t, map[string]string{"base.txt": "base\n"})
+	cloneB.CommitFile("main2.txt", "main advance\n", "advance main")
+	cloneB.Run("checkout", "-b", "feature")
+	shaB := cloneB.CommitFile("feat.txt", "same change\n", "feature work")
+	require.NotEqual(t, shaA, shaB)
+	require.Equal(t, patchID, git.GetPatchID(cloneB.Dir, shaB))
+
+	otherJob := storage.ReviewJob{
+		ID:       42,
+		RepoPath: cloneA.Dir,
+		Branch:   "feature",
+		GitRef:   shaA,
+		PatchID:  patchID,
+		Agent:    "test",
+		Status:   storage.JobStatusDone,
+		JobType:  storage.JobTypeReview,
+		Verdict:  new("F"),
+	}
+	staleJob := otherJob
+	staleJob.ID = 43
+	staleJob.PatchID = strings.Repeat("b", 40)
+
+	var notices bytes.Buffer
+	kept, err := filterFixable(t.Context(), cli.RepoRoots{MainRepoRoot: cloneB.Dir, WorktreeRoot: cloneB.Dir}, []storage.ReviewJob{otherJob, staleJob}, &notices)
+	require.NoError(t, err)
+	require.Len(t, kept, 1)
+	assert.Equal(t, int64(42), kept[0].ID)
 }

@@ -129,6 +129,20 @@ func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review
 
 // LookupReviewByRef optionally falls back to a range ending at sha.
 func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, rangeFallback bool) (*Review, error) {
+	return db.LookupReviewByRefWithPatchID(ctx, sha, ids, rangeFallback, nil)
+}
+
+// LookupReviewByRefWithPatchID resolves a review by exact ref (and optional
+// range ending at sha). Only when no canonical job matches the ref at all does
+// it invoke patchIDFn and look up the newest canonical review job in ids with
+// that patch_id.
+func (db *DB) LookupReviewByRefWithPatchID(
+	ctx context.Context,
+	sha string,
+	ids []int64,
+	rangeFallback bool,
+	patchIDFn func() string,
+) (*Review, error) {
 	target, args := ReviewTargetSQL(sha, ids, rangeFallback)
 	var jobID int64
 	err := db.QueryRowContext(ctx, `
@@ -138,6 +152,28 @@ func (db *DB) LookupReviewByRef(ctx context.Context, sha string, ids []int64, ra
 		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
 	`, args...).Scan(&jobID)
+	if err == nil {
+		return db.GetReviewByJobID(jobID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) || patchIDFn == nil {
+		return nil, err
+	}
+	patchID := patchIDFn()
+	if patchID == "" {
+		return nil, err
+	}
+	filter, patchArgs := "1=1", []any(nil)
+	if ids != nil {
+		filter, patchArgs = RepoIDFilter(ids)
+	}
+	patchArgs = append(patchArgs, patchID)
+	err = db.QueryRowContext(ctx, `
+		SELECT j.id
+		FROM review_jobs j
+		WHERE `+filter+` AND j.patch_id = ? AND `+latestRefReviewSQL+`
+		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
+		LIMIT 1
+	`, patchArgs...).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}

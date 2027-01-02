@@ -802,21 +802,22 @@ Cursor resume is not an overlap scan. A review that completes later with
 returned by cursor resume. Consumers that need convergence for late-completing
 reviews should run their own overlapping completed-at window separately.
 
-Cursor resume also misses later close and reopen changes. Closing or reopening a
-review advances `updated_at` but leaves `completed_at` alone, so a review that
-was already consumed stays behind the cursor. `--updated-since` filters on
+Cursor resume also misses later close, reopen, and rebase-remap changes. Closing
+or reopening a review, or remapping its commit SHA after a rebase or amend,
+advances `updated_at` while leaving `completed_at` alone, so a review that was
+already consumed stays behind the cursor. `--updated-since` filters on
 `updated_at` instead: it returns every matching review whose `updated_at` is at
 or after the bound, however long ago the review completed. It is a filter, not a
 second ordering. Rows stay ordered by `(completed_at, review_id)`, and
 `next_cursor` pagination works the same with the filter applied.
 
-Consumers that track closed state should combine two pulls:
+Consumers that track closed state or remapped commits should combine two pulls:
 
 1. A `--cursor` pull on `completed_at` to collect new reviews.
-1. An `--updated-since` pull to pick up later close and reopen changes. Use a
-    bound at or before the start of the previous pull. The bound is inclusive,
-    so expect reviews you have already seen, and replace the stored `closed`
-    and `updated_at` for each returned `review_id`.
+1. An `--updated-since` pull to pick up later close, reopen, and remap changes.
+    Use a bound at or before the start of the previous pull. The bound is
+    inclusive, so expect reviews you have already seen, and replace the stored
+    `commit_sha`, `closed`, and `updated_at` for each returned `review_id`.
 
 With [PostgreSQL sync](/docs/advanced/postgres-sync/), a change pulled from
 another machine keeps the `updated_at` that machine recorded. Overlap the bound

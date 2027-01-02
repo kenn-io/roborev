@@ -49,6 +49,7 @@ func dropOtherCloneJobsMissingHere(
 ) ([]storage.ReviewJob, int, error) {
 	skipped := 0
 	isLocal := localJobMatcher(ctx, roots.MainRepoRoot)
+	branchPatchIDs := make(map[string]map[string]string)
 	var checkErr error
 	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
 		if checkErr != nil {
@@ -61,7 +62,7 @@ func dropOtherCloneJobsMissingHere(
 				return false
 			}
 		}
-		applies, err := otherCloneJobApplies(ctx, roots.WorktreeRoot, job)
+		applies, err := otherCloneJobApplies(ctx, roots.WorktreeRoot, job, branchPatchIDs)
 		checkErr = err
 		if !applies && job.Source == storage.JobSourceCIBranch {
 			skipped++
@@ -96,25 +97,87 @@ func localJobMatcher(ctx context.Context, mainRoot string) func(storage.ReviewJo
 
 // otherCloneJobApplies reports whether another clone's review applies here. A
 // committed review that names a branch must be on that local branch; fetching
-// its commit is not enough.
-func otherCloneJobApplies(ctx context.Context, worktreeRoot string, job storage.ReviewJob) (bool, error) {
+// its commit is not enough. When a clean rebase changed the commit SHA in one
+// clone, a single-commit review with a recorded patch-id still applies if that
+// patch-id is present on the matching local branch.
+func otherCloneJobApplies(
+	ctx context.Context,
+	worktreeRoot string,
+	job storage.ReviewJob,
+	patchIDCache map[string]map[string]string,
+) (bool, error) {
 	ref := strings.TrimSpace(job.GitRef)
+	isRange := false
 	if _, end, ok := git.ParseRange(ref); ok {
+		isRange = true
 		ref = strings.TrimSpace(strings.TrimPrefix(end, ".")) // a..b or a...b
 	}
 	if job.JobType == storage.JobTypeCompact || !gitrepo.LooksLikeSHA(ref) {
 		return false, nil
 	}
-	sha, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
-	if err != nil {
+	var target string
+	if job.Branch != "" {
+		var err error
+		target, err = gitrepo.Resolve(ctx, worktreeRoot, "refs/heads/"+job.Branch)
+		if err != nil {
+			return false, nil
+		}
+	}
+	if sha, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref); err == nil {
+		if job.Branch == "" {
+			return true, nil
+		}
+		ok, err := gitrepo.IsAncestor(ctx, worktreeRoot, sha, target)
+		if err != nil || ok {
+			return ok, err
+		}
+	}
+	if isRange || job.PatchID == "" {
 		return false, nil
 	}
-	if job.Branch == "" {
-		return true, nil
+	return branchHasPatchID(ctx, worktreeRoot, job.Branch, target, job.PatchID, patchIDCache)
+}
+
+func branchHasPatchID(
+	ctx context.Context,
+	worktreeRoot, branch, targetSHA, patchID string,
+	cache map[string]map[string]string,
+) (bool, error) {
+	cacheKey := "HEAD"
+	if branch != "" {
+		cacheKey = "refs/heads/" + branch
 	}
-	target, err := gitrepo.Resolve(ctx, worktreeRoot, "refs/heads/"+job.Branch)
-	if err != nil {
-		return false, nil
+	ids, cached := cache[cacheKey]
+	if !cached {
+		tip := targetSHA
+		if tip == "" {
+			var err error
+			tip, err = gitrepo.Resolve(ctx, worktreeRoot, "HEAD")
+			if err != nil {
+				cache[cacheKey] = nil
+				return false, nil
+			}
+		}
+		revRange := tip
+		if branch != "" {
+			if defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot); err == nil &&
+				!git.IsOnBaseBranch(worktreeRoot, branch, defaultBranch) {
+				if mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, tip); err == nil && mergeBase != "" {
+					revRange = mergeBase + ".." + tip
+				}
+			}
+		}
+		computed, err := git.GetRangePatchIDs(ctx, worktreeRoot, revRange)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			cache[cacheKey] = nil
+			return false, nil
+		}
+		ids = computed
+		cache[cacheKey] = ids
 	}
-	return gitrepo.IsAncestor(ctx, worktreeRoot, sha, target)
+	_, ok := ids[patchID]
+	return ok, nil
 }

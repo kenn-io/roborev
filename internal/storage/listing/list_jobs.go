@@ -110,6 +110,10 @@ func buildJobFilterClause(statusFilter, repoFilter string, o storage.ListJobsOpt
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.GitRef)
 	}
+	if o.PatchID != "" {
+		conditions = append(conditions, "j.patch_id = ?")
+		args = append(args, o.PatchID)
+	}
 	if o.ActiveOrJobIDsSet {
 		clause := "j.status IN ('queued', 'running')"
 		refs := "j.git_ref LIKE '%..%'"

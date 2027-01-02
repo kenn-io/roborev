@@ -500,24 +500,28 @@ commits. Without it, rebasing would orphan your reviews because the commit SHAs
 change.
 
 When git runs `rebase` or `commit --amend`, the hook receives the old and new
-SHA pairs and calls `roborev remap`. For each pair, roborev:
+SHA pairs and calls `roborev remap --quiet "$@"`. For each pair, roborev:
 
-1. Computes the patch ID for both the old and new commits
+1. Computes a whitespace-sensitive patch ID (`git patch-id --verbatim` on Git
+    2.39+, falling back to `--stable`) for both the old and new commits
 1. If the patch content is identical (only the SHA changed), updates the review
-    record to point to the new SHA
-1. If the patch content differs (the rebase modified the commit), leaves the
-    review untouched
+    record to point to the new SHA, sending large rebases in batches of up to
+    1,000 mappings
+1. If the patch content differs (for example, after conflict resolution,
+    squashing, or whitespace edits), leaves the old review untouched
 
-This means reviews survive clean rebases automatically. A review that is still
-running moves to the new commit when it finishes. If you rebase and resolve
-conflicts that change a commit's diff, the review for that commit is not
-remapped (since the code it reviewed no longer matches).
+This means reviews survive clean rebases automatically, including when looking
+up a commit by patch ID from another clone whose local SHAs differ. A review
+that is still running moves to the new commit when it finishes. During a
+`rebase`, commits whose patch changed and new commits inserted during an
+interactive rebase are automatically queued for review (or reconciled into the
+active batch or quiet-period timer when batching is enabled).
 
-The hook runs silently and starts the daemon if it is not running. It does not
-start a daemon that a service manager runs. If that daemon is stopped during the
-rebase or amend, the reviews stay on the old commits. If `roborev` is not on
-`PATH` or the daemon can't start, the hook exits without error and git finishes
-normally.
+The hook runs silently, logs remap errors to the post-commit hook log, and
+starts the daemon if it is not running. It does not start a daemon that a
+service manager runs. If that daemon is stopped during the rebase or amend, the
+reviews stay on the old commits. If `roborev` is not on `PATH` or the daemon
+can't start, the hook exits without error and git finishes normally.
 
 ## Debugging
 
