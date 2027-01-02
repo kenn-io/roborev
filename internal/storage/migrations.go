@@ -69,7 +69,14 @@ var SchemaMigrations = []schemaMigration{
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
-	{32, "local rebase override columns", migrateLocalRebaseOverride},
+	// Version 32 was briefly shipped on main by reverted #2947; keep it as a
+	// no-op so databases that ran that build still advance to 33.
+	{32, "retired (reverted #2947 close-state timestamps)", migrateNoop},
+	{33, "local rebase override columns", migrateLocalRebaseOverride},
+}
+
+func migrateNoop(context.Context, *DB) error {
+	return nil
 }
 
 func migrateLocalRebaseOverride(ctx context.Context, db *DB) error {

@@ -2358,9 +2358,6 @@ func mergeRepoRootPathConflict(tx *sql.Tx, sourceRepoID, targetRepoID int64) err
 		if _, err := tx.Exec(`UPDATE review_jobs SET commit_id = ? WHERE commit_id = ?`, pair.targetID, pair.sourceID); err != nil {
 			return fmt.Errorf("remap review job commit %d to %d: %w", pair.sourceID, pair.targetID, err)
 		}
-		if _, err := tx.Exec(`UPDATE review_jobs SET owner_commit_id = ? WHERE owner_commit_id = ?`, pair.targetID, pair.sourceID); err != nil {
-			return fmt.Errorf("remap review job owner commit %d to %d: %w", pair.sourceID, pair.targetID, err)
-		}
 		if _, err := tx.Exec(`UPDATE responses SET commit_id = ? WHERE commit_id = ?`, pair.targetID, pair.sourceID); err != nil {
 			return fmt.Errorf("remap response commit %d to %d: %w", pair.sourceID, pair.targetID, err)
 		}
