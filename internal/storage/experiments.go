@@ -79,9 +79,13 @@ func ValidateExperimentAssignment(
 	return nil
 }
 
+// ErrExperimentDefinitionConflict reports that a synced experiment definition
+// differs from the definition already stored under the same experiment ID.
+var ErrExperimentDefinitionConflict = errors.New("experiment definition conflict")
+
 // ExperimentDefinitionConflict reports a change to an experiment already in use.
 func ExperimentDefinitionConflict(id string) error {
-	return fmt.Errorf("experiment definition conflict for %q: its settings changed after it was first used; restore them or use a new experiment ID", id)
+	return fmt.Errorf("%w for %q: its settings changed after it was first used; restore them or use a new experiment ID", ErrExperimentDefinitionConflict, id)
 }
 
 func InsertExperimentAssignmentTx(
@@ -387,21 +391,54 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 	return definitions, rows.Err()
 }
 
+// ExperimentAssignmentCursor identifies the last scanned row in
+// GetExperimentAssignmentsToSyncAfter.
+type ExperimentAssignmentCursor struct {
+	AssignedAt     string
+	ReviewUnitKind string
+	ReviewUnitUUID uuid.UUID
+	ExperimentID   string
+}
+
 // GetExperimentAssignmentsToSync returns this machine's oldest unsynced
 // assignments, at most limit of them.
 func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
-		FROM experiment_assignments
-		WHERE source_machine_id = ? AND synced_at IS NULL
-		ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
-		LIMIT ?`, machineID, limit)
+	assignments, _, err := db.GetExperimentAssignmentsToSyncAfter(ctx, machineID, nil, limit)
+	return assignments, err
+}
+
+// GetExperimentAssignmentsToSyncAfter returns this machine's oldest unsynced
+// assignments strictly after cursor, at most limit of them, along with the
+// cursor for the last returned row.
+func (db *DB) GetExperimentAssignmentsToSyncAfter(
+	ctx context.Context, machineID uuid.UUID, after *ExperimentAssignmentCursor, limit int,
+) ([]SyncableExperimentAssignment, *ExperimentAssignmentCursor, error) {
+	var rows *sql.Rows
+	var err error
+	if after == nil {
+		rows, err = db.QueryContext(ctx, `
+			SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
+			       effective_config_hash, effective_config_json, assigned_at, source_machine_id
+			FROM experiment_assignments
+			WHERE source_machine_id = ? AND synced_at IS NULL
+			ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
+			LIMIT ?`, machineID, limit)
+	} else {
+		rows, err = db.QueryContext(ctx, `
+			SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
+			       effective_config_hash, effective_config_json, assigned_at, source_machine_id
+			FROM experiment_assignments
+			WHERE source_machine_id = ? AND synced_at IS NULL
+			  AND (assigned_at, review_unit_kind, review_unit_uuid, experiment_id) > (?, ?, ?, ?)
+			ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
+			LIMIT ?`, machineID, after.AssignedAt, after.ReviewUnitKind, after.ReviewUnitUUID, after.ExperimentID, limit)
+	}
 	if err != nil {
-		return nil, err
+		return nil, after, err
 	}
 	defer rows.Close()
 	var assignments []SyncableExperimentAssignment
+	next := after
 	for rows.Next() {
 		var assignment SyncableExperimentAssignment
 		var assignedAt string
@@ -409,12 +446,21 @@ func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid
 			&assignment.ExperimentID, &assignment.Arm, &assignment.SubjectHash,
 			&assignment.EffectiveConfigHash, &assignment.EffectiveConfigJSON,
 			&assignedAt, &assignment.SourceMachineID); err != nil {
-			return nil, err
+			return nil, after, err
 		}
 		assignment.AssignedAt = ParseSQLiteTime(assignedAt)
 		assignments = append(assignments, assignment)
+		next = &ExperimentAssignmentCursor{
+			AssignedAt:     assignedAt,
+			ReviewUnitKind: assignment.ReviewUnitKind,
+			ReviewUnitUUID: assignment.ReviewUnitUUID,
+			ExperimentID:   assignment.ExperimentID,
+		}
 	}
-	return assignments, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, after, err
+	}
+	return assignments, next, nil
 }
 
 func (db *DB) MarkExperimentDefinitionSynced(id string) error {
@@ -468,7 +514,7 @@ func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition S
 		return err
 	}
 	if storedHash != definition.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q", definition.ExperimentID)
+		return fmt.Errorf("%w for %q", ErrExperimentDefinitionConflict, definition.ExperimentID)
 	}
 	return nil
 }
