@@ -69,6 +69,89 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 	assert.True(t, flag.Hidden)
 }
 
+func TestDaemonSyncRecoveryHoldFlagsAndValidation(t *testing.T) {
+	t.Run("sync-recovery-hold flag is visible on start and run", func(t *testing.T) {
+		root := DaemonCmd()
+		startCmd, _, err := root.Find([]string{"start"})
+		require.NoError(t, err)
+		startFlag := startCmd.Flags().Lookup("sync-recovery-hold")
+		require.NotNil(t, startFlag)
+		assert.False(t, startFlag.Hidden)
+
+		runFlag := daemonRunCmd().Flags().Lookup("sync-recovery-hold")
+		require.NotNil(t, runFlag)
+		assert.False(t, runFlag.Hidden)
+	})
+
+	t.Run("daemon start --sync-recovery-hold refuses when daemon already running", func(t *testing.T) {
+		origRunning := daemonRunning
+		origEnsure := daemonEnsure
+		t.Cleanup(func() {
+			daemonRunning = origRunning
+			daemonEnsure = origEnsure
+		})
+
+		daemonRunning = func() (*daemonapi.RuntimeInfo, error) {
+			return &daemonapi.RuntimeInfo{PID: 4242, Address: "127.0.0.1:7373"}, nil
+		}
+		ensureCalled := false
+		daemonEnsure = func() error {
+			ensureCalled = true
+			return nil
+		}
+
+		cmd := DaemonCmd()
+		cmd.SetArgs([]string{"start", "--sync-recovery-hold"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "already running")
+		assert.False(t, ensureCalled)
+		assert.False(t, lifecycle.PendingStartSyncRecoveryHold)
+	})
+
+	t.Run("daemon run --sync-recovery-hold fails before opening SQLite when sync disabled", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("ROBOREV_DATA_DIR", tmp)
+		configPath := filepath.Join(tmp, "config.toml")
+		require.NoError(t, os.WriteFile(configPath, []byte("[sync]\nenabled = false\n"), 0o600))
+		dbPath := filepath.Join(tmp, "reviews.db")
+
+		cmd := daemonRunCmd()
+		cmd.SetArgs([]string{
+			"--db", dbPath,
+			"--config", configPath,
+			"--addr", "127.0.0.1:0",
+			"--sync-recovery-hold",
+		})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "PostgreSQL sync to be enabled")
+		_, statErr := os.Stat(dbPath)
+		assert.True(t, os.IsNotExist(statErr), "SQLite database must not be created or modified when sync is disabled")
+	})
+
+	t.Run("daemon run --sync-recovery-hold fails before opening SQLite when postgres_url is empty", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("ROBOREV_DATA_DIR", tmp)
+		configPath := filepath.Join(tmp, "config.toml")
+		require.NoError(t, os.WriteFile(configPath, []byte("[sync]\nenabled = true\npostgres_url = \"\"\n"), 0o600))
+		dbPath := filepath.Join(tmp, "reviews.db")
+
+		cmd := daemonRunCmd()
+		cmd.SetArgs([]string{
+			"--db", dbPath,
+			"--config", configPath,
+			"--addr", "127.0.0.1:0",
+			"--sync-recovery-hold",
+		})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "postgres_url")
+		_, statErr := os.Stat(dbPath)
+		assert.True(t, os.IsNotExist(statErr), "SQLite database must not be created or modified when postgres_url is empty")
+	})
+}
+
 func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 	writeConfig := func(t *testing.T, dir, body string) string {
 		t.Helper()

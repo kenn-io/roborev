@@ -890,8 +890,59 @@ type JobLogInput struct {
 
 // SyncNowInput holds query parameters for POST /api/sync/now.
 type SyncNowInput struct {
-	Stream  string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
-	Recover string `query:"recover" doc:"Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1"`
+	Stream string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
+}
+
+// SyncRecoveryConflict describes one local close, reopen, or rerun that backup
+// recovery will overwrite with PostgreSQL's record.
+type SyncRecoveryConflict struct {
+	Kind             string `json:"kind" enum:"close,reopen,rerun" doc:"Kind of local change that recovery will overwrite"`
+	JobID            int64  `json:"job_id" doc:"Local job ID"`
+	JobUUID          string `json:"job_uuid" doc:"Job UUID"`
+	ReviewUUID       string `json:"review_uuid,omitempty" doc:"Review UUID for close or reopen conflicts"`
+	RepoName         string `json:"repo_name,omitempty" doc:"Local repository display name"`
+	GitRef           string `json:"git_ref,omitempty" doc:"Git reference for the job"`
+	LocalClosed      *bool  `json:"local_closed,omitempty" doc:"Local review closed state for close/reopen conflicts"`
+	ServerClosed     *bool  `json:"server_closed,omitempty" doc:"PostgreSQL review closed state for close/reopen conflicts"`
+	LocalStatus      string `json:"local_status,omitempty" doc:"Local job status for rerun conflicts"`
+	ServerStatus     string `json:"server_status,omitempty" doc:"PostgreSQL job status for rerun conflicts"`
+	LocalEnqueuedAt  string `json:"local_enqueued_at,omitempty" doc:"Local attempt timestamp (RFC3339Nano) for rerun conflicts"`
+	ServerEnqueuedAt string `json:"server_enqueued_at,omitempty" doc:"PostgreSQL attempt timestamp (RFC3339Nano) for rerun conflicts"`
+}
+
+// SyncRecoverPrepareResponse is returned by POST /api/sync/recover/prepare.
+type SyncRecoverPrepareResponse struct {
+	AlreadyHeld      bool                   `json:"already_held" doc:"Whether sync_recovery_hold was already active before prepare was called"`
+	TargetDatabaseID string                 `json:"target_database_id" doc:"PostgreSQL database_id bound to this recovery preview"`
+	PreviewDigest    string                 `json:"preview_digest" doc:"SHA-256 digest binding confirmation to target_database_id and conflicts"`
+	Conflicts        []SyncRecoveryConflict `json:"conflicts" doc:"Local closes, reopens, and reruns that PostgreSQL recovery will overwrite"`
+}
+
+// SyncRecoverPrepareOutput is the Huma output for POST /api/sync/recover/prepare.
+type SyncRecoverPrepareOutput struct {
+	Body SyncRecoverPrepareResponse
+}
+
+// SyncRecoverRequest binds POST /api/sync/recover to the exact preview shown to the user.
+type SyncRecoverRequest struct {
+	TargetDatabaseID string `json:"target_database_id" minLength:"1" doc:"PostgreSQL database_id returned by /api/sync/recover/prepare"`
+	PreviewDigest    string `json:"preview_digest" minLength:"1" doc:"Preview digest returned by /api/sync/recover/prepare"`
+}
+
+// SyncRecoverInput holds query parameters and body for POST /api/sync/recover.
+type SyncRecoverInput struct {
+	Stream string `query:"stream" doc:"Stream recovery progress as NDJSON when set to 1"`
+	Body   SyncRecoverRequest
+}
+
+// SyncRecoverClearHoldResponse is returned by POST /api/sync/recover/clear-hold.
+type SyncRecoverClearHoldResponse struct {
+	Cleared bool `json:"cleared" doc:"Whether a recovery hold was active and has now been cleared"`
+}
+
+// SyncRecoverClearHoldOutput is the Huma output for POST /api/sync/recover/clear-hold.
+type SyncRecoverClearHoldOutput struct {
+	Body SyncRecoverClearHoldResponse
 }
 
 // BackfillTokensRequest is the request body for POST /api/tokens/backfill.

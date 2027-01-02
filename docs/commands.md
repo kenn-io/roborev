@@ -1915,12 +1915,14 @@ managed daemon without a runtime record. The CLI probes that endpoint and does
 not start or restart a local daemon on its behalf.
 
 ```bash
-roborev daemon start             # Start background daemon
-roborev daemon stop              # Stop daemon
-roborev daemon restart           # Restart daemon
+roborev daemon start                      # Start background daemon
+roborev daemon start --sync-recovery-hold # Start with sync, mutations, and job queue held for backup recovery
+roborev daemon stop                       # Stop daemon
+roborev daemon restart                    # Restart daemon
 roborev daemon restart --running=interrupt # Requeue running jobs and restart
-roborev daemon status            # Show daemon, web UI, and queue status
-roborev daemon run               # Run in foreground
+roborev daemon status                     # Show daemon, web UI, and queue status
+roborev daemon run                        # Run in foreground
+roborev daemon run --sync-recovery-hold   # Run in foreground with sync recovery hold enabled
 roborev daemon pause                    # Pause queue processing
 roborev daemon resume                  # Resume queue processing
 roborev job cancel 42          # Cancel one queued or running job
@@ -2272,9 +2274,10 @@ See: [MCP Server](/docs/integrations/mcp/)
 ## Sync & Streaming
 
 ```bash
-roborev sync status              # Show PostgreSQL sync status
-roborev sync now                 # Trigger immediate sync
-roborev sync recover             # Recover local history from PostgreSQL after a backup restore
+roborev sync status                # Show PostgreSQL sync status
+roborev sync now                   # Trigger immediate sync
+roborev sync recover               # Recover local history from PostgreSQL after a backup restore
+roborev sync recover --clear-hold  # Release the backup recovery hold without recovering
 
 roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo

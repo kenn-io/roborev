@@ -6214,6 +6214,123 @@ components:
         - reviews
         - comments
       type: object
+    SyncRecoverClearHoldResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/SyncRecoverClearHoldResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        cleared:
+          description: Whether a recovery hold was active and has now been cleared
+          type: boolean
+      required:
+        - cleared
+      type: object
+    SyncRecoverPrepareResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/SyncRecoverPrepareResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        already_held:
+          description: Whether sync_recovery_hold was already active before prepare was called
+          type: boolean
+        conflicts:
+          description: Local closes, reopens, and reruns that PostgreSQL recovery will overwrite
+          items:
+            $ref: "#/components/schemas/SyncRecoveryConflict"
+          type: array
+        preview_digest:
+          description: SHA-256 digest binding confirmation to target_database_id and conflicts
+          type: string
+        target_database_id:
+          description: PostgreSQL database_id bound to this recovery preview
+          type: string
+      required:
+        - already_held
+        - target_database_id
+        - preview_digest
+        - conflicts
+      type: object
+    SyncRecoverRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/SyncRecoverRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        preview_digest:
+          description: Preview digest returned by /api/sync/recover/prepare
+          minLength: 1
+          type: string
+        target_database_id:
+          description: PostgreSQL database_id returned by /api/sync/recover/prepare
+          minLength: 1
+          type: string
+      required:
+        - target_database_id
+        - preview_digest
+      type: object
+    SyncRecoveryConflict:
+      additionalProperties: false
+      properties:
+        git_ref:
+          description: Git reference for the job
+          type: string
+        job_id:
+          description: Local job ID
+          format: int64
+          type: integer
+        job_uuid:
+          description: Job UUID
+          type: string
+        kind:
+          description: Kind of local change that recovery will overwrite
+          enum:
+            - close
+            - reopen
+            - rerun
+          type: string
+        local_closed:
+          description: Local review closed state for close/reopen conflicts
+          type: boolean
+        local_enqueued_at:
+          description: Local attempt timestamp (RFC3339Nano) for rerun conflicts
+          type: string
+        local_status:
+          description: Local job status for rerun conflicts
+          type: string
+        repo_name:
+          description: Local repository display name
+          type: string
+        review_uuid:
+          description: Review UUID for close or reopen conflicts
+          type: string
+        server_closed:
+          description: PostgreSQL review closed state for close/reopen conflicts
+          type: boolean
+        server_enqueued_at:
+          description: PostgreSQL attempt timestamp (RFC3339Nano) for rerun conflicts
+          type: string
+        server_status:
+          description: PostgreSQL job status for rerun conflicts
+          type: string
+      required:
+        - kind
+        - job_id
+        - job_uuid
+      type: object
     SyncStatusOutputBody:
       additionalProperties: false
       properties:
@@ -9474,13 +9591,6 @@ paths:
           schema:
             description: Stream sync progress as NDJSON when set to 1
             type: string
-        - description: Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
-          explode: false
-          in: query
-          name: recover
-          schema:
-            description: Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
-            type: string
       responses:
         "200":
           description: OK
@@ -9491,6 +9601,115 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Run an immediate sync
+      tags:
+        - sync
+  /api/sync/recover:
+    post:
+      operationId: sync-recover
+      parameters:
+        - description: Stream recovery progress as NDJSON when set to 1
+          explode: false
+          in: query
+          name: stream
+          schema:
+            description: Stream recovery progress as NDJSON when set to 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncRecoverRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Recover local history from PostgreSQL using a confirmed preview
+      tags:
+        - sync
+  /api/sync/recover/clear-hold:
+    post:
+      operationId: clear-sync-recovery-hold
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncRecoverClearHoldResponse"
+          description: OK
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Release the backup recovery hold and resume local writes and job processing
+      tags:
+        - sync
+  /api/sync/recover/prepare:
+    post:
+      operationId: prepare-sync-recovery
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncRecoverPrepareResponse"
+          description: OK
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Service Unavailable
+      summary: Hold local writes, drain in-flight work, and preview conflicting local changes before PostgreSQL recovery
       tags:
         - sync
   /api/sync/status:

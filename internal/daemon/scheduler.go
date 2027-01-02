@@ -111,6 +111,9 @@ func (w *analysisScheduler) run(ctx context.Context) {
 }
 
 func (w *analysisScheduler) poll(ctx context.Context, now time.Time) {
+	if w.server.isSyncRecoveryHeld() {
+		return
+	}
 	repos, err := w.server.db.ListRepos()
 	if err != nil {
 		if ctx.Err() == nil {

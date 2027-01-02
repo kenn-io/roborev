@@ -32,6 +32,9 @@ func (s *Server) runRetention(ctx context.Context, interval time.Duration) {
 // applyRetention removes stored prompts and job log files older than the
 // configured retention. A setting of zero or less keeps everything.
 func (s *Server) applyRetention(ctx context.Context, now time.Time) {
+	if s.isSyncRecoveryHeld() {
+		return
+	}
 	cfg := s.configWatcher.Config()
 	if days := cfg.PromptRetentionDays; days > 0 {
 		s.prunePrompts(ctx, now.AddDate(0, 0, -days), days)

@@ -53,8 +53,11 @@ queued jobs. Most commands discover and start it automatically. Explicit
 --server targets are connections to an existing daemon.`, example: `  roborev daemon status
   roborev daemon start`},
 	"daemon start": {long: `Start the local daemon in the background if necessary. It opens the
-configured data directory and resumes queued review work. Use daemon status
-to inspect the queue and published browser address.`, example: `  roborev daemon start`},
+configured data directory and resumes queued review work. Use
+--sync-recovery-hold after restoring a SQLite backup so the daemon starts with
+uploads, local mutations, and job claiming held until 'roborev sync recover'
+finishes. Use daemon status to inspect the queue and published browser address.`, example: `  roborev daemon start
+  roborev daemon start --sync-recovery-hold`},
 	"daemon stop": {long: `Stop the local daemon. Stored review history and queued jobs remain
 available when it starts again. Use pause to suspend queue processing while
 leaving the daemon available for reads.`, example: `  roborev daemon stop`},
@@ -106,12 +109,20 @@ state. This reads status without triggering an extra cycle; use sync now
 when you need an immediate attempt.`, example: `  roborev sync status`},
 	"sync now": {example: `  roborev sync now`},
 	"sync recover": {long: `Pull all history (including reviews authored by this machine) from PostgreSQL
-after restoring an older SQLite backup. Server records overwrite stale backup
-rows while automatic/shutdown uploads and the job queue stay held in SQLite
-until recovery finishes.
+after restoring an older SQLite backup. First stop the daemon, restore the
+backup, and start with 'roborev daemon start --sync-recovery-hold' (or
+'roborev daemon run --sync-recovery-hold').
+
+Recovery takes the hold if not already on, drains in-flight writes, claims,
+and uploads, lists any conflicting local closes, reopens, or reruns that would
+be overwritten, pulls PostgreSQL history, pushes remaining local-only changes,
+and releases the hold only when everything completes. Use --clear-hold to
+release the hold without running recovery.
 
 Warning: recovery pulls every repository stored in PostgreSQL, which restores
-repositories that were deliberately deleted locally.`, example: `  roborev sync recover`},
+repositories that were deliberately deleted locally.`, example: `  roborev sync recover
+  roborev sync recover --yes
+  roborev sync recover --clear-hold`},
 	"remap": {example: `  roborev remap`},
 	"agent-hook": {long: `Install optional coding-agent harness callbacks and inspect their tracked
 sessions. These reminders bring open findings back into an agent session;

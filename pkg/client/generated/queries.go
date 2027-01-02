@@ -565,9 +565,11 @@ func (g GetSummaryQuery) Validate() error {
 type SyncNowQuery struct {
 	// Stream Stream sync progress as NDJSON when set to 1
 	Stream *string `json:"stream,omitempty"`
+}
 
-	// Recover Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
-	Recover *string `json:"recover,omitempty"`
+type SyncRecoverQuery struct {
+	// Stream Stream recovery progress as NDJSON when set to 1
+	Stream *string `json:"stream,omitempty"`
 }
 
 type GetWebAnalyticsQuery struct {

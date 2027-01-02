@@ -421,6 +421,13 @@ type SyncStats struct {
 // Loops until all pending items are synced (not just one batch).
 // Does not pull changes since we're shutting down.
 func (w *SyncWorker) FinalPush() error {
+	if held, err := w.isRecoveryHold(); err != nil {
+		return fmt.Errorf("final push: check recovery hold: %w", err)
+	} else if held {
+		log.Printf("Sync: skipping final push while backup recovery hold is active")
+		return nil
+	}
+
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -448,6 +455,12 @@ func (w *SyncWorker) FinalPush() error {
 	var totalJobs, totalReviews, totalResponses int
 	cur := pushCursor{}
 	for {
+		if held, err := w.isRecoveryHold(); err != nil {
+			return fmt.Errorf("final push: check recovery hold: %w", err)
+		} else if held {
+			log.Printf("Sync: stopping final push because backup recovery hold became active")
+			return nil
+		}
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
@@ -530,7 +543,7 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 		log.Printf("Sync: warning: failed to update machine instance: %v", err)
 	}
 
-	keepGoing, err := w.runManualPushBatches(ctx, pool, parent, stats, progressFn)
+	keepGoing, err := w.runManualPushBatches(ctx, pool, parent, stats, progressFn, false)
 	if err != nil {
 		return nil, err
 	}
@@ -571,110 +584,6 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 		log.Printf("Sync: complete - pushed %d/%d/%d, pulled %d/%d/%d",
 			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses,
 			stats.PulledJobs, stats.PulledReviews, stats.PulledResponses)
-	}
-
-	return stats, nil
-}
-
-// RecoverNowWithProgress pulls all history (including this machine's own
-// records) from PostgreSQL so server records overwrite stale backup rows before
-// pushing any genuinely local-only unsynced changes. While recovery is in
-// progress, sync_recovery_hold is persisted in SQLite so background/shutdown
-// pushes and daemon job claiming stay paused even across crashes or restarts
-// until recovery completes.
-func (w *SyncWorker) RecoverNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	w.mu.Lock()
-	if !w.running {
-		w.mu.Unlock()
-		return nil, fmt.Errorf("sync worker not running")
-	}
-	w.mu.Unlock()
-
-	if w.db == nil {
-		return nil, fmt.Errorf("sync database not initialized")
-	}
-	if err := w.db.SetSyncRecoveryHold(parent, true); err != nil {
-		return nil, fmt.Errorf("set recovery hold: %w", err)
-	}
-
-	pool, err := w.ensureConnectedForManualSync(parent, "sync recover")
-	if err != nil {
-		return nil, err
-	}
-
-	if err := w.syncMu.Acquire(parent, 1); err != nil {
-		return nil, err
-	}
-	w.pullWrote = false
-	defer w.finishSync()
-
-	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-	defer cancel()
-
-	w.passError = nil
-	stats := &SyncStats{}
-
-	if err := w.touchMachineInstance(ctx, pool); err != nil {
-		if parent.Err() != nil {
-			return nil, parent.Err()
-		}
-		log.Printf("Sync: warning: failed to update machine instance: %v", err)
-	}
-
-	// Pull everything from PostgreSQL first (including this machine's own rows)
-	// so authoritative server records win over stale backup rows.
-	pulled, err := w.pullChangesWithOptions(ctx, pool, true)
-	if parent.Err() != nil {
-		return nil, parent.Err()
-	}
-	if err != nil {
-		w.observeFailure(err)
-		return nil, fmt.Errorf("pull: %w", err)
-	}
-	stats.PulledJobs = pulled.Jobs
-	stats.PulledReviews = pulled.Reviews
-	stats.PulledResponses = pulled.Responses
-
-	if progressFn != nil && (pulled.Jobs > 0 || pulled.Reviews > 0 || pulled.Responses > 0) {
-		if !progressFn(SyncProgress{
-			Phase:      "pull",
-			TotalJobs:  pulled.Jobs,
-			TotalRevs:  pulled.Reviews,
-			TotalResps: pulled.Responses,
-		}) {
-			if err := w.db.SetSyncRecoveryHold(context.WithoutCancel(ctx), false); err != nil {
-				return nil, fmt.Errorf("clear recovery hold: %w", err)
-			}
-			w.observePass()
-			return stats, nil
-		}
-	}
-
-	// Push any genuinely local-only unsynced changes that never reached PostgreSQL.
-	keepGoing, err := w.runManualPushBatches(ctx, pool, parent, stats, progressFn)
-	if err != nil {
-		return nil, err
-	}
-
-	// Recovery pull has completed and local-only push finished; release the
-	// durable hold so background sync and daemon job claiming resume.
-	if err := w.db.SetSyncRecoveryHold(context.WithoutCancel(ctx), false); err != nil {
-		return nil, fmt.Errorf("clear recovery hold: %w", err)
-	}
-	if !keepGoing {
-		return stats, nil
-	}
-	w.observePass()
-
-	if reportableSyncError(w.passError) {
-		return nil, fmt.Errorf("%s; some work wasn't uploaded", uploadFailureMessage(w.passError))
-	}
-
-	if stats.PushedJobs > 0 || stats.PushedReviews > 0 || stats.PushedResponses > 0 ||
-		stats.PulledJobs > 0 || stats.PulledReviews > 0 || stats.PulledResponses > 0 {
-		log.Printf("Sync: recovery complete - pulled %d/%d/%d, pushed %d/%d/%d",
-			stats.PulledJobs, stats.PulledReviews, stats.PulledResponses,
-			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses)
 	}
 
 	return stats, nil
@@ -725,7 +634,7 @@ func (w *SyncWorker) ensureConnectedForManualSync(parent context.Context, trigge
 }
 
 func (w *SyncWorker) runManualPushBatches(
-	ctx context.Context, pool *PgPool, parent context.Context, stats *SyncStats, progressFn func(SyncProgress) bool,
+	ctx context.Context, pool *PgPool, parent context.Context, stats *SyncStats, progressFn func(SyncProgress) bool, allowDuringHold bool,
 ) (bool, error) {
 	// Push local changes (limited batches to ensure pull still runs)
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
@@ -736,6 +645,13 @@ func (w *SyncWorker) runManualPushBatches(
 	w.resumeComments = 0
 	batchLimit := maxPushBatches
 	for batchNum < batchLimit {
+		if !allowDuringHold {
+			if held, err := w.isRecoveryHold(); err != nil {
+				return false, fmt.Errorf("check recovery hold: %w", err)
+			} else if held {
+				return false, fmt.Errorf("sync is paused until backup recovery completes; run 'roborev sync recover'")
+			}
+		}
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if parent.Err() != nil {
@@ -1161,6 +1077,12 @@ func (w *SyncWorker) doSync(ctx context.Context) error {
 }
 
 func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur *pushCursor) error {
+	if held, err := w.isRecoveryHold(); err != nil {
+		return fmt.Errorf("check recovery hold: %w", err)
+	} else if held {
+		return nil
+	}
+
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -1220,10 +1142,24 @@ func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur
 		log.Printf("Sync: pushed %d jobs, %d reviews, %d responses (total: %d/%d/%d)",
 			stats.Jobs, stats.Reviews, stats.Responses, totalJobs, totalReviews, totalResponses)
 		w.lockSync()
+		if held, err := w.isRecoveryHold(); err != nil {
+			w.syncMu.Release(1)
+			return fmt.Errorf("check recovery hold: %w", err)
+		} else if held {
+			w.syncMu.Release(1)
+			return nil
+		}
 	}
 
 	// Pull remote changes from PostgreSQL
 	w.lockSync()
+	if held, err := w.isRecoveryHold(); err != nil {
+		w.syncMu.Release(1)
+		return fmt.Errorf("check recovery hold: %w", err)
+	} else if held {
+		w.syncMu.Release(1)
+		return nil
+	}
 	w.pullWrote = false
 	w.passError = nil
 	defer w.finishSync()

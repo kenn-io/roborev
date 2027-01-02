@@ -63,17 +63,48 @@ machine_name = "laptop"   # Friendly name for this machine
 ## Commands
 
 ```bash
-roborev sync status    # Show daemon sync health and pending items
-roborev sync now       # Trigger immediate sync
-roborev sync recover   # Pull all history from PostgreSQL after restoring a backup
+roborev sync status                # Show daemon sync health and pending items
+roborev sync now                   # Trigger immediate sync
+roborev sync recover               # Pull all history from PostgreSQL after restoring a backup
+roborev sync recover --clear-hold  # Release a recovery hold without running recovery
 ```
 
-Use `roborev sync recover` after restoring an older SQLite backup so PostgreSQL
-overwrites stale backup rows (including reviews authored by this machine) before
-pushing remaining local-only changes. Recovery stores a hold in SQLite that
-pauses automatic/shutdown uploads and the local job queue across restarts until
-recovery completes. Recovery pulls every repository present in PostgreSQL, which
-restores repositories that were deliberately deleted locally.
+## Recovering from a SQLite Backup
+
+If you restore an older copy of `~/.roborev/reviews.db`, follow these steps so
+stale backup rows do not overwrite newer records in PostgreSQL:
+
+1. Stop the daemon: `roborev daemon stop`.
+1. Restore `~/.roborev/reviews.db`.
+1. Start the daemon with the recovery hold already on:
+    `roborev daemon start --sync-recovery-hold` (or
+    `roborev daemon run --sync-recovery-hold` under a service manager).
+1. Run `roborev sync recover` (pass `--yes` in non-interactive scripts).
+
+While the hold is active (persisted in SQLite across restarts), automatic and
+shutdown uploads, background job claiming, CI polling, scheduled sweeps, and
+mutating API/UI/MCP requests are paused or rejected with HTTP 409. Read-only
+inspection and shutdown still work.
+
+When you run `roborev sync recover`, the daemon takes the hold if it is not
+already on, waits for any in-flight uploads, job claims, CI polls, and mutating
+requests to finish, connects to PostgreSQL, and checks for local unsynced
+closes, reopens, and reruns that recovery would overwrite. Comments and
+local-only rows survive recovery and are not listed. If conflicts exist, the CLI
+lists them and asks for confirmation bound to that exact database ID and
+conflict list. If you decline, a hold that was already on stays on; a hold taken
+by `sync recover` itself is released.
+
+Confirmed recovery pulls all history from PostgreSQL (including reviews authored
+by this machine) so server records overwrite stale backup rows, then pushes
+remaining local-only changes, and clears the hold only after both finish. If
+recovery is interrupted or fails, the hold stays on so stale rows still cannot
+upload; rerun `roborev sync recover` to finish, or run
+`roborev sync recover --clear-hold` to release the hold immediately (even when
+PostgreSQL is unreachable or sync is disabled).
+
+Warning: recovery pulls every repository present in PostgreSQL, which restores
+repositories that were deliberately deleted locally.
 
 If the daemon is pushing a backlog, `roborev sync now` takes over after the
 current batch, pushes up to 500 items of each kind, and pulls. If more work

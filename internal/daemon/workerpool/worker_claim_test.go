@@ -1,9 +1,11 @@
 package workerpool
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,4 +36,31 @@ func TestNoteClaimErrorNilErrorLogBusy(t *testing.T) {
 	// Must not panic when ErrorLog is unset (production Start can omit it).
 	wp.noteClaimError("worker-1", errors.New("database is locked"))
 	wp.noteClaimError("worker-1", errors.New("boom"))
+}
+
+func TestWorkerPoolWaitIdleBlocksUntilClaimClears(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		wp := &WorkerPool{
+			WorkerJobs: map[string]int64{"worker-0": WorkerClaimingJobID},
+		}
+
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, wp.WaitIdle(canceledCtx), context.Canceled)
+
+		waitDone := make(chan error, 1)
+		go func() {
+			waitDone <- wp.WaitIdle(t.Context())
+		}()
+		synctest.Wait()
+		assert.Empty(t, waitDone, "WaitIdle returned while worker-0 was still claiming a job")
+
+		wp.RunningJobsMu.Lock()
+		wp.clearWorkerJobLocked("worker-0")
+		wp.RunningJobsMu.Unlock()
+
+		require.NoError(t, <-waitDone)
+		require.NoError(t, wp.WaitIdle(t.Context()))
+	})
 }

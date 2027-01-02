@@ -31,6 +31,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/selfupdate"
+	"golang.org/x/sync/semaphore"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/agent/launch"
@@ -106,6 +107,8 @@ type Server struct {
 	webDevOrigin            string
 	syncWorker              *pgsync.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
+	recoveryHoldGate        *recoveryHoldGate
+	recoveryOpMu            *semaphore.Weighted
 	ciPoller                *cipoll.CIPoller
 	hookRunner              *hookrun.HookRunner
 	errorLog                *events.ErrorLog
@@ -274,7 +277,9 @@ func newServerWithLogs(
 		startTime:          time.Now(),
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
+		recoveryOpMu:       semaphore.NewWeighted(1),
 	}
+	s.recoveryHoldGate = newRecoveryHoldGate(s.dbSyncRecoveryHeld)
 	s.agentHealth.repos = s.watchedRepos
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
@@ -313,9 +318,9 @@ func newServerWithLogs(
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
 		Addr: cfg.ServerAddr,
-		Handler: withAPIAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: withAPIAuthentication(s.recoveryHoldGate.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.routes().ServeHTTP(w, r)
-		}), s.authKey),
+		})), s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
@@ -418,9 +423,17 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("clear interrupted shutdown drain: %w", err)
 	}
 
-	// Reset stale jobs from previous runs
-	if err := s.db.ResetStaleJobs(); err != nil {
-		log.Printf("Warning: failed to reset stale jobs: %v", err)
+	// Refresh the HTTP recovery hold gate from SQLite before starting workers
+	// or resetting stale jobs so a restored backup with --sync-recovery-hold
+	// stays untouched until PostgreSQL recovery finishes.
+	recoveryHeld := s.dbSyncRecoveryHeld()
+	s.recoveryHoldGate.setHeld(recoveryHeld)
+
+	// Reset stale jobs from previous runs unless a backup recovery hold is active.
+	if !recoveryHeld {
+		if err := s.db.ResetStaleJobs(); err != nil {
+			log.Printf("Warning: failed to reset stale jobs: %v", err)
+		}
 	}
 
 	// Start config watcher for hot-reloading
@@ -4485,11 +4498,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			runSync := s.syncWorker.SyncNowWithProgress
-			if input.Recover == "1" {
-				runSync = s.syncWorker.RecoverNowWithProgress
-			}
-			stats, err := runSync(ctx,
+			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
 				func(p pgsync.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4518,11 +4527,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		runSync := s.syncWorker.SyncNowWithProgress
-		if input.Recover == "1" {
-			runSync = s.syncWorker.RecoverNowWithProgress
-		}
-		stats, err := runSync(ctx, nil)
+		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)

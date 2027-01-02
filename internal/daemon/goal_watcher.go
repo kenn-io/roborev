@@ -386,6 +386,9 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 		succeeded: s.goalSucceeded,
 		completed: s.goalCompleted,
 		enqueue: func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
+			if s.isSyncRecoveryHeld() {
+				return pendingGoal{}, nil
+			}
 			s.settingsMu.Lock()
 			defer s.settingsMu.Unlock()
 			state, err := s.db.RepoReviewState(ctx, checkout.configRoot)

@@ -130,6 +130,9 @@ func (s *Server) humaPostCommitSchedule(ctx context.Context, input *PostCommitSc
 // flushPostCommitBatch runs the hook's flush for a quiet-period timer. The
 // flush exits with an error when the daemon did not queue its range.
 func (s *Server) flushPostCommitBatch(ctx context.Context, root, branch, head string) error {
+	if s.isSyncRecoveryHeld() {
+		return fmt.Errorf("%s", recoveryHoldConflictMessage)
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		log.Printf("Post-commit quiet flush: %v", err)

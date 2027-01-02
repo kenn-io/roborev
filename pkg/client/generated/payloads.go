@@ -62,6 +62,8 @@ type CloseReviewBody = CloseReviewRequest
 
 type MigrateReviewBody = MigrateReviewInputBody
 
+type SyncRecoverBody = SyncRecoverRequest
+
 type BackfillTokensBody = BackfillTokensRequest
 
 type AddWebRepositoryBody = WebRepositoryAddInputBody
