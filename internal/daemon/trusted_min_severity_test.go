@@ -264,16 +264,27 @@ synthesis_agent = "test"
 		assert.Equal("low", members[0].MinSeverity)
 	})
 
-	t.Run("explicit min_severity succeeds when default branch has invalid review_min_severity", func(t *testing.T) {
+	t.Run("explicit min_severity keeps valid default-branch experiment when default review_min_severity is invalid", func(t *testing.T) {
 		assert := assert.New(t)
 		server, db, _ := newTestServer(t)
-		registerMediumAgent(t, "trusted-sev-invalid-default")
 
 		repo := testutil.NewGitRepo(t)
-		repo.CommitFile(".roborev.toml", "review_min_severity = \"not-a-severity\"\n", "broken default threshold")
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "not-a-severity"
+
+[experiments.default-model-exp]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.default-model-exp.config]
+review_model = "exp-model"
+`, "broken default threshold with valid experiment")
 		repo.Run("checkout", "-b", "feature")
 		repo.CommitFile(".roborev.toml", `
+review_agent = "test"
 review_min_severity = "low"
+review_model = "branch-model"
 
 [experiments.branch-critical]
 enabled = true
@@ -287,18 +298,95 @@ review_min_severity = "critical"
 
 		// Without explicit --min-severity, committed review still fails closed.
 		wFail := serve(server, testutil.MakeJSONRequest(t, "POST", "/api/enqueue", daemonapi.EnqueueRequest{
-			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-invalid-default",
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
 		}))
 		require.Equal(t, 400, wFail.Code, wFail.Body.String())
 
-		// With explicit valid --min-severity, committed review succeeds and still
-		// ignores the feature branch's experiment definition.
+		// With explicit valid --min-severity, committed review keeps the
+		// default branch's valid experiment and ignores the branch experiment.
 		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
-			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-invalid-default",
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
 			MinSeverity: "low",
 		})
-		stored, review := runJob(t, server, db, job.ID)
+		stored, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
 		assert.Equal("low", stored.MinSeverity)
-		assert.Equal(0, *review.VerdictBool)
+		assert.Equal("exp-model", stored.Model)
+	})
+
+	t.Run("explicit min_severity still refuses unrelated invalid setting in default branch config", func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "not-a-severity"
+
+[ci]
+comment_max_findings = -1
+`, "broken default threshold and unrelated invalid ci setting")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", "review_agent = \"test\"\nreview_min_severity = \"low\"\n", "valid branch config")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+
+		wFail := serve(server, testutil.MakeJSONRequest(t, "POST", "/api/enqueue", daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
+			MinSeverity: "low",
+		}))
+		require.Equal(t, 400, wFail.Code, wFail.Body.String())
+
+		// Even when default review_min_severity is valid, an unrelated invalid
+		// setting on the default branch is still refused.
+		repo.Run("checkout", "main")
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "low"
+
+[ci]
+comment_max_findings = -1
+`, "valid default threshold with unrelated invalid ci setting")
+		repo.Run("checkout", "feature")
+		wFail2 := serve(server, testutil.MakeJSONRequest(t, "POST", "/api/enqueue", daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
+			MinSeverity: "low",
+		}))
+		require.Equal(t, 400, wFail2.Code, wFail2.Body.String())
+	})
+
+	t.Run("explicit min_severity keeps global experiment disabled when default branch disables it alongside invalid threshold", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		enabled := true
+		ratio := 1.0
+		server.configWatcher.Config().Experiments = map[string]config.ExperimentDefinition{
+			"global-model-exp": {
+				Enabled:   &enabled,
+				Ratio:     &ratio,
+				Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+				Config:    map[string]any{"review_model": "global-exp-model"},
+			},
+		}
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "not-a-severity"
+
+[experiments.global-model-exp]
+enabled = false
+`, "broken default threshold with disabled global experiment")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", `
+review_agent = "test"
+review_min_severity = "low"
+review_model = "branch-model"
+`, "valid branch config")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+
+		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
+			MinSeverity: "low",
+		})
+		stored, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal("low", stored.MinSeverity)
+		assert.Equal("branch-model", stored.Model)
 	})
 }

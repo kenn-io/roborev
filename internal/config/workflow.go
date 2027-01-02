@@ -459,12 +459,28 @@ func ResolveTrustedReviewMinSeverityFromConfig(
 // (nil, nil) to match guidelines and exclude_patterns rather than reading the
 // checkout or failing reviews.
 func LoadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	return LoadTrustedRepoConfigWithMinSeverity(ctx, repoPath, "")
+}
+
+// LoadTrustedRepoConfigWithMinSeverity loads per-repo configuration from the
+// trusted default branch, substituting explicitMinSeverity for the file's
+// review_min_severity before validation when non-empty. That allows an
+// explicit --min-severity override to keep trusted experiments intact when
+// only review_min_severity is invalid, while still rejecting every other
+// validation error.
+func LoadTrustedRepoConfigWithMinSeverity(
+	ctx context.Context, repoPath, explicitMinSeverity string,
+) (*RepoConfig, error) {
 	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
 	if err := ctx.Err(); err != nil && onDefault.Ref == "" {
 		return nil, err
 	}
 	if onDefault.Ref != "" {
 		if onDefault.Err != nil {
+			if explicitMinSeverity != "" && IsConfigValidationError(onDefault.Err) {
+				cfg, _, err := loadRepoConfigFromRefWithRaw(ctx, repoPath, onDefault.FilesRef(), explicitMinSeverity)
+				return cfg, err
+			}
 			if (IsConfigParseError(onDefault.Err) && !IsConfigValidationError(onDefault.Err)) || IsExperimentConfigError(onDefault.Err) {
 				return nil, nil
 			}
@@ -473,9 +489,10 @@ func LoadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, e
 		if onDefault.Config != nil {
 			return onDefault.Config, nil
 		}
-		return LoadUntrackedRepoConfig(ctx, repoPath)
+		return loadUntrackedRepoConfigWithMinSeverity(ctx, repoPath, explicitMinSeverity)
 	}
-	return LoadRepoConfig(repoPath)
+	cfg, _, err := loadRepoConfigWithRawMinSeverity(ctx, repoPath, explicitMinSeverity)
+	return cfg, err
 }
 
 // ResolveReviewMinSeverityFromConfig resolves review severity from an
