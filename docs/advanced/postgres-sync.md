@@ -1,7 +1,7 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2027-01-01
+last_edited: 2026-10-16
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
@@ -13,18 +13,7 @@ machine's local history over HTTP.
 
 Before upgrading from a version older than 0.72.0, follow the
 [upgrade steps](/docs/installation/#upgrading-to-0720) for all machines sharing
-the mirror. When upgrading all machines to PostgreSQL schema v30 (timestamped
-review close state), restart the daemon on every machine sharing the mirror so
-an already-connected older daemon cannot overwrite close state before
-reconnecting.
-
-The one-time v30/v32 upgrade backfills close timestamps from each review's
-existing `updated_at` (using the archived pre-conversion record for resolved
-legacy conversions). Because PostgreSQL recorded upload time in `updated_at`
-before v30, delayed pre-upgrade uploads or reviews whose close state already
-diverged across machines before upgrading cannot be distinguished from edit
-times and are not retroactively repaired. Timestamp-based close resolution
-applies cleanly to close and reopen changes made after upgrading. See
+the mirror. See
 [stored prompts and retention](/docs/configuration/#stored-prompts-and-retention)
 for how the schema change preserves prompts and associates each review with the
 attempt that produced it.
@@ -105,8 +94,7 @@ without exposing the host, user, password, or database.
 ## What Gets Synced
 
 - Completed jobs (done, failed, canceled)
-- Reviews with closed/open state, resolved by the newest change timestamp so a
-    late offline close does not undo a newer reopen from another machine
+- Reviews with closed/open state
 - Responses/notes
 - Review-search vectors, when `[search.embeddings]` is configured. See
     [shared vectors](/docs/search/#shared-vectors-across-synced-machines).

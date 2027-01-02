@@ -1525,7 +1525,7 @@ func (db *DB) completeJob(
 		if err != nil || digest != source.ContentDigest {
 			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, finished); err != nil {
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, PreciseTimestampAt(finished)); err != nil {
 			return err
 		}
 	}

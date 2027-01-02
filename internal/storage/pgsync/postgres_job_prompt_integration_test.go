@@ -308,7 +308,7 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			}
 			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = ?, job_type = ? WHERE uuid = ?`, status, jobType, jobUUID)
 			require.NoError(t, err)
-			_, err = pool.pool.Exec(ctx, `UPDATE reviews SET closed = TRUE, closed_updated_at = clock_timestamp(), closed_updated_by_machine_id = $1, updated_by_machine_id = $1, updated_at = clock_timestamp() WHERE uuid = $2`, uuid.New(), reviewUUID)
+			_, err = pool.pool.Exec(ctx, `UPDATE reviews SET closed = TRUE, updated_by_machine_id = $1, updated_at = clock_timestamp() WHERE uuid = $2`, uuid.New(), reviewUUID)
 			require.NoError(t, err)
 			require.NoError(t, db.Close())
 

@@ -356,58 +356,26 @@ func reusableSessionCandidateTarget(gitRef, commitSHA string) string {
 	return gitRef
 }
 
-func nextReviewCloseTimestamp(prevClosedAt string, now time.Time) string {
-	next := now.UTC().Truncate(time.Microsecond)
-	if prev := ParseSQLiteTime(prevClosedAt).UTC().Truncate(time.Microsecond); !prev.IsZero() && !next.After(prev) {
-		next = prev.Add(time.Microsecond)
-	}
-	return PreciseTimestampAt(next)
-}
-
 // MarkReviewClosed marks a review as closed (or reopened) by review ID
 func (db *DB) MarkReviewClosed(reviewID int64, closed bool) error {
 	val := 0
 	if closed {
 		val = 1
 	}
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
-	// This pre-context API has no caller context yet.
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
+
+	result, err := db.Exec(`UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE id = ?`, val, machineID, now, reviewID)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	if err := BeginImmediate(ctx, conn); err != nil {
+	rows, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = RollbackConn(conn)
-		}
-	}()
-
-	var prevClosedAt sql.NullString
-	err = conn.QueryRowContext(ctx, `SELECT closed_updated_at FROM reviews WHERE id = ?`, reviewID).Scan(&prevClosedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if rows == 0 {
 		return sql.ErrNoRows
 	}
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	closeAt := nextReviewCloseTimestamp(prevClosedAt.String, now)
-	if _, err := conn.ExecContext(ctx,
-		`UPDATE reviews SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE id = ?`,
-		val, closeAt, machineID, machineID, PreciseTimestampAt(now), reviewID,
-	); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
-	}
-	committed = true
 	return nil
 }
 
@@ -423,25 +391,10 @@ func (db *DB) MarkReviewClosedByJobIDIfReviewUUID(jobID int64, expectedUUID uuid
 }
 
 func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, closed bool) error {
+	now := PreciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 	// This pre-context API has no caller context yet.
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	if err := BeginImmediate(ctx, conn); err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = RollbackConn(conn)
-		}
-	}()
-
-	rows, err := updateReviewClosed(ctx, conn, jobID, expectedUUID, closed, machineID, time.Now())
+	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -451,41 +404,22 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 		}
 		return db.reviewChangedOrMissing(jobID)
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
-	}
-	committed = true
 	return nil
 }
 
 // updateReviewClosed shares the closure update with compact's completion transaction.
-func updateReviewClosed(ctx context.Context, conn *sql.Conn, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now time.Time) (int64, error) {
+func updateReviewClosed(ctx context.Context, ex Execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
 	val := 0
 	if closed {
 		val = 1
 	}
-	selectQuery := `SELECT closed_updated_at FROM reviews WHERE job_id = ?`
-	selectArgs := []any{jobID}
-	if expectedUUID != nil {
-		selectQuery += ` AND uuid = ?`
-		selectArgs = append(selectArgs, *expectedUUID)
-	}
-	var prevClosedAt sql.NullString
-	err := conn.QueryRowContext(ctx, selectQuery, selectArgs...).Scan(&prevClosedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	closeAt := nextReviewCloseTimestamp(prevClosedAt.String, now)
-	query := `UPDATE reviews SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ?`
-	args := []any{val, closeAt, machineID, machineID, PreciseTimestampAt(now), jobID}
+	query := `UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ?`
+	args := []any{val, machineID, now, jobID}
 	if expectedUUID != nil {
 		query += ` AND uuid = ?`
 		args = append(args, *expectedUUID)
 	}
-	result, err := conn.ExecContext(ctx, query, args...)
+	result, err := ex.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
