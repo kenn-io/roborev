@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -745,6 +746,91 @@ func TestHookRunnerWebhookLogsHTTPError(t *testing.T) {
 	require.False(t, strings.Contains(logOutput, "api_key") || strings.Contains(logOutput, "12345") || strings.Contains(logOutput, "frag"), "expected query string and fragment to be redacted from log, got %q", logOutput)
 	require.Contains(t, logOutput, "/...")
 	require.NotContains(t, logOutput, "/services")
+}
+
+func TestHookRunnerWebhookDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{
+		http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var postCalls, targetCalls atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetCalls.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer target.Close()
+
+			locURL, err := neturl.Parse(target.URL)
+			require.NoError(t, err)
+			locURL.User = neturl.UserPassword("redir-user", "redir-secret")
+			locURL.Path = "/v2/hook-token"
+			locURL.RawQuery = "api_key=leak-me"
+
+			redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				postCalls.Add(1)
+				w.Header().Set("Location", locURL.String())
+				w.WriteHeader(status)
+			}))
+			defer redirectServer.Close()
+
+			var buf bytes.Buffer
+			cfg := &config.Config{
+				Hooks: []config.HookConfig{
+					{Event: "review.completed", Type: "webhook", URL: redirectServer.URL + "/v1/old-token"},
+				},
+			}
+			hr := &HookRunner{CfgGetter: daemontest.NewStaticConfig(cfg), Logger: log.New(&buf, "", 0)}
+			hr.handleEvent(daemonapi.Event{
+				Type:  "review.completed",
+				JobID: 11,
+				Repo:  t.TempDir(),
+			})
+			hr.wg.Wait()
+
+			assert.Equal(t, int32(1), postCalls.Load())
+			assert.Equal(t, int32(0), targetCalls.Load(), "webhook must not follow %d redirect", status)
+
+			logOutput := buf.String()
+			assert.Contains(t, logOutput, "Webhook error")
+			assert.Contains(t, logOutput, fmt.Sprintf("%d %s", status, http.StatusText(status)))
+			assert.Contains(t, logOutput, fmt.Sprintf("redirect to %q; redirects are not followed", target.URL+"/..."))
+			assert.NotContains(t, logOutput, "redir-user")
+			assert.NotContains(t, logOutput, "redir-secret")
+			assert.NotContains(t, logOutput, "hook-token")
+			assert.NotContains(t, logOutput, "leak-me")
+			assert.NotContains(t, logOutput, "old-token")
+		})
+	}
+
+	t.Run("relative Location resolves and redacts", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Location", "/v2/new-secret?token=xyz")
+			w.WriteHeader(http.StatusPermanentRedirect)
+		}))
+		defer server.Close()
+
+		var buf bytes.Buffer
+		cfg := &config.Config{
+			Hooks: []config.HookConfig{
+				{Event: "review.completed", Type: "webhook", URL: server.URL + "/v1/old"},
+			},
+		}
+		hr := &HookRunner{CfgGetter: daemontest.NewStaticConfig(cfg), Logger: log.New(&buf, "", 0)}
+		hr.handleEvent(daemonapi.Event{Type: "review.completed", JobID: 12, Repo: t.TempDir()})
+		hr.wg.Wait()
+
+		assert.Equal(t, int32(1), calls.Load())
+		logOutput := buf.String()
+		assert.Contains(t, logOutput, fmt.Sprintf("redirect to %q; redirects are not followed", server.URL+"/..."))
+		assert.NotContains(t, logOutput, "new-secret")
+		assert.NotContains(t, logOutput, "xyz")
+	})
 }
 
 func TestRedactWebhookURL(t *testing.T) {

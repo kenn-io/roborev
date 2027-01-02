@@ -25,6 +25,9 @@ func CheckGlobalSettings(cfg *Config) error {
 	if err := checkTimingSettings(cfg); err != nil {
 		return err
 	}
+	if err := validateCIPRFilters(cfg.CI); err != nil {
+		return fmt.Errorf("ci.%w", err)
+	}
 	if cfg.MaxWorkers < 1 {
 		return fmt.Errorf("max_workers must be at least 1, got %d", cfg.MaxWorkers)
 	}
@@ -53,7 +56,7 @@ func checkTimingSettings(cfg *Config) error {
 		key, value string
 		minimum    time.Duration
 	}{
-		{"ci.poll_interval", cfg.CI.PollInterval, 30 * time.Second},
+		{"ci.poll_interval", cfg.CI.PollInterval, minPollInterval},
 		{"ci.repo_refresh_interval", cfg.CI.RepoRefreshInterval, minRepoRefreshInterval},
 		{"ci.throttle_interval", cfg.CI.ThrottleInterval, 0},
 		{"ci.quiet_hours.throttle_interval", q.ThrottleInterval, 0},

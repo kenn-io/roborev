@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/bmatcuk/doublestar/v4"
 	tomlv2 "github.com/pelletier/go-toml/v2"
+	"go.kenn.io/kit/secretref"
 )
 
 // KeyValue represents a config key and its value
@@ -27,12 +28,18 @@ type KeyValue struct {
 // sensitiveKeys is populated at init time by scanning Config and RepoConfig
 // struct tags for `sensitive:"true"`, so new sensitive fields are automatically
 // detected without maintaining a separate list.
-var sensitiveKeys map[string]bool
+var (
+	sensitiveKeys map[string]bool
+	secretRefKeys map[string]bool
+)
+
+var secretRefType = reflect.TypeFor[secretref.Ref]()
 
 func init() {
 	sensitiveKeys = make(map[string]bool)
-	collectSensitiveKeys(reflect.TypeFor[Config](), "", sensitiveKeys)
-	collectSensitiveKeys(reflect.TypeFor[RepoConfig](), "", sensitiveKeys)
+	secretRefKeys = make(map[string]bool)
+	collectSensitiveKeys(reflect.TypeFor[Config](), "", sensitiveKeys, secretRefKeys)
+	collectSensitiveKeys(reflect.TypeFor[RepoConfig](), "", sensitiveKeys, secretRefKeys)
 }
 
 // getTOMLKey extracts the TOML key name from a struct field's tag.
@@ -82,14 +89,14 @@ func isInlineEmbeddedStructField(field reflect.StructField) bool {
 }
 
 // collectSensitiveKeys walks struct fields and records TOML keys tagged sensitive:"true".
-func collectSensitiveKeys(t reflect.Type, prefix string, out map[string]bool) {
+func collectSensitiveKeys(t reflect.Type, prefix string, out, refs map[string]bool) {
 	for field := range t.Fields() {
 		tagKey := getTOMLKey(field)
 		ft, ftIsStruct := structType(field.Type)
 
 		if tagKey == "" {
 			if isInlineEmbeddedStructField(field) {
-				collectSensitiveKeys(ft, prefix, out)
+				collectSensitiveKeys(ft, prefix, out, refs)
 			}
 			continue
 		}
@@ -98,11 +105,14 @@ func collectSensitiveKeys(t reflect.Type, prefix string, out map[string]bool) {
 			fullKey = prefix + "." + tagKey
 		}
 		if ftIsStruct {
-			collectSensitiveKeys(ft, fullKey, out)
+			collectSensitiveKeys(ft, fullKey, out, refs)
 			continue
 		}
 		if field.Tag.Get("sensitive") == "true" {
 			out[fullKey] = true
+			if ft == secretRefType {
+				refs[fullKey] = true
+			}
 		}
 	}
 }
@@ -142,6 +152,34 @@ func MaskValue(val string) string {
 		return "****"
 	}
 	return "****" + val[len(val)-4:]
+}
+
+// MaskConfigValue masks a formatted config value for display. For secretref.Ref
+// keys, non-secret references such as { env = "NAME" } are returned verbatim
+// while literal values are masked on the underlying secret without TOML quotes.
+func MaskConfigValue(key, val string) string {
+	if !IsSensitiveKey(key) {
+		return val
+	}
+	if secretRefKeys[key] {
+		if val == "" {
+			return ""
+		}
+		var holder struct {
+			V secretref.Ref `toml:"v"`
+		}
+		if _, err := toml.Decode("v = "+val, &holder); err != nil {
+			return MaskValue(val)
+		}
+		if holder.V.Value != "" {
+			return MaskValue(holder.V.Value)
+		}
+		if holder.V.IsZero() {
+			return ""
+		}
+		return val
+	}
+	return MaskValue(val)
 }
 
 // KeyValueOrigin represents a config key, its value, and where it came from

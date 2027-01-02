@@ -188,7 +188,7 @@ func (s Snapshot) ID() string {
 	return hex.EncodeToString(sum[:])
 }
 
-var taskCheckbox = regexp.MustCompile(`^([ \t]*[-*+]\s+\[)[ xX](\])`)
+var taskCheckbox = regexp.MustCompile(`^([ \t]*(?:[-*+]|\d+[.)])\s+\[)[ xX](\])`)
 
 func normalizeCheckboxes(content string) string {
 	lines := strings.Split(content, "\n")

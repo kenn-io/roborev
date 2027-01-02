@@ -16,7 +16,7 @@ Define a type in `.roborev.toml` for one repository or in
 
 ```toml
 [review.types.api-contract]
-template = ".roborev/reviews/api-contract.md"
+template = "rubrics/api-contract.md"
 agent = "codex"
 reasoning = "thorough"
 ```
@@ -153,11 +153,11 @@ third-party rubric with local instructions:
 
 ```toml
 [review.types.example]
-template = ".roborev/reviews/example.tmpl"
+template = "rubrics/example.tmpl"
 
 [review.types.example.includes]
-rubric = ".roborev/reviews/upstream-rubric.md"
-policy = ".roborev/reviews/local-policy.md"
+rubric = "rubrics/upstream-rubric.md"
+policy = "rubrics/local-policy.md"
 ```
 
 The wrapper can render them with Go's `index` function:
@@ -509,13 +509,13 @@ and does not describe the material as code.
 Download the Cursor Team Kit rubric into the repository:
 
 ```bash
-mkdir -p .roborev/reviews
+mkdir -p rubrics
 curl -L \
   https://raw.githubusercontent.com/cursor/plugins/main/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md \
-  -o .roborev/reviews/thermonuclear-skill.md
+  -o rubrics/thermonuclear-skill.md
 ```
 
-Create `.roborev/reviews/thermonuclear.tmpl`:
+Create `rubrics/thermonuclear.tmpl`:
 
 ```gotemplate
 # Thermonuclear maintainability review
@@ -534,12 +534,12 @@ Then add this configuration:
 
 ```toml
 [review.types.thermonuclear]
-template = ".roborev/reviews/thermonuclear.tmpl"
+template = "rubrics/thermonuclear.tmpl"
 agent = "codex"
 reasoning = "thorough"
 
 [review.types.thermonuclear.includes]
-rubric = ".roborev/reviews/thermonuclear-skill.md"
+rubric = "rubrics/thermonuclear-skill.md"
 ```
 
 Run it with:

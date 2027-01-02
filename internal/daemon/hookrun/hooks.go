@@ -530,7 +530,12 @@ func (hr *HookRunner) postWebhook(webhookURL string, event daemonapi.Event) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		hr.Logger.Printf("Webhook error (url=%q): %v", safeURL, RedactURLError(err))
@@ -539,6 +544,12 @@ func (hr *HookRunner) postWebhook(webhookURL string, event daemonapi.Event) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+			if loc, locErr := resp.Location(); locErr == nil {
+				hr.Logger.Printf("Webhook error (url=%q): status %s (redirect to %q; redirects are not followed)", safeURL, resp.Status, RedactWebhookURL(loc.String()))
+				return
+			}
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024+utf8.UTFMax))
 		if len(body) > 0 {
 			hr.Logger.Printf("Webhook error (url=%q): status %s: %s", safeURL, resp.Status, strings.TrimSpace(textcut.PrefixBytes(string(body), 1024)))

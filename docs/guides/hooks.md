@@ -340,7 +340,9 @@ field semantics. The `url` field is treated as sensitive and is masked in
 scheme and host are shown).
 
 Webhook delivery is asynchronous and never blocks the review pipeline. Failed
-deliveries are logged but do not retry.
+deliveries are logged but do not retry. Redirect responses (`3xx`) are not
+followed; they are logged as failed deliveries with the redacted redirect target
+so POST payloads are never turned into empty GET requests.
 
 ### Custom Beads Commands
 

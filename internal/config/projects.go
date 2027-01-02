@@ -74,6 +74,9 @@ func projectRemoteIdentity(remote string) string {
 			return ""
 		}
 		host, repo = u.Host, u.Path
+		if port := u.Port(); port != "" && isDefaultRemotePort(u.Scheme, port) {
+			host = strings.TrimSuffix(host, ":"+port)
+		}
 	} else {
 		var ok bool
 		host, repo, ok = scpHostPath(remote)
@@ -86,4 +89,17 @@ func projectRemoteIdentity(remote string) string {
 		return ""
 	}
 	return strings.ToLower(host) + "/" + repo
+}
+
+func isDefaultRemotePort(scheme, port string) bool {
+	switch strings.ToLower(scheme) {
+	case "ssh":
+		return port == "22"
+	case "https":
+		return port == "443"
+	case "http":
+		return port == "80"
+	default:
+		return false
+	}
 }

@@ -1,6 +1,8 @@
 package daemonapi
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -54,6 +56,29 @@ type EnqueueRequest struct {
 
 	// Receipt is saved with the queued jobs so a retried request queues once.
 	Receipt *storage.PanelEnqueueRequest `json:"-"`
+}
+
+// UnmarshalJSON keeps top-level compatibility across client versions while
+// rejecting unknown member names inside review_settings so typos such as
+// exclude_patern fail loudly instead of silently weakening review policy.
+func (r *EnqueueRequest) UnmarshalJSON(data []byte) error {
+	type alias EnqueueRequest
+	var raw struct {
+		*alias
+		ReviewSettings jsontext.Value `json:"review_settings,omitempty"`
+	}
+	raw.alias = (*alias)(r)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw.ReviewSettings) > 0 && raw.ReviewSettings.Kind() != 'n' {
+		var settings SuppliedReviewSettings
+		if err := json.Unmarshal(raw.ReviewSettings, &settings, json.RejectUnknownMembers(true)); err != nil {
+			return fmt.Errorf("review_settings: %w", err)
+		}
+		r.ReviewSettings = &settings
+	}
+	return nil
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.

@@ -305,3 +305,66 @@ func TestSuppliedReviewSettingsSameAgentKeepsPrimaryModel(t *testing.T) {
 	assert.Equal(t, "primary-model", job.Model)
 	assert.Empty(t, job.BackupAgent)
 }
+
+func TestSuppliedReviewSettingsRejectUnknownKeys(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+		wantKey  string
+	}{
+		{
+			name:     "top-level typo in review_settings",
+			settings: map[string]any{"exclude_patern": []string{"secret.bin"}},
+			wantKey:  "exclude_patern",
+		},
+		{
+			name:     "nested unknown key in tools",
+			settings: map[string]any{"tools": map[string]any{"mode": "read-only", "extra_option": true}},
+			wantKey:  "extra_option",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			head := repo.CommitFile("file.txt", "target", "target")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", map[string]any{
+				"repo_path":       repo.Path(),
+				"git_ref":         head,
+				"agent":           "test",
+				"review_prompt":   "Review.",
+				"review_settings": tc.settings,
+			}))
+			require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.wantKey)
+			jobs, err := listing.ListJobs(db, "", "", 10, 0)
+			require.NoError(t, err)
+			assert.Empty(t, jobs)
+		})
+	}
+
+	t.Run("null review_settings and unknown top-level fields remain accepted", func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		head := repo.CommitFile("file.txt", "target", "target")
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", map[string]any{
+			"repo_path":       repo.Path(),
+			"git_ref":         head,
+			"agent":           "test",
+			"review_settings": nil,
+			"future_field":    "ignored",
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+		w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", map[string]any{
+			"repo_path":       repo.Path(),
+			"git_ref":         head,
+			"agent":           "test",
+			"review_prompt":   "Review.",
+			"review_settings": map[string]any{},
+			"future_field":    "ignored",
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	})
+}

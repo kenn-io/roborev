@@ -84,6 +84,30 @@ func TestGoalSnapshotWatchIDDropsKataCheckboxStateOutsideCodeFences(t *testing.T
 	assert.NotEqual(t, original.WatchID([]string{"kata_graph"}), changed.WatchID([]string{"kata_graph"}))
 }
 
+func TestGoalSnapshotWatchIDDropsNumberedCheckboxStateOutsideCodeFences(t *testing.T) {
+	original := exampleSnapshot()
+	original.Artifacts[1].Content = "**Goal:** Feature\n1. [ ] First step\n2) [ ] Second step\n```md\n1. [ ] Literal example\n```\n"
+	original.Issues[0].Body = "Checklist:\n1. [ ] Run checks\n2) [ ] Verify\n```md\n1. [ ] Literal\n```\n"
+
+	changed := original.clone()
+	changed.Artifacts[1].Content = "**Goal:** Feature\n1. [x] First step\n2) [X] Second step\n```md\n1. [ ] Literal example\n```\n"
+	assert.NotEqual(t, original.ID(), changed.ID())
+	assert.Equal(t, original.WatchID([]string{"goal"}), changed.WatchID([]string{"goal"}))
+
+	changed = original.clone()
+	changed.Artifacts[1].Content = "**Goal:** Feature\n1. [ ] First step\n2) [ ] Second step\n```md\n1. [x] Literal example\n```\n"
+	assert.NotEqual(t, original.WatchID([]string{"goal"}), changed.WatchID([]string{"goal"}))
+
+	changed = original.clone()
+	changed.Issues[0].Body = "Checklist:\n1. [x] Run checks\n2) [X] Verify\n```md\n1. [ ] Literal\n```\n"
+	assert.NotEqual(t, original.ID(), changed.ID())
+	assert.Equal(t, original.WatchID([]string{"kata_graph"}), changed.WatchID([]string{"kata_graph"}))
+
+	changed = original.clone()
+	changed.Issues[0].Body = "Checklist:\n1. [ ] Run checks\n2) [ ] Verify\n```md\n1. [x] Literal\n```\n"
+	assert.NotEqual(t, original.WatchID([]string{"kata_graph"}), changed.WatchID([]string{"kata_graph"}))
+}
+
 func TestGoalSnapshotEmptyLabelsHaveOneIdentity(t *testing.T) {
 	original := exampleSnapshot()
 	changed := exampleSnapshot()
