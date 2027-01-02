@@ -83,12 +83,12 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 		},
 		{
 			name: "libpq DSN keeps allowlisted vars and strips private key or passfile paths",
-			url:  "host=db.${AWS_DEFAULT_REGION}.rds.amazonaws.com port=${PG_PORT} user=${USER} password=${LIBPQ_PASS} sslrootcert=${SSL_CERT_FILE} sslkey=${PG_SSL_KEY} passfile=${PGPASSFILE} dbname=${PG_DB}",
+			url:  "host=db.${AWS_DEFAULT_REGION}.rds.amazonaws.com port=${PG_PORT} user=${USER} password=${LIBPQ_PASS} sslrootcert=$XDG_CONFIG_HOME/pg/ca.pem sslkey=${PG_SSL_KEY} passfile=${PGPASSFILE} dbname=${PG_DB}",
 			want: []string{"PG_PORT", "LIBPQ_PASS", "PG_SSL_KEY", "PGPASSFILE", "PG_DB"},
 		},
 		{
 			name: "allowlisted non-secret and CA variables stay intact",
-			url:  "host=${AWS_REGION}.${AWS_DEFAULT_REGION} user=${USER} logname=${LOGNAME} home=${HOME} profile=${USERPROFILE} path=${PATH} tmp=${TMPDIR}:${TEMP}:${TMP} ca=${SSL_CERT_FILE}:${SSL_CERT_DIR}:${REQUESTS_CA_BUNDLE}:${NODE_EXTRA_CA_CERTS}:${CURL_CA_BUNDLE}",
+			url:  "host=${AWS_REGION}.${AWS_DEFAULT_REGION} user=${USER}:${USERNAME}:${LOGNAME} home=${HOME}:${USERPROFILE} path=${PATH} tmp=${TMPDIR}:${TEMP}:${TMP} env=${PWD}:${SHELL}:${LANG}:${TERM} xdg=${XDG_CONFIG_HOME}:${XDG_DATA_HOME}:${XDG_STATE_HOME}:${XDG_CACHE_HOME}:${ROBOREV_DATA_DIR} ca=${SSL_CERT_FILE}:${SSL_CERT_DIR}:${REQUESTS_CA_BUNDLE}:${NODE_EXTRA_CA_CERTS}:${CURL_CA_BUNDLE}",
 			want: nil,
 		},
 	}
