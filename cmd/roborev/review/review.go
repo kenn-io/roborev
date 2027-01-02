@@ -381,11 +381,11 @@ Examples:
 				}
 
 				globalCfg, _ := cli.LoadConfig()
-				hasOrdinary, hasSecurity := dirtyPanelReviewTypes(
+				panelRuns := dirtyReviewMayRunPanel(
 					root, panel, reviewType, local, globalCfg,
 				)
 				diffReviewType := reviewType
-				if hasOrdinary && strings.EqualFold(strings.TrimSpace(diffReviewType), "security") {
+				if panelRuns {
 					diffReviewType = ""
 				}
 				excludes := config.ResolveExcludePatternsLocal(
@@ -398,7 +398,7 @@ Examples:
 
 				securityExcludes := excludes
 				securityDiffContent = diffContent
-				if hasSecurity {
+				if panelRuns {
 					securityExcludes = config.ResolveExcludePatternsLocal(
 						root, globalCfg, "security",
 					)
@@ -413,13 +413,13 @@ Examples:
 					}
 				}
 
-				hasAnyDiff := diffContent != "" || (hasSecurity && securityDiffContent != "")
+				hasAnyDiff := diffContent != "" || (panelRuns && securityDiffContent != "")
 				if !hasAnyDiff && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
 					included, err := git.HasReviewableDirtyChanges(root, excludes...)
 					if err != nil {
 						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
 					}
-					if !included && hasSecurity && !slices.Equal(excludes, securityExcludes) {
+					if !included && panelRuns && !slices.Equal(excludes, securityExcludes) {
 						included, err = git.HasReviewableDirtyChanges(root, securityExcludes...)
 						if err != nil {
 							return fmt.Errorf("list uncommitted security files left after exclusions: %w", err)
@@ -733,50 +733,28 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	return nil
 }
 
-// dirtyPanelReviewTypes reports whether the requested dirty review may run
-// ordinary (non-security) and/or security reviewers. When a panel has an
-// ordinary member, the filtered diff must be captured even if --type security
-// was passed, because panel members use their own configured review_type.
-func dirtyPanelReviewTypes(
+// dirtyReviewMayRunPanel reports whether the requested dirty review will run a
+// daemon panel. It deliberately does not inspect panel members, because
+// experiments resolved on the daemon can add or change members after the CLI
+// captures the working-tree diffs.
+func dirtyReviewMayRunPanel(
 	repoPath, requestedPanel, reviewType string, local bool, globalCfg *config.Config,
-) (hasOrdinary, hasSecurity bool) {
-	isSec := strings.EqualFold(strings.TrimSpace(reviewType), "security")
+) bool {
 	if local || strings.EqualFold(strings.TrimSpace(requestedPanel), "none") {
-		return !isSec, isSec
+		return false
 	}
-	panelName := strings.TrimSpace(requestedPanel)
-	repoCfg, repoErr := config.LoadRepoConfig(repoPath)
-	if repoErr != nil {
-		if panelName != "" {
-			return true, true
-		}
-		return !isSec, isSec
+	if strings.TrimSpace(requestedPanel) != "" {
+		return true
 	}
-	if panelName == "" {
-		if !config.IsGeneralReviewType(reviewType) {
-			return !isSec, isSec
-		}
-		merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
-		panelName = strings.TrimSpace(merged.DefaultPanel)
-		if panelName == "" {
-			return !isSec, isSec
-		}
+	if !config.IsGeneralReviewType(reviewType) {
+		return false
 	}
-	members, _, err := config.ResolveCIPanel(panelName, repoCfg, globalCfg)
+	repoCfg, err := config.LoadRepoConfig(repoPath)
 	if err != nil {
-		return true, true
+		return false
 	}
-	for _, m := range members {
-		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
-			hasSecurity = true
-		} else {
-			hasOrdinary = true
-		}
-	}
-	if !hasOrdinary && !hasSecurity {
-		return !isSec, isSec
-	}
-	return hasOrdinary, hasSecurity
+	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
+	return strings.TrimSpace(merged.DefaultPanel) != ""
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.

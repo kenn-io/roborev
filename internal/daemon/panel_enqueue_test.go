@@ -1303,3 +1303,74 @@ synthesis_agent = "test"
 		}
 	})
 }
+
+func TestEnqueueDirtyExperimentAddsSecurityMemberToOrdinaryPanel(t *testing.T) {
+	const basePanelTOML = `
+exclude_patterns = ["gen/"]
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.panels.ordinary]
+members = ["general"]
+synthesis_agent = "test"
+`
+	server, db, _ := newTestServer(t)
+	enabled := true
+	ratio := 1.0
+	server.configWatcher.Config().Experiments = map[string]config.ExperimentDefinition{
+		"add-sec-member-v1": {
+			Enabled:   &enabled,
+			Ratio:     &ratio,
+			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+			Config: map[string]any{
+				"review": map[string]any{
+					"subagents": map[string]any{
+						"sec": map[string]any{
+							"agent":       "test",
+							"review_type": "security",
+						},
+					},
+					"panels": map[string]any{
+						"ordinary": map[string]any{
+							"members": []string{"general", "sec"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", basePanelTOML)
+	repo.CommitFile("app.go", "package app\n", "base")
+
+	filteredDiff := "diff --git a/app.go b/app.go\n+func Public() {}\n"
+	securityDiff := filteredDiff + "diff --git a/gen/secret.go b/gen/secret.go\n+const Secret = 1\n"
+
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath:            repo.Path(),
+		GitRef:              "dirty",
+		ReviewType:          "security",
+		Panel:               "ordinary",
+		DiffContent:         filteredDiff,
+		SecurityDiffContent: securityDiff,
+		DirtyFiles:          []string{"app.go", "gen/secret.go"},
+	})
+
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	byName := map[string]string{}
+	for _, m := range members {
+		got, diffErr := db.GetJobDiffContent(m.ID)
+		require.NoError(t, diffErr)
+		byName[m.PanelMemberName] = got
+	}
+	assert.Equal(t, filteredDiff, byName["general"])
+	assert.NotContains(t, byName["general"], "gen/secret.go")
+	assert.Equal(t, securityDiff, byName["sec"])
+	assert.Contains(t, byName["sec"], "gen/secret.go")
+}

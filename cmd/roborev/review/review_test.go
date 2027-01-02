@@ -910,6 +910,10 @@ review_type = "security"
 [review.panels.mixed]
 members = ["general", "security"]
 synthesis_agent = "test"
+
+[review.panels.ordinary]
+members = ["general"]
+synthesis_agent = "test"
 `, "configure mixed panel")
 	repo.CommitFile("app.go", "package app\n", "base app")
 	repo.CommitFile("gen/secret.go", "package gen\n", "base gen")
@@ -946,6 +950,20 @@ synthesis_agent = "test"
 		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 3\n")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "security", "--panel", "mixed")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("ordinary base panel still captures both diffs so daemon experiments can add security members", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc ChangedForExp() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 4\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "security", "--panel", "ordinary")
 		require.NoError(t, err)
 		require.Len(t, captured, 1)
 		req := <-captured
