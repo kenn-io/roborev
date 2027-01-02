@@ -570,6 +570,9 @@ type SyncNowQuery struct {
 type SyncPushAllQuery struct {
 	// Stream Stream sync progress as NDJSON when set to 1
 	Stream *string `json:"stream,omitempty"`
+
+	// TargetDatabaseID Require PostgreSQL database ID to match the previewed server before pushing
+	TargetDatabaseID *string `json:"target_database_id,omitempty"`
 }
 
 type GetWebAnalyticsQuery struct {

@@ -5687,6 +5687,7 @@ type SyncPushAllPreviewOutputBody struct {
 	Jobs                  int64   `json:"jobs"`
 	OtherMachines         int64   `json:"other_machines"`
 	Reviews               int64   `json:"reviews"`
+	TargetDatabaseID      *string `json:"target_database_id,omitempty"`
 	TotalRows             int64   `json:"total_rows"`
 }
 

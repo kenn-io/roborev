@@ -914,8 +914,8 @@ const pgKeepConvertedReview = `(EXCLUDED.structured_output->'legacy' IS NOT NULL
 // pgRelayKeepsContent protects existing non-legacy review content when a
 // non-owner machine ($17, pusher != authoritative PostgreSQL parent owner
 // EXCLUDED.job_source_machine_id) pushes a review. A non-owner may still insert
-// a missing review, change close state, or upgrade an unstructured legacy
-// envelope to a converted structured review.
+// a missing review or upgrade an unstructured legacy envelope to a converted
+// structured review.
 const pgRelayKeepsContent = `($17::uuid <> '00000000-0000-0000-0000-000000000000'::uuid
  AND $17::uuid <> EXCLUDED.job_source_machine_id
  AND (
@@ -925,6 +925,20 @@ const pgRelayKeepsContent = `($17::uuid <> '00000000-0000-0000-0000-000000000000
  OR EXCLUDED.structured_output->'legacy' IS NOT NULL))`
 
 const pgKeepReviewContent = `($14::boolean OR ` + pgRelayKeepsContent + ` OR ` + pgKeepConvertedReview + `)`
+
+// pgRelayKeepsClosed protects an existing server review's closed state when a
+// machine relays cached history whose last close/content editor ($10) is not
+// the pushing machine ($17). A relaying machine can still insert a missing
+// review with its cached closed state, while a machine pushing its own local
+// close or reopen edit ($17 = $10) still updates reviews.closed.
+const pgRelayKeepsClosed = `(NOT $14::boolean
+ AND $17::uuid <> '00000000-0000-0000-0000-000000000000'::uuid
+ AND $17::uuid <> EXCLUDED.updated_by_machine_id)`
+
+// pgRelayClosedDiffers is true when pgRelayKeepsClosed preserved PostgreSQL's
+// authoritative closed state over a differing cached relay so the relaying
+// machine's pull phase fetches the server's closed state.
+const pgRelayClosedDiffers = `(` + pgRelayKeepsClosed + ` AND reviews.closed IS DISTINCT FROM EXCLUDED.closed)`
 
 // pgRelayContentDiffers is true when pgRelayKeepsContent kept PostgreSQL's
 // authoritative review over differing relayed content. Stamping a fresh
@@ -1000,7 +1014,7 @@ const pgUpsertReviewSQL = `
  ON CONFLICT (uuid) DO UPDATE SET
 			job_enqueued_at = EXCLUDED.job_enqueued_at,
 			job_source_machine_id = EXCLUDED.job_source_machine_id,
-			closed = CASE WHEN $14::boolean THEN reviews.closed ELSE EXCLUDED.closed END,
+			closed = CASE WHEN ($14::boolean OR ` + pgRelayKeepsClosed + `) THEN reviews.closed ELSE EXCLUDED.closed END,
  output = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.output ELSE EXCLUDED.output END,
 			verdict_bool = CASE
 				WHEN ` + pgKeepReviewContent + ` THEN reviews.verdict_bool
@@ -1012,7 +1026,8 @@ const pgUpsertReviewSQL = `
 			reviewed_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
 			excluded_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
 			updated_by_machine_id = CASE
-				WHEN ` + pgKeepConvertedReview + ` OR ` + pgRelayContentDiffers + ` THEN $16::uuid
+				WHEN ` + pgKeepConvertedReview + ` OR ` + pgRelayContentDiffers + ` OR ` + pgRelayClosedDiffers + ` THEN $16::uuid
+				WHEN ` + pgRelayKeepsClosed + ` AND ` + pgRelayKeepsContent + ` THEN reviews.updated_by_machine_id
 				ELSE EXCLUDED.updated_by_machine_id END,
 			updated_at = clock_timestamp()
  RETURNING 1

@@ -155,11 +155,15 @@ from retired or offline machines, run:
 roborev sync push-all
 ```
 
-The command reports how many rows from how many other machines would be uploaded
-and asks for confirmation on a terminal (pass `--yes` for non-interactive
-scripts or agents). If another machine has already uploaded its own jobs or
-reviews to the new server, `push-all` inserts missing records without
-overwriting the owner's existing rows.
+The command connects to the configured PostgreSQL server, reports how many
+cached rows from how many other machines would be uploaded to that server, and
+asks for confirmation on a terminal (pass `--yes` for non-interactive scripts or
+agents). If the server changes before confirmation, `push-all` aborts and asks
+you to re-run the preview. For records already on the server, `push-all` keeps
+existing same-attempt job rows, existing structured review content, and existing
+review close states rather than overwriting them with stale cached copies (a
+newer cached rerun attempt or a converted structured review replacing an
+unstructured legacy review can still advance the server row).
 
 This means you can safely:
 

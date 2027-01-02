@@ -7,4 +7,8 @@ export type SyncPushAllParams = {
    * Stream sync progress as NDJSON when set to 1
    */
   stream?: string;
+  /**
+   * Require PostgreSQL database ID to match the previewed server before pushing
+   */
+  target_database_id?: string;
 };

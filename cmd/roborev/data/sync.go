@@ -144,7 +144,7 @@ func syncPushAllCmd() *cobra.Command {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
 			ep := lifecycle.GetDaemonEndpoint()
-			return runSyncPushAll(cmd, ep.APIClient(0), session.NewDaemonAPI(ep.BaseURL(), ep.HTTPClient(6*time.Minute)), yes)
+			return runSyncPushAll(cmd, ep.APIClient(45*time.Second), session.NewDaemonAPI(ep.BaseURL(), ep.HTTPClient(6*time.Minute)), yes)
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm uploading cached history from other machines without prompting (required for non-interactive runs)")
@@ -189,13 +189,26 @@ func runSyncPushAll(
 	fmt.Fprintf(out, "Cached history from %d %s ready to push: %d rows (%s).\n",
 		preview.OtherMachines, machineLabel, preview.TotalRows, strings.Join(parts, ", "))
 
+	var targetID string
+	if preview.TargetDatabaseID != nil {
+		targetID = *preview.TargetDatabaseID
+	}
+	targetSuffix := ""
+	if targetID != "" {
+		shortTarget := targetID
+		if len(shortTarget) > 8 {
+			shortTarget = shortTarget[:8]
+		}
+		targetSuffix = fmt.Sprintf(" (server %s)", shortTarget)
+	}
+
 	if !yes {
 		if !syncInputIsTerminal(cmd.InOrStdin()) {
 			return fmt.Errorf("refusing to upload %d cached rows from %d %s without confirmation on a terminal; re-run with --yes",
 				preview.TotalRows, preview.OtherMachines, machineLabel)
 		}
-		fmt.Fprintf(out, "Upload cached history from %d %s to the configured PostgreSQL server? [y/N]: ",
-			preview.OtherMachines, machineLabel)
+		fmt.Fprintf(out, "Upload cached history from %d %s to the configured PostgreSQL server%s? [y/N]: ",
+			preview.OtherMachines, machineLabel, targetSuffix)
 		line, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 		if readErr != nil && readErr != io.EOF {
 			return fmt.Errorf("read confirmation: %w", readErr)
@@ -207,8 +220,12 @@ func runSyncPushAll(
 		}
 	}
 
+	query := &generated.SyncPushAllQuery{Stream: new("1")}
+	if targetID != "" {
+		query.TargetDatabaseID = new(targetID)
+	}
 	resp, err := streamClient.SyncPushAllRaw(cmd.Context(), &generated.SyncPushAllRequestOptions{
-		Query: &generated.SyncPushAllQuery{Stream: new("1")},
+		Query: query,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to trigger cross-machine sync push: %w", err)

@@ -426,6 +426,7 @@ func (db *DB) GetAllExperimentDefinitionsToSync() ([]SyncableExperimentDefinitio
 	}
 	return definitions, rows.Err()
 }
+
 // GetExperimentAssignmentsToSync returns this machine's oldest unsynced
 // assignments, at most limit of them.
 func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {

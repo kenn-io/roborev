@@ -91,6 +91,41 @@ func TestServerSwitchKeepsAutomaticPushLocalAndPreviewsOtherMachines(t *testing.
 	assert.Len(t, allJobs, 3)
 }
 
+func TestJobsToSyncAllMachinesUsesOwnerCommitMappingAfterLocalRebase(t *testing.T) {
+	t.Parallel()
+	db, repo := storagetest.SetupDBAndRepo(t, "push-all-owner-commit")
+	localMachine, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerA := storagetest.TestUUID("peer-owner-a")
+	now := time.Now().UTC()
+
+	const commitBSHA = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+	commitA, err := db.GetOrCreateCommit(repo.ID, "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111", "Author", "Commit A", now)
+	require.NoError(t, err)
+
+	jobA := storagetest.TestUUID("peer-rebased-job")
+	require.NoError(t, UpsertPulledJob(db, PulledJob{
+		UUID: jobA, RepoIdentity: repo.Identity, CommitSHA: commitA.SHA, GitRef: commitA.SHA,
+		Agent: "test", JobType: "review", Status: "done", EnqueuedAt: now,
+		SourceMachineID: peerA, UpdatedAt: now,
+	}, repo.ID, &commitA.ID))
+
+	// Locally rebase peer A's review onto commit B on this machine.
+	remapped, _, err := db.RemapJob(repo.ID, commitA.SHA, commitBSHA, "patch-ab", "Author", "Commit B", now)
+	require.NoError(t, err)
+	require.Equal(t, 1, remapped)
+
+	// Simulate server switch clearing synced_at, then inspect push-all selection.
+	require.NoError(t, ClearAllSyncedAt(db))
+	allJobs, err := jobsToSyncAllMachines(db, localMachine, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, allJobs, 1)
+	assert.Equal(t, commitA.SHA, allJobs[0].GitRef, "push-all must publish the owner's commit, not the peer's local rebase")
+	assert.Equal(t, commitA.SHA, allJobs[0].CommitSHA)
+	require.NotNil(t, allJobs[0].CommitID)
+	assert.Equal(t, commitA.ID, *allJobs[0].CommitID)
+}
+
 func TestUpsertPulledReviewUnratedConversionClearsOldPassAndConvergesWithClockAhead(t *testing.T) {
 	t.Parallel()
 	db, repo := storagetest.SetupDBAndRepo(t, "unrated-conversion-and-clock-ahead")

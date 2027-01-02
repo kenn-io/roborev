@@ -12,5 +12,6 @@ export interface SyncPushAllPreviewOutputBody {
   jobs: number;
   other_machines: number;
   reviews: number;
+  target_database_id?: string;
   total_rows: number;
 }

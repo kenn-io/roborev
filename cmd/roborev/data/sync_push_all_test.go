@@ -21,7 +21,7 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 	origTerminal := syncInputIsTerminal
 	t.Cleanup(func() { syncInputIsTerminal = origTerminal })
 
-	newTestServer := func(t *testing.T, preview map[string]any, pushCalls *atomic.Int32) *httptest.Server {
+	newTestServer := func(t *testing.T, preview map[string]any, pushCalls *atomic.Int32, gotTarget *string) *httptest.Server {
 		t.Helper()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
@@ -30,6 +30,9 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 				_ = json.MarshalWrite(w, preview)
 			case r.Method == http.MethodPost && r.URL.Path == "/api/sync/push-all":
 				pushCalls.Add(1)
+				if gotTarget != nil {
+					*gotTarget = r.URL.Query().Get("target_database_id")
+				}
 				w.Header().Set("Content-Type", "application/x-ndjson")
 				_, _ = io.WriteString(w, `{"type":"complete","message":"Sync completed","pushed":{"jobs":3,"reviews":2,"responses":1},"pulled":{"jobs":0,"reviews":0,"responses":0}}`+"\n")
 			default:
@@ -40,8 +43,10 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 		return srv
 	}
 
+	const previewTargetID = "11111111-2222-3333-4444-555555555555"
 	previewWithRows := map[string]any{
 		"enabled":                true,
+		"target_database_id":     previewTargetID,
 		"other_machines":         2,
 		"jobs":                   3,
 		"reviews":                2,
@@ -53,7 +58,7 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 
 	t.Run("no cached rows from other machines", func(t *testing.T) {
 		var pushCalls atomic.Int32
-		srv := newTestServer(t, map[string]any{"enabled": true, "total_rows": 0}, &pushCalls)
+		srv := newTestServer(t, map[string]any{"enabled": true, "target_database_id": previewTargetID, "total_rows": 0}, &pushCalls, nil)
 		api := session.NewDaemonAPI(srv.URL, srv.Client())
 
 		var out bytes.Buffer
@@ -70,7 +75,7 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 	t.Run("non-interactive without --yes refuses", func(t *testing.T) {
 		syncInputIsTerminal = func(io.Reader) bool { return false }
 		var pushCalls atomic.Int32
-		srv := newTestServer(t, previewWithRows, &pushCalls)
+		srv := newTestServer(t, previewWithRows, &pushCalls, nil)
 		api := session.NewDaemonAPI(srv.URL, srv.Client())
 
 		var out bytes.Buffer
@@ -87,10 +92,11 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 		assert.Zero(t, pushCalls.Load())
 	})
 
-	t.Run("non-interactive with --yes uploads", func(t *testing.T) {
+	t.Run("non-interactive with --yes uploads and binds target database ID", func(t *testing.T) {
 		syncInputIsTerminal = func(io.Reader) bool { return false }
 		var pushCalls atomic.Int32
-		srv := newTestServer(t, previewWithRows, &pushCalls)
+		var gotTarget string
+		srv := newTestServer(t, previewWithRows, &pushCalls, &gotTarget)
 		api := session.NewDaemonAPI(srv.URL, srv.Client())
 
 		var out bytes.Buffer
@@ -101,13 +107,14 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 
 		require.NoError(t, runSyncPushAll(cmd, api, api, true))
 		assert.Equal(t, int32(1), pushCalls.Load())
+		assert.Equal(t, previewTargetID, gotTarget)
 		assert.Contains(t, out.String(), "Pushed: 3 jobs, 2 reviews, 1 comments")
 	})
 
 	t.Run("interactive cancel skips upload", func(t *testing.T) {
 		syncInputIsTerminal = func(io.Reader) bool { return true }
 		var pushCalls atomic.Int32
-		srv := newTestServer(t, previewWithRows, &pushCalls)
+		srv := newTestServer(t, previewWithRows, &pushCalls, nil)
 		api := session.NewDaemonAPI(srv.URL, srv.Client())
 
 		var out bytes.Buffer
@@ -117,14 +124,16 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		require.NoError(t, runSyncPushAll(cmd, api, api, false))
+		assert.Contains(t, out.String(), "server 11111111")
 		assert.Contains(t, out.String(), "Canceled.")
 		assert.Zero(t, pushCalls.Load())
 	})
 
-	t.Run("interactive yes uploads", func(t *testing.T) {
+	t.Run("interactive yes uploads and binds target database ID", func(t *testing.T) {
 		syncInputIsTerminal = func(io.Reader) bool { return true }
 		var pushCalls atomic.Int32
-		srv := newTestServer(t, previewWithRows, &pushCalls)
+		var gotTarget string
+		srv := newTestServer(t, previewWithRows, &pushCalls, &gotTarget)
 		api := session.NewDaemonAPI(srv.URL, srv.Client())
 
 		var out bytes.Buffer
@@ -135,6 +144,7 @@ func TestRunSyncPushAllConfirmationFlows(t *testing.T) {
 
 		require.NoError(t, runSyncPushAll(cmd, api, api, false))
 		assert.Equal(t, int32(1), pushCalls.Load())
+		assert.Equal(t, previewTargetID, gotTarget)
 		assert.Contains(t, out.String(), "Pushed: 3 jobs, 2 reviews, 1 comments")
 	})
 }

@@ -4476,6 +4476,7 @@ func (s *Server) humaSyncPushAllPreview(
 		return nil, huma.Error500InternalServerError("preview cross-machine sync push", err)
 	}
 	resp.Body.Enabled = true
+	resp.Body.TargetDatabaseID = preview.TargetDatabaseID
 	resp.Body.OtherMachines = preview.OtherMachines
 	resp.Body.Jobs = preview.Jobs
 	resp.Body.Reviews = preview.Reviews
@@ -4498,7 +4499,7 @@ func (s *Server) humaSyncPushAll(
 	ctx context.Context, input *daemonapi.SyncPushAllInput,
 ) (*huma.StreamResponse, error) {
 	return s.humaSyncRun(ctx, input.Stream, func(ctx context.Context, progress func(pgsync.SyncProgress) bool) (*pgsync.SyncStats, error) {
-		return s.syncWorker.PushAllCachedWithProgress(ctx, progress)
+		return s.syncWorker.PushAllCachedWithProgress(ctx, input.TargetDatabaseID, progress)
 	}), nil
 }
 

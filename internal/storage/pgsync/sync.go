@@ -389,6 +389,7 @@ type SyncableJob struct {
 // CrossMachinePushPreview summarizes unsynced cached history authored by other
 // machines that an explicit cross-machine push would upload.
 type CrossMachinePushPreview struct {
+	TargetDatabaseID      string
 	OtherMachines         int
 	Jobs                  int
 	Reviews               int

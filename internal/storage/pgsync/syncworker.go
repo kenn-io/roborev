@@ -487,27 +487,63 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	return w.syncNowWithProgress(parent, progressFn, false)
+	return w.syncNowWithProgress(parent, "", progressFn, false)
 }
 
 // PushAllCachedWithProgress explicitly uploads this machine's pending history
 // and all unsynced cached history from other machines, then runs a pull pass so
 // any non-owner conflicts converge to PostgreSQL's authoritative records.
-func (w *SyncWorker) PushAllCachedWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	return w.syncNowWithProgress(parent, progressFn, true)
+// When expectedTargetID is non-empty, it verifies the connected PostgreSQL
+// server still matches the previewed database ID before uploading.
+func (w *SyncWorker) PushAllCachedWithProgress(parent context.Context, expectedTargetID string, progressFn func(SyncProgress) bool) (*SyncStats, error) {
+	return w.syncNowWithProgress(parent, expectedTargetID, progressFn, true)
 }
 
-// CrossMachinePushPreview reports how many unsynced rows from other machines
-// would be uploaded by PushAllCachedWithProgress.
-func (w *SyncWorker) CrossMachinePushPreview(ctx context.Context) (*CrossMachinePushPreview, error) {
+// CrossMachinePushPreview connects to the configured PostgreSQL server first so
+// any target database switch clears stale synced_at markers, then counts how
+// many unsynced rows from other machines would be uploaded to that server.
+func (w *SyncWorker) CrossMachinePushPreview(parent context.Context) (*CrossMachinePushPreview, error) {
+	pool, err := w.ensureConnected(parent, "push-all preview")
+	if err != nil {
+		return nil, err
+	}
+	if err := w.syncMu.Acquire(parent, 1); err != nil {
+		return nil, err
+	}
+	defer w.syncMu.Release(1)
+
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+
+	dbID, err := pool.GetDatabaseID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get target database ID: %w", err)
+	}
+	dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
+	if err := w.reconcileTargetDatabaseID(dbIDText); err != nil {
+		return nil, err
+	}
+
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
 		return nil, fmt.Errorf("get machine ID: %w", err)
 	}
-	return GetCrossMachinePushPreview(ctx, w.db, machineID)
+	preview, err := GetCrossMachinePushPreview(ctx, w.db, machineID)
+	if err != nil {
+		return nil, err
+	}
+	preview.TargetDatabaseID = dbIDText
+	return preview, nil
 }
 
-func (w *SyncWorker) syncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool, includeOtherMachines bool) (*SyncStats, error) {
+func shortDatabaseID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func (w *SyncWorker) ensureConnected(parent context.Context, trigger string) (*PgPool, error) {
 	w.mu.Lock()
 	if !w.running {
 		w.mu.Unlock()
@@ -516,36 +552,79 @@ func (w *SyncWorker) syncNowWithProgress(parent context.Context, progressFn func
 	pool := w.pgPool
 	w.mu.Unlock()
 
-	// If not connected, attempt to connect now
-	if pool == nil {
-		connectTimeout := 30 * time.Second
-		if _, err := w.connect(parent, connectTimeout); err != nil {
-			if parent.Err() != nil {
-				return nil, parent.Err()
-			}
-			// Log full error server-side, return generic error to caller
-			// (connection errors may contain credentials or host details)
-			log.Printf("Sync: connection failed: %v", err)
-			return nil, fmt.Errorf("failed to connect to PostgreSQL")
+	if pool != nil {
+		return pool, nil
+	}
+
+	connectTimeout := 30 * time.Second
+	if _, err := w.connect(parent, connectTimeout); err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
 		}
-		// Re-check running state and get pool under lock
-		// (Stop may have been called during connect)
-		w.mu.Lock()
-		if !w.running {
-			// Worker was stopped during connect - close pool and abort
-			pool = w.closePool()
-			w.mu.Unlock()
-			if pool != nil {
-				pool.Close()
-			}
-			return nil, fmt.Errorf("sync worker stopped during connect")
-		}
-		pool = w.pgPool
+		// Log full error server-side, return generic error to caller
+		// (connection errors may contain credentials or host details)
+		log.Printf("Sync: connection failed: %v", err)
+		return nil, fmt.Errorf("failed to connect to PostgreSQL")
+	}
+	// Re-check running state and get pool under lock
+	// (Stop may have been called during connect)
+	w.mu.Lock()
+	if !w.running {
+		// Worker was stopped during connect - close pool and abort
+		pool = w.closePool()
 		w.mu.Unlock()
-		if pool == nil {
-			return nil, fmt.Errorf("connection succeeded but pool is nil")
+		if pool != nil {
+			pool.Close()
 		}
-		log.Printf("Sync: connected to PostgreSQL (triggered by sync now)")
+		return nil, fmt.Errorf("sync worker stopped during connect")
+	}
+	pool = w.pgPool
+	w.mu.Unlock()
+	if pool == nil {
+		return nil, fmt.Errorf("connection succeeded but pool is nil")
+	}
+	log.Printf("Sync: connected to PostgreSQL (triggered by %s)", trigger)
+	return pool, nil
+}
+
+func (w *SyncWorker) reconcileTargetDatabaseID(dbIDText string) error {
+	lastTargetID, err := w.db.GetSyncState(SyncStateSyncTargetID)
+	if err != nil {
+		return fmt.Errorf("get sync target ID: %w", err)
+	}
+	if lastTargetID != "" && lastTargetID != dbIDText {
+		log.Printf("Sync: detected new Postgres database (was %s, now %s), clearing sync state for full re-sync",
+			shortDatabaseID(lastTargetID), shortDatabaseID(dbIDText))
+		if err := ClearAllSyncedAt(w.db); err != nil {
+			return fmt.Errorf("clear synced_at: %w", err)
+		}
+		for _, key := range []string{
+			SyncStateLastJobCursor,
+			SyncStateLastExperimentAssignmentCursor,
+			SyncStateLastReviewCursor,
+			SyncStateLastResponseID,
+		} {
+			if err := w.db.SetSyncState(key, ""); err != nil {
+				return fmt.Errorf("clear %s: %w", key, err)
+			}
+		}
+	}
+	if lastTargetID != dbIDText {
+		if err := w.db.SetSyncState(SyncStateSyncTargetID, dbIDText); err != nil {
+			return fmt.Errorf("set sync target ID: %w", err)
+		}
+	}
+	return nil
+}
+
+func (w *SyncWorker) syncNowWithProgress(parent context.Context, expectedTargetID string, progressFn func(SyncProgress) bool, includeOtherMachines bool) (*SyncStats, error) {
+	trigger := "sync now"
+	if includeOtherMachines {
+		trigger = "push-all"
+	}
+	pool, err := w.ensureConnected(parent, trigger)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := w.syncMu.Acquire(parent, 1); err != nil {
@@ -556,6 +635,21 @@ func (w *SyncWorker) syncNowWithProgress(parent context.Context, progressFn func
 
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
+
+	if includeOtherMachines {
+		dbID, err := pool.GetDatabaseID(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get target database ID: %w", err)
+		}
+		dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
+		if expectedTargetID != "" && dbIDText != expectedTargetID {
+			return nil, fmt.Errorf("PostgreSQL sync target changed since preview (expected %s, connected to %s); re-run 'roborev sync push-all' to preview the current server",
+				shortDatabaseID(expectedTargetID), shortDatabaseID(dbIDText))
+		}
+		if err := w.reconcileTargetDatabaseID(dbIDText); err != nil {
+			return nil, err
+		}
+	}
 
 	w.passError = nil
 	stats := &SyncStats{}
@@ -829,45 +923,9 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 		return false, fmt.Errorf("get database ID: %w", err)
 	}
 	dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
-
-	lastTargetID, err := w.db.GetSyncState(SyncStateSyncTargetID)
-	if err != nil {
+	if err := w.reconcileTargetDatabaseID(dbIDText); err != nil {
 		pool.Close()
-		return false, fmt.Errorf("get sync target ID: %w", err)
-	}
-
-	if lastTargetID != "" && lastTargetID != dbIDText {
-		// Different database - clear all synced_at and pull cursors for full re-sync
-		oldID, newID := lastTargetID, dbIDText
-		if len(oldID) > 8 {
-			oldID = oldID[:8]
-		}
-		if len(newID) > 8 {
-			newID = newID[:8]
-		}
-		log.Printf("Sync: detected new Postgres database (was %s, now %s), clearing sync state for full re-sync", oldID, newID)
-		if err := ClearAllSyncedAt(w.db); err != nil {
-			pool.Close()
-			return false, fmt.Errorf("clear synced_at: %w", err)
-		}
-		// Also clear pull cursors so we pull all data from the new database
-		for _, key := range []string{
-			SyncStateLastJobCursor,
-			SyncStateLastExperimentAssignmentCursor,
-			SyncStateLastReviewCursor,
-			SyncStateLastResponseID,
-		} {
-			if err := w.db.SetSyncState(key, ""); err != nil {
-				pool.Close()
-				return false, fmt.Errorf("clear %s: %w", key, err)
-			}
-		}
-	}
-
-	// Update the sync target ID
-	if err := w.db.SetSyncState(SyncStateSyncTargetID, dbIDText); err != nil {
-		pool.Close()
-		return false, fmt.Errorf("set sync target ID: %w", err)
+		return false, err
 	}
 
 	// Register this machine
