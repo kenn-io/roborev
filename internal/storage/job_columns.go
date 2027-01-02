@@ -189,7 +189,7 @@ const analyticsReviewsIndexSQL = `CREATE INDEX IF NOT EXISTS idx_reviews_job_ver
 
 // ExportableReviewExpr defines the review rows included in exports and counts.
 const ExportableReviewExpr = `j.status = 'done'
- AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis','goal_review')
+ AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis','compact','goal_review')
  AND COALESCE(j.panel_role, '') != 'member'
  AND ` + ExportReviewHasVerdictExpr
 

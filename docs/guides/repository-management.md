@@ -20,9 +20,9 @@ roborev repo delete old-project       # Remove from tracking
 roborev repo merge source target      # Merge reviews into another repo
 ```
 
-`repo list` and `repo show` count completed reviews, including one review per
-panel. Queued and failed jobs are excluded. When using `--server`, both commands
-require a daemon from this release or later.
+`repo list` and `repo show` count completed reviews, including compact reviews
+and one review per panel. Queued and failed jobs are excluded. When using
+`--server`, both commands require a daemon from this release or later.
 
 ## Subcommands
 

@@ -403,7 +403,7 @@ func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = ?`, unfinished.ID)
 	require.NoError(t, err)
-	for i, jobType := range []string{storage.JobTypeTask, storage.JobTypeInsights, storage.JobTypeFix, storage.JobTypeClassify, storage.JobTypeCompact} {
+	for i, jobType := range []string{storage.JobTypeTask, storage.JobTypeInsights, storage.JobTypeFix, storage.JobTypeClassify} {
 		excluded := seedCompletedExportReview(t, db, repo.ID, fmt.Sprintf("%040x", 50+i), "2026-06-29 00:00:00", false)
 		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = ? WHERE id = ?`, jobType, excluded.JobID)
 		require.NoError(t, err)
@@ -1474,4 +1474,86 @@ func TestExportReviewsGoalReview(t *testing.T) {
 	next, err := ExportReviews(db, opts)
 	require.NoError(t, err)
 	assert.Empty(t, next.Reviews)
+}
+
+func TestExportReviewsCompactReview(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	repo := storagetest.CreateRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  repo.ID,
+		Agent:   "test",
+		GitRef:  "compact",
+		JobType: storage.JobTypeCompact,
+		Prompt:  "Verify consolidated findings",
+	})
+	require.NoError(t, err)
+	markExportJobRunning(t, db, job.ID)
+	compactDoc := `{
+		"schema_version": 4,
+		"summary": "Consolidated findings.",
+		"verdict": "fail",
+		"source_labels": ["job 1"],
+		"findings": [{
+			"severity": "high",
+			"kind": "defect",
+			"confidence": 0.9,
+			"problem": "Missing nil guard.",
+			"fix": "Return early when input is nil.",
+			"file": "app.go",
+			"start_line": 10,
+			"end_line": 12,
+			"location": "app.go:10-12",
+			"sources": [1]
+		}],
+		"check": {
+			"status": "completed",
+			"findings": [{
+				"outcome": "kept",
+				"finding": {
+					"severity": "high",
+					"kind": "defect",
+					"confidence": 0.9,
+					"problem": "Missing nil guard.",
+					"fix": "Return early when input is nil.",
+					"file": "app.go",
+					"start_line": 10,
+					"end_line": 12,
+					"location": "app.go:10-12"
+				},
+				"verdicts": [{"keep": true, "evidence": "app.go:10-12: dereference", "reason": "Still reproducible."}]
+			}]
+		}
+	}`
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{
+		StructuredOutput: []byte(compactDoc),
+	}))
+
+	for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
+		t.Run(string(profile), func(t *testing.T) {
+			opts := ExportReviewsOptions{Profile: profile}
+			page, err := ExportReviews(db, opts)
+			require.NoError(t, err)
+			require.Len(t, page.Reviews, 1)
+			review := page.Reviews[0]
+			assert.Nil(t, review.CommitSHA)
+			assert.Equal(t, "fail", review.Verdict)
+			assert.False(t, review.Closed)
+			if profile == ExportProfileContent {
+				require.NotNil(t, review.Document)
+				assert.Equal(t, "Consolidated findings.", review.Document.Summary)
+				assert.Equal(t, []string{"job 1"}, review.Document.SourceLabels)
+				require.NotNil(t, review.Document.Check)
+				assert.Equal(t, "completed", review.Document.Check.Status)
+			} else {
+				assert.Nil(t, review.Document)
+				assert.Nil(t, review.Content)
+			}
+			require.NotNil(t, page.NextCursor)
+			opts.Cursor = *page.NextCursor
+			next, err := ExportReviews(db, opts)
+			require.NoError(t, err)
+			assert.Empty(t, next.Reviews)
+		})
+	}
 }
