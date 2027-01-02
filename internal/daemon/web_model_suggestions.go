@@ -63,7 +63,7 @@ func webModelSuggestions(cfg *config.Config, history []storage.CompletedJobModel
 	add(classifier, cfg.ClassifyModel)
 	add(cfg.ClassifyBackupAgent, cfg.ClassifyBackupModel)
 	levels := append([]string{""}, agent.ReasoningLevels()...)
-	for _, workflow := range []string{"review", "fix", "refine", "security", "design", config.ReviewTypeLookahead, config.ReviewTypeTestValue} {
+	for _, workflow := range []string{"review", "fix", "security", "design", config.ReviewTypeLookahead, config.ReviewTypeTestValue} {
 		for _, level := range levels {
 			model := config.ResolveWorkflowModelFromConfig(nil, cfg, workflow, level)
 			add(config.ResolveAgentForWorkflowFromConfig("", nil, cfg, workflow, level), model)

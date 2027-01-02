@@ -95,8 +95,8 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 		Body: &generated.EnqueueSuppliedPanelInputBody{
 			RepoPath: repo.Path(), GitRef: ref, HoldSynthesis: new(true),
 			Members: []generated.SuppliedPanelMember{
-				{Name: "general", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: "CALLER_REVIEW_POLICY_general: " + prompt.DiffFilePathPlaceholder},
-				{Name: "correctness", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: "CALLER_REVIEW_POLICY_correctness: " + prompt.DiffFilePathPlaceholder},
+				{Name: "general", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: new("CALLER_REVIEW_POLICY_general: " + prompt.DiffFilePathPlaceholder)},
+				{Name: "correctness", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: new("CALLER_REVIEW_POLICY_correctness: " + prompt.DiffFilePathPlaceholder)},
 			},
 			Synthesis: generated.SuppliedPanelSynthesis{Agent: "supplied-panel-synthesis", Model: new("synthesis-model"), Instructions: new("CALLER_SYNTHESIS_POLICY")},
 		},
@@ -459,6 +459,9 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 		{"empty prompt", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].ReviewPrompt = " " }},
 		{"mutable context", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Members[1].ReviewPrompt = prompt.PriorRangeReviewsFilePathPlaceholder
+		}},
+		{"context without a built prompt", func(in *EnqueueSuppliedPanelInput) {
+			in.Body.Context = &SuppliedPanelContext{Guidelines: "Unused."}
 		}},
 		{"synthesis agent", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Agent = "no-such-agent" }},
 		{"synthesis severity", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.MinSeverity = "urgent" }},

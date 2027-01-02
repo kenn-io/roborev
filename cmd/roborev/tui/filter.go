@@ -282,15 +282,12 @@ func (m *model) resetQueueForFilterChange() {
 	// RE-SELECT the very job the intent is bound to (normalization picks
 	// the first visible row) before that message ever arrives -- at which
 	// point the intent looks perfectly current again and the next response
-	// for the job, typically reconcile's follow, opens the review or
-	// springs the fix panel open with the user's filter change as the only
-	// thing they actually asked for. Keyed on the deselected job so an
-	// intent for some other job is untouched; closeFixPanelIfJobChanged is
-	// self-guarding the same way (fixPromptJobID != selectedJobID, now 0).
+	// for the job, typically reconcile's follow, opens the review with the
+	// user's filter change as the only thing they actually asked for. Keyed
+	// on the deselected job so an intent for some other job is untouched.
 	if m.pendingReviewOpenJobID != 0 && m.pendingReviewOpenJobID == prevSelected {
 		m.disarmPendingReviewOpen()
 	}
-	m.closeFixPanelIfJobChanged()
 	// ABANDONMENT bumper (see detailFollowGen's contract, tui.go): the
 	// disarms above make abandoned intents unservable, but an armed-era
 	// ORDINARY dispatch for the deselected job would still be gen-fresh

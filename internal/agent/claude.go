@@ -111,11 +111,6 @@ func (a *ClaudeAgent) CommandLine() string {
 	return a.commandLine(agenticMode)
 }
 
-// PlanningCommandLine returns Claude's representative read-only planning command.
-func (a *ClaudeAgent) PlanningCommandLine() string {
-	return shellCommandLine(a.Command, a.clone(func(c *ClaudeAgent) { c.SessionID = "" }).buildPlanningArgs(true))
-}
-
 func (a *ClaudeAgent) commandLine(agenticMode bool) string {
 	return shellCommandLine(a.Command, a.buildArgs(agenticMode, true))
 }

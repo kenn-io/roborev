@@ -17,9 +17,8 @@ func TestHeadOf(t *testing.T) {
 	assert.Empty(HeadOf(""), "empty ref stays empty")
 }
 
-func TestWorkflowForJobFixType(t *testing.T) {
+func TestWorkflowForJob(t *testing.T) {
 	assert := assert.New(t)
-	assert.Equal("fix", WorkflowForJob(storage.JobTypeFix, config.ReviewTypeDefault))
 	assert.Equal("fix", WorkflowForJob(storage.JobTypeCompact, config.ReviewTypeDefault))
 	assert.Equal("review", WorkflowForJob(storage.JobTypeReview, config.ReviewTypeDefault))
 	assert.Equal("security", WorkflowForJob(storage.JobTypeReview, "security"))

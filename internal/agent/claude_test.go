@@ -137,14 +137,6 @@ func TestClaudeBuildArgs(t *testing.T) {
 	})
 }
 
-func TestClaudePlanningCommandLine(t *testing.T) {
-	withUnsafeAgents(t, true)
-	a := NewClaudeAgent("claude").WithAgentic(true).WithReasoning(ReasoningThorough).(*ClaudeAgent)
-	a.SessionID = "implementation-session"
-
-	assert.Equal(t, "claude -p --verbose --output-format stream-json --effort high --allowedTools Read,Glob,Grep --tools Read,Glob,Grep --disallowedTools 'mcp__*' --append-system-prompt '"+claudeToolNote(claudeReadOnlyTools)+"' --permission-mode plan", a.PlanningCommandLine())
-}
-
 // TestClaudeCommandLinePastesIntoShell checks that a POSIX shell splits the
 // displayed command back into the exact words roborev runs, as when a user
 // copies it from the browser UI.
@@ -163,7 +155,6 @@ func TestClaudeCommandLinePastesIntoShell(t *testing.T) {
 	a := NewClaudeAgent("/opt/it's claude/claude").WithModel("opus").(*ClaudeAgent)
 	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(false, true)), shellWords(a.commandLine(false)))
 	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(true, true)), shellWords(a.commandLine(true)))
-	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildPlanningArgs(true)), shellWords(a.PlanningCommandLine()))
 }
 
 func TestParseModel(t *testing.T) {

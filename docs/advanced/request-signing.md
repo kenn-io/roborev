@@ -18,7 +18,7 @@ browser sessions keep their existing behavior.
 | Watch job events | Requires a separate `history:events` grant |
 | CLI `list`, `show --job`, `wait`, `stream` | Supported |
 | TUI | Use a local daemon; remote TUI is not supported |
-| Review submission, fix, refine, hooks, repository registration | Local only |
+| Review submission, hooks, repository registration | Local only |
 | Configuration, provider credentials, shutdown, MCP, profiling | Denied |
 | Completed-history synchronization | Still uses [PostgreSQL](postgres-sync.md) directly |
 

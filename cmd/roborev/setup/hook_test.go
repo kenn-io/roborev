@@ -288,7 +288,7 @@ func TestInstallHookRepairCmdWithRegistered(t *testing.T) {
 			_, err = db.GetOrCreateRepo(repo.Root)
 			require.NoError(t, err)
 
-			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
+			md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
 			}}})

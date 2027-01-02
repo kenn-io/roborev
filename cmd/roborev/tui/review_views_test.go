@@ -128,7 +128,6 @@ func TestTUICtrlDNavigatesBackFromReviewView(t *testing.T) {
 	m := initTestModel(
 		withCurrentView(viewReview),
 		withReview(&storage.Review{JobID: 1, Job: &job}),
-		withReviewFromView(viewQueue),
 	)
 
 	got, _ := pressCtrl(m, 'd')

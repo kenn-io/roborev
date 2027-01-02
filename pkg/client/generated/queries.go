@@ -193,11 +193,6 @@ type GetJobOutputQuery struct {
 	Stream *string `json:"stream,omitempty"`
 }
 
-type GetJobPatchQuery struct {
-	// JobID Job ID
-	JobID *string `json:"job_id,omitempty"`
-}
-
 type ListJobsQuery struct {
 	// RangeFallback With shared_history=true, include ranges ending at the commit only when it has no exact review
 	RangeFallback *bool `json:"range_fallback,omitempty"`
@@ -374,6 +369,24 @@ type KataDiscussionQuery struct {
 
 	// Workdir Optional working directory for resolving a bare Kata short ID
 	Workdir *string `json:"workdir,omitempty"`
+}
+
+type GetPanelCommentQuery struct {
+	// PanelRun Panel to render after its synthesis finishes
+	PanelRun uuid.UUID `json:"panel_run" validate:"required"`
+}
+
+func (g GetPanelCommentQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(g.PanelRun).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PanelRun", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ListReposQuery struct {

@@ -264,7 +264,7 @@ This command is idempotent - running it multiple times is safe.`,
 		},
 	}
 
-	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace skills that differ from this release")
+	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace skills that you edited")
 	installCmd.Flags().BoolVar(&installMCP, "mcp", false, "use MCP tools in skills; --mcp=false selects CLI mode")
 	installCmd.Flags().StringVar(&installPath, "path", "", "install directly into this final skills directory")
 	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, pi, qwen, or zcode)")
@@ -308,7 +308,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 		},
 	}
 
-	updateCmd.Flags().BoolVar(&updateReplace, "replace", false, "replace skills that differ from this release")
+	updateCmd.Flags().BoolVar(&updateReplace, "replace", false, "replace skills that you edited")
 	updateCmd.Flags().BoolVar(&updateMCP, "mcp", false, "select MCP mode; omitted preserves the installed mode")
 	cmd.AddCommand(installCmd)
 	cmd.AddCommand(updateCmd)
@@ -337,6 +337,6 @@ func keptSkillsError(err error, kept []string, retry string, mode *bool) error {
 		retry += fmt.Sprintf(" --mcp=%t", *mode)
 	}
 	fmt.Println()
-	err = errors.Join(err, errors.New("kept skills that differ from this release (edited or older)"))
+	err = errors.Join(err, errors.New("kept edited skills"))
 	return cli.WithHint(err, fmt.Sprintf("kept %s; replace all of them with %s --replace", strings.Join(kept, ", "), retry))
 }

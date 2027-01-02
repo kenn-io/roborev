@@ -37,6 +37,9 @@ var postgresV23Schema string
 //go:embed schemas/postgres_v24.sql
 var postgresV24Schema string
 
+//go:embed schemas/postgres_v29.sql
+var postgresV29Schema string
+
 // openTestPgPoolRawAtVersion bootstraps a fresh Postgres test pool at the
 // given older schema version by running only the corresponding embedded
 // schema file and seeding schema_version. It deliberately does NOT call
@@ -68,6 +71,7 @@ func openTestPgPoolRawAtVersion(t *testing.T, version int) *PgPool {
 		18: postgresV18Schema,
 		23: postgresV23Schema,
 		24: postgresV24Schema,
+		29: postgresV29Schema,
 	}
 	schemaSQL, ok := schemas[version]
 	require.Truef(t, ok, "openTestPgPoolRawAtVersion: no embedded schema for version %d", version)
@@ -380,4 +384,61 @@ func TestPostgresMigration_BackupColumns(t *testing.T) { //nolint:paralleltest /
 	).Scan(&ba, &bm))
 	require.Empty(t, ba)
 	require.Empty(t, bm)
+}
+
+func TestIntegration_PostgresMigration_V29ToV30(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
+	assert := assert.New(t)
+	pool := openTestPgPoolRawAtVersion(t, 29)
+	ctx := t.Context()
+
+	ownerID := uuid.New()
+	_, err := pool.pool.Exec(ctx, `INSERT INTO roborev.machines (machine_id, name) VALUES ($1, 'owner-host')`, ownerID)
+	require.NoError(t, err)
+	repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
+	commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
+
+	closedJob := uuid.New()
+	reopenJob := uuid.New()
+	convertedJob := uuid.New()
+	for _, id := range []uuid.UUID{closedJob, reopenJob, convertedJob} {
+		createTestJob(t, pool.Pool(), TestJobOpts{UUID: id, RepoID: repoID, CommitID: commitID, SourceMachineID: ownerID})
+	}
+
+	closedRev := uuid.New()
+	reopenRev := uuid.New()
+	convertedRev := uuid.New()
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO roborev.reviews
+		  (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, closed, updated_by_machine_id, created_at, updated_at)
+		VALUES
+		  ($1, $2, NOW(), $7, 'test', '', '', TRUE, $7, '2026-06-01T10:00:00Z', '2026-06-01T10:05:00Z'),
+		  ($3, $4, NOW(), $7, 'test', '', '', FALSE, $7, '2026-06-01T10:00:00Z', '2026-06-01T10:08:00Z'),
+		  ($5, $6, NOW(), $7, 'test', '', '', FALSE, $7, '2026-06-01T10:00:00Z', '2026-06-01T10:09:00Z')
+	`, closedRev, closedJob, reopenRev, reopenJob, convertedRev, convertedJob, ownerID)
+	require.NoError(t, err)
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO roborev.legacy_reviews (uuid, record, migration_error, resolved_at)
+		VALUES ($1, '{}'::jsonb, '', '2026-06-01T10:09:00Z')
+	`, convertedRev)
+	require.NoError(t, err)
+
+	require.NoError(t, pool.EnsureSchema(ctx))
+	require.NoError(t, pool.EnsureSchema(ctx))
+
+	check := func(reviewUUID uuid.UUID, wantAt string) {
+		t.Helper()
+		var gotAt *string
+		var gotBy *uuid.UUID
+		require.NoError(t, pool.pool.QueryRow(ctx,
+			`SELECT to_char(closed_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), closed_updated_by_machine_id
+			 FROM roborev.reviews WHERE uuid = $1`, reviewUUID,
+		).Scan(&gotAt, &gotBy))
+		require.NotNil(t, gotAt)
+		assert.Equal(wantAt, *gotAt)
+		require.NotNil(t, gotBy)
+		assert.Equal(ownerID, *gotBy)
+	}
+	check(closedRev, "2026-06-01T10:05:00Z")
+	check(reopenRev, "2026-06-01T10:08:00Z")
+	check(convertedRev, "2026-06-01T10:00:00Z")
 }

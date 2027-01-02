@@ -327,12 +327,13 @@ Uses `mode` if set, otherwise `read_only_mode` (default: `"plan"`). roborev
 ignores a `mode` equal to `auto_approve_mode`. `mode`, like `read_only_mode`,
 must name a read-only agent mode: roborev refuses edits and commands the agent
 asks it to allow, but can't stop an agent that edits without asking. This is
-used during `roborev review`, `roborev run` (without `--agentic`), and planning.
+used during `roborev review`, `roborev run` (without `--agentic`), and
+rebuttals.
 
-### Fix/Refine Flow
+### Agentic Flow
 
 Uses `auto_approve_mode` (default: `"auto-approve"`). The agent can edit files
-and run commands. This is used during `roborev refine` and
+and run commands. This is used during `roborev analyze --fix` and
 `roborev run --agentic`.
 
 ### Disabling Mode Negotiation
@@ -424,7 +425,7 @@ When `default_panel` is configured, `roborev review` fans out to the panel. Add
 
 This is expected during reviews. The agent attempted a write operation, but
 roborev blocked it because the task is running in review (read-only) mode. If
-you need file edits, use `roborev refine` or `roborev run --agentic`.
+you need file edits, use `roborev analyze --fix` or `roborev run --agentic`.
 
 ## See Also
 

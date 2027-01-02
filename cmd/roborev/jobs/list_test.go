@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/listing"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -562,28 +563,22 @@ func TestOutsideRepoHintListsCompletedFixJobs(t *testing.T) {
 		require.NoError(t, err)
 		_, err = db.ClaimJob("worker")
 		require.NoError(t, err)
-		require.NoError(t, db.CompleteFixJob(job.ID, "test", "fix output", "patch"))
+		storagetest.CompleteOldFixJob(t, db, job.ID, "fix output")
 		job.RepoPath = repo.RootPath
 		seeds = append(seeds, *job)
 	}
 	outside := t.TempDir()
-	for _, mode := range []string{"fix", "compact"} {
-		var stderr bytes.Buffer
-		out, err := clitest.RunWithOutput(t, outside, func(cmd *cobra.Command) error {
-			root := clitest.NewRoot(fix.FixCmd(), fix.CompactCmd())
-			root.SetOut(cmd.OutOrStdout())
-			root.SetErr(&stderr)
-			args := []string{mode, "--all-branches"}
-			if mode == "fix" {
-				args = append(args, "--list")
-			}
-			root.SetArgs(append(args, "--server", md.Server.URL))
-			return root.Execute()
-		})
-		require.NoError(t, err)
-		assert.Contains(t, out, "No open jobs found.")
-		assert.Contains(t, stderr.String(), "in 2 repos;")
-	}
+	var stderr bytes.Buffer
+	out, err := clitest.RunWithOutput(t, outside, func(cmd *cobra.Command) error {
+		root := clitest.NewRoot(fix.CompactCmd())
+		root.SetOut(cmd.OutOrStdout())
+		root.SetErr(&stderr)
+		root.SetArgs([]string{"compact", "--all-branches", "--server", md.Server.URL})
+		return root.Execute()
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "No open jobs found.")
+	assert.Contains(t, stderr.String(), "in 2 repos;")
 	for _, seed := range seeds {
 		var err error
 		out := clitest.CaptureStdout(t, func() {

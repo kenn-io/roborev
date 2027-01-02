@@ -197,7 +197,7 @@ func TestSnapshotFlow_SnapshotFileReadableDuringReview(t *testing.T) {
 		"snapshot file should contain diff content")
 
 	// Verify it contains actual diff content
-	expectedDiff, err := gitpkg.GetDiff(tc.TmpDir, sha)
+	expectedDiff, err := gitpkg.GetDiffCtx(t.Context(), tc.TmpDir, sha)
 	require.NoError(t, err)
 	assert.Contains(t, fileContent, expectedDiff,
 		"complete prompt should preserve the entire git diff")

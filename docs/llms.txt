@@ -70,13 +70,9 @@ as raw Markdown at /docs/<page>.md.
   `/roborev-fix`, `/roborev-refine`, `/roborev-superpowers`,
   `/roborev-setup-review`, `/roborev-kata-swarm`, and review skills
 - [Code analysis and refactoring](https://roborev.io/docs/guides/assisted-refactoring.md):
-  `roborev analyze` types and `roborev fix`
-- [Auto-fix with refine](https://roborev.io/docs/guides/auto-fixing.md): the
-  fix, re-review, repeat loop
+  `roborev analyze` types and `--fix`
 - [Repository management](https://roborev.io/docs/guides/repository-management.md):
   registering repos, worktrees, exclusions
-- [Background tasks](https://roborev.io/docs/advanced/background-tasks.md):
-  `roborev run` and task jobs
 - [Subagent review panels](https://roborev.io/docs/advanced/subagent-review-panels.md):
   multi-reviewer panels with synthesis
 - [Custom review types](https://roborev.io/docs/advanced/custom-review-types.md):

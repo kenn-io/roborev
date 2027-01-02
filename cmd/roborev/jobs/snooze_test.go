@@ -21,7 +21,7 @@ func TestSnoozeCommandSetsAndClearsCurrentWorkspace(t *testing.T) {
 	repo.Run("checkout", "-b", "feature/snooze")
 
 	requests := make(chan daemonapi.AgentHookSnoozeRequest, 2)
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/agent-hook/snooze": func(w http.ResponseWriter, r *http.Request) {
 			var req daemonapi.AgentHookSnoozeRequest
 			assert.NoError(json.NewDecoder(r.Body).Decode(&req))

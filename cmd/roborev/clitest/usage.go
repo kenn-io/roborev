@@ -103,14 +103,14 @@ func (r *cliUseRecorder) Reset() {
 
 // noting wraps a mock hook so the recorder sees the request before the hook or the default handler answers it.
 func (r *cliUseRecorder) noting(next mockHook) mockHook {
-	return func(w http.ResponseWriter, req *http.Request, state *MockRefineState) bool {
+	return func(w http.ResponseWriter, req *http.Request, state *MockDaemonState) bool {
 		r.note(req)
 		return next != nil && next(w, req, state)
 	}
 }
 
 // NewCLIUseDaemon starts NewMockDaemon with every route recorded; telemetry posts reach onTelemetry, or get kit's queued answer when nil.
-func NewCLIUseDaemon(t *testing.T, hooks MockRefineHooks, onTelemetry http.HandlerFunc) (*MockDaemon, *cliUseRecorder) {
+func NewCLIUseDaemon(t *testing.T, hooks MockDaemonHooks, onTelemetry http.HandlerFunc) (*MockDaemon, *cliUseRecorder) {
 	t.Helper()
 	rec := &cliUseRecorder{}
 	unhandled := hooks.OnUnhandled
@@ -130,7 +130,7 @@ func NewCLIUseDaemon(t *testing.T, hooks MockRefineHooks, onTelemetry http.Handl
 		}
 	}
 	hooks.Routes = routes
-	hooks.OnUnhandled = func(w http.ResponseWriter, req *http.Request, state *MockRefineState) bool {
+	hooks.OnUnhandled = func(w http.ResponseWriter, req *http.Request, state *MockDaemonState) bool {
 		rec.note(req)
 		if req.URL.Path == daemonapi.TelemetryEventsPath || req.URL.Path == daemonapi.TelemetryAgentCallPath {
 			body, _ := io.ReadAll(req.Body)

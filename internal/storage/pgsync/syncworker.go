@@ -1261,25 +1261,30 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
-		success, err := pool.BatchUpsertReviews(ctx, reviews)
+		success, serverStates, err := pool.batchUpsertReviewsWithState(ctx, reviews)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
 
 		// Only mark successfully synced reviews
 		var syncedReviews []SyncableReview
+		var syncedStates []*ReviewCloseState
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
 				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
+				syncedStates = append(syncedStates, serverStates[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
 				stats.Reviews++
 			}
 		}
 		if len(syncedReviews) > 0 {
-			if err := MarkReviewsSynced(w.db, syncedReviews); err != nil {
+			reconciled, err := reconcilePushedReviews(w.db, syncedReviews, syncedStates)
+			if err != nil {
 				log.Printf("Sync: failed to mark reviews synced: %v", err)
+			} else if reconciled {
+				w.notifyAfterPullWrite()
 			}
 		}
 		w.notifyAfterReviewPush(syncedReviewUUIDs)

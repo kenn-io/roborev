@@ -250,29 +250,3 @@ func TestBuilderLookupKataDiscussionReturnsReplies(t *testing.T) {
 	assert.Contains(t, got, "Kata refute by roborev/alice")
 	assert.Contains(t, got, evidence)
 }
-
-func TestBuilderInjectsKataDiscussionIntoAddressAndPlanPrompts(t *testing.T) {
-	t.Parallel()
-	repo := t.TempDir()
-	discussion := "Kata finding discussions below come from Kata.\n- Finding 1:\n  - Kata refute by alice: \"Handled upstream.\""
-	review := &storage.Review{JobID: 7, Agent: "test", Output: "Finding 1: bug"}
-
-	b := NewBuilder(nil).ForRepo(repo, 0).WithKataDiscussion(discussion)
-	addr, err := b.BuildAddressPrompt(review, nil, "")
-	require.NoError(t, err)
-	assert.Contains(t, addr, "## Kata Finding Discussions")
-	assert.Contains(t, addr, "Handled upstream.")
-	// Never placed in the trusted User Comments section.
-	assert.NotContains(t, addr, "## User Comments")
-
-	plan, err := b.BuildPlanPrompt(review, nil, "")
-	require.NoError(t, err)
-	assert.Contains(t, plan, "## Kata Finding Discussions")
-	assert.Contains(t, plan, "Handled upstream.")
-	assert.NotContains(t, plan, "## User Comments")
-
-	// Also confirm direct BuildFixPlanPrompt includes it.
-	directPlan, err := BuildFixPlanPrompt(repo, nil, "Finding 1: bug", "", nil, discussion, "")
-	require.NoError(t, err)
-	assert.Contains(t, directPlan, "## Kata Finding Discussions")
-}

@@ -48,8 +48,8 @@ func TestPauseAndUnpauseCmdsPostQueueState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var called bool
-			md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 					if r.Method != http.MethodPost || r.URL.Path != "/api/queue/"+tc.name {
 						return false
 					}

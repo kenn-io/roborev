@@ -296,7 +296,7 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 			status, _ := skills.StatusForAgentMode(skills.Agent(agent), &selected)
 			states := slices.Collect(maps.Values(status.Skills))
 			if len(status.Kept) > 0 {
-				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept skills that differ from this release: " + strings.Join(status.Kept, ", "), NextStep: replace}, nil
+				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept edited skills: " + strings.Join(status.Kept, ", "), NextStep: replace}, nil
 			}
 			switch {
 			case !status.Available || len(states) == 0 || slices.Contains(states, skills.SkillMissing):

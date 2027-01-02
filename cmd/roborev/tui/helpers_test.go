@@ -2,8 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +18,6 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
@@ -589,15 +586,13 @@ func TestReflowHelpRows(t *testing.T) {
 func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 	t.Parallel()
 	queue := newModel(testEndpoint, withExternalIODisabled())
-	queue.tasksEnabled = true
-	// Queue, tasks and release-notes rows come from the views; review and
+	// Queue and release-notes rows come from the views; review and
 	// filter rows are built inline in their renderers, so they are copied.
 	helpSets := map[string][][]helplayout.HelpItem{
 		"queue":         queue.queueHelpRows(),
-		"tasks":         taskHelpRows(),
 		"release-notes": releaseNotesHelpRows(),
 		"review": {
-			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "closed"}, {Key: "y", Description: "copy"}, {Key: "F", Description: "fix"}},
+			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "closed"}, {Key: "y", Description: "copy"}},
 			{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
 		},
 		"filter": {
@@ -628,34 +623,6 @@ func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 	}
 }
 
-func TestQueueHelpRowsTasksWorkflowToggle(t *testing.T) {
-	t.Parallel()
-	disabled := newModel(testEndpoint, withExternalIODisabled()).queueHelpRows()
-	assert.NotEmpty(t, disabled, "expected queue help rows")
-	for _, row := range disabled {
-		for _, item := range row {
-			assert.False(t, item.Key == "F" || item.Key == "T")
-		}
-	}
-
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.tasksEnabled = true
-	enabled := m.queueHelpRows()
-	foundF := false
-	foundT := false
-	for _, row := range enabled {
-		for _, item := range row {
-			if item.Key == "F" {
-				foundF = true
-			}
-			if item.Key == "T" {
-				foundT = true
-			}
-		}
-	}
-	assert.False(t, !foundF || !foundT)
-}
-
 func TestQueueHelpRowsDistinguishesRerunActions(t *testing.T) {
 	t.Parallel()
 	rows := newModel(testEndpoint, withExternalIODisabled()).queueHelpRows()
@@ -668,18 +635,6 @@ func TestQueueHelpRowsDistinguishesRerunActions(t *testing.T) {
 
 	assert.Equal(t, "rerun", labels["r"])
 	assert.Equal(t, "rerun new agent", labels["R"])
-}
-
-func TestHelpLinesShowDisabledTasksShortcuts(t *testing.T) {
-	t.Parallel()
-	disabled := strings.Join(helpLines(false, false), "\n")
-	assert.Contains(t, stripANSI(disabled), "Trigger fix for selected review (disabled)")
-	assert.Contains(t, stripANSI(disabled), "Trigger fix (opens inline panel) (disabled)")
-	assert.Contains(t, stripANSI(disabled), "Open Tasks view (disabled)")
-	assert.Contains(t, stripANSI(disabled), "advanced.tasks_enabled = false")
-
-	enabled := strings.Join(helpLines(true, false), "\n")
-	assert.NotContains(t, stripANSI(enabled), "(disabled)")
 }
 
 func TestSanitizeForDisplay(t *testing.T) {
@@ -740,104 +695,6 @@ func TestSanitizeForDisplay(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := sanitizeForDisplay(tt.input)
 			assert.Equal(t, tt.expected, got)
-		})
-	}
-}
-
-func TestPatchFiles(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		patch string
-		want  []string
-	}{
-		{
-			name: "simple add",
-			patch: `diff --git a/main.go b/main.go
---- a/main.go
-+++ b/main.go
-@@ -1 +1,2 @@
- package main
-+// new line
-`,
-			want: []string{"main.go"},
-		},
-		{
-			name: "file in b/ directory not double-stripped",
-			patch: `diff --git a/b/main.go b/b/main.go
---- a/b/main.go
-+++ b/b/main.go
-@@ -1 +1,2 @@
- package main
-+// new line
-`,
-			want: []string{"b/main.go"},
-		},
-		{
-			name: "file in a/ directory not double-stripped",
-			patch: `diff --git a/a/utils.go b/a/utils.go
---- a/a/utils.go
-+++ b/a/utils.go
-@@ -1 +1,2 @@
- package a
-+// new line
-`,
-			want: []string{"a/utils.go"},
-		},
-		{
-			name: "new file with /dev/null",
-			patch: `diff --git a/new.go b/new.go
---- /dev/null
-+++ b/new.go
-@@ -0,0 +1 @@
-+package main
-`,
-			want: []string{"new.go"},
-		},
-		{
-			name: "deleted file with /dev/null",
-			patch: `diff --git a/old.go b/old.go
---- a/old.go
-+++ /dev/null
-@@ -1 +0,0 @@
--package main
-`,
-			want: []string{"old.go"},
-		},
-		{
-			name: "rename",
-			patch: `diff --git a/old.go b/renamed.go
---- a/old.go
-+++ b/renamed.go
-@@ -1 +1 @@
--package old
-+package renamed
-`,
-			want: []string{"old.go", "renamed.go"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := patchFiles(tt.patch)
-			require.NoError(t, err, "patchFiles returned error: %v")
-
-			wantSet := map[string]bool{}
-			for _, f := range tt.want {
-				wantSet[f] = true
-			}
-			assert.Len(t, tt.want, len(got))
-			gotSet := map[string]bool{}
-			for _, f := range got {
-				assert.False(t, gotSet[f])
-				gotSet[f] = true
-			}
-			for f := range wantSet {
-				assert.True(t, gotSet[f])
-			}
-			for f := range gotSet {
-				assert.True(t, wantSet[f])
-			}
 		})
 	}
 }
@@ -952,47 +809,6 @@ func TestShortJobRef(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
-}
-
-func TestApplyPatchDirtyNonASCII(t *testing.T) {
-	t.Parallel()
-	repo := testutil.NewTestRepoWithCommit(t)
-	repo.Config("core.quotePath", "true")
-	const name = "café.go"
-	const base = "package cafe\n\n// one\n// two\n// three\n// four\n"
-	head := repo.CommitFile(name, base, "add café")
-	repo.WriteFile(name, strings.Replace(base, "cafe", "fixed", 1))
-	patch := repo.Run("diff") + "\n"
-	repo.WriteFile(name, base+"// local edit\n")
-	before := repo.Run("diff")
-
-	_, m := mockServerModel(t, http.NotFound)
-	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
-	require.ErrorContains(t, result.err, "local changes in patch files: "+name)
-	assert.Equal(t, head, repo.HeadSHA())
-	assert.Equal(t, before, repo.Run("diff"))
-}
-
-func TestDirtyPatchFilesLocalAdditions(t *testing.T) {
-	t.Parallel()
-	repo := testutil.NewTestRepoWithCommit(t)
-	repo.WriteFile(".gitignore", "ignored/\n")
-	repo.WriteFile("ignored/new.go", "local")
-	repo.WriteFile("new file.go", "local")
-	repo.WriteFile("other.go", "unrelated")
-
-	dirty, err := dirtyPatchFiles(t.Context(), repo.Root, []string{"ignored/new.go", "new file.go", "main.go", "o*.go"})
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"ignored/new.go", "new file.go"}, dirty)
-}
-
-func TestDirtyPatchFilesError(t *testing.T) {
-	t.Parallel()
-	missingPath := filepath.Join(t.TempDir(), "missing")
-	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
-	require.Error(t, err)
-
-	assert.Contains(t, err.Error(), "git status")
 }
 
 func TestWrapLine(t *testing.T) {

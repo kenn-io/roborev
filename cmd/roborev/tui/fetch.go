@@ -233,7 +233,7 @@ func (m model) fetchJobs() tea.Cmd {
 			params.Set("closed", "false")
 		}
 
-		// Exclude fix jobs — they belong in the Tasks view, not the queue
+		// Fix jobs saved by older releases are not reviews
 		params.Set("exclude_job_type", "fix")
 
 		// Metadata-only rows: completed jobs' prompts are never rendered
@@ -800,29 +800,6 @@ func (m model) loadResponses(jobID int64, review *storage.Review) []storage.Resp
 	return responses
 }
 
-func (m model) loadPatch(jobID int64) (string, error) {
-	jobIDParam := strconv.FormatInt(jobID, 10)
-	resp, err := m.api.GetJobPatchWithResponse(
-		m.apiContext(),
-		&daemonclient.GetJobPatchRequestOptions{Query: &daemonclient.GetJobPatchQuery{JobID: &jobIDParam}},
-	)
-	if err != nil && resp == nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, resp.Body)
-		if errors.Is(err, errNotFound) {
-			return "", fmt.Errorf("no patch available")
-		}
-		return "", fmt.Errorf("fetch patch: %w", err)
-	}
-	patch := string(resp.Body)
-	if patch == "" {
-		return "", fmt.Errorf("empty patch")
-	}
-	return patch, nil
-}
-
 func (m model) loadComments(
 	query *daemonclient.ListCommentsQuery,
 	out any,
@@ -865,22 +842,6 @@ func (m model) fetchFailedJobComments(jobID int64, seq uint64) tea.Cmd {
 		}
 		return failedCommentsMsg{jobID: jobID, responses: result.Responses, seq: seq}
 	}
-}
-
-func (m model) loadJob(jobID int64) (*storage.ReviewJob, error) {
-	params := neturl.Values{}
-	params.Set("id", fmt.Sprintf("%d", jobID))
-
-	result, err := m.loadJobsPage(params)
-	if err != nil {
-		return nil, fmt.Errorf("fetch job: %w", err)
-	}
-	for i := range result.Jobs {
-		if result.Jobs[i].ID == jobID {
-			return &result.Jobs[i], nil
-		}
-	}
-	return nil, fmt.Errorf("job %d not found", jobID)
 }
 
 // dispatchReviewFetch is the ONE entry point for an ordinary (non-follow)
@@ -989,7 +950,7 @@ func (m model) fetchReview(jobID int64, fetchSeq uint64) tea.Cmd {
 		if err != nil {
 			// Typed, not the generic errMsg:
 			// jobID/gen/fetchSeq let handleReviewErrMsg resolve
-			// pendingReviewOpenJobID/the pending fix panel for THIS job on a
+			// pendingReviewOpenJobID for THIS job on a
 			// genuine failure, the same way handleReviewFollowErrMsg already
 			// does for a follow's failure. fetchReviewFollow below re-tags
 			// this into reviewFollowErrMsg for its own wrapped call.
@@ -1497,57 +1458,6 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 
 		return commitMsgMsg{jobID: jobID, content: sanitizeForDisplay(content.String())}
 	}
-}
-
-func (m model) fetchPatch(jobID int64) tea.Cmd {
-	return func() tea.Msg {
-		patch, err := m.loadPatch(jobID)
-		if err != nil {
-			return patchMsg{jobID: jobID, err: err}
-		}
-		return patchMsg{jobID: jobID, patch: patch}
-	}
-}
-
-// fetchFixJobs fetches fix jobs from the daemon.
-func (m model) fetchFixJobs() tea.Cmd {
-	gen := m.fetchGen
-	return func() tea.Msg {
-		params := neturl.Values{}
-		params.Set("job_type", "fix")
-		params.Set("limit", "200")
-		params.Set("omit_stats", "true")
-		params.Set("omit_prompt", "true")
-
-		result, err := m.loadJobsPage(params)
-		if err != nil {
-			return fixJobsMsg{err: err, gen: gen}
-		}
-		return fixJobsMsg{jobs: result.Jobs, gen: gen}
-	}
-}
-
-// startFetchFixJobs dispatches fetchFixJobs if no fix-jobs fetch is already
-// in flight, and sets the loadingFixJobs flag. Returns nil if skipped.
-func (m *model) startFetchFixJobs() tea.Cmd {
-	if m.loadingFixJobs {
-		return nil
-	}
-	m.loadingFixJobs = true
-	return m.fetchFixJobs()
-}
-
-// requestFetchFixJobs is like startFetchFixJobs but for handlers that follow
-// state-mutating operations (fix enqueue, patch apply). If a fetch is already
-// in flight, it marks the current data as stale so handleFixJobsMsg will
-// dispatch a follow-up fetch when the in-flight one returns.
-func (m *model) requestFetchFixJobs() tea.Cmd {
-	if m.loadingFixJobs {
-		m.fixJobsStale = true
-		return nil
-	}
-	m.loadingFixJobs = true
-	return m.fetchFixJobs()
 }
 
 func (m model) reportAction(event string, props map[string]any) tea.Cmd {

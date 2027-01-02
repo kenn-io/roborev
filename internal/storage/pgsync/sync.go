@@ -608,31 +608,43 @@ func MarkJobsSynced(db *storage.DB, marks []JobSyncMark) error {
 type SyncableReview struct {
 	// MetadataOnly republishes an already-synced review after its parent upload.
 	// It repairs attempt identity without overwriting edits made by a peer.
-	MetadataOnly       bool
-	JobEnqueuedAt      time.Time
-	JobSourceMachineID uuid.UUID
-	JobEnqueuedAtRaw   string
-	UpdatedAtRaw       string
-	ID                 int64
-	UUID               uuid.UUID
-	JobID              int64
-	JobUUID            uuid.UUID
-	Agent              string
-	Output             string
-	Closed             bool
-	VerdictBool        *bool
-	StructuredOutput   jsontext.Value
-	ReviewedFileCount  *int
-	ExcludedFileCount  *int
-	UpdatedByMachineID uuid.UUID
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	MetadataOnly             bool
+	JobEnqueuedAt            time.Time
+	JobSourceMachineID       uuid.UUID
+	JobEnqueuedAtRaw         string
+	UpdatedAtRaw             string
+	ClosedUpdatedAtRaw       string
+	ID                       int64
+	UUID                     uuid.UUID
+	JobID                    int64
+	JobUUID                  uuid.UUID
+	Agent                    string
+	Output                   string
+	Closed                   bool
+	ClosedUpdatedAt          *time.Time
+	ClosedUpdatedByMachineID *uuid.UUID
+	VerdictBool              *bool
+	StructuredOutput         jsontext.Value
+	ReviewedFileCount        *int
+	ExcludedFileCount        *int
+	UpdatedByMachineID       uuid.UUID
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+}
+
+// ReviewCloseState holds the authoritative close state returned by PostgreSQL
+// after a review upsert, used to reconcile a losing offline push locally.
+type ReviewCloseState struct {
+	Closed    bool
+	UpdatedAt *time.Time
+	UpdatedBy *uuid.UUID
 }
 
 const reviewsToSyncQuery = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
 			r.agent, r.output, r.closed,
+			COALESCE(r.closed_updated_at, ''), NULLIF(r.closed_updated_by_machine_id, ''),
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
 			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
@@ -671,7 +683,8 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 	var reviews []SyncableReview
 	for rows.Next() {
 		var r SyncableReview
-		var createdAt, updatedAt, enqueuedAt string
+		var createdAt, updatedAt, enqueuedAt, closedUpdatedAt string
+		var closedUpdatedBy sql.Null[uuid.UUID]
 		var verdictBool sql.NullBool
 		var structuredOutput sql.NullString
 		var reviewedFileCount, excludedFileCount sql.NullInt64
@@ -679,6 +692,7 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 		err := rows.Scan(
 			&r.ID, &r.UUID, &r.JobID, &r.JobUUID, &enqueuedAt, &r.JobSourceMachineID,
 			&r.Agent, &r.Output, &r.Closed,
+			&closedUpdatedAt, &closedUpdatedBy,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
 			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
 		)
@@ -689,8 +703,17 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 		r.JobEnqueuedAt = storage.ParseSQLiteTime(enqueuedAt)
 		r.JobEnqueuedAtRaw = enqueuedAt
 		r.UpdatedAtRaw = updatedAt
+		r.ClosedUpdatedAtRaw = closedUpdatedAt
 		r.CreatedAt = storage.ParseSQLiteTime(createdAt)
 		r.UpdatedAt = storage.ParseSQLiteTime(updatedAt)
+		if closedUpdatedAt != "" {
+			if t := storage.ParseSQLiteTime(closedUpdatedAt); !t.IsZero() {
+				r.ClosedUpdatedAt = &t
+			}
+		}
+		if closedUpdatedBy.Valid {
+			r.ClosedUpdatedByMachineID = new(closedUpdatedBy.V)
+		}
 		if verdictBool.Valid {
 			r.VerdictBool = new(verdictBool.Bool)
 		}
@@ -710,29 +733,102 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 	return reviews, rows.Err()
 }
 
+// compareCloseVersion orders two close-state versions by
+// (closed_updated_at, closed_updated_by_machine_id) at microsecond precision,
+// matching PostgreSQL's pgIncomingCloseWins tuple order. A nil timestamp orders
+// before any non-nil timestamp.
+func compareCloseVersion(aAt *time.Time, aBy *uuid.UUID, bAt *time.Time, bBy *uuid.UUID) int {
+	switch {
+	case aAt == nil && bAt == nil:
+		return 0
+	case aAt == nil:
+		return -1
+	case bAt == nil:
+		return 1
+	}
+	if cmp := aAt.UTC().Truncate(time.Microsecond).Compare(bAt.UTC().Truncate(time.Microsecond)); cmp != 0 {
+		return cmp
+	}
+	var aID, bID uuid.UUID
+	if aBy != nil {
+		aID = *aBy
+	}
+	if bBy != nil {
+		bID = *bBy
+	}
+	return aID.Compare(bID)
+}
+
+func pushedCloseMatchesServer(r SyncableReview, state *ReviewCloseState) bool {
+	if r.Closed != state.Closed {
+		return false
+	}
+	return compareCloseVersion(r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID, state.UpdatedAt, state.UpdatedBy) == 0
+}
+
 // MarkReviewsSynced acknowledges only the review snapshots actually pushed.
 // Numeric IDs can be reused after a rerun deletes a review. UUID and edit-state
 // checks prevent an old upload from acknowledging its replacement or a new edit.
 func MarkReviewsSynced(db *storage.DB, reviews []SyncableReview) error {
+	_, err := reconcilePushedReviews(db, reviews, nil)
+	return err
+}
+
+// reconcilePushedReviews marks pushed reviews synced and, when PostgreSQL
+// returned a different authoritative close state than the pushed snapshot,
+// converges SQLite to PostgreSQL's winner unless a newer local edit landed
+// while the push was in flight.
+func reconcilePushedReviews(db *storage.DB, reviews []SyncableReview, serverStates []*ReviewCloseState) (bool, error) {
 	if len(reviews) == 0 {
-		return nil
+		return false, nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := storage.PreciseTimestampAt(time.Now())
-	for _, r := range reviews {
+	reconciled := false
+	for i, r := range reviews {
+		var state *ReviewCloseState
+		if i < len(serverStates) {
+			state = serverStates[i]
+		}
+		if !r.MetadataOnly && state != nil && !pushedCloseMatchesServer(r, state) {
+			// Keep reviews.updated_at unchanged so a later pull still fetches
+			// any converted document or content update alongside the winning close.
+			result, err := tx.Exec(`UPDATE reviews
+				SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?, synced_at = ?
+				WHERE id = ? AND uuid = ? AND updated_at = ? AND closed = ? AND updated_by_machine_id = ?
+				AND COALESCE(closed_updated_at, '') = ? AND closed_updated_by_machine_id IS ?
+				AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.id = reviews.job_id
+				AND j.enqueued_at = ? AND j.source_machine_id = ?)`,
+				state.Closed, nullTimeStr(state.UpdatedAt), state.UpdatedBy, now,
+				r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID,
+				r.ClosedUpdatedAtRaw, r.ClosedUpdatedByMachineID,
+				r.JobEnqueuedAtRaw, r.JobSourceMachineID)
+			if err != nil {
+				return false, err
+			}
+			if rows, err := result.RowsAffected(); err == nil && rows > 0 {
+				reconciled = true
+			}
+			continue
+		}
 		if _, err := tx.Exec(`UPDATE reviews SET synced_at = ?
 		WHERE id = ? AND uuid = ? AND updated_at = ? AND closed = ? AND updated_by_machine_id = ?
+		AND COALESCE(closed_updated_at, '') = ? AND closed_updated_by_machine_id IS ?
 		AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.id = reviews.job_id
 		AND j.enqueued_at = ? AND j.source_machine_id = ?)`,
-			now, r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID, r.JobEnqueuedAtRaw, r.JobSourceMachineID); err != nil {
-			return err
+			now, r.ID, r.UUID, r.UpdatedAtRaw, r.Closed, r.UpdatedByMachineID,
+			r.ClosedUpdatedAtRaw, r.ClosedUpdatedByMachineID, r.JobEnqueuedAtRaw, r.JobSourceMachineID); err != nil {
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return reconciled, nil
 }
 
 // SyncableResponse contains response data needed for sync
@@ -1005,19 +1101,32 @@ func upsertPulledReview(db *storage.DB, r PulledReview) (bool, error) {
 	})
 }
 
+func isLegacyStructuredJSON(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	doc, err := structuredreview.Decode(jsontext.Value(raw))
+	return err == nil && doc.Legacy != nil
+}
+
 func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (bool, error) {
 	// First, find the job_id by uuid
 	var jobID int64
 	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt string
-	var locallyOwned, hasReview, sameReview, pendingReview bool
+	var localClosedUpdatedAt, localStructured string
+	var localClosedBy sql.Null[uuid.UUID]
+	var locallyOwned, hasReview, sameReview, pendingReview, localClosed bool
 	var sourceMachineID uuid.UUID
 	err := s.queryRow(ctx, `SELECT j.id, j.job_type, COALESCE(j.min_severity, ''), j.enqueued_at, j.status,
 		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
 		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''), COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
+		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
+		COALESCE(rv.closed, 0), COALESCE(rv.closed_updated_at, ''), NULLIF(rv.closed_updated_by_machine_id, ''),
+		COALESCE(rv.structured_output, '')
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`,
 		r.UUID, r.JobUUID).Scan(&jobID, &jobType, &threshold, &enqueuedAt, &status,
-		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview)
+		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview,
+		&localClosed, &localClosedUpdatedAt, &localClosedBy, &localStructured)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Job doesn't exist locally - skip this review (orphaned)
 		return false, nil
@@ -1038,16 +1147,6 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// but cannot replace it with a previous attempt or resurrect a review for
 	// an unfinished/failed local attempt after its job has been uploaded.
 	if locallyOwned && !sameReview && (hasReview || status != "done") {
-		return false, nil
-	}
-	if sameReview && pendingReview {
-		// A user can edit after the push phase or while parents are pulling.
-		// Keep that edit queued instead of replacing it with a server snapshot.
-		return false, nil
-	}
-	// SQLite datetime() discards subsecond precision. Compare the stored
-	// timestamp directly so edits uploaded in the same second still arrive.
-	if sameReview && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
 		return false, nil
 	}
 	if hasReview && !sameReview {
@@ -1075,6 +1174,89 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			legacyDocument = true
 		} else if r.VerdictBool == nil && !doc.UnableToReview() {
 			r.VerdictBool = new(doc.Passed(threshold))
+		}
+	}
+
+	effectiveClosed := r.Closed
+	effectiveCloseAt := r.ClosedUpdatedAt
+	effectiveCloseBy := r.ClosedUpdatedByMachineID
+
+	if sameReview {
+		var localCloseAt *time.Time
+		if localClosedUpdatedAt != "" {
+			if t := storage.ParseSQLiteTime(localClosedUpdatedAt); !t.IsZero() {
+				localCloseAt = &t
+			}
+		}
+		var localCloseByPtr *uuid.UUID
+		if localClosedBy.Valid {
+			localCloseByPtr = new(localClosedBy.V)
+		}
+		closeCmp := compareCloseVersion(localCloseAt, localCloseByPtr, r.ClosedUpdatedAt, r.ClosedUpdatedByMachineID)
+		localHasNonLegacy := localStructured != "" && !isLegacyStructuredJSON(localStructured)
+
+		if pendingReview {
+			// Keep a pending local edit queued unless the server holds a
+			// strictly newer close state. Even then, keep an owner's pending
+			// review content (or a non-owner's pending legacy conversion against
+			// a server legacy envelope) queued while applying the newer close.
+			if closeCmp >= 0 {
+				return false, nil
+			}
+			if locallyOwned || (legacyDocument && localHasNonLegacy) {
+				_, err := s.exec(ctx, `
+					UPDATE reviews
+					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?
+					WHERE uuid = ?`,
+					r.Closed, nullTimeStr(r.ClosedUpdatedAt), r.ClosedUpdatedByMachineID, r.UUID)
+				if err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+		} else {
+			bothTimed := localCloseAt != nil && r.ClosedUpdatedAt != nil
+			closeAccepted := closeCmp < 0 || (bothTimed && closeCmp == 0 && localClosed != r.Closed)
+			if closeCmp > 0 {
+				effectiveClosed = localClosed
+				effectiveCloseAt = localCloseAt
+				effectiveCloseBy = localCloseByPtr
+				if localClosed != r.Closed {
+					// Local SQLite holds a strictly newer close version than
+					// PostgreSQL (for example after a clock-skewed upgrade).
+					// Queue a push so PostgreSQL and peers converge to it.
+					if _, err := s.exec(ctx, `
+						UPDATE reviews
+						SET synced_at = NULL,
+						    updated_by_machine_id = COALESCE((SELECT value FROM sync_state WHERE key = 'machine_id'), updated_by_machine_id)
+						WHERE uuid = ?`, r.UUID); err != nil {
+						return false, err
+					}
+					return false, nil
+				}
+			}
+			if legacyDocument && localHasNonLegacy {
+				// Never downgrade a converted document to a legacy envelope;
+				// still apply a winning close state if one arrived.
+				if !closeAccepted {
+					return false, nil
+				}
+				now := storage.PreciseTimestampAt(time.Now())
+				_, err := s.exec(ctx, `
+					UPDATE reviews
+					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?, synced_at = ?
+					WHERE uuid = ?`,
+					effectiveClosed, nullTimeStr(effectiveCloseAt), effectiveCloseBy, now, r.UUID)
+				if err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			// SQLite datetime() discards subsecond precision. Compare the stored
+			// timestamp directly so edits uploaded in the same second still arrive.
+			if !closeAccepted && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+				return false, nil
+			}
 		}
 	}
 
@@ -1114,12 +1296,14 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 	result, err := s.exec(ctx, `
 		INSERT INTO reviews (
-			uuid, job_id, agent, output, closed,
+			uuid, job_id, agent, output, closed, closed_updated_at, closed_updated_by_machine_id,
 			verdict_bool, structured_output, reviewed_file_count, excluded_file_count,
 			updated_by_machine_id, created_at, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			closed = excluded.closed,
+			closed_updated_at = excluded.closed_updated_at,
+			closed_updated_by_machine_id = excluded.closed_updated_by_machine_id,
  output = excluded.output,
 			verdict_bool = `+verdictOnConflict+`,
 			structured_output = COALESCE(excluded.structured_output, reviews.structured_output),
@@ -1129,7 +1313,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			updated_at = excluded.updated_at,
 			synced_at = ?
 			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
-	`, r.UUID, jobID, r.Agent, r.Output, r.Closed,
+	`, r.UUID, jobID, r.Agent, r.Output, effectiveClosed, nullTimeStr(effectiveCloseAt), effectiveCloseBy,
 		verdictBool, storage.NullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
 		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
 	if err != nil {
@@ -1142,6 +1326,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if legacyDocument {
 		if _, err := s.exec(ctx, `INSERT INTO legacy_reviews (`+storage.LegacyReviewColumns+`, migration_error)
  SELECT id, job_id, agent, json_extract(structured_output, '$.legacy.markdown'), created_at, closed,
+ closed_updated_at, closed_updated_by_machine_id,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at, synced_at,
  'Unstructured historical review' FROM reviews WHERE uuid = ? AND json_extract(structured_output, '$.legacy') IS NOT NULL
  ON CONFLICT(uuid) DO NOTHING`, r.UUID); err != nil {

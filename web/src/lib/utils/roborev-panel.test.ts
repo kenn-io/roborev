@@ -111,6 +111,10 @@ describe("canRerunJob", () => {
     ).toBe(false);
     expect(canRerunJob(makeJob({ status: "skipped" }))).toBe(true);
   });
+
+  it("does not offer reruns for background fixes from older releases", () => {
+    expect(canRerunJob(makeJob({ job_type: "fix" }))).toBe(false);
+  });
 });
 
 describe("canCancelJob", () => {
