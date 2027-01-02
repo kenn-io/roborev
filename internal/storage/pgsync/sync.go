@@ -834,7 +834,8 @@ const reviewsToSyncAllMachinesQuery = `
 		AND r.job_id > ?
 		AND r.job_id <= ?
 		AND j.uuid IS NOT NULL
-		AND j.synced_at IS NOT NULL
+		AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
+		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
 		AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
 		AND (r.synced_at IS NULL OR (j.source_machine_id = ? AND replace(rtrim(r.job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(r.synced_at, 'Z'), ' ', 'T')))
 		ORDER BY r.job_id
@@ -990,7 +991,8 @@ func commentsToSyncAllMachines(db *storage.DB, afterID int64, limit int) ([]Sync
 		WHERE r.uuid IS NOT NULL
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
-		AND j.synced_at IS NOT NULL
+		AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
+		AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
 		AND r.id > ?
 		ORDER BY r.id
 		LIMIT ?

@@ -1006,7 +1006,6 @@ const pgInsertReviewIfMissingSQL = `
  SELECT j.enqueued_at, j.source_machine_id FROM locked_job j
  WHERE j.status IN ('done', 'applied', 'rebased')
  AND j.enqueued_at = $12 AND j.source_machine_id = $13
- UNION ALL SELECT $12::timestamptz, $13::uuid WHERE NOT EXISTS (SELECT 1 FROM locked_job)
  ), existing_review AS (
  SELECT 1 FROM reviews WHERE uuid = $1
  ), archived AS (
@@ -1746,7 +1745,8 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 
 // BatchInsertReviewsIfMissing inserts reviews that do not already exist on
 // PostgreSQL without modifying any existing server rows. Returns processed
-// (safe to mark synced locally) and inserted (actually added to PostgreSQL).
+// (accepted by PostgreSQL without error) and inserted (actually added to
+// PostgreSQL; only inserted rows should be marked synced locally).
 func (p *PgPool) BatchInsertReviewsIfMissing(ctx context.Context, reviews []SyncableReview) ([]bool, []bool, error) {
 	if len(reviews) == 0 {
 		return nil, nil, nil
@@ -1869,7 +1869,9 @@ func (p *PgPool) BatchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bo
 
 // BatchInsertJobsIfMissing inserts jobs that do not already exist on PostgreSQL
 // without modifying any existing server rows. Used by explicit push-all.
-// Returns processed (safe to mark synced locally) and inserted (actually added).
+// Returns processed (accepted by PostgreSQL without error) and inserted
+// (actually added to PostgreSQL; only inserted rows should be marked synced
+// locally).
 func (p *PgPool) BatchInsertJobsIfMissing(ctx context.Context, jobs []JobWithPgIDs) ([]bool, []bool, error) {
 	if len(jobs) == 0 {
 		return nil, nil, nil

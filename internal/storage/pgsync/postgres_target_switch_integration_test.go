@@ -185,9 +185,10 @@ func TestIntegration_PushAllNeverModifiesExistingServerRows(t *testing.T) { //no
 	workerA.pgPool = env.Pool
 	require.NoError(t, workerA.doSync(ctx))
 
-	// Machine B pulls both from PostgreSQL, then alters both locally (including
-	// a local legacy conversion and a newer rerun timestamp) and adds a brand-new
-	// missing job that PostgreSQL does not have yet.
+	// Machine B pulls both from PostgreSQL, then alters both locally while
+	// simulating a target switch (synced_at cleared on both peer jobs and
+	// reviews) and adds a brand-new missing job from another machine that
+	// PostgreSQL does not have yet.
 	dbB := env.openDB("relay-b.db")
 	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
@@ -219,6 +220,8 @@ func TestIntegration_PushAllNeverModifiesExistingServerRows(t *testing.T) { //no
 		Findings: []structuredreview.Finding{},
 	})
 	require.NoError(t, dbB.MigrateReview(bLegacyID, unratedDoc))
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET synced_at = NULL WHERE uuid = ?`, *jobLegacy.UUID)
+	require.NoError(t, err)
 
 	// Add a genuinely missing job/review on Machine B that Server does not have.
 	jobMissing := completeJob(dbB, repoB.ID, "missing-commit", "main", "missing output")
@@ -229,6 +232,13 @@ func TestIntegration_PushAllNeverModifiesExistingServerRows(t *testing.T) { //no
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.PushedJobs, "only the missing job is inserted")
 	assert.Equal(t, 1, stats.PushedReviews, "only the missing review is inserted")
+
+	// Skipped existing server rows keep their local synced_at = NULL state.
+	var skippedJobSynced, skippedRevSynced *string
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM review_jobs WHERE uuid = ?`, *jobOwned.UUID).Scan(&skippedJobSynced))
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM reviews WHERE uuid = ?`, revOwned.UUID).Scan(&skippedRevSynced))
+	assert.Nil(t, skippedJobSynced, "skipped existing job must keep synced_at = NULL")
+	assert.Nil(t, skippedRevSynced, "skipped existing review must keep synced_at = NULL")
 
 	// 1. Existing jobOwned row on PostgreSQL is completely unchanged.
 	var pgGitRef, pgBranch string
@@ -331,14 +341,15 @@ func TestIntegration_PushAllNeverReclosesAfterSwitchAndReopen(t *testing.T) { //
 	assert.Equal(t, 0, stats.PushedJobs)
 	assert.Equal(t, 0, stats.PushedReviews)
 
-	// Server 1 MUST remain open (push-all never modifies existing rows).
+	// Server 1 MUST remain open (neither Step 1 ordinary sync nor Step 2
+	// insert-only push-all re-closes a review reopened on PostgreSQL).
 	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
 	assert.False(t, pgClosed, "push-all after switching back must never re-close a review reopened on PostgreSQL")
 
-	// Machine B's pull phase converged its local cache back to open too.
-	var localClosed int
-	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT closed FROM reviews WHERE uuid = ?`, revA.UUID).Scan(&localClosed))
-	assert.Equal(t, 0, localClosed, "pull phase of push-all must converge local cache to server's reopened state")
+	// Skipped existing rows keep their local synced_at = NULL state.
+	var localRevSynced *string
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM reviews WHERE uuid = ?`, revA.UUID).Scan(&localRevSynced))
+	assert.Nil(t, localRevSynced, "skipped review must not be marked synced")
 
 	// Retrying push-all after clearing synced_at still never changes Server 1's close state.
 	require.NoError(t, dbA.MarkReviewClosed(revA.ID, true))
@@ -416,15 +427,200 @@ func TestIntegration_PushAllPreviewConnectsFirstAndRejectsTargetMismatch(t *test
 	assert.Contains(t, err.Error(), "changed since preview")
 
 	// Confirming against the previewed server succeeds without modifying rows
-	// Server 1 already has, and marks them synced locally.
+	// Server 1 already has, and leaves skipped rows unmarked locally.
 	stats, err := workerB2.PushAllCachedWithProgress(ctx, preview.TargetDatabaseID, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, stats.PushedJobs)
 	assert.Equal(t, 0, stats.PushedReviews)
 
-	previewAfter, err := workerB2.CrossMachinePushPreview(ctx)
+	var skippedJobSynced, skippedRevSynced *string
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM review_jobs WHERE uuid = ?`, *jobA.UUID).Scan(&skippedJobSynced))
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM reviews WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?)`, *jobA.UUID).Scan(&skippedRevSynced))
+	assert.Nil(t, skippedJobSynced, "skipped job keeps synced_at = NULL")
+	assert.Nil(t, skippedRevSynced, "skipped review keeps synced_at = NULL")
+}
+
+func TestIntegration_PushAllSendsLocalCloseReopenAndRerunAfterSwitchBack(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	repoIdentity := "https://example.com/org/push-all-local-edits-after-switch.git"
+
+	completeJob := func(db *storage.DB, repoID int64, gitRef, output string) (*storage.ReviewJob, *storage.Review) {
+		t.Helper()
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repoID, GitRef: gitRef, Agent: "test"})
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, job.ID)
+		require.NoError(t, err)
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt-"+gitRef, output))
+		job, err = db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		rev, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		return job, rev
+	}
+
+	// Machine A creates two jobs on Server 1:
+	// - jobRerun: Machine B will rerun it after switching back.
+	// - jobPeerExisting: stays untouched on Server 1 so Step 2 skips it.
+	dbA := env.openDB("edits-a.db")
+	repoA, err := dbA.GetOrCreateRepo(t.TempDir(), repoIdentity)
 	require.NoError(t, err)
-	assert.Equal(t, 0, previewAfter.TotalRows())
+	jobRerun, revRerunOrig := completeJob(dbA, repoA.ID, "rerun-ref", "original-output-a")
+	jobPeerExisting, _ := completeJob(dbA, repoA.ID, "peer-existing-ref", "peer-existing-output")
+
+	workerA := NewSyncWorker(dbA, config.SyncConfig{})
+	workerA.pgPool = env.Pool
+	require.NoError(t, workerA.doSync(ctx))
+
+	// Machine B pulls A's history and creates two of its own jobs on Server 1:
+	// - jobClose: initially open, Machine B will close it after switching back.
+	// - jobReopen: initially closed, Machine B will reopen it after switching back.
+	dbB := env.openDB("edits-b.db")
+	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+	jobClose, revClose := completeJob(dbB, repoB.ID, "close-ref", "close-output")
+	jobReopen, revReopen := completeJob(dbB, repoB.ID, "reopen-ref", "reopen-output")
+	require.NoError(t, dbB.MarkReviewClosed(revReopen.ID, true))
+
+	workerB := NewSyncWorker(dbB, config.SyncConfig{})
+	workerB.pgPool = env.Pool
+	require.NoError(t, workerB.doSync(ctx))
+
+	// Confirm initial Server 1 state.
+	var pgClosed bool
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revClose.UUID).Scan(&pgClosed))
+	require.False(t, pgClosed)
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revReopen.UUID).Scan(&pgClosed))
+	require.True(t, pgClosed)
+
+	// Machine B switches away to Server 2, then switches back to Server 1.
+	// Preview detects the switch and clears synced_at before any ordinary sync runs.
+	require.NoError(t, dbB.SetSyncState(SyncStateSyncTargetID, storagetest.TestUUID("other-server-edits").String()))
+	workerB2 := NewSyncWorker(dbB, config.SyncConfig{
+		Enabled:     true,
+		PostgresURL: env.pgURL,
+	})
+	workerB2.running = true
+	t.Cleanup(func() {
+		workerB2.mu.Lock()
+		p := workerB2.pgPool
+		workerB2.mu.Unlock()
+		if p != nil {
+			p.Close()
+		}
+	})
+
+	// Also seed a cached peer job from Machine C in B's SQLite that Server 1 lacks,
+	// so we verify Step 2 still inserts missing peer history in the same push-all.
+	machineC := storagetest.TestUUID("machine-c-missing")
+	jobMissing, revMissing := completeJob(dbB, repoB.ID, "missing-peer-ref", "missing-peer-output")
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = ?, synced_at = NULL WHERE id = ?`, machineC, jobMissing.ID)
+	require.NoError(t, err)
+	_, err = dbB.ExecContext(ctx, `UPDATE reviews SET updated_by_machine_id = ?, synced_at = NULL WHERE id = ?`, machineC, revMissing.ID)
+	require.NoError(t, err)
+
+	preview, err := workerB2.CrossMachinePushPreview(ctx)
+	require.NoError(t, err)
+	require.Positive(t, preview.TotalRows())
+
+	// Before any ordinary sync runs after switching back, Machine B closes jobClose,
+	// reopens jobReopen, and reruns Machine A's jobRerun.
+	require.NoError(t, dbB.MarkReviewClosedByJobID(jobClose.ID, true))
+	require.NoError(t, dbB.MarkReviewClosedByJobID(jobReopen.ID, false))
+
+	var bRerunJobID int64
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT id FROM review_jobs WHERE uuid = ?`, *jobRerun.UUID).Scan(&bRerunJobID))
+	require.NoError(t, dbB.ReenqueueJob(bRerunJobID, storage.ReenqueueOpts{}))
+	newerAttempt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET enqueued_at = ?, status = 'running', started_at = ? WHERE id = ?`, newerAttempt, newerAttempt, bRerunJobID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(dbB, bRerunJobID, "test", "rerun-prompt-b", "rerun-output-b"))
+	revRerunNew, err := dbB.GetReviewByJobID(bRerunJobID)
+	require.NoError(t, err)
+	require.NotEqual(t, revRerunOrig.UUID, revRerunNew.UUID)
+
+	// Run push-all BEFORE any ordinary sync.
+	_, err = workerB2.PushAllCachedWithProgress(ctx, preview.TargetDatabaseID, nil)
+	require.NoError(t, err)
+
+	// 1. Close reached Server 1.
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revClose.UUID).Scan(&pgClosed))
+	assert.True(t, pgClosed, "local close before ordinary sync must reach PostgreSQL")
+
+	// 2. Reopen reached Server 1.
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revReopen.UUID).Scan(&pgClosed))
+	assert.False(t, pgClosed, "local reopen before ordinary sync must reach PostgreSQL")
+
+	// 3. Rerun reached Server 1 (both new attempt on review_jobs and new review row).
+	machineB, err := dbB.GetMachineID()
+	require.NoError(t, err)
+	var pgRerunMachine string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT source_machine_id::text FROM review_jobs WHERE uuid = $1`, *jobRerun.UUID).Scan(&pgRerunMachine))
+	assert.Equal(t, machineB.String(), pgRerunMachine, "local rerun attempt must reach PostgreSQL")
+	var pgRerunDoc string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT structured_output::text FROM reviews WHERE uuid = $1`, revRerunNew.UUID).Scan(&pgRerunDoc))
+	assert.Contains(t, pgRerunDoc, "rerun-output-b")
+
+	// 4. Step 2 inserted the genuinely missing peer job/review and marked them synced.
+	var pgMissingRef string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT git_ref FROM review_jobs WHERE uuid = $1`, *jobMissing.UUID).Scan(&pgMissingRef))
+	assert.Equal(t, "missing-peer-ref", pgMissingRef)
+	var missingSynced *string
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM review_jobs WHERE id = ?`, jobMissing.ID).Scan(&missingSynced))
+	assert.NotNil(t, missingSynced, "newly inserted peer row must be marked synced")
+
+	// 5. Existing peer row skipped by Step 2 kept its synced_at = NULL state.
+	var peerExistingSynced *string
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT synced_at FROM review_jobs WHERE uuid = ?`, *jobPeerExisting.UUID).Scan(&peerExistingSynced))
+	assert.Nil(t, peerExistingSynced, "skipped existing peer row must keep synced_at = NULL")
+}
+
+func TestIntegration_PushAllStopsWhenOrdinarySyncFails(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	repoIdentity := "https://example.com/org/push-all-step1-stops.git"
+
+	dbB := env.openDB("step1-fail-b.db")
+	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+
+	// Local job owned by Machine B with a malformed review document so Step 1
+	// (ordinary sync) fails with a reportable upload error.
+	jobBad, err := dbB.EnqueueJob(storage.EnqueueOpts{RepoID: repoB.ID, GitRef: "bad-local-ref", Agent: "test"})
+	require.NoError(t, err)
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, jobBad.ID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(dbB, jobBad.ID, "test", "prompt-bad", "output-bad"))
+	_, err = dbB.ExecContext(ctx, `UPDATE reviews SET structured_output = '{not-json' WHERE job_id = ?`, jobBad.ID)
+	require.NoError(t, err)
+
+	// Missing peer job owned by Machine C that Step 2 would otherwise insert.
+	machineC := storagetest.TestUUID("machine-c-step1-fail")
+	jobPeer, err := dbB.EnqueueJob(storage.EnqueueOpts{RepoID: repoB.ID, GitRef: "peer-blocked-ref", Agent: "test"})
+	require.NoError(t, err)
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, jobPeer.ID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(dbB, jobPeer.ID, "test", "prompt-peer", "output-peer"))
+	_, err = dbB.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = ?, synced_at = NULL WHERE id = ?`, machineC, jobPeer.ID)
+	require.NoError(t, err)
+	_, err = dbB.ExecContext(ctx, `UPDATE reviews SET updated_by_machine_id = ?, synced_at = NULL WHERE job_id = ?`, machineC, jobPeer.ID)
+	require.NoError(t, err)
+
+	workerB := NewSyncWorker(dbB, config.SyncConfig{
+		Enabled:     true,
+		PostgresURL: env.pgURL,
+	})
+	workerB.pgPool = env.Pool
+	workerB.running = true
+
+	_, err = workerB.PushAllCachedWithProgress(ctx, "", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ordinary sync before push-all failed")
+
+	// Step 2 must NOT have run: the missing peer job must not be on PostgreSQL.
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM review_jobs WHERE uuid = $1`, *jobPeer.UUID).Scan(&count))
+	assert.Equal(t, 0, count, "Step 2 must not run when Step 1 ordinary sync fails")
 }
 
 func TestIntegration_PushAllPublishesOwnerCommitNotLocalRebase(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema

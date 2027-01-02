@@ -159,11 +159,16 @@ The command connects to the configured PostgreSQL server, reports how many
 cached rows from how many other machines would be uploaded to that server, and
 asks for confirmation on a terminal (pass `--yes` for non-interactive scripts or
 agents). If the server changes before confirmation, `push-all` aborts and asks
-you to re-run the preview. `push-all` only adds rows that the server does not
-already have and never changes a row that is already on PostgreSQL. Because of
-that, a close or reopen made while connected to another server is not carried
-back onto an existing review by `push-all`; repeat the close or reopen after
-switching back.
+you to re-run the preview. Once confirmed, `push-all` runs an ordinary sync
+first so this machine's own new edits (including reruns, and closes or reopens
+on this machine's or already-synced reviews) reach PostgreSQL, stopping if that
+sync fails. It then inserts only rows that PostgreSQL does not already have
+without modifying any existing server row, and only marks rows it actually
+inserted as synced locally. Because existing server rows are never overwritten
+during that backfill, a close or reopen on another machine's review made while
+connected to another server (or right after switching back before that job is
+synced) is not carried back by `push-all`; repeat the close or reopen after
+syncing.
 
 This means you can safely:
 

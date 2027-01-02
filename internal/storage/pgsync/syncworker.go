@@ -487,16 +487,116 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	return w.syncNowWithProgress(parent, "", progressFn, false)
+	pool, err := w.ensureConnected(parent, "sync now")
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.syncMu.Acquire(parent, 1); err != nil {
+		return nil, err
+	}
+	w.pullWrote = false
+	defer w.finishSync()
+
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+
+	stats := &SyncStats{}
+	if err := w.touchMachineInstance(ctx, pool); err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
+		log.Printf("Sync: warning: failed to update machine instance: %v", err)
+	}
+
+	batchNum := 0
+	keepGoing, err := w.runManualSyncStepLocked(ctx, parent, pool, stats, &batchNum, progressFn, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if !keepGoing {
+		return stats, nil
+	}
+	if stats.PushedJobs > 0 || stats.PushedReviews > 0 || stats.PushedResponses > 0 ||
+		stats.PulledJobs > 0 || stats.PulledReviews > 0 || stats.PulledResponses > 0 {
+		log.Printf("Sync: complete - pushed %d/%d/%d, pulled %d/%d/%d",
+			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses,
+			stats.PulledJobs, stats.PulledReviews, stats.PulledResponses)
+	}
+	return stats, nil
 }
 
-// PushAllCachedWithProgress explicitly uploads this machine's pending history
-// and all unsynced cached history from other machines, then runs a pull pass so
-// any non-owner conflicts converge to PostgreSQL's authoritative records.
+// PushAllCachedWithProgress first runs an ordinary sync so real local edits
+// (such as reruns or closes/reopens on synced reviews) reach PostgreSQL, stops
+// if that sync fails, and then inserts rows missing from PostgreSQL across all
+// cached machines without modifying existing server rows. Only rows actually
+// added in the second step are marked synced locally; skipped rows keep their
+// local state.
 // When expectedTargetID is non-empty, it verifies the connected PostgreSQL
 // server still matches the previewed database ID before uploading.
 func (w *SyncWorker) PushAllCachedWithProgress(parent context.Context, expectedTargetID string, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	return w.syncNowWithProgress(parent, expectedTargetID, progressFn, true)
+	pool, err := w.ensureConnected(parent, "push-all")
+	if err != nil {
+		return nil, err
+	}
+
+	if err := w.syncMu.Acquire(parent, 1); err != nil {
+		return nil, err
+	}
+	w.pullWrote = false
+	defer w.finishSync()
+
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+
+	dbID, err := pool.GetDatabaseID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get target database ID: %w", err)
+	}
+	dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
+	if expectedTargetID != "" && dbIDText != expectedTargetID {
+		return nil, fmt.Errorf("PostgreSQL sync target changed since preview (expected %s, connected to %s); re-run 'roborev sync push-all' to preview the current server",
+			shortDatabaseID(expectedTargetID), shortDatabaseID(dbIDText))
+	}
+	if err := w.reconcileTargetDatabaseID(dbIDText); err != nil {
+		return nil, err
+	}
+
+	stats := &SyncStats{}
+	if err := w.touchMachineInstance(ctx, pool); err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
+		log.Printf("Sync: warning: failed to update machine instance: %v", err)
+	}
+
+	batchNum := 0
+	// Step 1: ordinary sync uploads real local edits before insert-only backfill.
+	keepGoing, err := w.runManualSyncStepLocked(ctx, parent, pool, stats, &batchNum, progressFn, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("ordinary sync before push-all failed: %w", err)
+	}
+	if !keepGoing {
+		return stats, nil
+	}
+
+	// Step 2: insert-only backfill adds rows PostgreSQL lacks without modifying
+	// existing rows; skipped rows keep their local synced_at state.
+	keepGoing, err = w.runManualSyncStepLocked(ctx, parent, pool, stats, &batchNum, progressFn, true, true)
+	if err != nil {
+		return nil, err
+	}
+	if !keepGoing {
+		return stats, nil
+	}
+
+	if stats.PushedJobs > 0 || stats.PushedReviews > 0 || stats.PushedResponses > 0 ||
+		stats.PulledJobs > 0 || stats.PulledReviews > 0 || stats.PulledResponses > 0 {
+		log.Printf("Sync: complete - pushed %d/%d/%d, pulled %d/%d/%d",
+			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses,
+			stats.PulledJobs, stats.PulledReviews, stats.PulledResponses)
+	}
+	return stats, nil
 }
 
 // CrossMachinePushPreview connects to the configured PostgreSQL server first so
@@ -617,80 +717,47 @@ func (w *SyncWorker) reconcileTargetDatabaseID(dbIDText string) error {
 	return nil
 }
 
-func (w *SyncWorker) syncNowWithProgress(parent context.Context, expectedTargetID string, progressFn func(SyncProgress) bool, includeOtherMachines bool) (*SyncStats, error) {
-	trigger := "sync now"
-	if includeOtherMachines {
-		trigger = "push-all"
-	}
-	pool, err := w.ensureConnected(parent, trigger)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := w.syncMu.Acquire(parent, 1); err != nil {
-		return nil, err
-	}
-	w.pullWrote = false
-	defer w.finishSync()
-
-	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-	defer cancel()
-
-	if includeOtherMachines {
-		dbID, err := pool.GetDatabaseID(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("get target database ID: %w", err)
-		}
-		dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
-		if expectedTargetID != "" && dbIDText != expectedTargetID {
-			return nil, fmt.Errorf("PostgreSQL sync target changed since preview (expected %s, connected to %s); re-run 'roborev sync push-all' to preview the current server",
-				shortDatabaseID(expectedTargetID), shortDatabaseID(dbIDText))
-		}
-		if err := w.reconcileTargetDatabaseID(dbIDText); err != nil {
-			return nil, err
-		}
-	}
-
+func (w *SyncWorker) runManualSyncStepLocked(
+	ctx, parent context.Context,
+	pool *PgPool,
+	stats *SyncStats,
+	batchNum *int,
+	progressFn func(SyncProgress) bool,
+	includeOtherMachines bool,
+	unbounded bool,
+) (bool, error) {
 	w.passError = nil
-	stats := &SyncStats{}
 
-	if err := w.touchMachineInstance(ctx, pool); err != nil {
-		if parent.Err() != nil {
-			return nil, parent.Err()
-		}
-		log.Printf("Sync: warning: failed to update machine instance: %v", err)
-	}
-
-	// Push local changes (limited batches to ensure pull still runs)
+	// Push local changes (limited batches for ordinary sync now so pull still runs).
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
-	batchNum := 0
+	stepBatches := 0
 	cur := pushCursor{
 		comment:              w.resumeComments,
 		includeOtherMachines: includeOtherMachines,
 		unsentJobs:           make(map[int64]JobSyncMark),
 		unsentReviews:        make(map[int64]string),
 	}
-	if includeOtherMachines {
+	if unbounded {
 		cur.comment = 0
 	}
 	resumedComments := cur.comment != 0
-	if !includeOtherMachines {
+	if !unbounded {
 		w.resumeComments = 0
 	}
 	batchLimit := maxPushBatches
-	for includeOtherMachines || batchNum < batchLimit {
+	for unbounded || stepBatches < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if parent.Err() != nil {
-			return nil, parent.Err()
+			return false, parent.Err()
 		}
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
 				break
 			}
 			w.observeFailure(err)
-			return nil, fmt.Errorf("push: %w", err)
+			return false, fmt.Errorf("push: %w", err)
 		}
 		stats.PushedJobs += pushed.Jobs
 		stats.PushedReviews += pushed.Reviews
@@ -707,8 +774,8 @@ func (w *SyncWorker) syncNowWithProgress(parent context.Context, expectedTargetI
 			}
 			break
 		}
-		batchNum++
-		if !includeOtherMachines && batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
+		stepBatches++
+		if !unbounded && stepBatches == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
 			// Give comments a bounded scan even when jobs fill the push budget.
 			cur.commentsStarted = true
 			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
@@ -717,15 +784,16 @@ func (w *SyncWorker) syncNowWithProgress(parent context.Context, expectedTargetI
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {
 			continue
 		}
+		*batchNum++
 		log.Printf("Sync: batch %d - pushed %d jobs, %d reviews, %d responses (total: %d/%d/%d)",
-			batchNum, pushed.Jobs, pushed.Reviews, pushed.Responses,
+			*batchNum, pushed.Jobs, pushed.Reviews, pushed.Responses,
 			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses)
 
 		keepGoing := true
 		if progressFn != nil {
 			keepGoing = progressFn(SyncProgress{
 				Phase:      "push",
-				BatchNum:   batchNum,
+				BatchNum:   *batchNum,
 				BatchJobs:  pushed.Jobs,
 				BatchRevs:  pushed.Reviews,
 				BatchResps: pushed.Responses,
@@ -739,62 +807,55 @@ func (w *SyncWorker) syncNowWithProgress(parent context.Context, expectedTargetI
 		}
 		if !keepGoing {
 			w.observeFailure(nil)
-			return stats, nil
+			return false, nil
 		}
 	}
 	if !reportableSyncError(w.passError) {
 		machineID, err := w.db.GetMachineID()
 		if err != nil {
-			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
+			return false, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
 		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
 		if err != nil {
-			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
+			return false, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		if !includeOtherMachines && batchNum >= maxPushBatches && stats.UploadsRemaining {
+		if !unbounded && stepBatches >= maxPushBatches && stats.UploadsRemaining {
 			w.resumeComments = cur.comment
 		}
 	}
-	if !includeOtherMachines && batchNum == batchLimit {
+	if !unbounded && stepBatches == batchLimit {
 		log.Printf("Sync: reached max push batches (%d), proceeding to pull", batchLimit)
 	}
 
 	// Pull remote changes
 	pulled, err := w.pullChangesWithStats(ctx, pool)
 	if parent.Err() != nil {
-		return nil, parent.Err()
+		return false, parent.Err()
 	}
 	if err != nil {
 		w.observeFailure(err)
-		return nil, fmt.Errorf("pull: %w", err)
+		return false, fmt.Errorf("pull: %w", err)
 	}
 	w.observePass()
-	stats.PulledJobs = pulled.Jobs
-	stats.PulledReviews = pulled.Reviews
-	stats.PulledResponses = pulled.Responses
+	stats.PulledJobs += pulled.Jobs
+	stats.PulledReviews += pulled.Reviews
+	stats.PulledResponses += pulled.Responses
 
 	if progressFn != nil && (pulled.Jobs > 0 || pulled.Reviews > 0 || pulled.Responses > 0) {
 		if !progressFn(SyncProgress{
 			Phase:      "pull",
-			TotalJobs:  pulled.Jobs,
-			TotalRevs:  pulled.Reviews,
-			TotalResps: pulled.Responses,
+			TotalJobs:  stats.PulledJobs,
+			TotalRevs:  stats.PulledReviews,
+			TotalResps: stats.PulledResponses,
 		}) && !reportableSyncError(w.passError) {
-			return stats, nil
+			return false, nil
 		}
 	}
 	if reportableSyncError(w.passError) {
-		return nil, fmt.Errorf("%s; some work wasn't uploaded", uploadFailureMessage(w.passError))
+		return false, fmt.Errorf("%s; some work wasn't uploaded", uploadFailureMessage(w.passError))
 	}
 
-	if stats.PushedJobs > 0 || stats.PushedReviews > 0 || stats.PushedResponses > 0 ||
-		stats.PulledJobs > 0 || stats.PulledReviews > 0 || stats.PulledResponses > 0 {
-		log.Printf("Sync: complete - pushed %d/%d/%d, pulled %d/%d/%d",
-			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses,
-			stats.PulledJobs, stats.PulledReviews, stats.PulledResponses)
-	}
-
-	return stats, nil
+	return true, nil
 }
 
 // pushPullStats tracks counts for push/pull operations
@@ -1299,6 +1360,7 @@ type pushCursor struct {
 	comment               int64
 	commentsStarted       bool
 	includeOtherMachines  bool
+	failedJobs            map[int64]struct{}
 	refusedComments       map[int64]struct{}
 	refusedExperimentDefs map[string]struct{}
 	assignmentCursor      *storage.ExperimentAssignmentCursor
@@ -1384,6 +1446,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
+		if cur.includeOtherMachines {
+			if cur.failedJobs == nil {
+				cur.failedJobs = make(map[int64]struct{})
+			}
+			for _, job := range jobs {
+				cur.failedJobs[job.ID] = struct{}{}
+			}
+		}
 		preparedJobs := w.prepareJobs(ctx, pool, cur, machineID, jobs)
 
 		// Batch insert jobs
@@ -1406,16 +1476,23 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			// Only mark successfully synced jobs. Carry each job's pushed
 			// snapshot so MarkJobsSynced skips rows changed since (a token-usage
 			// capture that lands after the job went terminal, or an attempt reset
-			// in the same second).
+			// in the same second). In insert-only push-all mode, only rows
+			// actually added to PostgreSQL are marked synced; skipped rows keep
+			// their local state.
 			var syncedMarks []JobSyncMark
 			for i, ok := range processed {
-				if ok {
-					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
-					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
-					if inserted[i] {
-						stats.Jobs++
+				if !ok {
+					continue
+				}
+				if cur.includeOtherMachines {
+					delete(cur.failedJobs, preparedJobs[i].Job.ID)
+					if !inserted[i] {
+						continue
 					}
 				}
+				delete(cur.unsentJobs, preparedJobs[i].Job.ID)
+				syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
+				stats.Jobs++
 			}
 			if len(syncedMarks) > 0 {
 				if err := MarkJobsSynced(w.db, syncedMarks); err != nil {
@@ -1452,6 +1529,15 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			cur.unsentReviews[review.ID] = review.UpdatedAtRaw
 		}
 	}
+	if cur.includeOtherMachines && len(cur.failedJobs) > 0 {
+		filtered := reviews[:0]
+		for _, review := range reviews {
+			if _, failed := cur.failedJobs[review.JobID]; !failed {
+				filtered = append(filtered, review)
+			}
+		}
+		reviews = filtered
+	}
 	if len(reviews) > 0 {
 		var processed, inserted []bool
 		var err error
@@ -1465,18 +1551,22 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
 
-		// Only mark successfully synced reviews
+		// Only mark successfully synced reviews. In insert-only push-all mode,
+		// only rows actually added to PostgreSQL are marked synced; skipped
+		// rows keep their local state.
 		var syncedReviews []SyncableReview
 		var syncedReviewUUIDs []string
 		for i, ok := range processed {
-			if ok {
-				delete(cur.unsentReviews, reviews[i].ID)
-				syncedReviews = append(syncedReviews, reviews[i])
-				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
-				if inserted[i] {
-					stats.Reviews++
-				}
+			if !ok {
+				continue
 			}
+			if cur.includeOtherMachines && !inserted[i] {
+				continue
+			}
+			delete(cur.unsentReviews, reviews[i].ID)
+			syncedReviews = append(syncedReviews, reviews[i])
+			syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
+			stats.Reviews++
 		}
 		if len(syncedReviews) > 0 {
 			if err := MarkReviewsSynced(w.db, syncedReviews); err != nil {
@@ -1507,6 +1597,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		cur.comment = response.ID
 		if _, refused := cur.refusedComments[response.ID]; refused {
 			continue
+		}
+		if cur.includeOtherMachines {
+			if _, failed := cur.failedJobs[response.JobID]; failed {
+				continue
+			}
 		}
 		responses = append(responses, response)
 		if len(responses) == syncBatchSize {
