@@ -331,7 +331,7 @@ $(CUSTOM_GCL): .custom-gcl.yml mise.toml
 # Validate Renovate config.
 check-renovate-config:
 	@if ! command -v renovate-config-validator >/dev/null 2>&1; then \
-		echo "renovate-config-validator not found. Install with: mise use --global npm:renovate@latest" >&2; \
+		echo "renovate-config-validator not found. Install with: mise settings set locked_scopes project && mise use --global npm:renovate@latest" >&2; \
 		exit 1; \
 	fi
 	renovate-config-validator renovate.json
@@ -344,7 +344,7 @@ check-actions:
 # docs/, because the live site can lag behind main.
 check-links:
 	@if ! command -v lychee >/dev/null 2>&1; then \
-		echo "lychee not found. Install with: mise use --global lychee" >&2; \
+		echo "lychee not found. Install with: mise settings set locked_scopes project && mise use --global lychee" >&2; \
 		exit 1; \
 	fi
 	lychee --config lychee.toml --root-dir "$(CURDIR)" \
@@ -353,7 +353,7 @@ check-links:
 # Check links in Markdown files, with links to roborev.io/docs on the live site.
 check-links-live:
 	@if ! command -v lychee >/dev/null 2>&1; then \
-		echo "lychee not found. Install with: mise use --global lychee" >&2; \
+		echo "lychee not found. Install with: mise settings set locked_scopes project && mise use --global lychee" >&2; \
 		exit 1; \
 	fi
 	lychee --config lychee.toml --root-dir "$(CURDIR)" './**/*.md'
