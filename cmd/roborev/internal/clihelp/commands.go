@@ -105,12 +105,7 @@ worker and its status.`, example: `  roborev sync status`},
 state. This reads status without triggering an extra cycle; use sync now
 when you need an immediate attempt.`, example: `  roborev sync status`},
 	"sync now": {example: `  roborev sync now`},
-	"sync push-all": {long: `Upload cached review history from other machines to the configured PostgreSQL
-server after switching servers or resetting a database. Shows how many rows from
-how many other machines would be sent and asks before uploading; pass --yes for
-non-interactive scripts and agents.`, example: `  roborev sync push-all
-  roborev sync push-all --yes`},
-	"remap": {example: `  roborev remap`},
+	"remap":    {example: `  roborev remap`},
 	"agent-hook": {long: `Install optional coding-agent harness callbacks and inspect their tracked
 sessions. These reminders bring open findings back into an agent session;
 the git post-commit hook separately creates background reviews.`, example: `  roborev agent-hook install --dry-run

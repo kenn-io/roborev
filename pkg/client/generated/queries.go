@@ -567,14 +567,6 @@ type SyncNowQuery struct {
 	Stream *string `json:"stream,omitempty"`
 }
 
-type SyncPushAllQuery struct {
-	// Stream Stream sync progress as NDJSON when set to 1
-	Stream *string `json:"stream,omitempty"`
-
-	// TargetDatabaseID Require PostgreSQL database ID to match the previewed server before pushing
-	TargetDatabaseID *string `json:"target_database_id,omitempty"`
-}
-
 type GetWebAnalyticsQuery struct {
 	// Since Inclusive RFC 3339 finished-at bound; omit with an explicit until for all time
 	Since *string `json:"since,omitempty"`

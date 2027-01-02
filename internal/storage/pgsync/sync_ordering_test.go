@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestUpsertPulledResponse_MissingParentJob(t *testing.T) {
@@ -97,53 +98,74 @@ func TestRewindResponseCursorRewindsTimestampAndResetsLegacyID(t *testing.T) {
 	assert.Equal(t, cursor, responseCursorForMax(cursor))
 }
 
-// TestClearAllSyncedAt verifies that ClearAllSyncedAt clears synced_at
-// on all tables (jobs, reviews, responses).
-func TestClearAllSyncedAt(t *testing.T) {
+// TestClearOwnSyncedAt verifies that ClearOwnSyncedAt clears synced_at only on
+// rows owned by this machine and leaves cached peer rows (including a peer
+// review closed locally) untouched.
+func TestClearOwnSyncedAt(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
+	peerID := storagetest.TestUUID("peer-machine")
+	now := time.Now().UTC()
 
-	// Create a completed job with a review
+	// Create a completed local job with a review and comment, then mark synced.
 	job := h.createCompletedJob("clear-test-sha")
-
-	// Add a response
 	_, err := h.db.AddCommentToJob(job.ID, "user", "test response")
-	require.NoError(t, err, "AddCommentToJob failed: %v")
-
-	// Mark everything as synced
-	require.NoError(t, MarkJobSynced(h.db, job.ID), "MarkJobSynced failed")
+	require.NoError(t, err)
+	require.NoError(t, MarkJobSynced(h.db, job.ID))
 	review, err := h.db.GetReviewByJobID(job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed: %v")
-
+	require.NoError(t, err)
 	markReviewSynced(t, h.db, review.ID)
+	_, err = h.db.ExecContext(t.Context(), `UPDATE responses SET synced_at = datetime('now') WHERE job_id = ?`, job.ID)
+	require.NoError(t, err)
 
-	// Verify nothing needs to sync
-	jobs, _ := GetJobsToSync(h.db, h.machineID, 100)
-	assert.Empty(t, jobs)
-	reviews, _ := GetReviewsToSync(h.db, h.machineID, 100)
-	assert.Empty(t, reviews)
+	// Insert a cached peer job, review (closed by this machine and already
+	// synced), and comment.
+	peerJobUUID := storagetest.TestUUID("peer-clear-job")
+	peerRevUUID := storagetest.TestUUID("peer-clear-rev")
+	peerRespUUID := storagetest.TestUUID("peer-clear-resp")
+	require.NoError(t, UpsertPulledJob(h.db, PulledJob{
+		UUID: peerJobUUID, RepoIdentity: h.repo.Identity, GitRef: "peer-sha", Agent: "test",
+		JobType: "review", Status: "done", EnqueuedAt: now, SourceMachineID: peerID, UpdatedAt: now,
+	}, h.repo.ID, nil))
+	docRaw, err := (structuredreview.Document{Summary: "ok", Verdict: structuredreview.VerdictPass}).MarshalJSON()
+	require.NoError(t, err)
+	require.NoError(t, UpsertPulledReview(h.db, PulledReview{
+		UUID: peerRevUUID, JobUUID: peerJobUUID, Agent: "test", Output: "ok", Closed: true,
+		StructuredOutput:   docRaw,
+		UpdatedByMachineID: h.machineID, CreatedAt: now, UpdatedAt: now,
+		JobEnqueuedAt: now, JobSourceMachineID: peerID,
+	}))
+	require.NoError(t, UpsertPulledResponse(h.db, PulledResponse{
+		UUID: peerRespUUID, JobUUID: peerJobUUID, Responder: "peer", Response: "note",
+		SourceMachineID: peerID, CreatedAt: now, InsertedAt: now,
+	}))
 
-	// Clear all synced_at
-	require.NoError(t, ClearAllSyncedAt(h.db), "ClearAllSyncedAt failed")
+	require.NoError(t, ClearOwnSyncedAt(t.Context(), h.db, h.machineID))
 
-	// Now everything should need to sync again
-	jobs, err = GetJobsToSync(h.db, h.machineID, 100)
-	require.NoError(t, err, "GetJobsToSync failed: %v")
+	// Own rows need to sync again.
+	jobs, err := GetJobsToSync(h.db, h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, job.ID, jobs[0].ID)
 
-	assert.Len(t, jobs, 1)
-
-	// Mark job synced so reviews become available
-	require.NoError(t, MarkJobSynced(h.db, job.ID), "MarkJobSynced failed")
-
-	reviews, err = GetReviewsToSync(h.db, h.machineID, 100)
-	require.NoError(t, err, "GetReviewsToSync failed: %v")
-
-	assert.Len(t, reviews, 1)
+	require.NoError(t, MarkJobSynced(h.db, job.ID))
+	reviews, err := GetReviewsToSync(h.db, h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, reviews, 1)
+	assert.Equal(t, review.ID, reviews[0].ID)
 
 	responses, err := GetCommentsToSync(h.db, h.machineID, 100)
-	require.NoError(t, err, "GetCommentsToSync failed: %v")
+	require.NoError(t, err)
+	require.Len(t, responses, 1)
 
-	assert.Len(t, responses, 1)
+	// Peer rows keep their synced_at markers untouched (including the closed review).
+	var peerJobSynced, peerRevSynced, peerRespSynced *string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT synced_at FROM review_jobs WHERE uuid = ?`, peerJobUUID).Scan(&peerJobSynced))
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT synced_at FROM reviews WHERE uuid = ?`, peerRevUUID).Scan(&peerRevSynced))
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT synced_at FROM responses WHERE uuid = ?`, peerRespUUID).Scan(&peerRespSynced))
+	assert.NotNil(t, peerJobSynced)
+	assert.NotNil(t, peerRevSynced)
+	assert.NotNil(t, peerRespSynced)
 }
 
 // TestBatchMarkSynced verifies the batch MarkXSynced functions work correctly.

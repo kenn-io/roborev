@@ -6214,51 +6214,6 @@ components:
         - reviews
         - comments
       type: object
-    SyncPushAllPreviewOutputBody:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/SyncPushAllPreviewOutputBody.json
-          format: uri
-          readOnly: true
-          type: string
-        comments:
-          format: int64
-          type: integer
-        enabled:
-          type: boolean
-        experiment_assignments:
-          format: int64
-          type: integer
-        experiment_definitions:
-          format: int64
-          type: integer
-        jobs:
-          format: int64
-          type: integer
-        other_machines:
-          format: int64
-          type: integer
-        reviews:
-          format: int64
-          type: integer
-        target_database_id:
-          type: string
-        total_rows:
-          format: int64
-          type: integer
-      required:
-        - enabled
-        - other_machines
-        - jobs
-        - reviews
-        - comments
-        - experiment_definitions
-        - experiment_assignments
-        - total_rows
-      type: object
     SyncStatusOutputBody:
       additionalProperties: false
       properties:
@@ -9529,55 +9484,6 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Run an immediate sync
-      tags:
-        - sync
-  /api/sync/push-all:
-    post:
-      operationId: sync-push-all
-      parameters:
-        - description: Stream sync progress as NDJSON when set to 1
-          explode: false
-          in: query
-          name: stream
-          schema:
-            description: Stream sync progress as NDJSON when set to 1
-            type: string
-        - description: Require PostgreSQL database ID to match the previewed server before pushing
-          explode: false
-          in: query
-          name: target_database_id
-          schema:
-            description: Require PostgreSQL database ID to match the previewed server before pushing
-            type: string
-      responses:
-        "200":
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Explicitly push cached history from all machines
-      tags:
-        - sync
-  /api/sync/push-all/preview:
-    get:
-      operationId: get-sync-push-all-preview
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SyncPushAllPreviewOutputBody"
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Preview cached cross-machine history eligible for push-all
       tags:
         - sync
   /api/sync/status:

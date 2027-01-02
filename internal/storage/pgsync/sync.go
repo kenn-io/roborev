@@ -140,30 +140,43 @@ func BackfillSourceMachineID(db *storage.DB) error {
 	return nil
 }
 
-// ClearAllSyncedAt clears all synced_at timestamps in the database.
-// This is used when syncing to a new Postgres database to ensure
-// all data gets re-synced.
-func ClearAllSyncedAt(db *storage.DB) error {
-	// Clear synced_at on review_jobs
-	if _, err := db.Exec(`UPDATE review_jobs SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear review_jobs synced_at: %w", err)
+// ClearOwnSyncedAt clears synced_at timestamps on rows owned by machineID (and
+// experiment definitions needed by machineID's own assignments). Rows owned by
+// other machines, including reviews that machineID only closed or reopened,
+// keep their synced_at markers untouched so switching PostgreSQL servers never
+// strands cached peer rows or replays an old close/reopen as a new edit.
+func ClearOwnSyncedAt(ctx context.Context, db *storage.DB, machineID uuid.UUID) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin clear own synced_at: %w", err)
 	}
-	// Clear synced_at and job_synced_at on reviews so re-pushes send full rows
-	// without triggering stale metadata-only repairs.
-	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL, job_synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear reviews synced_at: %w", err)
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE review_jobs SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own review_jobs synced_at: %w", err)
 	}
-	// Clear synced_at on responses
-	if _, err := db.Exec(`UPDATE responses SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear responses synced_at: %w", err)
+	// Clear synced_at and job_synced_at only on reviews whose parent job is
+	// owned by machineID so re-pushes send full rows without turning an older
+	// close or reopen on another machine's review into a new local edit.
+	if _, err := tx.ExecContext(ctx, `UPDATE reviews SET synced_at = NULL, job_synced_at = NULL
+		WHERE job_id IN (SELECT id FROM review_jobs WHERE source_machine_id = ?)`, machineID); err != nil {
+		return fmt.Errorf("clear own reviews synced_at: %w", err)
 	}
-	if _, err := db.Exec(`UPDATE experiment_definitions SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear experiment definitions synced_at: %w", err)
+	if _, err := tx.ExecContext(ctx, `UPDATE responses SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own responses synced_at: %w", err)
 	}
-	if _, err := db.Exec(`UPDATE experiment_assignments SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear experiment assignments synced_at: %w", err)
+	if _, err := tx.ExecContext(ctx, `UPDATE experiment_definitions SET synced_at = NULL
+		WHERE source_machine_id = ? OR EXISTS (
+			SELECT 1 FROM experiment_assignments a
+			WHERE a.experiment_id = experiment_definitions.experiment_id
+			  AND a.source_machine_id = ?
+		)`, machineID, machineID); err != nil {
+		return fmt.Errorf("clear own experiment definitions synced_at: %w", err)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE experiment_assignments SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own experiment assignments synced_at: %w", err)
+	}
+	return tx.Commit()
 }
 
 // BackfillRepoIdentities computes and sets identity for repos that don't have one.
@@ -386,150 +399,10 @@ type SyncableJob struct {
 	FinishedAtRaw         string
 }
 
-// CrossMachinePushPreview summarizes unsynced cached history authored by other
-// machines that an explicit cross-machine push would upload.
-type CrossMachinePushPreview struct {
-	TargetDatabaseID      string
-	OtherMachines         int
-	Jobs                  int
-	Reviews               int
-	Comments              int
-	ExperimentDefinitions int
-	ExperimentAssignments int
-}
-
-// TotalRows returns the total number of cached rows from other machines.
-func (p CrossMachinePushPreview) TotalRows() int {
-	return p.Jobs + p.Reviews + p.Comments + p.ExperimentDefinitions + p.ExperimentAssignments
-}
-
-// GetCrossMachinePushPreview counts unsynced rows from other machines eligible
-// for an explicit cross-machine push.
-func GetCrossMachinePushPreview(ctx context.Context, db *storage.DB, machineID uuid.UUID) (*CrossMachinePushPreview, error) {
-	p := &CrossMachinePushPreview{}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM review_jobs
-		WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		  AND source_machine_id IS NOT NULL
-		  AND source_machine_id != ?
-		  AND uuid IS NOT NULL
-		  AND COALESCE(source, '') != '`+storage.JobSourceScheduled+`'
-		  AND synced_at IS NULL`, machineID).Scan(&p.Jobs); err != nil {
-		return nil, fmt.Errorf("count cross-machine jobs: %w", err)
-	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM reviews r
-		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.uuid IS NOT NULL
-		  AND r.synced_at IS NULL
-		  AND j.uuid IS NOT NULL
-		  AND j.status IN ('done', 'applied', 'rebased')
-		  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-		  AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
-		  AND (
-		      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
-		      OR (r.updated_by_machine_id IS NOT NULL AND r.updated_by_machine_id != ?)
-		  )`,
-		machineID, machineID).Scan(&p.Reviews); err != nil {
-		return nil, fmt.Errorf("count cross-machine reviews: %w", err)
-	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM responses r
-		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.uuid IS NOT NULL
-		  AND r.synced_at IS NULL
-		  AND j.uuid IS NOT NULL
-		  AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-		  AND (
-		      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
-		      OR (r.source_machine_id IS NOT NULL AND r.source_machine_id != ?)
-		  )`,
-		machineID, machineID).Scan(&p.Comments); err != nil {
-		return nil, fmt.Errorf("count cross-machine comments: %w", err)
-	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM experiment_definitions
-		WHERE synced_at IS NULL
-		  AND source_machine_id != ?`, machineID).Scan(&p.ExperimentDefinitions); err != nil {
-		return nil, fmt.Errorf("count cross-machine experiment definitions: %w", err)
-	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM experiment_assignments
-		WHERE synced_at IS NULL
-		  AND source_machine_id != ?`, machineID).Scan(&p.ExperimentAssignments); err != nil {
-		return nil, fmt.Errorf("count cross-machine experiment assignments: %w", err)
-	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(DISTINCT machine_id) FROM (
-			SELECT source_machine_id AS machine_id
-			FROM review_jobs
-			WHERE status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-			  AND source_machine_id IS NOT NULL
-			  AND source_machine_id != ?
-			  AND uuid IS NOT NULL
-			  AND COALESCE(source, '') != '`+storage.JobSourceScheduled+`'
-			  AND synced_at IS NULL
-			UNION
-			SELECT CASE
-				WHEN j.source_machine_id IS NOT NULL AND j.source_machine_id != ? THEN j.source_machine_id
-				ELSE r.updated_by_machine_id
-			END AS machine_id
-			FROM reviews r
-			JOIN review_jobs j ON r.job_id = j.id
-			WHERE r.uuid IS NOT NULL
-			  AND r.synced_at IS NULL
-			  AND j.uuid IS NOT NULL
-			  AND j.status IN ('done', 'applied', 'rebased')
-			  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-			  AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
-			  AND (
-			      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
-			      OR (r.updated_by_machine_id IS NOT NULL AND r.updated_by_machine_id != ?)
-			  )
-			UNION
-			SELECT CASE
-				WHEN j.source_machine_id IS NOT NULL AND j.source_machine_id != ? THEN j.source_machine_id
-				ELSE r.source_machine_id
-			END AS machine_id
-			FROM responses r
-			JOIN review_jobs j ON r.job_id = j.id
-			WHERE r.uuid IS NOT NULL
-			  AND r.synced_at IS NULL
-			  AND j.uuid IS NOT NULL
-			  AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-			  AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-			  AND (
-			      (j.source_machine_id IS NOT NULL AND j.source_machine_id != ?)
-			      OR (r.source_machine_id IS NOT NULL AND r.source_machine_id != ?)
-			  )
-			UNION
-			SELECT source_machine_id AS machine_id
-			FROM experiment_definitions
-			WHERE synced_at IS NULL
-			  AND source_machine_id != ?
-			UNION
-			SELECT source_machine_id AS machine_id
-			FROM experiment_assignments
-			WHERE synced_at IS NULL
-			  AND source_machine_id != ?
-		)`, machineID, machineID, machineID, machineID, machineID, machineID, machineID, machineID, machineID).Scan(&p.OtherMachines); err != nil {
-		return nil, fmt.Errorf("count cross-machine sources: %w", err)
-	}
-	return p, nil
-}
-
 // idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
 // When owner_git_ref is set, it holds the owner's commit mapping separately from
-// a machine-local peer rebase override in git_ref/commit_id. Both normal sync
-// and explicit cross-machine push-all read the owner's commit mapping so a peer's
-// local rebase is never published under the owner's identity.
-const jobsToSyncSelect = `
+// a machine-local peer rebase override in git_ref/commit_id.
+var jobsToSyncQuery = `
 		SELECT
 			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
 			CASE WHEN j.owner_git_ref IS NOT NULL THEN j.owner_commit_id ELSE j.commit_id END,
@@ -543,26 +416,13 @@ const jobsToSyncSelect = `
 		FROM review_jobs j
 		JOIN repos r ON j.repo_id = r.id
 		LEFT JOIN commits c ON c.id = CASE WHEN j.owner_git_ref IS NOT NULL THEN j.owner_commit_id ELSE j.commit_id END
-		LEFT JOIN job_content jc ON jc.job_id = j.id`
-
-var jobsToSyncQuery = jobsToSyncSelect + `
+		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
 		AND j.source_machine_id = ?
 		AND j.id > ?
 		AND j.uuid IS NOT NULL
 		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
 		AND (j.synced_at IS NULL OR ` + storage.SqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + storage.SqliteNormalizedTimestampExpr("j.synced_at") + `)
-		ORDER BY j.id
-		LIMIT ?
-	`
-
-var jobsToSyncAllMachinesQuery = jobsToSyncSelect + `
-		WHERE j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		AND j.source_machine_id IS NOT NULL
-		AND j.id > ?
-		AND j.uuid IS NOT NULL
-		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
-		AND (j.synced_at IS NULL OR (j.source_machine_id = ? AND ` + storage.SqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + storage.SqliteNormalizedTimestampExpr("j.synced_at") + `))
 		ORDER BY j.id
 		LIMIT ?
 	`
@@ -579,19 +439,7 @@ func jobsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) (
 		return nil, fmt.Errorf("query jobs to sync: %w", err)
 	}
 	defer rows.Close()
-	return scanSyncableJobs(rows)
-}
 
-func jobsToSyncAllMachines(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
-	rows, err := db.Query(jobsToSyncAllMachinesQuery, afterID, machineID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query all-machine jobs to sync: %w", err)
-	}
-	defer rows.Close()
-	return scanSyncableJobs(rows)
-}
-
-func scanSyncableJobs(rows *sql.Rows) ([]SyncableJob, error) {
 	var jobs []SyncableJob
 	for rows.Next() {
 		var j SyncableJob
@@ -821,27 +669,6 @@ const reviewsToSyncQuery = `
 		LIMIT ?
 	`
 
-const reviewsToSyncAllMachinesQuery = `
-		SELECT
-			r.id, r.uuid, r.job_id, j.uuid, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-			r.agent, r.output, r.closed,
-			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
-			r.updated_by_machine_id, r.created_at, r.updated_at,
-			r.synced_at IS NOT NULL
-		FROM reviews r
-		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.uuid IS NOT NULL
-		AND r.job_id > ?
-		AND r.job_id <= ?
-		AND j.uuid IS NOT NULL
-		AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		AND COALESCE(j.source, '') != '` + storage.JobSourceScheduled + `'
-		AND (r.structured_output IS NOT NULL OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))
-		AND (r.synced_at IS NULL OR (j.source_machine_id = ? AND replace(rtrim(r.job_synced_at, 'Z'), ' ', 'T') > replace(rtrim(r.synced_at, 'Z'), ' ', 'T')))
-		ORDER BY r.job_id
-		LIMIT ?
-	`
-
 // GetReviewsToSync returns local edits and completed parent uploads whose
 // review attempt needs to follow them. Previously synced content is sent as a
 // metadata-only repair so a cached copy cannot overwrite a peer edit.
@@ -859,19 +686,7 @@ func reviewsToSync(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID
 		return nil, fmt.Errorf("query reviews to sync: %w", err)
 	}
 	defer rows.Close()
-	return scanSyncableReviews(rows)
-}
 
-func reviewsToSyncAllMachines(db *storage.DB, machineID uuid.UUID, afterJobID, throughJobID int64, limit int) ([]SyncableReview, error) {
-	rows, err := db.Query(reviewsToSyncAllMachinesQuery, afterJobID, throughJobID, machineID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query all-machine reviews to sync: %w", err)
-	}
-	defer rows.Close()
-	return scanSyncableReviews(rows)
-}
-
-func scanSyncableReviews(rows *sql.Rows) ([]SyncableReview, error) {
 	var reviews []SyncableReview
 	for rows.Next() {
 		var r SyncableReview
@@ -978,33 +793,7 @@ func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit in
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
 	defer rows.Close()
-	return scanSyncableResponses(rows)
-}
 
-func commentsToSyncAllMachines(db *storage.DB, afterID int64, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(`
-		SELECT
-			r.id, r.uuid, r.job_id, j.uuid,
-			r.responder, r.response, r.source, r.source_machine_id, r.created_at
-		FROM responses r
-		JOIN review_jobs j ON r.job_id = j.id
-		WHERE r.uuid IS NOT NULL
-		AND j.uuid IS NOT NULL
-		AND r.synced_at IS NULL
-		AND j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
-		AND COALESCE(j.source, '') != '`+storage.JobSourceScheduled+`'
-		AND r.id > ?
-		ORDER BY r.id
-		LIMIT ?
-	`, afterID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query all-machine responses to sync: %w", err)
-	}
-	defer rows.Close()
-	return scanSyncableResponses(rows)
-}
-
-func scanSyncableResponses(rows *sql.Rows) ([]SyncableResponse, error) {
 	var responses []SyncableResponse
 	for rows.Next() {
 		var r SyncableResponse
@@ -1286,17 +1075,16 @@ func upsertPulledReview(db *storage.DB, r PulledReview) (bool, error) {
 func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (bool, error) {
 	// First, find the job_id by uuid
 	var jobID int64
-	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt, localStructured string
+	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt string
 	var locallyOwned, hasReview, sameReview, pendingReview bool
 	var sourceMachineID uuid.UUID
 	err := s.queryRow(ctx, `SELECT j.id, j.job_type, COALESCE(j.min_severity, ''), j.enqueued_at, j.status,
 		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
 		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''), COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
-		COALESCE(rv.structured_output, '')
+		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`,
 		r.UUID, r.JobUUID).Scan(&jobID, &jobType, &threshold, &enqueuedAt, &status,
-		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview, &localStructured)
+		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Job doesn't exist locally - skip this review (orphaned)
 		return false, nil
@@ -1322,6 +1110,11 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if sameReview && pendingReview {
 		// A user can edit after the push phase or while parents are pulling.
 		// Keep that edit queued instead of replacing it with a server snapshot.
+		return false, nil
+	}
+	// SQLite datetime() discards subsecond precision. Compare the stored
+	// timestamp directly so edits uploaded in the same second still arrive.
+	if sameReview && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
 		return false, nil
 	}
 	if hasReview && !sameReview {
@@ -1352,17 +1145,6 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		}
 	}
 
-	// SQLite datetime() discards subsecond precision. Compare the stored
-	// timestamp directly so edits uploaded in the same second still arrive.
-	// Also accept an authoritative converted document from PostgreSQL that
-	// differs from our local copy (for example when a local non-owner
-	// conversion was rejected by PostgreSQL while the local clock was ahead).
-	if sameReview {
-		convertedDiffers := len(r.StructuredOutput) > 0 && !legacyDocument && string(r.StructuredOutput) != localStructured
-		if !convertedDiffers && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
-			return false, nil
-		}
-	}
 	if hasReview && !sameReview {
 		// Validate before deleting: an ignored Markdown-only row must leave
 		// the existing review intact even when other rows share this transaction.
@@ -1387,11 +1169,11 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		if *r.VerdictBool {
 			verdictBool = 1
 		}
-	} else if r.VerdictBool == nil && !noVerdict && len(r.StructuredOutput) == 0 {
+	} else if r.VerdictBool == nil && !noVerdict {
 		verdictBool = storage.VerdictBoolFromOutput(r.Output)
 	}
 	verdictOnConflict := "COALESCE(excluded.verdict_bool, reviews.verdict_bool)"
-	if len(r.StructuredOutput) > 0 {
+	if legacyDocument {
 		verdictOnConflict = "excluded.verdict_bool"
 	}
 	if noVerdict {

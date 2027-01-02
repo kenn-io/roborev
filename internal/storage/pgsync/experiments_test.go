@@ -34,7 +34,7 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, ClearAllSyncedAt(db))
+	require.NoError(t, ClearOwnSyncedAt(t.Context(), db, machineID))
 
 	definitions, err := db.GetExperimentDefinitionsToSync(machineID)
 	require.NoError(t, err)

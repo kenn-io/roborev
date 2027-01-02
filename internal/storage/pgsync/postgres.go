@@ -911,8 +911,6 @@ func reviewSyncMachineID(r SyncableReview) uuid.UUID {
 const pgKeepConvertedReview = `(EXCLUDED.structured_output->'legacy' IS NOT NULL
  AND reviews.structured_output IS NOT NULL AND reviews.structured_output->'legacy' IS NULL)`
 
-const pgKeepReviewContent = `($14::boolean OR ` + pgKeepConvertedReview + `)`
-
 // pgUpsertReviewSQL merges a pushed review. A NULL verdict normally keeps the
 // central value so an older sender cannot wipe one. Two cases must end
 // unrated even if a legacy verdict was stored before: output that is not a
@@ -973,16 +971,16 @@ const pgUpsertReviewSQL = `
 			job_enqueued_at = EXCLUDED.job_enqueued_at,
 			job_source_machine_id = EXCLUDED.job_source_machine_id,
 			closed = CASE WHEN $14::boolean THEN reviews.closed ELSE EXCLUDED.closed END,
- output = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.output ELSE EXCLUDED.output END,
+ output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.output ELSE EXCLUDED.output END,
 			verdict_bool = CASE
-				WHEN ` + pgKeepReviewContent + ` THEN reviews.verdict_bool
+				WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.verdict_bool
 				WHEN $12::boolean THEN NULL
-				WHEN EXCLUDED.structured_output IS NOT NULL THEN EXCLUDED.verdict_bool
+ WHEN EXCLUDED.structured_output->'legacy' IS NOT NULL THEN EXCLUDED.verdict_bool
 				WHEN EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = EXCLUDED.job_uuid AND j.job_type IN ('task', 'insights')) THEN NULL
 				ELSE COALESCE(EXCLUDED.verdict_bool, reviews.verdict_bool) END,
-			structured_output = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
-			reviewed_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
-			excluded_file_count = CASE WHEN ` + pgKeepReviewContent + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
+			structured_output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
+			reviewed_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
+			excluded_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
 			updated_by_machine_id = CASE WHEN ` + pgKeepConvertedReview + ` THEN $16::uuid ELSE EXCLUDED.updated_by_machine_id END,
 			updated_at = clock_timestamp()
  RETURNING 1
@@ -994,47 +992,6 @@ const pgUpsertReviewSQL = `
  AND EXISTS (SELECT 1 FROM reviews r WHERE r.uuid = $1 AND r.job_uuid = $2)
  AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.job_uuid = $2
  AND r.job_enqueued_at = j.enqueued_at AND r.job_source_machine_id = j.source_machine_id))
-`
-
-// pgInsertReviewIfMissingSQL inserts a review only when it does not already
-// exist on PostgreSQL and matches the server's current job attempt. Used by
-// explicit push-all so relayed history never modifies existing server rows.
-const pgInsertReviewIfMissingSQL = `
- WITH locked_job AS MATERIALIZED (
- SELECT enqueued_at, source_machine_id, status FROM review_jobs WHERE uuid = $2 FOR SHARE
- ), current_attempt AS (
- SELECT j.enqueued_at, j.source_machine_id FROM locked_job j
- WHERE j.status IN ('done', 'applied', 'rebased')
- AND j.enqueued_at = $12 AND j.source_machine_id = $13
- ), existing_review AS (
- SELECT 1 FROM reviews WHERE uuid = $1
- ), archived AS (
- INSERT INTO legacy_reviews (uuid, record, migration_error, resolved_at)
- SELECT $1, jsonb_build_object('uuid', $1::uuid, 'job_uuid', $2::uuid, 'agent', $3::text,
- 'prompt', ''::text, 'output', $7::jsonb->'legacy'->>'markdown', 'closed', $5::boolean,
- 'verdict_bool', $6::boolean, 'structured_output', $7::jsonb,
- 'reviewed_file_count', $8::integer, 'excluded_file_count', $9::integer,
- 'updated_by_machine_id', $10::uuid, 'created_at', $11::timestamptz, 'job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id),
- 'Unstructured historical review', NULL
- FROM current_attempt a
- WHERE $7::jsonb->'legacy' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM existing_review)
- ON CONFLICT DO NOTHING RETURNING 1
- ), written AS (
- INSERT INTO reviews (
-			uuid, job_uuid, agent, prompt, output, closed,
-			verdict_bool, structured_output, reviewed_file_count, excluded_file_count,
-			updated_by_machine_id, created_at, updated_at, job_enqueued_at, job_source_machine_id
-		) SELECT $1, $2, $3, '', CASE WHEN $7::jsonb IS NOT NULL THEN '' ELSE $4 END, $5,
- CASE WHEN EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = $2 AND j.job_type IN ('task', 'insights'))
-				THEN NULL ELSE $6::boolean END,
-			$7, $8, $9, $10, $11, clock_timestamp(), a.enqueued_at, a.source_machine_id
- FROM current_attempt a WHERE ($7::jsonb IS NOT NULL OR NOT EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = $2
- AND j.job_type IN ('review','range','dirty','synthesis','compact','goal_review')))
- AND (SELECT count(*) FROM archived) >= 0
- ON CONFLICT (uuid) DO NOTHING
- RETURNING 1
- )
- SELECT EXISTS (SELECT 1 FROM written)
 `
 
 // syncedReviewVerdict returns the verdict to store for a pushed review and
@@ -1743,62 +1700,6 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 	return success, firstErr
 }
 
-// BatchInsertReviewsIfMissing inserts reviews that do not already exist on
-// PostgreSQL without modifying any existing server rows. Returns processed
-// (accepted by PostgreSQL without error) and inserted (actually added to
-// PostgreSQL; only inserted rows should be marked synced locally).
-func (p *PgPool) BatchInsertReviewsIfMissing(ctx context.Context, reviews []SyncableReview) ([]bool, []bool, error) {
-	if len(reviews) == 0 {
-		return nil, nil, nil
-	}
-
-	structuredOutputs := make([]jsontext.Value, len(reviews))
-	for i, r := range reviews {
-		structuredOutput, err := sanitizePostgresStructuredOutput(r.StructuredOutput)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: sanitize structured review output for PostgreSQL: %w", errSyncRowRejected, err)
-		}
-		if err := storage.ValidateStructuredOutputForWrite(structuredOutput); err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", errSyncRowRejected, err)
-		}
-		structuredOutputs[i] = structuredOutput
-	}
-	batch := &pgx.Batch{}
-	for i, r := range reviews {
-		verdictBool, _ := syncedReviewVerdict(r)
-		batch.Queue(pgInsertReviewIfMissingSQL,
-			r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
-			verdictBool, nullJSON(structuredOutputs[i]), r.ReviewedFileCount, r.ExcludedFileCount,
-			r.UpdatedByMachineID, r.CreatedAt, r.JobEnqueuedAt, r.JobSourceMachineID)
-	}
-
-	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
-
-	processed := make([]bool, len(reviews))
-	inserted := make([]bool, len(reviews))
-	var firstErr error
-	for i := range reviews {
-		err := br.QueryRow().Scan(&inserted[i])
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		processed[i] = true
-	}
-
-	if err := br.Close(); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	if firstErr != nil {
-		clear(processed)
-		clear(inserted)
-	}
-	return processed, inserted, firstErr
-}
-
 // BatchInsertResponses inserts multiple responses in a single batch operation.
 // Returns a boolean slice indicating success/failure for each item at the corresponding index.
 func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
@@ -1867,80 +1768,6 @@ func (p *PgPool) BatchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bo
 	return p.upsertJobsIndividually(ctx, jobs)
 }
 
-// BatchInsertJobsIfMissing inserts jobs that do not already exist on PostgreSQL
-// without modifying any existing server rows. Used by explicit push-all.
-// Returns processed (accepted by PostgreSQL without error) and inserted
-// (actually added to PostgreSQL; only inserted rows should be marked synced
-// locally).
-func (p *PgPool) BatchInsertJobsIfMissing(ctx context.Context, jobs []JobWithPgIDs) ([]bool, []bool, error) {
-	if len(jobs) == 0 {
-		return nil, nil, nil
-	}
-
-	processed, inserted, err := p.batchInsertJobsIfMissing(ctx, jobs)
-	if err == nil || len(jobs) == 1 {
-		return processed, inserted, err
-	}
-	return p.insertJobsIfMissingIndividually(ctx, jobs)
-}
-
-func (p *PgPool) batchInsertJobsIfMissing(ctx context.Context, jobs []JobWithPgIDs) ([]bool, []bool, error) {
-	batch := &pgx.Batch{}
-	for _, jw := range jobs {
-		if err := queueJobInsertIfMissing(batch, jw); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	br := p.pool.SendBatch(ctx, batch)
-
-	processed := make([]bool, len(jobs))
-	inserted := make([]bool, len(jobs))
-	var firstErr error
-	for i := range jobs {
-		tag, err := br.Exec()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		processed[i] = true
-		inserted[i] = tag.RowsAffected() > 0
-	}
-	if err := br.Close(); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return processed, inserted, firstErr
-}
-
-func (p *PgPool) insertJobsIfMissingIndividually(ctx context.Context, jobs []JobWithPgIDs) ([]bool, []bool, error) {
-	processed := make([]bool, len(jobs))
-	inserted := make([]bool, len(jobs))
-	var firstErr error
-	for i, jw := range jobs {
-		batch := &pgx.Batch{}
-		if err := queueJobInsertIfMissing(batch, jw); err != nil {
-			firstErr = preferredSyncError(firstErr, err)
-			continue
-		}
-		br := p.pool.SendBatch(ctx, batch)
-		tag, execErr := br.Exec()
-		closeErr := br.Close()
-		if execErr != nil {
-			firstErr = preferredSyncError(firstErr, execErr)
-			continue
-		}
-		if closeErr != nil {
-			firstErr = preferredSyncError(firstErr, closeErr)
-			continue
-		}
-		processed[i] = true
-		inserted[i] = tag.RowsAffected() > 0
-	}
-	return processed, inserted, firstErr
-}
-
 func (p *PgPool) batchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bool, error) {
 	batch := &pgx.Batch{}
 	for _, jw := range jobs {
@@ -1993,29 +1820,6 @@ func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs
 		success[i] = true
 	}
 	return success, firstErr
-}
-
-func queueJobInsertIfMissing(batch *pgx.Batch, jw JobWithPgIDs) error {
-	j := jw.Job
-	dirtyFilesJSON, err := storage.EncodeDirtyFiles(j.DirtyFiles)
-	if err != nil {
-		return err
-	}
-	batch.Queue(`
-			INSERT INTO review_jobs (
-				uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic,
-				enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
-				worktree_path, source, min_severity,
-				panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, attempt_dropped, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, clock_timestamp())
-			ON CONFLICT (uuid) DO NOTHING
-		`, j.UUID, jw.PgRepoID, jw.PgCommitID, j.GitRef, storage.NullString(j.Branch), storage.NullString(j.SessionID), storage.NullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, storage.NullString(j.Model), storage.NullString(j.Provider), storage.NullString(j.RequestedModel), storage.NullString(j.RequestedProvider), storage.NullString(j.Reasoning),
-		cmp.Or(j.JobType, "review"), j.ReviewType, storage.NullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
-		storage.NullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), storage.NullString(dirtyFilesJSON), storage.NullString(sanitizePostgresText(j.Error)), storage.NullString(j.TokenUsage), storage.NullString(j.WorktreePath), storage.NullString(j.Source), storage.NormalizeMinSeverityForWrite(j.MinSeverity),
-		j.PanelRunUUID, storage.NullString(j.PanelRole), storage.NullString(j.PanelName), storage.NullString(j.PanelMemberName), j.PanelMemberIndex, storage.NullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, storage.NullString(j.RepoIdentitySource), j.RubricSHA256, j.AttemptDropped)
-	return nil
 }
 
 func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {

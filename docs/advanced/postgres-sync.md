@@ -137,49 +137,34 @@ the next connection attempt.
 
 ## Changing Sync Servers
 
-When you change the `postgres_url` to a different server or reset the database,
-roborev automatically detects this and resyncs this machine's own history:
+When you change `postgres_url` to a different server or reset the database,
+roborev automatically detects the change and resyncs this machine's own history:
 
 - Each PostgreSQL database has a unique identifier stored in a `sync_metadata`
-    table
-- On connection, roborev compares this ID with the last synced database
-- If different, all local `synced_at` timestamps and pull cursors are cleared
-- Automatic sync uploads only history authored on this machine, and pulls all
-    remote data from the new server
+    table.
+- On connection, roborev compares this ID with the last synced database.
+- If different, roborev clears pull cursors and resets `synced_at` only on rows
+    owned by this machine (its own jobs, reviews, comments, experiment
+    assignments, and the experiment definitions those assignments use).
+- Sync uploads this machine's own history to the new server and pulls all remote
+    data from it.
 
-Cached history pulled earlier from other machines stays local and is not
-uploaded automatically. If you want to seed the new server with cached history
-from retired or offline machines, run:
+Cached reviews and comments pulled earlier from other machines stay untouched
+locally and are not uploaded on a server switch, even if this machine previously
+closed or reopened one of those reviews. Comments and closes on another
+machine's review stay local until that machine has synced to the new server.
 
-```bash
-roborev sync push-all
-```
-
-The command connects to the configured PostgreSQL server, reports how many
-cached rows from how many other machines would be uploaded to that server, and
-asks for confirmation on a terminal (pass `--yes` for non-interactive scripts or
-agents). If the server changes before confirmation, `push-all` aborts and asks
-you to re-run the preview. Once confirmed, `push-all` runs an ordinary sync
-first so this machine's own new edits (including reruns, and closes or reopens
-on this machine's or already-synced reviews) reach PostgreSQL, stopping if that
-sync fails. It then inserts only rows that PostgreSQL does not already have
-without modifying any existing server row, and only marks rows it actually
-inserted as synced locally. Because existing server rows are never overwritten
-during that backfill, a close or reopen on another machine's review made while
-connected to another server (or right after switching back before that job is
-synced) is not carried back by `push-all`; repeat the close or reopen after
-syncing.
+If you need to move the history of a machine that no longer exists to a new
+PostgreSQL server, copy the PostgreSQL database directly with `pg_dump` and
+`pg_restore`.
 
 This means you can safely:
 
-- Switch between PostgreSQL servers (e.g., dev to prod) without uploading other
-    machines' history by surprise
-- Reset/recreate your PostgreSQL database and explicitly seed cached peer
-    history when needed
-- Sync the same local database to multiple PostgreSQL instances over time
-
-The sync will never be left in an inconsistent state where it thinks data was
-synced but the target database doesn't have it.
+- Switch between PostgreSQL servers (for example, dev to prod) without uploading
+    other machines' cached history or replaying old closes when switching back.
+- Reset or recreate your PostgreSQL database and let each active machine
+    re-upload its own history.
+- Sync the same local database to multiple PostgreSQL instances over time.
 
 ## Duplicate Machine ID Detection
 

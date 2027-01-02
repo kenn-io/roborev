@@ -392,39 +392,12 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 }
 
 // ExperimentAssignmentCursor identifies the last scanned row in
-// GetExperimentAssignmentsToSyncAfter and GetAllExperimentAssignmentsToSyncAfter.
+// GetExperimentAssignmentsToSyncAfter.
 type ExperimentAssignmentCursor struct {
 	AssignedAt     string
 	ReviewUnitKind string
 	ReviewUnitUUID uuid.UUID
 	ExperimentID   string
-}
-
-// GetAllExperimentDefinitionsToSync returns all unsynced experiment definitions
-// across all machines, used only by an explicit cross-machine push.
-func (db *DB) GetAllExperimentDefinitionsToSync() ([]SyncableExperimentDefinition, error) {
-	rows, err := db.Query(`
-		SELECT experiment_id, definition_hash, definition_json,
-		       first_seen_at, source_machine_id
-		FROM experiment_definitions
-		WHERE synced_at IS NULL
-		ORDER BY experiment_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var definitions []SyncableExperimentDefinition
-	for rows.Next() {
-		var definition SyncableExperimentDefinition
-		var firstSeen string
-		if err := rows.Scan(&definition.ExperimentID, &definition.DefinitionHash,
-			&definition.DefinitionJSON, &firstSeen, &definition.SourceMachineID); err != nil {
-			return nil, err
-		}
-		definition.FirstSeenAt = ParseSQLiteTime(firstSeen)
-		definitions = append(definitions, definition)
-	}
-	return definitions, rows.Err()
 }
 
 // GetExperimentAssignmentsToSync returns this machine's oldest unsynced
@@ -459,63 +432,6 @@ func (db *DB) GetExperimentAssignmentsToSyncAfter(
 			  AND (assigned_at, review_unit_kind, review_unit_uuid, experiment_id) > (?, ?, ?, ?)
 			ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
 			LIMIT ?`, machineID, after.AssignedAt, after.ReviewUnitKind, after.ReviewUnitUUID, after.ExperimentID, limit)
-	}
-	if err != nil {
-		return nil, after, err
-	}
-	defer rows.Close()
-	var assignments []SyncableExperimentAssignment
-	next := after
-	for rows.Next() {
-		var assignment SyncableExperimentAssignment
-		var assignedAt string
-		if err := rows.Scan(&assignment.ReviewUnitKind, &assignment.ReviewUnitUUID,
-			&assignment.ExperimentID, &assignment.Arm, &assignment.SubjectHash,
-			&assignment.EffectiveConfigHash, &assignment.EffectiveConfigJSON,
-			&assignedAt, &assignment.SourceMachineID); err != nil {
-			return nil, after, err
-		}
-		assignment.AssignedAt = ParseSQLiteTime(assignedAt)
-		assignments = append(assignments, assignment)
-		next = &ExperimentAssignmentCursor{
-			AssignedAt:     assignedAt,
-			ReviewUnitKind: assignment.ReviewUnitKind,
-			ReviewUnitUUID: assignment.ReviewUnitUUID,
-			ExperimentID:   assignment.ExperimentID,
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, after, err
-	}
-	return assignments, next, nil
-}
-
-// GetAllExperimentAssignmentsToSyncAfter returns the oldest unsynced experiment
-// assignments across all machines strictly after cursor, at most limit of them,
-// along with the cursor for the last returned row. Used only by an explicit
-// cross-machine push.
-func (db *DB) GetAllExperimentAssignmentsToSyncAfter(
-	ctx context.Context, after *ExperimentAssignmentCursor, limit int,
-) ([]SyncableExperimentAssignment, *ExperimentAssignmentCursor, error) {
-	var rows *sql.Rows
-	var err error
-	if after == nil {
-		rows, err = db.QueryContext(ctx, `
-			SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-			       effective_config_hash, effective_config_json, assigned_at, source_machine_id
-			FROM experiment_assignments
-			WHERE synced_at IS NULL
-			ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
-			LIMIT ?`, limit)
-	} else {
-		rows, err = db.QueryContext(ctx, `
-			SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
-			       effective_config_hash, effective_config_json, assigned_at, source_machine_id
-			FROM experiment_assignments
-			WHERE synced_at IS NULL
-			  AND (assigned_at, review_unit_kind, review_unit_uuid, experiment_id) > (?, ?, ?, ?)
-			ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
-			LIMIT ?`, after.AssignedAt, after.ReviewUnitKind, after.ReviewUnitUUID, after.ExperimentID, limit)
 	}
 	if err != nil {
 		return nil, after, err
