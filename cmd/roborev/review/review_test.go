@@ -890,3 +890,54 @@ func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "no changes to review (diff is empty)")
 }
+
+func TestReviewDirtyMixedPanelSendsBothDiffs(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[review]
+default_panel = "mixed"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+`, "configure mixed panel")
+	repo.CommitFile("app.go", "package app\n", "base app")
+	repo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+	captured := clitest.CaptureEnqueue(t, mux)
+
+	t.Run("mixed edits send filtered diff and security diff", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc Changed() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 1\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("only excluded edits forward security diff to mixed panel", func(t *testing.T) {
+		repo.RunGit("checkout", "--", "app.go")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 2\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Empty(t, req.DiffContent)
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+}

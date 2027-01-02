@@ -1093,3 +1093,213 @@ synthesis_agent = "test"
 	assert.True(strings.HasPrefix(review.Output, storage.NonVotingBanner), review.Output)
 	assert.Contains(review.Output, "bug in a.go:1")
 }
+
+func TestEnqueueDirtyMixedPanelPerMemberDiffsAndRerun(t *testing.T) {
+	assert := assert.New(t)
+	server, db, _ := newTestServer(t)
+
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", panelTOML)
+	repo.CommitFile("app.go", "package app\n", "base")
+
+	filteredDiff := "diff --git a/app.go b/app.go\n+func App() {}\n"
+	securityDiff := filteredDiff + "diff --git a/gen/secret.go b/gen/secret.go\n+const Secret = 1\n"
+
+	resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+		RepoPath:            repo.Path(),
+		GitRef:              "dirty",
+		DiffContent:         filteredDiff,
+		SecurityDiffContent: securityDiff,
+		DirtyFiles:          []string{"app.go", "gen/secret.go"},
+	})
+
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.Len(t, members, 3)
+
+	assertMemberDiffs := func(panelMembers []storage.ReviewJob) {
+		t.Helper()
+		for _, m := range panelMembers {
+			got, diffErr := db.GetJobDiffContent(m.ID)
+			require.NoError(t, diffErr)
+			if m.ReviewType == "security" {
+				assert.Equal(securityDiff, got, "security member must receive security_diff_content")
+			} else {
+				assert.Equal(filteredDiff, got, "non-security member %q must receive filtered diff_content", m.PanelMemberName)
+			}
+		}
+	}
+	assertMemberDiffs(members)
+
+	// Mark original run terminal and rerun the panel; each rerun member must
+	// preserve its review-type-specific diff.
+	_, rerunMembers := rerunAndLoadNewRun(t, server, db, resp.PanelRunUUID, resp.ID)
+	require.Len(t, rerunMembers, 3)
+	assertMemberDiffs(rerunMembers)
+}
+
+func TestEnqueueDirtyMixedPanelSkipsEmptyMembersAndEnforcesVotingGate(t *testing.T) {
+	t.Run("only excluded edits runs voting security member and skips empty members", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", panelTOML)
+		repo.CommitFile("gen/secret.go", "package gen\n", "base")
+
+		secDiff := "diff --git a/gen/secret.go b/gen/secret.go\n+const Leak = 1\n"
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath:            repo.Path(),
+			GitRef:              "dirty",
+			DiffContent:         "",
+			SecurityDiffContent: secDiff,
+			DirtyFiles:          []string{"gen/secret.go"},
+		})
+
+		members, err := db.GetPanelMembers(resp.PanelRunUUID)
+		require.NoError(t, err)
+		require.Len(t, members, 1, "general and design members with empty diff must be skipped")
+		assert.Equal(t, "security", members[0].ReviewType)
+		got, err := db.GetJobDiffContent(members[0].ID)
+		require.NoError(t, err)
+		assert.Equal(t, secDiff, got)
+	})
+
+	t.Run("only excluded edits with non-voting security member skips whole panel", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", `
+[review]
+default_panel = "advisory"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.subagents.sec]
+agent = "test"
+review_type = "security"
+non_voting = true
+
+[review.panels.advisory]
+members = ["bug", "sec"]
+synthesis_agent = "test"
+`)
+		repo.CommitFile("gen/secret.go", "package gen\n", "base")
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
+			RepoPath:            repo.Path(),
+			GitRef:              "dirty",
+			DiffContent:         "",
+			SecurityDiffContent: "diff --git a/gen/secret.go b/gen/secret.go\n+const Leak = 1\n",
+			DirtyFiles:          []string{"gen/secret.go"},
+		}))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var skip daemonapi.EnqueueSkippedResponse
+		testutil.DecodeJSON(t, w, &skip)
+		assert.True(t, skip.Skipped)
+
+		jobs, err := listing.ListJobs(db, "", "", 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, jobs, "panel must not enqueue or pass when no voting member has reviewable diff")
+	})
+
+	t.Run("older CLI sending only diff_content keeps working for every member", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", panelTOML)
+		repo.CommitFile("app.go", "package app\n", "base")
+
+		legacyDiff := "diff --git a/app.go b/app.go\n+func Legacy() {}\n"
+		resp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath:    repo.Path(),
+			GitRef:      "dirty",
+			DiffContent: legacyDiff,
+			DirtyFiles:  []string{"app.go"},
+		})
+
+		members, err := db.GetPanelMembers(resp.PanelRunUUID)
+		require.NoError(t, err)
+		require.Len(t, members, 3)
+		for _, m := range members {
+			got, diffErr := db.GetJobDiffContent(m.ID)
+			require.NoError(t, diffErr)
+			assert.Equal(t, legacyDiff, got)
+		}
+	})
+}
+
+func TestEnqueueDirtyMixedPanelAutoDesignGetsFilteredDiff(t *testing.T) {
+	const securityFirstPanelTOML = `
+[auto_design_review]
+enabled = true
+min_lines_always = 1
+
+[review]
+default_panel = "duo"
+
+[review.subagents.sec]
+agent = "test"
+review_type = "security"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.panels.duo]
+members = ["sec", "bug"]
+synthesis_agent = "test"
+`
+
+	t.Run("security member first does not leak excluded diff into auto-design", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", securityFirstPanelTOML)
+		repo.CommitFile("app.go", "package app\n", "base")
+
+		filteredDiff := "diff --git a/app.go b/app.go\n@@ -1 +1,2 @@\n package app\n+func Public() {}\n"
+		securityDiff := filteredDiff + "diff --git a/gen/secret.go b/gen/secret.go\n@@ -0,0 +1 @@\n+const Secret = 1\n"
+
+		_ = enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath:            repo.Path(),
+			GitRef:              "dirty",
+			DiffContent:         filteredDiff,
+			SecurityDiffContent: securityDiff,
+			DirtyFiles:          []string{"app.go", "gen/secret.go"},
+		})
+
+		jobs, err := listing.ListJobs(db, "", "", 20, 0)
+		require.NoError(t, err)
+		var designJob *storage.ReviewJob
+		for i := range jobs {
+			if jobs[i].Source == "auto_design" && jobs[i].ReviewType == "design" {
+				designJob = &jobs[i]
+				break
+			}
+		}
+		require.NotNil(t, designJob, "expected auto-design follow-up job")
+		gotDiff, err := db.GetJobDiffContent(designJob.ID)
+		require.NoError(t, err)
+		assert.Equal(t, filteredDiff, gotDiff)
+		assert.NotContains(t, gotDiff, "gen/secret.go")
+	})
+
+	t.Run("only excluded edits skips auto-design", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", securityFirstPanelTOML)
+		repo.CommitFile("gen/secret.go", "package gen\n", "base")
+
+		_ = enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath:            repo.Path(),
+			GitRef:              "dirty",
+			DiffContent:         "",
+			SecurityDiffContent: "diff --git a/gen/secret.go b/gen/secret.go\n@@ -1 +1,2 @@\n package gen\n+const Secret = 1\n",
+			DirtyFiles:          []string{"gen/secret.go"},
+		})
+
+		jobs, err := listing.ListJobs(db, "", "", 20, 0)
+		require.NoError(t, err)
+		for _, j := range jobs {
+			assert.NotEqual(t, "auto_design", j.Source, "excluded-only dirty edit must not enqueue auto-design")
+		}
+	})
+}
