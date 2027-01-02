@@ -508,13 +508,6 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	parent := *memberJobs[0]
 	parent.RepoPath = in.repo.RootPath
 	parent.RepoName = in.repo.Name
-	if parent.JobType == storage.JobTypeDirty && parent.DiffContent != nil {
-		excludes := config.ResolveExcludePatternsFromConfig(in.repoCfg, in.cfg, "design")
-		if len(excludes) > 0 {
-			filtered := filterDirtyDiffByExcludes(*parent.DiffContent, excludes)
-			parent.DiffContent = &filtered
-		}
-	}
 	if err := s.maybeDispatchAutoDesign(ctx, &parent); err != nil {
 		log.Printf("auto-design dispatch failed: %v", err)
 	}
@@ -551,15 +544,6 @@ func panelMemberOpts(
 		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
-		// Mixed dirty panels capture uncommitted changes without repository
-		// exclude_patterns so security members see every modified file. Apply
-		// each member's own exclude patterns before storing its job diff so
-		// general and design members do not receive excluded content.
-		if o.JobType == storage.JobTypeDirty && o.DiffContent != "" {
-			if excludes := config.ResolveExcludePatternsFromConfig(repoCfg, cfg, m.ReviewType); len(excludes) > 0 {
-				o.DiffContent = filterDirtyDiffByExcludes(o.DiffContent, excludes)
-			}
-		}
 		o.PanelRunUUID, o.PanelRole = &runUUID, storage.PanelRoleMember
 		o.PanelName, o.PanelMemberName, o.PanelMemberIndex = panelName, m.Name, m.Index
 		o.PanelMemberConfigJSON = string(cfgJSON)
