@@ -2393,7 +2393,7 @@ func ResolveExcludePatternsFromConfig(
 	repoCfg *RepoConfig, globalCfg *Config, reviewType string,
 ) []string {
 	var repo []string
-	if reviewType != "security" && repoCfg != nil {
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") && repoCfg != nil {
 		repo = repoCfg.ExcludePatterns
 	}
 	var global []string
@@ -2414,7 +2414,7 @@ func ResolveExcludePatterns(
 	repoPath string, globalCfg *Config, reviewType string,
 ) []string {
 	var repo []string
-	if reviewType != "security" {
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		repo = loadRepoExcludePatterns(ctx, repoPath)
 	}
 	var global []string
@@ -2435,7 +2435,7 @@ func ResolveExcludePatternsLocal(
 	repoPath string, globalCfg *Config, reviewType string,
 ) []string {
 	var repo []string
-	if reviewType != "security" {
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
 			repo = fsCfg.ExcludePatterns
 		}
