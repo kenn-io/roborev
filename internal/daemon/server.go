@@ -3737,7 +3737,7 @@ func (s *Server) humaRegisterRepo(
 	}
 
 	s.settingsMu.Lock()
-	repo, err := s.registerRepoPath(ctx, repoRoot)
+	repo, prevState, err := s.registerRepoPath(ctx, repoRoot)
 	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
@@ -3747,17 +3747,23 @@ func (s *Server) humaRegisterRepo(
 	// A commit in a linked worktree uses that worktree's config.
 	checkout := *repo
 	checkout.RootPath = input.Body.RepoPath
-	resp := &daemonapi.RegisterRepoResponse{Repo: *repo}
+	resp := &daemonapi.RegisterRepoResponse{Repo: *repo, PreviousReviewState: prevState}
 	resp.ReviewAgent, resp.ReviewAgentProblem = automaticReviewProblem(ctx, s.configWatcher.Config(), checkout)
 	return &daemonapi.RegisterRepoOutput{Body: resp}, nil
 }
 
 // registerRepoPath records a main checkout and turns its automatic reviews
-// back on, since registering is an explicit opt-in. A failed create leaves
+// back on, since registering is an explicit opt-in. It returns the previous
+// shared review state ("paused", "removed", or "") so callers can tell the
+// user when registration resumed reviews across clones. A failed create leaves
 // the stored review state as it was.
-func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storage.Repo, error) {
+func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storage.Repo, string, error) {
 	identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, identity, source)
+	var prevState string
+	if err == nil {
+		prevState, err = s.db.RepoReviewState(ctx, repoRoot)
+	}
 	if err == nil {
 		err = s.db.SetRepoReviewState(ctx, repoRoot, "")
 	}
@@ -3766,9 +3772,9 @@ func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storag
 		if s.errorLog != nil {
 			s.errorLog.LogError("server", err.Error(), 0)
 		}
-		return nil, err
+		return nil, "", err
 	}
-	return repo, nil
+	return repo, prevState, nil
 }
 
 func (s *Server) humaUpdateJobBranch(

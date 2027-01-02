@@ -3,6 +3,10 @@ package setup
 import (
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -27,6 +31,10 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 			} else {
 				c.Fix = "check [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
 			}
+		} else if len(env.liveRuntimes) > 0 {
+			summary, fix := hungDaemonAdvice(env.liveRuntimes)
+			c.Summary = summary
+			c.Fix = fix
 		} else {
 			if log := lifecycle.StoppedDaemonLog(); log != "" {
 				c.Details = append(c.Details, "startup log: "+log)
@@ -106,4 +114,40 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 		out = append(out, c)
 	}
 	return out
+}
+
+func hungDaemonAdvice(runtimes []*daemonapi.RuntimeInfo) (summary, fix string) {
+	var pids []int
+	for _, info := range runtimes {
+		if info != nil && info.PID > 0 && !slices.Contains(pids, info.PID) {
+			pids = append(pids, info.PID)
+		}
+	}
+	slices.Sort(pids)
+	_, startAdvice := lifecycle.DaemonStartAdvice()
+	thenStart := ""
+	if startAdvice != "" {
+		thenStart = ", then " + startAdvice
+	}
+	if len(pids) == 1 {
+		pid := pids[0]
+		summary = fmt.Sprintf("daemon (pid %d) is running but not answering", pid)
+		if runtime.GOOS == "windows" {
+			fix = fmt.Sprintf("stop pid %d (for example 'taskkill /PID %d /F')%s", pid, pid, thenStart)
+		} else {
+			fix = fmt.Sprintf("stop pid %d (for example 'kill %d', or 'kill -9 %d' if it does not exit)%s", pid, pid, pid, thenStart)
+		}
+		return summary, fix
+	}
+	if len(pids) > 1 {
+		pidStrings := make([]string, len(pids))
+		for i, pid := range pids {
+			pidStrings[i] = strconv.Itoa(pid)
+		}
+		list := strings.Join(pidStrings, ", ")
+		summary = fmt.Sprintf("daemon processes (pids %s) are running but not answering", list)
+		fix = fmt.Sprintf("stop those processes (pids %s)%s", list, thenStart)
+		return summary, fix
+	}
+	return "daemon is running but not answering", "stop the hung daemon process" + thenStart
 }

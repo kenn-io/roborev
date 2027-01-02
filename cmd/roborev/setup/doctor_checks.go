@@ -43,6 +43,7 @@ type doctorEnv struct {
 	initialPingErr  error
 	ping            *daemonapi.PingInfo
 	pingErr         error
+	liveRuntimes    []*daemonapi.RuntimeInfo
 	daemonAgents    *doctorDaemonAgents
 	daemonAgentsErr error
 
@@ -82,6 +83,8 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 		if errors.Is(env.daemonAgentsErr, daemonapi.ErrDaemonAccessDenied) {
 			env.pingErr = env.daemonAgentsErr
 		}
+	} else if _, live := d.(liveDoctorDaemon); live && lifecycle.ServerAddr == "" {
+		env.liveRuntimes, _ = lifecycle.LiveDaemonRuntimes()
 	}
 	return env
 }

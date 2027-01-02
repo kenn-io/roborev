@@ -4527,6 +4527,8 @@ components:
           type: string
         name:
           type: string
+        previous_review_state:
+          type: string
         review_agent:
           type: string
         review_agent_problem:

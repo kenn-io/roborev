@@ -864,6 +864,25 @@ func TestInitIgnoredHooks(t *testing.T) {
 	assert.Contains(t, output, "Not reviewing yet: no review agent")
 }
 
+func TestInitReportsResumedReviewState(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		want  string
+	}{
+		{state: storage.RepoReviewsPaused, want: "automatic reviews were paused for this repository and are now on for all clones"},
+		{state: storage.RepoReviewsRemoved, want: "this repository was removed; automatic reviews are now on again for all clones"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			clitest.InitNoDaemonSetup(t)
+			setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				clitest.WriteJSON(w, daemonapi.RegisterRepoResponse{PreviousReviewState: tc.state})
+			})
+			output := clitest.CaptureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+			assert.Contains(t, output, tc.want)
+		})
+	}
+}
+
 func TestInstallIgnoredHooks(t *testing.T) {
 	repo, global := clitest.SetupIgnoredHooks(t)
 	run := func(args []string, wantErr error) {

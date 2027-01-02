@@ -486,7 +486,40 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
 	server.agentHealth.wait()
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var out daemonapi.RegisterRepoResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+	assert.Equal(t, storage.RepoReviewsPaused, out.PreviousReviewState)
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
+	require.NoError(t, err)
+	assert.Empty(t, state)
+}
+
+func TestRegisterSecondCloneReportsPriorPausedState(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	bare := t.TempDir()
+	clone1 := testutil.NewGitRepo(t)
+	clone1.RunGit("init", "--bare", bare)
+	clone1.AddRemote("origin", bare)
+	clone1.CommitFile("a.txt", "a\n", "init")
+	clone1.RunGit("push", "-u", "origin", "HEAD")
+
+	clone2Path := filepath.Join(t.TempDir(), "clone2")
+	clone1.RunGit("clone", bare, clone2Path)
+
+	id1, src1 := config.ResolveRepoIdentitySource(clone1.Path(), nil)
+	_, err := server.db.GetOrCreateRepo(clone1.Path(), id1, src1)
+	require.NoError(t, err)
+	setWebRepositoryPaused(t, ctx, server, clone1.Path(), true)
+
+	body, err := json.Marshal(map[string]string{"repo_path": clone2Path})
+	require.NoError(t, err)
+	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+	server.agentHealth.wait()
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var out daemonapi.RegisterRepoResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+	assert.Equal(t, storage.RepoReviewsPaused, out.PreviousReviewState)
+	state, err := server.db.RepoReviewState(ctx, clone1.Path())
 	require.NoError(t, err)
 	assert.Empty(t, state)
 }

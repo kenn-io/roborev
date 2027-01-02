@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,7 +61,51 @@ func TestRepairRepoHooks(t *testing.T) {
 		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
 		_, err := RepairRepoHooks(t.Context(), repo.Root, current, true)
 		require.NoError(t, err)
-		assert.Equal(t, current, installedWorkingBinary(repo.HookPath))
+		assert.Equal(t, current, installedWorkingBinary(t.Context(), repo.HookPath, current))
+	})
+
+	t.Run("replaces an older roborev binary while keeping a current shim", func(t *testing.T) {
+		t.Parallel()
+		oldBinary := writeVersionedBinary(t, "roborev-old", "0.78.0")
+		newBinary := writeVersionedBinary(t, "roborev-new", "0.80.1")
+		shimBinary := writeVersionedBinary(t, "roborev-shim", "0.80.1")
+
+		repoOld := testutil.NewTestRepo(t)
+		repoOld.WriteHook(GeneratePostCommitWithBinary(oldBinary))
+		_, err := RepairRepoHooks(t.Context(), repoOld.Root, newBinary, true)
+		require.NoError(t, err)
+		content, err := os.ReadFile(repoOld.HookPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), fmt.Sprintf("ROBOREV=%q", newBinary))
+		assert.NotContains(t, string(content), fmt.Sprintf("ROBOREV=%q", oldBinary))
+
+		repoShim := testutil.NewTestRepo(t)
+		repoShim.WriteHook(GeneratePostCommitWithBinary(shimBinary))
+		_, err = RepairRepoHooks(t.Context(), repoShim.Root, newBinary, true)
+		require.NoError(t, err)
+		content, err = os.ReadFile(repoShim.HookPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), fmt.Sprintf("ROBOREV=%q", shimBinary))
+	})
+
+	t.Run("automatic repair leaves commented-out hook alone while explicit repair restores it", func(t *testing.T) {
+		t.Parallel()
+		repo := testutil.NewTestRepo(t)
+		binary := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
+		disabled := strings.Replace(GeneratePostCommitWithBinary(binary), `"$ROBOREV" post-commit`, `# "$ROBOREV" post-commit`, 1)
+		repo.WriteHook(disabled)
+
+		found, err := RepairRepoHooks(t.Context(), repo.Root, binary, true)
+		require.NoError(t, err)
+		assert.False(t, found)
+		content, err := os.ReadFile(repo.HookPath)
+		require.NoError(t, err)
+		assert.Equal(t, disabled, string(content))
+
+		found, err = RepairRepoHooks(t.Context(), repo.Root, binary, false)
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.True(t, HookActive(t.Context(), repo.Root, hookPostCommit))
 	})
 
 	t.Run("rewrites managed hooks to new binary", func(t *testing.T) {
@@ -176,6 +221,31 @@ func TestHookBinaryStale(t *testing.T) {
 		repo := testutil.NewTestRepo(t)
 		assert.False(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, "/new/roborev"))
 	})
+
+	t.Run("managed hook pointing at older roborev is stale", func(t *testing.T) {
+		t.Parallel()
+		repo := testutil.NewTestRepo(t)
+		oldBinary := writeVersionedBinary(t, "roborev-old", "0.78.0")
+		newBinary := writeVersionedBinary(t, "roborev-new", "0.80.1")
+		shimBinary := writeVersionedBinary(t, "roborev-shim", "0.80.1")
+		repo.WriteHook(GeneratePostCommitWithBinary(oldBinary))
+		assert.True(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
+
+		repo.WriteHook(GeneratePostCommitWithBinary(shimBinary))
+		assert.False(t, HookBinaryStale(t.Context(), repo.Root, hookPostCommit, newBinary))
+	})
+}
+
+func writeVersionedBinary(t *testing.T, name, ver string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		path := filepath.Join(t.TempDir(), name+".cmd")
+		require.NoError(t, os.WriteFile(path, []byte("@echo off\r\necho roborev "+ver+"\r\n"), 0o755))
+		return path
+	}
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho \"roborev "+ver+"\"\n"), 0o755))
+	return path
 }
 
 func TestHooksInsideGitDir(t *testing.T) {

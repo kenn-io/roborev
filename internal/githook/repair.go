@@ -5,17 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/agenthook"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+	"golang.org/x/mod/semver"
 
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/version"
 )
 
 // runner shells out through kit's defensive git runner so inherited git
@@ -76,7 +81,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string, keepWorki
 	var found bool
 	var errs []error
 	for _, hookName := range HookNames {
-		managed, err := repairHook(hooksDir, hookName, binaryPath, keepWorking)
+		managed, err := repairHook(ctx, hooksDir, hookName, binaryPath, keepWorking)
 		found = found || managed
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s hook: %w", hookName, err))
@@ -86,7 +91,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string, keepWorki
 	return found, errors.Join(errs...)
 }
 
-func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
+func repairHook(ctx context.Context, dir, name, binary string, keepWorking bool) (bool, error) {
 	path := filepath.Join(dir, name)
 	managed, err := hookFileHasRoborevMarker(path, name)
 	if err != nil {
@@ -103,7 +108,19 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 	if !managed {
 		return false, err
 	}
-	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary, KeepWorking: keepWorking}); err != nil {
+	if keepWorking {
+		checkPath := filepath.Join(dir, name)
+		if migrate {
+			checkPath = path
+		}
+		if content, readErr := os.ReadFile(checkPath); readErr == nil && !hookInvokesRoborevInDir(dir, name, string(content)) {
+			// Leave hooks the user disabled by commenting out commands alone
+			// during automatic startup repair; explicit init or hook repair
+			// restores them.
+			return false, nil
+		}
+	}
+	if err := installWithOptions(ctx, dir, name, InstallOptions{BinaryPath: binary, KeepWorking: keepWorking}); err != nil {
 		return true, err
 	}
 	if migrate {
@@ -113,16 +130,16 @@ func repairHook(dir, name, binary string, keepWorking bool) (bool, error) {
 }
 
 // installedWorkingBinary returns the installed executable to keep during automatic repair.
-// Versioned package directories should give way to a stable shim.
-func installedWorkingBinary(path string) string {
+// Versioned package directories and older roborev installs give way to targetBinary.
+func installedWorkingBinary(ctx context.Context, path, targetBinary string) string {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	return workingBinary(string(content))
+	return workingBinary(ctx, string(content), targetBinary)
 }
 
-func workingBinary(content string) string {
+func workingBinary(ctx context.Context, content, targetBinary string) string {
 	managed := false
 	for line := range strings.SplitSeq(content, "\n") {
 		line = strings.TrimSpace(line)
@@ -136,12 +153,130 @@ func workingBinary(content string) string {
 		if value, ok := strings.CutPrefix(line, "ROBOREV="); ok {
 			path, err := strconv.Unquote(value)
 			if err == nil && filepath.IsAbs(path) && versionedManagerInstall(path) == "" && isExecutableFile(path) {
+				if isOlderRoborevBinary(ctx, path, targetBinary) {
+					return ""
+				}
 				return path
 			}
 			break
 		}
 	}
 	return ""
+}
+
+const versionProbeTimeout = 2 * time.Second
+
+// isOlderRoborevBinary reports whether hookBinary runs an older roborev version
+// than targetBinary. Shims that invoke the current version, custom scripts
+// without a parseable roborev version, and equal/newer binaries return false.
+func isOlderRoborevBinary(ctx context.Context, hookBinary, targetBinary string) bool {
+	if sameExecutable(hookBinary, targetBinary) {
+		return false
+	}
+	targetVer, ok := resolveTargetVersion(ctx, targetBinary)
+	if !ok {
+		return false
+	}
+	hookVer, ok := probeRoborevVersion(ctx, hookBinary)
+	if !ok {
+		return false
+	}
+	return hookVer.olderThan(targetVer)
+}
+
+func resolveTargetVersion(ctx context.Context, targetBinary string) (comparableVersion, bool) {
+	if targetBinary == "" || sameExecutable(targetBinary, currentExecutablePath()) {
+		if v, ok := parseComparableVersion(version.Version); ok {
+			return v, true
+		}
+	}
+	if targetBinary != "" {
+		if v, ok := probeRoborevVersion(ctx, targetBinary); ok {
+			return v, true
+		}
+	}
+	return parseComparableVersion(version.Version)
+}
+
+func currentExecutablePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return exe
+}
+
+func sameExecutable(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
+}
+
+func probeRoborevVersion(ctx context.Context, binaryPath string) (comparableVersion, bool) {
+	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, binaryPath, "version").Output()
+	if err != nil {
+		return comparableVersion{}, false
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != "roborev" {
+		return comparableVersion{}, false
+	}
+	return parseComparableVersion(fields[1])
+}
+
+var gitDescribeVersionRe = regexp.MustCompile(`^v?(\d+\.\d+\.\d+)(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$`)
+
+type comparableVersion struct {
+	semverStr   string
+	gitDescribe bool
+	baseSemver  string
+	commits     int
+}
+
+func parseComparableVersion(raw string) (comparableVersion, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return comparableVersion{}, false
+	}
+	if m := gitDescribeVersionRe.FindStringSubmatch(raw); m != nil {
+		commits := 0
+		if m[2] != "" {
+			commits, _ = strconv.Atoi(m[2])
+		}
+		return comparableVersion{
+			semverStr:   "v" + m[1],
+			gitDescribe: true,
+			baseSemver:  "v" + m[1],
+			commits:     commits,
+		}, true
+	}
+	v := raw
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if !semver.IsValid(v) {
+		return comparableVersion{}, false
+	}
+	return comparableVersion{semverStr: v}, true
+}
+
+func (v comparableVersion) olderThan(other comparableVersion) bool {
+	if v.gitDescribe && other.gitDescribe {
+		if cmp := semver.Compare(v.baseSemver, other.baseSemver); cmp != 0 {
+			return cmp < 0
+		}
+		return v.commits < other.commits
+	}
+	return semver.Compare(v.semverStr, other.semverStr) < 0
 }
 
 // HookBinaryStale reports whether the repo's named hook is roborev-managed
@@ -159,10 +294,10 @@ func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string)
 		return false
 	}
 	s := string(content)
-	if !strings.Contains(strings.ToLower(s), "# roborev "+hookName+" hook") {
+	if !hasRoborevHookMarker(s, hookName) || !hookInvokesRoborevInDir(hooksDir, hookName, s) {
 		return false
 	}
-	return !hookUsesBinary(s, binaryPath) && workingBinary(s) == ""
+	return !hookUsesBinary(s, binaryPath) && workingBinary(ctx, s, binaryPath) == ""
 }
 
 // HooksInsideGitDir reports whether the repo's effective hooks directory and
@@ -269,8 +404,15 @@ func hookFileHasRoborevMarker(path, hookName string) (bool, error) {
 		}
 		return false, err
 	}
-	return strings.Contains(
-		strings.ToLower(string(content)),
-		"# roborev "+hookName+" hook",
-	), nil
+	return hasRoborevHookMarker(string(content), hookName), nil
+}
+
+func hasRoborevHookMarker(content, hookName string) bool {
+	prefix := "# roborev " + strings.ToLower(hookName) + " hook"
+	for line := range strings.Lines(content) {
+		if strings.HasPrefix(strings.TrimSpace(strings.ToLower(line)), prefix) {
+			return true
+		}
+	}
+	return false
 }
