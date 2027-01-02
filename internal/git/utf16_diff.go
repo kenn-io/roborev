@@ -240,7 +240,10 @@ func expandUTF16BinarySection(ctx context.Context, repoPath, attrSource string, 
 		newText = string(newBytes)
 	}
 	if oldText == newText {
-		return nil, false
+		var b strings.Builder
+		b.Write(sec[:bodyStart])
+		b.WriteString("Encoding or BOM changed (decoded UTF-16 text is identical)\n")
+		return []byte(b.String()), true
 	}
 
 	hunks, err := diffDecodedText(ctx, oldText, newText)
