@@ -298,11 +298,14 @@ func TestReviewDiffsWorkingTreeEncodingDoesNotGarbleCommittedUTF8(t *testing.T) 
 		})
 	}
 
-	// Security reviews ignore -diff so Git renders the stored UTF-8 text cleanly.
-	secDiff, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, DiffOptionsForReviewType("security"))
-	require.NoError(t, err)
-	assert.Contains(t, secDiff, "-oldval!")
-	assert.Contains(t, secDiff, "+newval!")
+	if gitSupportsAttrSource(ctx) {
+		// Security reviews ignore -diff (via --attr-source, Git 2.42+) so Git
+		// renders the stored UTF-8 text cleanly.
+		secDiff, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, DiffOptionsForReviewType("security"))
+		require.NoError(t, err)
+		assert.Contains(t, secDiff, "-oldval!")
+		assert.Contains(t, secDiff, "+newval!")
+	}
 
 	// An untracked BOM-less UTF-16LE file read straight from the working tree
 	// still decodes via working-tree-encoding in a dirty diff.
