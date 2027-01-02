@@ -1694,7 +1694,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		baseAgent, agentErr = ResolveReviewJobAgent(job, cfg)
 	}
 	if agentErr != nil {
-		log.Printf("[%s] Error getting agent: %v", workerID, agentErr)
+		log.Printf("[%s] Error getting agent: %s", workerID, config.RedactURLCredentials(agentErr.Error()))
 		wp.handleAgentSelectionError(ctx, workerID, job, agentErr)
 		return
 	}
@@ -1985,12 +1985,12 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		}
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 			timeoutErr := agentTimeoutMessage(ctx)
-			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
+			log.Printf("[%s] Job %d timed out: %s", workerID, job.ID, config.RedactURLCredentials(err.Error()))
 			wp.FailOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
 			return
 		}
-		log.Printf("[%s] Agent error on job %d: %v",
-			workerID, job.ID, err)
+		log.Printf("[%s] Agent error on job %d: %s",
+			workerID, job.ID, config.RedactURLCredentials(err.Error()))
 		// An agent that could not review a prompt too large to pass inline
 		// would fail the same way on every retry.
 		if unable, ok := errors.AsType[*review.UnableToReviewError](err); ok && promptFileSize > 0 {
@@ -2487,7 +2487,7 @@ func (wp *WorkerPool) FailOrRetryInnerLocked(
 		case agent.LimitKindNone:
 			if errorMsg != "" {
 				log.Printf("[%s] unclassified agent error from %s: %s",
-					workerID, agentName, reviewplan.LogExcerpt(errorMsg))
+					workerID, agentName, reviewplan.LogExcerpt(config.RedactURLCredentials(errorMsg)))
 			}
 			// fall through to context-window / retry handling
 		case agent.LimitKindTransient:
@@ -2567,7 +2567,7 @@ func (wp *WorkerPool) failNonRetryableJobLocked(
 	} else if updated {
 		log.Printf("[%s] Job %d %s %sreview/%s failed without retry: %s",
 			workerID, job.ID, job.RepoName,
-			reviewTypeTag(job.ReviewType), agentName, errorMsg)
+			reviewTypeTag(job.ReviewType), agentName, config.RedactURLCredentials(errorMsg))
 		wp.BroadcastFailed(job, agentName, errorMsg)
 		if wp.ErrorLog != nil {
 			wp.ErrorLog.LogError("worker", fmt.Sprintf("job %d failed without retry: %s", job.ID, errorMsg), job.ID)
@@ -3174,7 +3174,7 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 		log.Printf("[%s] Error attempting failover for job %d: %v", workerID, job.ID, err)
 	}
 	if changed {
-		log.Printf("[%s] Job %d failing over from %s to %s/%s", workerID, job.ID, agentName, target.Agent, target.Model)
+		log.Printf("[%s] Job %d failing over from %s to %s/%s", workerID, job.ID, agentName, target.Agent, config.RedactProxyURL(target.Model))
 	}
 	return changed
 }

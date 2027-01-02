@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/tokens"
 )
 
@@ -60,7 +61,7 @@ func migrateReviewInvocations(ctx context.Context, db *DB) error {
 
 // BeginReviewInvocation must run under the caller's current job-attempt fence.
 func (db *DB) BeginReviewInvocation(ctx context.Context, job *ReviewJob, agentName string) (ReviewInvocation, error) {
-	report := ReviewInvocation{JobID: job.ID, EnqueuedAt: job.EnqueuedAt, StartedAt: time.Now().UTC(), Status: "unfinished", Agent: agentName, Model: job.Model, Provider: job.Provider, Reasoning: job.Reasoning, GitRef: job.GitRef, RetryCount: job.RetryCount}
+	report := ReviewInvocation{JobID: job.ID, EnqueuedAt: job.EnqueuedAt, StartedAt: time.Now().UTC(), Status: "unfinished", Agent: agentName, Model: config.RedactURLCredentials(job.Model), Provider: job.Provider, Reasoning: job.Reasoning, GitRef: job.GitRef, RetryCount: job.RetryCount}
 	data, err := json.Marshal(report)
 	if err != nil {
 		return report, err
@@ -78,6 +79,9 @@ func (db *DB) FinishReviewInvocation(ctx context.Context, report ReviewInvocatio
 	if report.FinishedAt == nil || (report.Status != "succeeded" && report.Status != "failed" && report.Status != "canceled") {
 		return fmt.Errorf("invalid invocation completion")
 	}
+	report.Model = config.RedactURLCredentials(report.Model)
+	report.Error = config.RedactURLCredentials(report.Error)
+	report.UsageError = config.RedactURLCredentials(report.UsageError)
 	data, err := json.Marshal(report, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
 		return err

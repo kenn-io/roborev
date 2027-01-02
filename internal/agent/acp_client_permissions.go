@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -265,10 +267,10 @@ func validateConfiguredModel(configuredModel string, configOptions []acp.Session
 
 	modelOption, ok := findModelConfigOption(configOptions)
 	if !ok {
-		return "", fmt.Errorf("agent does not support session models (configured model: %s)", configuredModel)
+		return "", fmt.Errorf("agent does not support session models (configured model: %s)", config.RedactProxyURL(configuredModel))
 	}
 	if !configuredModelIsAvailable(configuredModel, modelOption.Options) {
-		return "", fmt.Errorf("model %s is not available", configuredModel)
+		return "", fmt.Errorf("model %s is not available", config.RedactProxyURL(configuredModel))
 	}
 	return modelOption.Id, nil
 }

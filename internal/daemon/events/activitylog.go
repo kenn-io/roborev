@@ -3,7 +3,6 @@ package events
 import (
 	"encoding/json/v2"
 	"log"
-	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -83,7 +82,7 @@ func (a *ActivityLog) Log(
 		Timestamp: time.Now(),
 		Event:     event,
 		Component: component,
-		Message:   message,
+		Message:   config.RedactURLCredentials(message),
 		Details:   copyDetails(details),
 	}
 
@@ -197,7 +196,9 @@ func copyDetails(m map[string]string) map[string]string {
 		return nil
 	}
 	cp := make(map[string]string, len(m))
-	maps.Copy(cp, m)
+	for k, v := range m {
+		cp[k] = config.RedactURLCredentials(v)
+	}
 	return cp
 }
 

@@ -1477,3 +1477,44 @@ func TestHandleAddCommentRefErrors(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "look up review")
 	assert.Empty(t, events)
 }
+
+func TestEnqueueUnusedInvalidACPModelAllowedUsedRejected(t *testing.T) {
+	db, tmpDir := testutil.OpenTestDBWithDir(t)
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	cfg.ACP = config.ACPAgentConfigs{
+		"unused": {
+			Command: "go",
+			Model:   "sonnet@https://user:unusedsecret@proxy.example.com",
+		},
+	}
+	server := NewServer(db, cfg, "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+	repoDir := filepath.Join(tmpDir, "repo")
+	repo := testutil.InitTestGitRepo(t, repoDir)
+	sha := repo.CommitFile("a.txt", "hello\n", "init")
+
+	// Unrelated review must succeed even when an unused [acp.<name>] has an invalid default model.
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
+		RepoPath: repoDir,
+		GitRef:   sha,
+		Agent:    "test",
+	}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	// Enqueuing a job that actually uses the invalid ACP default must be rejected before storage.
+	wBad := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
+		RepoPath: repoDir,
+		GitRef:   sha,
+		Agent:    "acp.unused",
+	}))
+	require.Equal(t, http.StatusBadRequest, wBad.Code, wBad.Body.String())
+	assert.NotContains(t, wBad.Body.String(), "unusedsecret")
+
+	var count int
+	var storedAgent string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*), MAX(agent) FROM review_jobs").Scan(&count, &storedAgent))
+	assert.Equal(t, 1, count)
+	assert.Equal(t, "test", storedAgent)
+}

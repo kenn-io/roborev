@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -162,6 +163,9 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 // Broadcast sends an event to all matching subscribers. Channel subscribers
 // drop events when full; queue subscribers retain them.
 func (b *EventBroadcaster) Broadcast(event daemonapi.Event) {
+	if event.Error != "" {
+		event.Error = config.RedactURLCredentials(event.Error)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
