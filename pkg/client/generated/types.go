@@ -3753,6 +3753,18 @@ type OverviewStats struct {
 	Total    int64 `json:"total"`
 }
 
+type PanelCommentOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// Comment Pull request comment in Markdown
+	Comment string `json:"comment" validate:"required"`
+}
+
+func (p PanelCommentOutputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
 type PanelEnqueueResponse struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema                *string                `json:"$schema,omitempty"`
