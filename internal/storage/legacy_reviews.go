@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -30,7 +29,6 @@ func RequiresReviewDocument(jobType string) bool {
 }
 
 const LegacyReviewColumns = `id, job_id, agent, output, created_at, closed,
- closed_updated_at, closed_updated_by_machine_id,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output,
  uuid, updated_by_machine_id, updated_at, synced_at`
 
@@ -51,24 +49,11 @@ func (db *DB) MigrateLegacyReviews() error {
  archive_id INTEGER PRIMARY KEY,
  id INTEGER, job_id INTEGER NOT NULL, agent TEXT NOT NULL,
  output TEXT NOT NULL, created_at TEXT NOT NULL, closed INTEGER NOT NULL,
- closed_updated_at TEXT, closed_updated_by_machine_id TEXT,
  reviewed_file_count INTEGER, excluded_file_count INTEGER, verdict_bool INTEGER,
  structured_output TEXT, uuid TEXT UNIQUE, updated_by_machine_id TEXT,
  updated_at TEXT, synced_at TEXT, migration_error TEXT NOT NULL, resolved_at TEXT
  )`); err != nil {
 		return err
-	}
-	// MigrateLegacyReviews does not accept a context yet.
-	for _, col := range []string{"closed_updated_at", "closed_updated_by_machine_id"} {
-		exists, err := hasColumn(context.Background(), db, "legacy_reviews", col)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			if _, err := db.Exec("ALTER TABLE legacy_reviews ADD COLUMN " + col + " TEXT"); err != nil {
-				return err
-			}
-		}
 	}
 	// Panel-source lookup joins unresolved archives by job ID. Without this
 	// forward index, each lookup scans the growing archive table between batches.
@@ -280,13 +265,9 @@ func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uui
 		verdict = verdictToBool(VerdictFromPassed(doc.Passed(threshold)))
 	}
 	_, err = tx.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
- closed_updated_at, closed_updated_by_machine_id,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output,
  uuid, updated_by_machine_id, updated_at, synced_at)
- SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END, job_id, agent, '', created_at, closed,
- COALESCE(l.closed_updated_at, CASE WHEN l.closed != 0 THEN COALESCE(l.updated_at, l.created_at) ELSE l.created_at END),
- COALESCE(l.closed_updated_by_machine_id, l.updated_by_machine_id),
- reviewed_file_count, excluded_file_count,
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END, job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
  ?, ?, uuid, ?, datetime('now'), NULL FROM legacy_reviews l WHERE archive_id = ?`, verdict, string(raw), machineID, id)
 	if err != nil {
 		return fmt.Errorf("restore converted review: %w", err)

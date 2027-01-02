@@ -341,8 +341,7 @@ func TestIntegrationRestoreLegacyAndImport(t *testing.T) { //nolint:paralleltest
 	require.ErrorIs(t, pool.ResolveLegacyReview(ctx, reviewID, converted), storage.ErrReviewNotLegacy)
 	// A peer can reopen its cached legacy envelope without downgrading the
 	// converted content, just as it can close it after conversion.
-	reopenAt := time.Now().Add(time.Second)
-	require.NoError(t, upsertReview(ctx, pool, SyncableReview{UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID), Agent: "test", StructuredOutput: raw, Closed: false, ClosedUpdatedAt: &reopenAt, ClosedUpdatedByMachineID: &defaultTestMachineID, CreatedAt: time.Now(), UpdatedByMachineID: defaultTestMachineID}))
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID), Agent: "test", StructuredOutput: raw, Closed: false, CreatedAt: time.Now(), UpdatedByMachineID: defaultTestMachineID}))
 	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT structured_output, closed FROM reviews WHERE uuid = $1`, reviewID).Scan(&raw, &closed))
 	doc, err = structuredreview.Decode(raw)
 	require.NoError(t, err)
