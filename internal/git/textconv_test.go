@@ -172,34 +172,95 @@ func TestReviewDiffsDecodeUTF16WithoutRunningGitTextconv(t *testing.T) {
 	}
 }
 
-func TestReviewDiffsDecodeWorkingTreeEncodingUTF16(t *testing.T) {
+func TestReviewDiffsDecodeUTF16WhenDriverSetsBinaryFalse(t *testing.T) {
 	ctx := t.Context()
 	repo := NewTestRepo(t)
-	// Commit raw BOM-less UTF-16LE first, then attach working-tree-encoding=UTF-16LE
-	// in .gitattributes so the blobs remain raw UTF-16LE in Git's object DB.
-	rawV1 := encodeUTF16LE("old wte\n")[2:]
-	rawV2 := encodeUTF16LE("new wte\n")[2:]
-	repo.WriteFile("data.u16", rawV1)
-	repo.Run("add", "data.u16")
-	repo.Run("commit", "-m", "raw utf16le without bom")
+	// A diff driver with binary=false makes Git print raw text hunks filled
+	// with NUL bytes instead of "Binary files ... differ". roborev must still
+	// decode UTF-16 into clean UTF-8 hunks across dirty, commit, and range diffs.
+	repo.Run("config", "diff.u16.binary", "false")
+	repo.Run("config", "diff.u16.textconv", "sh -c 'echo RAN_GIT_TEXTCONV'")
+	repo.WriteFile(".gitattributes", "*.u16 diff=u16\n")
+	repo.WriteFile("strings.u16", encodeUTF16LE("line one\nline two\n"))
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base")
 	base := repo.HeadSHA()
 
-	repo.WriteFile("data.u16", rawV2)
-	repo.Run("add", "data.u16")
-	repo.Run("commit", "-m", "update raw utf16le")
+	repo.WriteFile("strings.u16", encodeUTF16LE("line one\nline updated\n"))
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "update utf16 with binary=false")
 	head := repo.HeadSHA()
 
-	// Without working-tree-encoding or BOM, raw BOM-less bytes stay binary.
-	withoutAttr, err := GetDiffCtx(ctx, repo.Dir, head)
+	commitDiff, err := GetDiffCtx(ctx, repo.Dir, head)
 	require.NoError(t, err)
-	assert.Contains(t, withoutAttr, "Binary files a/data.u16 and b/data.u16 differ")
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
 
-	// With working-tree-encoding=UTF-16LE, roborev decodes the raw blobs.
-	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE\n")
-	withAttr, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	for name, diff := range map[string]string{
+		"dirty":  dirty,
+		"commit": commitDiff,
+		"range":  rangeDiff,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, diff, "-line two")
+			assert.Contains(t, diff, "+line updated")
+			assert.NotContains(t, diff, "\x00", "decoded UTF-16 diff must not contain raw NUL bytes")
+			assert.NotContains(t, diff, "RAN_GIT_TEXTCONV")
+		})
+	}
+}
+
+func TestReviewDiffsWorkingTreeEncodingDoesNotGarbleCommittedUTF8(t *testing.T) {
+	ctx := t.Context()
+	repo := NewTestRepo(t)
+	// Git's clean filter stores working-tree-encoding files as UTF-8 in the
+	// object database. Even when -diff forces Git to emit "Binary files ...
+	// differ" for committed UTF-8 blobs, roborev must NOT reinterpret those
+	// committed UTF-8 bytes as UTF-16.
+	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE -diff\n")
+	repo.Run("add", ".gitattributes")
+	repo.Run("commit", "-m", "add gitattributes")
+
+	// Even-length ASCII content ("abcd12\n\n" -> 8 bytes in UTF-8) would decode
+	// as valid CJK code units if mistakenly fed through UTF-16LE decoding.
+	repo.WriteFile("tracked.u16", encodeUTF16LE("oldval!\n")[2:])
+	repo.Run("add", "tracked.u16")
+	repo.Run("commit", "-m", "add tracked working-tree-encoding file")
+	base := repo.HeadSHA()
+
+	repo.WriteFile("tracked.u16", encodeUTF16LE("newval!\n")[2:])
+	repo.Run("add", "tracked.u16")
+	repo.Run("commit", "-m", "update tracked working-tree-encoding file")
+	head := repo.HeadSHA()
+
+	for name, diff := range map[string]string{
+		"commit": func() string {
+			d, err := GetDiffCtx(ctx, repo.Dir, head)
+			require.NoError(t, err)
+			return d
+		}(),
+		"range": func() string {
+			d, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+			require.NoError(t, err)
+			return d
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, diff, "Binary files a/tracked.u16 and b/tracked.u16 differ")
+			assert.NotContains(t, diff, "@@ ", "committed UTF-8 blob must not be decoded as UTF-16")
+		})
+	}
+
+	// An untracked BOM-less UTF-16LE file read straight from the working tree
+	// still decodes via working-tree-encoding in a dirty diff.
+	repo.WriteFile("untracked.u16", encodeUTF16LE("worktree utf16\n")[2:])
+	dirty, err := GetDirtyDiff(repo.Dir)
 	require.NoError(t, err)
-	assert.Contains(t, withAttr, "-old wte")
-	assert.Contains(t, withAttr, "+new wte")
+	assert.Contains(t, dirty, "+worktree utf16")
+	assert.NotContains(t, dirty, "\x00")
 }
 
 func TestDecodeUTF16(t *testing.T) {
