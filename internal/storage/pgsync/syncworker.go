@@ -432,7 +432,7 @@ func (w *SyncWorker) FinalPush() error {
 	w.lockSync()
 	defer w.syncMu.Release(1)
 
-	if held, err := w.db.IsSyncRecoveryHold(); err != nil {
+	if held, err := w.isRecoveryHold(); err != nil {
 		return fmt.Errorf("final push: check recovery hold: %w", err)
 	} else if held {
 		log.Printf("Sync: skipping final push while backup recovery hold is active")
@@ -494,7 +494,7 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
-	if held, err := w.db.IsSyncRecoveryHold(); err != nil {
+	if held, err := w.isRecoveryHold(); err != nil {
 		return nil, fmt.Errorf("check recovery hold: %w", err)
 	} else if held {
 		return nil, fmt.Errorf("sync is paused until backup recovery completes; run 'roborev sync recover'")
@@ -511,7 +511,7 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	w.pullWrote = false
 	defer w.finishSync()
 
-	if held, err := w.db.IsSyncRecoveryHold(); err != nil {
+	if held, err := w.isRecoveryHold(); err != nil {
 		return nil, fmt.Errorf("check recovery hold: %w", err)
 	} else if held {
 		return nil, fmt.Errorf("sync is paused until backup recovery completes; run 'roborev sync recover'")
@@ -590,6 +590,9 @@ func (w *SyncWorker) RecoverNowWithProgress(parent context.Context, progressFn f
 	}
 	w.mu.Unlock()
 
+	if w.db == nil {
+		return nil, fmt.Errorf("sync database not initialized")
+	}
 	if err := w.db.SetSyncRecoveryHold(parent, true); err != nil {
 		return nil, fmt.Errorf("set recovery hold: %w", err)
 	}
@@ -1167,7 +1170,7 @@ func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur
 	}
 
 	w.lockSync()
-	if held, err := w.db.IsSyncRecoveryHold(); err != nil {
+	if held, err := w.isRecoveryHold(); err != nil {
 		w.syncMu.Release(1)
 		return fmt.Errorf("check recovery hold: %w", err)
 	} else if held {
@@ -2157,9 +2160,16 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 		return false, "connection lost"
 	}
 
-	if held, err := w.db.IsSyncRecoveryHold(); err == nil && held {
+	if held, err := w.isRecoveryHold(); err == nil && held {
 		return true, "connected (recovery hold: run 'roborev sync recover')"
 	}
 
 	return true, "connected"
+}
+
+func (w *SyncWorker) isRecoveryHold() (bool, error) {
+	if w.db == nil {
+		return false, nil
+	}
+	return w.db.IsSyncRecoveryHold()
 }
