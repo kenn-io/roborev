@@ -756,15 +756,16 @@ func MarkReviewsSynced(db *storage.DB, reviews []SyncableReview) error {
 
 // SyncableResponse contains response data needed for sync
 type SyncableResponse struct {
-	ID              int64
-	UUID            uuid.UUID
-	JobID           int64
-	JobUUID         uuid.UUID
-	Responder       string
-	Response        string
-	Source          string
-	SourceMachineID uuid.UUID
-	CreatedAt       time.Time
+	ID                 int64
+	UUID               uuid.UUID
+	JobID              int64
+	JobUUID            uuid.UUID
+	JobSourceMachineID uuid.UUID
+	Responder          string
+	Response           string
+	Source             string
+	SourceMachineID    uuid.UUID
+	CreatedAt          time.Time
 }
 
 // GetCommentsToSync returns comments created locally that need to be pushed.
@@ -776,7 +777,7 @@ func GetCommentsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]Syncab
 func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
 	rows, err := db.Query(`
 		SELECT
-			r.id, r.uuid, r.job_id, j.uuid,
+			r.id, r.uuid, r.job_id, j.uuid, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
 		FROM responses r
 		JOIN review_jobs j ON r.job_id = j.id
@@ -801,7 +802,7 @@ func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit in
 		var jobID sql.NullInt64
 
 		err := rows.Scan(
-			&r.ID, &r.UUID, &jobID, &r.JobUUID,
+			&r.ID, &r.UUID, &jobID, &r.JobUUID, &r.JobSourceMachineID,
 			&r.Responder, &r.Response, &r.Source, &r.SourceMachineID, &createdAt,
 		)
 		if err != nil {

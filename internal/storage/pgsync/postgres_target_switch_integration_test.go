@@ -122,6 +122,66 @@ func TestIntegration_ServerSwitchUploadsOwnHistoryWithoutStuckPeerRows(t *testin
 	assert.Equal(4, resps2)
 }
 
+func TestIntegration_ServerSwitchDefersPeerCloseUntilOwnerJoins(t *testing.T) { //nolint:paralleltest // shares PostgreSQL instance
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	const repoIdentity = "https://example.com/org/defer-peer-close.git"
+
+	// Machine A pushes its review to Server 1; Machine B pulls it.
+	dbA := env.openDB("defer-a.db")
+	repoA, err := dbA.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+	jobA := completeTestReview(t, dbA, repoA.ID, "defer-a", nil)
+	revA, err := dbA.GetReviewByJobID(jobA.ID)
+	require.NoError(t, err)
+	runOneSyncToURL(t, dbA, env.pgURL)
+
+	dbB := env.openDB("defer-b.db")
+	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+	runOneSyncToURL(t, dbB, env.pgURL)
+
+	// Machine B switches to fresh Server 2, closes A's review before A joins
+	// Server 2, and creates its own review + comment. Machine C also pushes a
+	// review to Server 2.
+	url2, pool2 := createSecondTestDatabase(t, env, "roborev_test_switch_defer")
+	runOneSyncToURL(t, dbB, url2)
+
+	var bPeerJobID int64
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT id FROM review_jobs WHERE uuid = ?`, *jobA.UUID).Scan(&bPeerJobID))
+	require.NoError(t, dbB.MarkReviewClosedByJobID(bPeerJobID, true))
+	jobB := completeTestReview(t, dbB, repoB.ID, "defer-b", nil)
+	_, err = dbB.AddCommentToJob(jobB.ID, "bob", "unrelated-comment")
+	require.NoError(t, err)
+
+	dbC := env.openDB("defer-c.db")
+	repoC, err := dbC.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+	jobC := completeTestReview(t, dbC, repoC.ID, "defer-c", nil)
+	runOneSyncToURL(t, dbC, url2)
+
+	// Sync on B succeeds: B's own review and comment upload, C's review pulls,
+	// and B's close on A's review stays queued without blocking anything.
+	runOneSyncToURL(t, dbB, url2)
+
+	assert := assert.New(t)
+	var bOnServer2, cOnB int
+	require.NoError(t, pool2.pool.QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE job_uuid = $1`, *jobB.UUID).Scan(&bOnServer2))
+	require.NoError(t, dbB.QueryRowContext(ctx, `SELECT COUNT(*) FROM review_jobs WHERE uuid = ?`, *jobC.UUID).Scan(&cOnB))
+	assert.Equal(1, bOnServer2)
+	assert.Equal(1, cOnB)
+	var bCommentCount int
+	require.NoError(t, pool2.pool.QueryRow(ctx, `SELECT COUNT(*) FROM responses WHERE job_uuid = $1`, *jobB.UUID).Scan(&bCommentCount))
+	assert.Equal(1, bCommentCount)
+
+	// Once Machine A joins Server 2, B's queued close uploads on the next sync.
+	runOneSyncToURL(t, dbA, url2)
+	runOneSyncToURL(t, dbB, url2)
+	var pgClosed bool
+	require.NoError(t, pool2.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revA.UUID).Scan(&pgClosed))
+	assert.True(pgClosed)
+}
+
 func TestIntegration_ServerSwitchRoundTripPreservesPeerCloseAndReopen(t *testing.T) { //nolint:paralleltest // shares PostgreSQL instance
 	for _, tc := range []struct {
 		name           string

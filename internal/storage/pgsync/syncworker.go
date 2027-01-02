@@ -1341,6 +1341,15 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
+		ready, _, err := filterExistingPeerJobs(ctx, pool, machineID, reviews, func(r SyncableReview) (uuid.UUID, uuid.UUID) {
+			return r.JobSourceMachineID, r.JobUUID
+		})
+		if err != nil {
+			return stats, fmt.Errorf("check peer jobs for reviews: %w", &syncSourceError{err})
+		}
+		reviews = ready
+	}
+	if len(reviews) > 0 {
 		success, err := pool.BatchUpsertReviews(ctx, reviews)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
@@ -1389,6 +1398,18 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	if len(responses) > 0 {
+		ready, deferred, err := filterExistingPeerJobs(ctx, pool, machineID, responses, func(r SyncableResponse) (uuid.UUID, uuid.UUID) {
+			return r.JobSourceMachineID, r.JobUUID
+		})
+		if err != nil {
+			return stats, fmt.Errorf("check peer jobs for comments: %w", &syncSourceError{err})
+		}
+		for _, r := range deferred {
+			cur.refusedComments[r.ID] = struct{}{}
+		}
+		responses = ready
+	}
+	if len(responses) > 0 {
 		success, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
@@ -1415,6 +1436,52 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	return stats, nil
+}
+
+// filterExistingPeerJobs splits items into those whose parent job is either
+// owned by machineID or already present on PostgreSQL, and those waiting for
+// another machine to upload its job to the current server.
+func filterExistingPeerJobs[T any](
+	ctx context.Context,
+	pool *PgPool,
+	machineID uuid.UUID,
+	items []T,
+	jobOwner func(T) (owner uuid.UUID, jobUUID uuid.UUID),
+) ([]T, []T, error) {
+	var foreign []uuid.UUID
+	seen := make(map[uuid.UUID]struct{})
+	for _, item := range items {
+		owner, jobUUID := jobOwner(item)
+		if owner == machineID {
+			continue
+		}
+		if _, ok := seen[jobUUID]; !ok {
+			seen[jobUUID] = struct{}{}
+			foreign = append(foreign, jobUUID)
+		}
+	}
+	if len(foreign) == 0 {
+		return items, nil, nil
+	}
+	existing, err := pool.ExistingJobUUIDs(ctx, foreign)
+	if err != nil {
+		return nil, nil, err
+	}
+	ready := make([]T, 0, len(items))
+	var deferred []T
+	for _, item := range items {
+		owner, jobUUID := jobOwner(item)
+		if owner == machineID {
+			ready = append(ready, item)
+			continue
+		}
+		if _, ok := existing[jobUUID]; ok {
+			ready = append(ready, item)
+		} else {
+			deferred = append(deferred, item)
+		}
+	}
+	return ready, deferred, nil
 }
 
 // pushExperimentAssignments uploads every unsynced assignment, oldest first.
