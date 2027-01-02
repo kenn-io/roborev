@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -73,6 +74,38 @@ func TestRecoveryHoldGateBlocksMutationsAllowsReadsAndClearHold(t *testing.T) {
 	// Mutating route is no longer blocked with 409 (now hits normal handler validation/404).
 	afterRR := serveHuma(t, srv, http.MethodPost, "/api/review/close", []byte(`{"job_id":999999,"closed":true}`))
 	assert.NotEqual(t, http.StatusConflict, afterRR.Code)
+}
+
+func TestClearHoldWhenInactiveDoesNotResetRunningJob(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	cfg := config.DefaultConfig()
+	srv := NewServer(db, cfg, "")
+
+	repo, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/org/clear-hold-noop.git")
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, job.ID, claimed.ID)
+
+	// Clearing when no recovery hold is active must be a pure no-op and must
+	// not reset running jobs back to queued (which would allow double-claiming).
+	rr := serveHuma(t, srv, http.MethodPost, "/api/sync/recover/clear-hold", nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var resp daemonapi.SyncRecoverClearHoldResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	assert.False(t, resp.Cleared)
+
+	got, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusRunning, got.Status)
+
+	secondClaim, err := db.ClaimJob("worker-2")
+	require.NoError(t, err)
+	assert.Nil(t, secondClaim, "a second worker must not be able to claim the already-running job")
 }
 
 func TestRecoveryHoldGateWaitInFlightDrainsActiveMutation(t *testing.T) {

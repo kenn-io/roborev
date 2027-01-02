@@ -2,11 +2,13 @@ package data
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,10 +16,12 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/cmd/roborev/session"
+	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/version"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-const olderDaemonRecoveryMessage = "the running daemon is from an older release and does not support backup recovery; restart it with 'roborev daemon restart' after upgrading"
+const olderDaemonRecoveryMessage = "the running daemon is from an older release that ignores the recovery hold and does not support backup recovery; stop or update every roborev on this machine first"
 
 func SyncCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -116,9 +120,11 @@ func syncRecoverCmd() *cobra.Command {
 		Short: "Recover local history from PostgreSQL after restoring a backup",
 		Long: `Pulls all history (including reviews authored by this machine) from PostgreSQL so server records overwrite stale backup rows before pushing remaining local-only changes.
 
-To prevent stale backup rows from uploading on startup, stop the daemon, restore reviews.db, start with 'roborev daemon start --sync-recovery-hold' (or 'roborev daemon run --sync-recovery-hold'), and then run 'roborev sync recover'.
+Older roborev versions ignore the recovery hold. Stop or update every roborev process on this machine before restoring a backup or running recovery.
 
-Before pulling, the daemon holds local writes, job claiming, and uploads, drains in-flight work, and lists any conflicting local closes, reopens, or reruns that would be overwritten. Comments and local-only rows are preserved. Use --clear-hold to release a recovery hold without running recovery.
+To prevent stale backup rows from uploading on startup, stop all roborev processes, restore reviews.db, start with 'roborev daemon start --sync-recovery-hold' (or 'roborev daemon run --sync-recovery-hold'), and then run 'roborev sync recover'.
+
+Before pulling, the daemon holds local writes, job claiming, and uploads, drains in-flight work, and lists any conflicting local closes, reopens, or reruns (including older unpublished attempts) that would be overwritten. Comments and local-only rows are preserved. Use --clear-hold to release a recovery hold without running recovery.
 
 Warning: recovery pulls every repository present in PostgreSQL, which restores repositories that were deliberately deleted locally.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -195,8 +201,53 @@ func runSyncRecoverClearHold(cmd *cobra.Command) error {
 	return nil
 }
 
+func checkLocalDaemonsForRecovery() error {
+	runtimes, err := lifecycle.ListAllRuntimes()
+	if err != nil {
+		return fmt.Errorf("inspect running roborev daemons: %w", err)
+	}
+	var live []*daemonapi.RuntimeInfo
+	for _, rt := range runtimes {
+		if rt == nil || rt.PID <= 0 || lifecycle.RuntimeStale(rt) {
+			continue
+		}
+		live = append(live, rt)
+		detectedVersion := rt.Version
+		if probe, probeErr := lifecycle.ProbeDaemonForEnsure(rt.Endpoint(), 2*time.Second); probeErr == nil && probe != nil && probe.Version != "" {
+			detectedVersion = probe.Version
+		}
+		if detectedVersion == "" || detectedVersion != version.Version {
+			display := detectedVersion
+			if display == "" {
+				display = "unknown"
+			}
+			return fmt.Errorf(
+				"detected an older or mismatched running roborev daemon (PID %d, version %s; CLI is %s); older roborev versions ignore the recovery hold; stop or update every roborev on this machine first",
+				rt.PID, display, version.Version,
+			)
+		}
+	}
+	if len(live) > 1 {
+		pids := make([]string, len(live))
+		for i, rt := range live {
+			pids[i] = strconv.Itoa(rt.PID)
+		}
+		return fmt.Errorf(
+			"detected %d running roborev daemons (PIDs %s); stop extra roborev processes on this machine before running recovery",
+			len(live), strings.Join(pids, ", "),
+		)
+	}
+	return nil
+}
+
 func runSyncRecover(cmd *cobra.Command, yes bool) error {
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Note: older roborev versions ignore the recovery hold. Make sure every roborev process on this machine is stopped or updated first.")
+
 	if lifecycle.ServerAddr == "" {
+		if err := checkLocalDaemonsForRecovery(); err != nil {
+			return err
+		}
 		lifecycle.PendingStartSyncRecoveryHold = true
 		defer func() { lifecycle.PendingStartSyncRecoveryHold = false }()
 	}
@@ -228,7 +279,6 @@ func runSyncRecover(cmd *cobra.Command, yes bool) error {
 		return fmt.Errorf("decode recovery preview: %w", err)
 	}
 
-	out := cmd.OutOrStdout()
 	if len(preview.Conflicts) > 0 {
 		printRecoveryConflicts(out, preview)
 		if !yes {
@@ -277,7 +327,25 @@ func runSyncRecover(cmd *cobra.Command, yes bool) error {
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("sync recovery unavailable: %s", extractDaemonErrorMessage(recResp.Body))
 	case http.StatusConflict:
-		return fmt.Errorf("sync recovery aborted: %s (recovery hold remains active)", extractDaemonErrorMessage(recResp.Body))
+		raw, _ := io.ReadAll(recResp.Body)
+		var stale struct {
+			Error   string                                `json:"error"`
+			Preview *generated.SyncRecoverPrepareResponse `json:"preview,omitempty"`
+		}
+		if err := json.Unmarshal(raw, &stale); err == nil && stale.Preview != nil {
+			fmt.Fprintln(out, "The server or local conflict set changed since the preview:")
+			if len(stale.Preview.Conflicts) > 0 {
+				printRecoveryConflicts(out, *stale.Preview)
+			} else {
+				fmt.Fprintln(out, "Updated preview: no conflicting local changes remain.")
+			}
+			msg := strings.TrimSpace(stale.Error)
+			if msg == "" {
+				msg = "recovery preview is stale"
+			}
+			return fmt.Errorf("sync recovery aborted: %s (recovery hold remains active)", msg)
+		}
+		return fmt.Errorf("sync recovery aborted: %s (recovery hold remains active)", extractDaemonErrorMessage(bytes.NewReader(raw)))
 	default:
 		return fmt.Errorf("sync recovery failed: %s", extractDaemonErrorMessage(recResp.Body))
 	}
@@ -299,9 +367,17 @@ func printRecoveryConflicts(out io.Writer, preview generated.SyncRecoverPrepareR
 		location := formatRecoveryConflictLocation(c)
 		switch c.Kind {
 		case generated.Close:
-			fmt.Fprintf(out, "  - %s: local close (server is open)\n", location)
+			if c.ServerClosed != nil && !*c.ServerClosed {
+				fmt.Fprintf(out, "  - %s: local close (server is open)\n", location)
+			} else {
+				fmt.Fprintf(out, "  - %s: local close (server replaced this review attempt)\n", location)
+			}
 		case generated.Reopen:
-			fmt.Fprintf(out, "  - %s: local reopen (server is closed)\n", location)
+			if c.ServerClosed != nil && *c.ServerClosed {
+				fmt.Fprintf(out, "  - %s: local reopen (server is closed)\n", location)
+			} else {
+				fmt.Fprintf(out, "  - %s: local reopen (server replaced this review attempt)\n", location)
+			}
 		case generated.Rerun:
 			localStatus := "unknown"
 			if c.LocalStatus != nil && *c.LocalStatus != "" {
@@ -311,7 +387,19 @@ func printRecoveryConflicts(out io.Writer, preview generated.SyncRecoverPrepareR
 			if c.ServerStatus != nil && *c.ServerStatus != "" {
 				serverStatus = *c.ServerStatus
 			}
-			fmt.Fprintf(out, "  - %s: local rerun (%s; server has older attempt: %s)\n", location, localStatus, serverStatus)
+			relation := "different attempt"
+			if c.LocalEnqueuedAt != nil && c.ServerEnqueuedAt != nil {
+				localAt, errL := time.Parse(time.RFC3339Nano, *c.LocalEnqueuedAt)
+				serverAt, errS := time.Parse(time.RFC3339Nano, *c.ServerEnqueuedAt)
+				if errL == nil && errS == nil {
+					if localAt.After(serverAt) {
+						relation = "older attempt"
+					} else if localAt.Before(serverAt) {
+						relation = "newer attempt"
+					}
+				}
+			}
+			fmt.Fprintf(out, "  - %s: local rerun (%s; server has %s: %s)\n", location, localStatus, relation, serverStatus)
 		default:
 			fmt.Fprintf(out, "  - %s: local %s\n", location, c.Kind)
 		}

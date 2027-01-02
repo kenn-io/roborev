@@ -4,6 +4,7 @@ package pgsync
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -383,4 +384,172 @@ func TestIntegration_RecoveryPreviewConflictsBindingAndInterruption(t *testing.T
 	env.assertPgCount("review_jobs", 5)
 	env.assertPgCount("reviews", 5)
 	env.assertPgCount("responses", 1)
+}
+
+func TestIntegration_RecoveryListsOlderUnpublishedRerunAndUsesSingleSnapshot(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	repoIdentity := "https://example.com/org/recovery-snapshot.git"
+	repoDir := t.TempDir()
+
+	livePath := filepath.Join(env.TmpDir, "snap-live.db")
+	backupPath := filepath.Join(env.TmpDir, "snap-backup.db")
+
+	dbA, err := storage.Open(livePath)
+	require.NoError(t, err)
+	repoA, err := dbA.GetOrCreateRepo(repoDir, repoIdentity)
+	require.NoError(t, err)
+
+	makeDoneJob := func(ref string) (*storage.ReviewJob, *storage.Review) {
+		j, err := dbA.EnqueueJob(storage.EnqueueOpts{RepoID: repoA.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		_, err = dbA.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, j.ID)
+		require.NoError(t, err)
+		require.NoError(t, testutil.CompleteReviewFixture(dbA, j.ID, "test", "prompt "+ref, "output "+ref))
+		rev, err := dbA.GetReviewByJobID(j.ID)
+		require.NoError(t, err)
+		return j, rev
+	}
+
+	jobOlder, _ := makeDoneJob("older1111111")
+	_, revSnap := makeDoneJob("snap22222222")
+	require.NoError(t, dbA.MarkReviewClosed(revSnap.ID, true))
+
+	workerA := NewSyncWorker(dbA, config.SyncConfig{})
+	workerA.pgPool = env.Pool
+	require.NoError(t, workerA.doSync(ctx))
+
+	require.NoError(t, dbA.Close())
+	copySQLiteFile(t, livePath, backupPath)
+
+	// Part 1: Machine A restores backup, reruns jobOlder locally at T1 (unpublished),
+	// while Machine B reruns jobOlder LATER at T2 > T1 on PostgreSQL.
+	restoredDB, err := storage.Open(backupPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { restoredDB.Close() })
+
+	require.NoError(t, restoredDB.ReenqueueJob(jobOlder.ID, storage.ReenqueueOpts{}))
+	t1 := time.Now().UTC().Add(1 * time.Minute)
+	_, err = restoredDB.ExecContext(ctx, `UPDATE review_jobs SET enqueued_at = ?, updated_at = ?, synced_at = NULL WHERE id = ?`,
+		t1.Format(time.RFC3339Nano), t1.Format(time.RFC3339Nano), jobOlder.ID)
+	require.NoError(t, err)
+
+	// Machine B publishes a strictly newer rerun of jobOlder (T2 > T1) to PG.
+	t2 := t1.Add(1 * time.Minute)
+	peerMachineID := uuid.New()
+	_, err = env.Pool.pool.Exec(ctx, `
+		UPDATE review_jobs
+		SET enqueued_at = $1, source_machine_id = $2, status = 'done', updated_at = NOW()
+		WHERE uuid = $3
+	`, t2, peerMachineID, *jobOlder.UUID)
+	require.NoError(t, err)
+
+	// Machine A also has a local unsynced close on revSnap that currently matches PG (closed=true).
+	require.NoError(t, restoredDB.MarkReviewClosed(revSnap.ID, true))
+	require.NoError(t, restoredDB.SetSyncRecoveryHold(ctx, true))
+
+	worker := NewSyncWorker(restoredDB, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	worker.running = true
+
+	preview, err := worker.PrepareRecovery(ctx)
+	require.NoError(t, err)
+	require.Len(t, preview.Conflicts, 1, "older unpublished local rerun must be listed when another machine reran later")
+	assert.Equal(t, RecoveryConflictRerun, preview.Conflicts[0].Kind)
+	assert.Equal(t, *jobOlder.UUID, preview.Conflicts[0].JobUUID)
+
+	// Part 2: Machine B reopens revSnap on PG BETWEEN PrepareRecovery and RecoverNowWithOptions.
+	// Recovery must refuse to proceed and return the updated preview showing revSnap.
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE reviews SET closed = false, updated_at = NOW() WHERE uuid = $1`, revSnap.UUID)
+	require.NoError(t, err)
+
+	_, err = worker.RecoverNowWithOptions(ctx, RecoverOptions{
+		TargetDatabaseID: preview.TargetDatabaseID,
+		PreviewDigest:    preview.PreviewDigest,
+	}, nil)
+	var staleErr *RecoveryPreviewStaleError
+	require.ErrorAs(t, err, &staleErr)
+	require.NotNil(t, staleErr.Preview)
+	require.Len(t, staleErr.Preview.Conflicts, 2, "stale error preview must include the newly conflicting close")
+	held, err := restoredDB.IsSyncRecoveryHold()
+	require.NoError(t, err)
+	assert.True(t, held, "hold must remain active after stale preview rejection")
+
+	// Part 3: Reset revSnap on PG back to closed=true and re-prepare (only jobOlder conflicts).
+	// Then have Machine B reopen revSnap RIGHT AFTER verification (inside OnVerified, before pull).
+	// Because check and pull share one REPEATABLE READ snapshot, recovery pull must NOT
+	// silently overwrite local revSnap.Closed=true, nor clobber PG's post-check closed=false.
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE reviews SET closed = true, updated_at = NOW() WHERE uuid = $1`, revSnap.UUID)
+	require.NoError(t, err)
+
+	preview2, err := worker.PrepareRecovery(ctx)
+	require.NoError(t, err)
+	require.Len(t, preview2.Conflicts, 1)
+
+	reopenedAfterCheck := false
+	_, err = worker.RecoverNowWithOptions(ctx, RecoverOptions{
+		TargetDatabaseID: preview2.TargetDatabaseID,
+		PreviewDigest:    preview2.PreviewDigest,
+		OnVerified: func() {
+			_, execErr := env.Pool.pool.Exec(ctx, `UPDATE reviews SET closed = false, updated_at = NOW() WHERE uuid = $1`, revSnap.UUID)
+			require.NoError(t, execErr)
+			reopenedAfterCheck = true
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, reopenedAfterCheck)
+
+	var localClosed bool
+	require.NoError(t, restoredDB.QueryRowContext(ctx, `SELECT closed FROM reviews WHERE uuid = ?`, revSnap.UUID).Scan(&localClosed))
+	assert.True(t, localClosed, "recovery pull must read the same snapshot as the check and not silently overwrite local close")
+
+	var pgClosed bool
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT closed FROM reviews WHERE uuid = $1`, revSnap.UUID).Scan(&pgClosed))
+	assert.False(t, pgClosed, "post-pull push must not clobber peer's post-check reopen on PostgreSQL")
+}
+
+func TestIntegration_RecoveryDrainsAll501CommentsBeforeReleasingHold(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	repoIdentity := "https://example.com/org/recovery-501-comments.git"
+	repoDir := t.TempDir()
+
+	dbA := env.openDB("comments-501.db")
+	repoA, err := dbA.GetOrCreateRepo(repoDir, repoIdentity)
+	require.NoError(t, err)
+	job, err := dbA.EnqueueJob(storage.EnqueueOpts{RepoID: repoA.ID, GitRef: "c501", Agent: "test"})
+	require.NoError(t, err)
+	_, err = dbA.ExecContext(ctx, `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(dbA, job.ID, "test", "prompt 501", "output 501"))
+
+	worker := NewSyncWorker(dbA, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	worker.running = true
+	require.NoError(t, worker.doSync(ctx))
+
+	// Add 501 local-only comments (> 500 = maxPushBatches * syncBatchSize).
+	const totalComments = 501
+	for i := range totalComments {
+		_, err := dbA.AddCommentToJob(job.ID, "alice", fmt.Sprintf("comment-%03d", i))
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, dbA.SetSyncRecoveryHold(ctx, true))
+	preview, err := worker.PrepareRecovery(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, preview.Conflicts)
+
+	stats, err := worker.RecoverNowWithOptions(ctx, RecoverOptions{
+		TargetDatabaseID: preview.TargetDatabaseID,
+		PreviewDigest:    preview.PreviewDigest,
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, totalComments, stats.PushedResponses)
+	assert.False(t, stats.UploadsRemaining)
+
+	held, err := dbA.IsSyncRecoveryHold()
+	require.NoError(t, err)
+	assert.False(t, held, "hold must clear only after all 501 comments finish uploading")
+	env.assertPgCount("responses", totalComments)
 }

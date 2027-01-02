@@ -1129,8 +1129,56 @@ func (p *PgPool) upsertExperimentAssignmentsTx(ctx context.Context, assignments 
 	})
 }
 
+type pgQueryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// pgReader executes read-only pull and recovery queries against either the
+// connection pool or a REPEATABLE READ READ ONLY snapshot transaction.
+type pgReader struct {
+	q pgQueryer
+}
+
+func (p *PgPool) reader() pgReader {
+	return pgReader{q: p.pool}
+}
+
+// beginRecoverySnapshot ensures sync_metadata.database_id exists and starts a
+// REPEATABLE READ READ ONLY transaction so preview, verification, and pull
+// observe one consistent PostgreSQL snapshot.
+func (p *PgPool) beginRecoverySnapshot(ctx context.Context) (pgx.Tx, pgReader, error) {
+	if _, err := p.GetDatabaseID(ctx); err != nil {
+		return nil, pgReader{}, fmt.Errorf("ensure PostgreSQL database ID: %w", err)
+	}
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, pgReader{}, fmt.Errorf("begin PostgreSQL recovery snapshot: %w", err)
+	}
+	return tx, pgReader{q: tx}, nil
+}
+
+func (r pgReader) readDatabaseID(ctx context.Context) (uuid.UUID, error) {
+	var id string
+	if err := r.q.QueryRow(ctx, `SELECT value FROM sync_metadata WHERE key = 'database_id'`).Scan(&id); err != nil {
+		return uuid.Nil(), fmt.Errorf("query database_id: %w", err)
+	}
+	parsed, err := uuid.Parse(id) //nolint:forbidigo // sync_metadata TEXT value boundary.
+	if err != nil {
+		return uuid.Nil(), fmt.Errorf("parse database_id: %w", err)
+	}
+	return parsed, nil
+}
+
 func (p *PgPool) PullExperimentDefinitions(ctx context.Context, excludeMachineID uuid.UUID) ([]storage.SyncableExperimentDefinition, error) {
-	rows, err := p.pool.Query(ctx, `
+	return p.reader().PullExperimentDefinitions(ctx, excludeMachineID)
+}
+
+func (r pgReader) PullExperimentDefinitions(ctx context.Context, excludeMachineID uuid.UUID) ([]storage.SyncableExperimentDefinition, error) {
+	rows, err := r.q.Query(ctx, `
 		SELECT experiment_id, definition_hash, definition_json, first_seen_at, source_machine_id
 		FROM experiment_definitions
 		WHERE source_machine_id != $1
@@ -1169,12 +1217,18 @@ const pgPullExperimentAssignmentsQuery = `
 func (p *PgPool) PullExperimentAssignments(
 	ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int,
 ) ([]storage.SyncableExperimentAssignment, string, error) {
+	return p.reader().PullExperimentAssignments(ctx, excludeMachineID, cursor, limit)
+}
+
+func (r pgReader) PullExperimentAssignments(
+	ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int,
+) ([]storage.SyncableExperimentAssignment, string, error) {
 	var cursorTime time.Time
 	var cursorID int64
 	if cursor != "" {
 		cursorTime, cursorID, _ = parseTimestampIDCursor(cursor)
 	}
-	rows, err := p.pool.Query(ctx, pgPullExperimentAssignmentsQuery, excludeMachineID, cursorTime, cursorID, limit)
+	rows, err := r.q.Query(ctx, pgPullExperimentAssignmentsQuery, excludeMachineID, cursorTime, cursorID, limit)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query experiment assignments: %w", err)
 	}
@@ -1325,6 +1379,10 @@ var pgPullJobsQuery = `
 // Cursor format: "updated_at id" (space-separated) or empty for first pull.
 // Returns jobs not from the given machineID (to avoid echo).
 func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int) ([]PulledJob, string, error) {
+	return p.reader().PullJobs(ctx, excludeMachineID, cursor, limit)
+}
+
+func (r pgReader) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int) ([]PulledJob, string, error) {
 	var cursorTime time.Time
 	var cursorID int64
 
@@ -1336,7 +1394,7 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 		}
 	}
 
-	rows, err := p.pool.Query(ctx, pgPullJobsQuery, excludeMachineID, cursorTime, cursorID, limit)
+	rows, err := r.q.Query(ctx, pgPullJobsQuery, excludeMachineID, cursorTime, cursorID, limit)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query jobs: %w", err)
 	}
@@ -1437,6 +1495,10 @@ var pgPullReviewsQuery = `
 // Only fetches reviews for jobs in knownJobUUIDs to avoid cursor advancement past unknown jobs.
 // PostgreSQL retains previous attempts; SQLite stores only the newest review.
 func (p *PgPool) PullReviews(ctx context.Context, excludeMachineID uuid.UUID, knownJobUUIDs map[uuid.UUID]struct{}, cursor string, limit int) ([]PulledReview, string, error) {
+	return p.reader().PullReviews(ctx, excludeMachineID, knownJobUUIDs, cursor, limit)
+}
+
+func (r pgReader) PullReviews(ctx context.Context, excludeMachineID uuid.UUID, knownJobUUIDs map[uuid.UUID]struct{}, cursor string, limit int) ([]PulledReview, string, error) {
 	var cursorTime time.Time
 	var cursorID int64
 
@@ -1458,7 +1520,7 @@ func (p *PgPool) PullReviews(ctx context.Context, excludeMachineID uuid.UUID, kn
 	for {
 		// Include this machine's edits to imported jobs. Pulling a repaired
 		// parent can retire its old local review before this phase restores it.
-		rows, err := p.pool.Query(ctx, pgPullReviewsQuery, excludeMachineID, cursorTime, cursorID, limit)
+		rows, err := r.q.Query(ctx, pgPullReviewsQuery, excludeMachineID, cursorTime, cursorID, limit)
 		if err != nil {
 			return nil, cursor, fmt.Errorf("query reviews: %w", err)
 		}
@@ -1530,6 +1592,10 @@ const pgPullResponsesQuery = `
 // PullResponses fetches responses from PostgreSQL inserted after the given cursor.
 // Cursor format: "inserted_at id" (space-separated) or empty for first pull.
 func (p *PgPool) PullResponses(ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int) ([]PulledResponse, string, error) {
+	return p.reader().PullResponses(ctx, excludeMachineID, cursor, limit)
+}
+
+func (r pgReader) PullResponses(ctx context.Context, excludeMachineID uuid.UUID, cursor string, limit int) ([]PulledResponse, string, error) {
 	var cursorTime time.Time
 	var cursorID int64
 	if cursor != "" {
@@ -1540,7 +1606,7 @@ func (p *PgPool) PullResponses(ctx context.Context, excludeMachineID uuid.UUID, 
 		}
 	}
 
-	rows, err := p.pool.Query(ctx, pgPullResponsesQuery, excludeMachineID, cursorTime, cursorID, limit)
+	rows, err := r.q.Query(ctx, pgPullResponsesQuery, excludeMachineID, cursorTime, cursorID, limit)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query responses: %w", err)
 	}

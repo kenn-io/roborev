@@ -5,14 +5,18 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/version"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -206,4 +210,83 @@ func TestSyncRecoverHelpWarnsAboutDeletedRepos(t *testing.T) {
 	cmd.SetArgs([]string{"--help"})
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, buf.String(), "deleted")
+	assert.Contains(t, buf.String(), "Older roborev versions ignore the recovery hold")
+}
+
+func TestSyncRecoverShowsUpdatedPreviewAndAbortsWhenServerChanges(t *testing.T) {
+	clitest.DaemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sync/recover/prepare":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"already_held":true,"target_database_id":"11111111-1111-1111-1111-111111111111","preview_digest":"old-digest","conflicts":[]}`)
+		case "/api/sync/recover":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = fmt.Fprint(w, `{"error":"recovery preview is stale","preview":{"already_held":true,"target_database_id":"11111111-1111-1111-1111-111111111111","preview_digest":"new-digest","conflicts":[{"kind":"close","job_id":42,"job_uuid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","repo_name":"demo","git_ref":"abc123","local_closed":true,"server_closed":false}]}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	cmd := syncRecoverCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "recovery preview is stale")
+	assert.Contains(t, out.String(), "changed since the preview")
+	assert.Contains(t, out.String(), "job #42")
+	assert.Contains(t, out.String(), "local close (server is open)")
+}
+
+func TestSyncRecoverRefusesOlderOrMultipleLocalDaemons(t *testing.T) {
+	origServerAddr, origParsed := lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint
+	origList := lifecycle.ListAllRuntimes
+	origStale := lifecycle.RuntimeStale
+	origProbe := lifecycle.ProbeDaemonForEnsure
+	t.Cleanup(func() {
+		lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = origServerAddr, origParsed
+		lifecycle.ListAllRuntimes = origList
+		lifecycle.RuntimeStale = origStale
+		lifecycle.ProbeDaemonForEnsure = origProbe
+	})
+	lifecycle.ServerAddr, lifecycle.ParsedServerEndpoint = "", nil
+	lifecycle.RuntimeStale = func(*daemonapi.RuntimeInfo) bool { return false }
+
+	t.Run("older daemon refused before connecting", func(t *testing.T) {
+		lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+			return []*daemonapi.RuntimeInfo{{PID: os.Getpid(), Network: "tcp", Address: "127.0.0.1:1", Version: "v0.0.1-old"}}, nil
+		}
+		lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+			return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: "v0.0.1-old"}, nil
+		}
+
+		cmd := syncRecoverCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "older or mismatched")
+		assert.Contains(t, err.Error(), "ignore the recovery hold")
+		assert.Contains(t, out.String(), "older roborev versions ignore the recovery hold")
+	})
+
+	t.Run("multiple daemons refused before connecting", func(t *testing.T) {
+		lifecycle.ListAllRuntimes = func() ([]*daemonapi.RuntimeInfo, error) {
+			return []*daemonapi.RuntimeInfo{
+				{PID: os.Getpid(), Network: "tcp", Address: "127.0.0.1:1", Version: version.Version},
+				{PID: os.Getpid() + 1, Network: "tcp", Address: "127.0.0.1:2", Version: version.Version},
+			}, nil
+		}
+		lifecycle.ProbeDaemonForEnsure = func(daemonapi.DaemonEndpoint, time.Duration) (*daemonapi.PingInfo, error) {
+			return &daemonapi.PingInfo{OK: true, Service: "roborev", Version: version.Version}, nil
+		}
+
+		cmd := syncRecoverCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "running roborev daemons")
+	})
 }

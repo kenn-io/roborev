@@ -210,6 +210,12 @@ func (s *Server) humaSyncRecoverPrepare(
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("prepare sync recovery (recovery hold remains active): %v", err))
 	}
 
+	return &daemonapi.SyncRecoverPrepareOutput{
+		Body: recoveryPreviewToAPI(alreadyHeld, preview),
+	}, nil
+}
+
+func recoveryPreviewToAPI(alreadyHeld bool, preview *pgsync.RecoveryPreview) daemonapi.SyncRecoverPrepareResponse {
 	conflicts := make([]daemonapi.SyncRecoveryConflict, 0, len(preview.Conflicts))
 	for _, c := range preview.Conflicts {
 		item := daemonapi.SyncRecoveryConflict{
@@ -234,15 +240,35 @@ func (s *Server) humaSyncRecoverPrepare(
 		}
 		conflicts = append(conflicts, item)
 	}
+	return daemonapi.SyncRecoverPrepareResponse{
+		AlreadyHeld:      alreadyHeld,
+		TargetDatabaseID: preview.TargetDatabaseID.String(), //nolint:forbidigo // HTTP JSON wire field
+		PreviewDigest:    preview.PreviewDigest,
+		Conflicts:        conflicts,
+	}
+}
 
-	return &daemonapi.SyncRecoverPrepareOutput{
-		Body: daemonapi.SyncRecoverPrepareResponse{
-			AlreadyHeld:      alreadyHeld,
-			TargetDatabaseID: preview.TargetDatabaseID.String(), //nolint:forbidigo // HTTP JSON wire field
-			PreviewDigest:    preview.PreviewDigest,
-			Conflicts:        conflicts,
-		},
-	}, nil
+func writeSyncRecoverError(hctx huma.Context, err error) {
+	if staleErr, ok := errors.AsType[*pgsync.RecoveryPreviewStaleError](err); ok {
+		payload := map[string]any{
+			"error": "recovery preview is stale (database or server/local conflicts changed); review the updated preview and re-run 'roborev sync recover'",
+		}
+		if staleErr.Preview != nil {
+			payload["preview"] = recoveryPreviewToAPI(true, staleErr.Preview)
+		}
+		writeHumaJSON(hctx, http.StatusConflict, payload)
+		return
+	}
+	status := http.StatusInternalServerError
+	msg := err.Error()
+	if errors.Is(err, pgsync.ErrRecoveryPreviewStale) {
+		status = http.StatusConflict
+		msg = "recovery preview is stale (database or server/local conflicts changed); re-run 'roborev sync recover'"
+	} else if errors.Is(err, pgsync.ErrRecoveryHoldNotActive) {
+		status = http.StatusConflict
+		msg = "sync recovery hold is not active; run prepare first"
+	}
+	writeHumaJSON(hctx, status, daemonapi.ErrorResponse{Error: msg})
 }
 
 func (s *Server) humaSyncRecover(
@@ -364,16 +390,7 @@ func (s *Server) humaSyncRecover(
 				})
 			if err != nil {
 				if !streamStarted {
-					status := http.StatusInternalServerError
-					msg := err.Error()
-					if errors.Is(err, pgsync.ErrRecoveryPreviewStale) {
-						status = http.StatusConflict
-						msg = "recovery preview is stale (database or local conflicts changed); re-run 'roborev sync recover'"
-					} else if errors.Is(err, pgsync.ErrRecoveryHoldNotActive) {
-						status = http.StatusConflict
-						msg = "sync recovery hold is not active; run prepare first"
-					}
-					writeHumaJSON(hctx, status, daemonapi.ErrorResponse{Error: msg})
+					writeSyncRecoverError(hctx, err)
 					return
 				}
 				writeHumaNDJSON(writer, map[string]any{
@@ -394,16 +411,7 @@ func (s *Server) humaSyncRecover(
 			PreviewDigest:    input.Body.PreviewDigest,
 		}, nil)
 		if err != nil {
-			status := http.StatusInternalServerError
-			msg := err.Error()
-			if errors.Is(err, pgsync.ErrRecoveryPreviewStale) {
-				status = http.StatusConflict
-				msg = "recovery preview is stale (database or local conflicts changed); re-run 'roborev sync recover'"
-			} else if errors.Is(err, pgsync.ErrRecoveryHoldNotActive) {
-				status = http.StatusConflict
-				msg = "sync recovery hold is not active; run prepare first"
-			}
-			writeHumaJSON(hctx, status, daemonapi.ErrorResponse{Error: msg})
+			writeSyncRecoverError(hctx, err)
 			return
 		}
 		releaseAfterSuccess()
@@ -424,6 +432,13 @@ func (s *Server) humaSyncRecoverClearHold(
 		return nil, huma.Error500InternalServerError("check sync recovery hold", err)
 	}
 	wasHeldGate := s.recoveryHoldGate.isHeld()
+	if !wasHeldDB && !wasHeldGate {
+		return &daemonapi.SyncRecoverClearHoldOutput{
+			Body: daemonapi.SyncRecoverClearHoldResponse{
+				Cleared: false,
+			},
+		}, nil
+	}
 
 	if err := s.db.ResetStaleJobs(); err != nil {
 		log.Printf("Warning: failed to reset stale jobs while clearing sync recovery hold: %v", err)
@@ -438,7 +453,7 @@ func (s *Server) humaSyncRecoverClearHold(
 
 	return &daemonapi.SyncRecoverClearHoldOutput{
 		Body: daemonapi.SyncRecoverClearHoldResponse{
-			Cleared: wasHeldDB || wasHeldGate,
+			Cleared: true,
 		},
 	}, nil
 }

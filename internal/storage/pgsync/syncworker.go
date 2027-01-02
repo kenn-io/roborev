@@ -636,15 +636,16 @@ func (w *SyncWorker) ensureConnectedForManualSync(parent context.Context, trigge
 func (w *SyncWorker) runManualPushBatches(
 	ctx context.Context, pool *PgPool, parent context.Context, stats *SyncStats, progressFn func(SyncProgress) bool, allowDuringHold bool,
 ) (bool, error) {
-	// Push local changes (limited batches to ensure pull still runs)
-	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
-	// if new jobs keep arriving during sync.
+	// Ordinary manual sync caps at 20 batches (500 items at 25/batch) to ensure
+	// pull still runs even when new jobs keep arriving. Backup recovery runs
+	// under sync_recovery_hold (no new writes arrive) and must drain every batch
+	// before releasing the hold.
 	batchNum := 0
 	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
 	resumedComments := cur.comment != 0
 	w.resumeComments = 0
 	batchLimit := maxPushBatches
-	for batchNum < batchLimit {
+	for allowDuringHold || batchNum < batchLimit {
 		if !allowDuringHold {
 			if held, err := w.isRecoveryHold(); err != nil {
 				return false, fmt.Errorf("check recovery hold: %w", err)
@@ -680,7 +681,7 @@ func (w *SyncWorker) runManualPushBatches(
 			break
 		}
 		batchNum++
-		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
+		if !allowDuringHold && batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
 			// Give comments a bounded scan even when jobs fill the push budget.
 			cur.commentsStarted = true
 			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
@@ -723,11 +724,11 @@ func (w *SyncWorker) runManualPushBatches(
 		if err != nil {
 			return false, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		if batchNum >= maxPushBatches && stats.UploadsRemaining {
+		if !allowDuringHold && batchNum >= maxPushBatches && stats.UploadsRemaining {
 			w.resumeComments = cur.comment
 		}
 	}
-	if batchNum == batchLimit {
+	if !allowDuringHold && batchNum == batchLimit {
 		log.Printf("Sync: reached max push batches (%d), proceeding to pull", batchLimit)
 	}
 	return true, nil
@@ -1676,6 +1677,10 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 }
 
 func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, recover bool) (pushPullStats, error) {
+	return w.pullChangesWithReader(ctx, pool.reader(), recover)
+}
+
+func (w *SyncWorker) pullChangesWithReader(ctx context.Context, reader pgReader, recover bool) (pushPullStats, error) {
 	stats := pushPullStats{}
 
 	machineID, err := w.db.GetMachineID()
@@ -1692,7 +1697,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 		respCursors = zeroCursors
 	}
 
-	definitions, err := pool.PullExperimentDefinitions(ctx, excludeMachineID)
+	definitions, err := reader.PullExperimentDefinitions(ctx, excludeMachineID)
 	if err != nil {
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
@@ -1722,7 +1727,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 	session.recovery = recover
 
 	if !w.sourcesChecked {
-		if err := w.recoverPlaceholderSources(ctx, pool, session); err != nil {
+		if err := w.recoverPlaceholderSources(ctx, reader, session); err != nil {
 			return stats, fmt.Errorf("recover synced repository identities: %w", err)
 		}
 		w.sourcesChecked = true
@@ -1730,7 +1735,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastJobCursor, "jobs", jobCursors,
 		func(cursor string) ([]PulledJob, string, error) {
-			return pool.PullJobs(ctx, excludeMachineID, cursor, pullPageSize)
+			return reader.PullJobs(ctx, excludeMachineID, cursor, pullPageSize)
 		},
 		func(j PulledJob) error {
 			changed, err := w.pullJobWithChanged(ctx, session, j)
@@ -1747,7 +1752,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastExperimentAssignmentCursor, "experiment assignments", jobCursors,
 		func(cursor string) ([]storage.SyncableExperimentAssignment, string, error) {
-			return pool.PullExperimentAssignments(ctx, excludeMachineID, cursor, pullPageSize)
+			return reader.PullExperimentAssignments(ctx, excludeMachineID, cursor, pullPageSize)
 		},
 		func(assignment storage.SyncableExperimentAssignment) error {
 			if _, conflicted := conflictingDefs[assignment.ExperimentID]; conflicted {
@@ -1782,7 +1787,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 	}
 	if err := pullCursorPages(ctx, w, session, SyncStateLastReviewCursor, "reviews", jobCursors,
 		func(cursor string) ([]PulledReview, string, error) {
-			return pool.PullReviews(ctx, excludeMachineID, knownJobUUIDs, cursor, pullPageSize)
+			return reader.PullReviews(ctx, excludeMachineID, knownJobUUIDs, cursor, pullPageSize)
 		},
 		func(r PulledReview) error {
 			changed, err := w.pullReviewWithChanged(ctx, session, r)
@@ -1799,7 +1804,7 @@ func (w *SyncWorker) pullChangesWithOptions(ctx context.Context, pool *PgPool, r
 
 	if err := pullCursorPages(ctx, w, session, SyncStateLastResponseID, "responses", respCursors,
 		func(cursor string) ([]PulledResponse, string, error) {
-			return pool.PullResponses(ctx, excludeMachineID, cursor, pullPageSize)
+			return reader.PullResponses(ctx, excludeMachineID, cursor, pullPageSize)
 		},
 		func(r PulledResponse) error {
 			changed, err := w.pullResponseWithChanged(ctx, session, r)
@@ -1959,7 +1964,7 @@ func formatTimestampIDCursor(cursorTime time.Time, cursorID int64) string {
 // Older clients discarded the source on placeholder creation. These jobs may
 // already be behind the pull cursor. Read only the missing metadata once per
 // worker, before incremental sync takes over.
-func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool, s *pullSession) error {
+func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, reader pgReader, s *pullSession) error {
 	rows, err := w.db.QueryContext(ctx, `SELECT identity FROM repos
 		WHERE `+placeholderSQL+` AND identity_source = ''`)
 	if err != nil {
@@ -1978,7 +1983,7 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 		return err
 	}
 
-	remote, err := pool.pool.Query(ctx, `SELECT r.identity, MIN(j.repo_identity_source)
+	remote, err := reader.q.Query(ctx, `SELECT r.identity, MIN(j.repo_identity_source)
 		FROM repos r JOIN review_jobs j ON j.repo_id = r.id
 		WHERE r.identity = ANY($1) AND j.repo_identity_source IN ('remote', 'explicit')
 		GROUP BY r.identity HAVING COUNT(DISTINCT j.repo_identity_source) = 1`, missing)

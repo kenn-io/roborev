@@ -29,18 +29,20 @@ const (
 // RecoveryConflict describes one local close, reopen, or rerun that backup
 // recovery will overwrite when pulling from PostgreSQL.
 type RecoveryConflict struct {
-	Kind             RecoveryConflictKind
-	JobID            int64
-	JobUUID          uuid.UUID
-	ReviewUUID       *uuid.UUID
-	RepoName         string
-	GitRef           string
-	LocalClosed      *bool
-	ServerClosed     *bool
-	LocalStatus      string
-	ServerStatus     string
-	LocalEnqueuedAt  *time.Time
-	ServerEnqueuedAt *time.Time
+	Kind                  RecoveryConflictKind
+	JobID                 int64
+	JobUUID               uuid.UUID
+	ReviewUUID            *uuid.UUID
+	ServerReviewUUID      *uuid.UUID
+	ServerSourceMachineID uuid.UUID
+	RepoName              string
+	GitRef                string
+	LocalClosed           *bool
+	ServerClosed          *bool
+	LocalStatus           string
+	ServerStatus          string
+	LocalEnqueuedAt       *time.Time
+	ServerEnqueuedAt      *time.Time
 }
 
 // RecoveryPreview summarizes the target database and exact local conflicts
@@ -57,7 +59,8 @@ type RecoverOptions struct {
 	TargetDatabaseID uuid.UUID
 	PreviewDigest    string
 	// OnVerified runs after hold, target database ID, and preview digest have
-	// been verified under syncMu and right before pulling from PostgreSQL.
+	// been verified inside the recovery snapshot transaction and right before
+	// pulling from that same snapshot.
 	OnVerified func()
 }
 
@@ -65,21 +68,39 @@ type RecoverOptions struct {
 // of conflicting local edits changed since the preview was prepared.
 var ErrRecoveryPreviewStale = errors.New("recovery preview is stale")
 
+// RecoveryPreviewStaleError carries the updated preview from the snapshot that
+// rejected confirmation so callers can display the new conflict set without
+// proceeding.
+type RecoveryPreviewStaleError struct {
+	Preview *RecoveryPreview
+}
+
+func (e *RecoveryPreviewStaleError) Error() string {
+	return ErrRecoveryPreviewStale.Error()
+}
+
+func (e *RecoveryPreviewStaleError) Unwrap() error {
+	return ErrRecoveryPreviewStale
+}
+
 // ErrRecoveryHoldNotActive reports that backup recovery was invoked without
 // an active sync_recovery_hold.
 var ErrRecoveryHoldNotActive = errors.New("sync recovery hold is not active")
 
 type pgRecoveryJobState struct {
-	EnqueuedAt      time.Time
-	SourceMachineID uuid.UUID
-	Status          string
+	EnqueuedAt          time.Time
+	SourceMachineID     uuid.UUID
+	Status              string
+	CurrentReviewUUID   *uuid.UUID
+	CurrentReviewClosed *bool
 }
 
 const recoveryLookupChunkSize = 500
 
-// LookupJobsForRecoveryPreview fetches the current attempt identity and status
-// for the given job UUIDs from PostgreSQL.
-func (p *PgPool) LookupJobsForRecoveryPreview(ctx context.Context, uuids []uuid.UUID) (map[uuid.UUID]pgRecoveryJobState, error) {
+// lookupJobsForRecoveryPreview fetches the current attempt identity, status,
+// and canonical review UUID/closed state for the given job UUIDs from one
+// PostgreSQL snapshot reader.
+func (r pgReader) lookupJobsForRecoveryPreview(ctx context.Context, uuids []uuid.UUID) (map[uuid.UUID]pgRecoveryJobState, error) {
 	result := make(map[uuid.UUID]pgRecoveryJobState, len(uuids))
 	for start := 0; start < len(uuids); start += recoveryLookupChunkSize {
 		end := min(start+recoveryLookupChunkSize, len(uuids))
@@ -87,10 +108,21 @@ func (p *PgPool) LookupJobsForRecoveryPreview(ctx context.Context, uuids []uuid.
 		for i, id := range uuids[start:end] {
 			chunk[i] = id.String() //nolint:forbidigo // pgx text[] cast to uuid[]
 		}
-		rows, err := p.pool.Query(ctx, `
-			SELECT uuid, enqueued_at, source_machine_id, status
-			FROM review_jobs
-			WHERE uuid = ANY($1::uuid[])
+		rows, err := r.q.Query(ctx, `
+			SELECT
+				j.uuid, j.enqueued_at, j.source_machine_id, j.status,
+				rv.uuid, rv.closed
+			FROM review_jobs j
+			LEFT JOIN LATERAL (
+				SELECT rev.uuid, rev.closed
+				FROM reviews rev
+				WHERE rev.job_uuid = j.uuid
+				  AND rev.job_enqueued_at = j.enqueued_at
+				  AND rev.job_source_machine_id = j.source_machine_id
+				ORDER BY rev.created_at DESC, rev.id DESC
+				LIMIT 1
+			) rv ON TRUE
+			WHERE j.uuid = ANY($1::uuid[])
 		`, chunk)
 		if err != nil {
 			return nil, fmt.Errorf("lookup server jobs for recovery preview: %w", err)
@@ -99,55 +131,23 @@ func (p *PgPool) LookupJobsForRecoveryPreview(ctx context.Context, uuids []uuid.
 			var id, sourceMachineID uuid.UUID
 			var enqueuedAt time.Time
 			var status string
-			if err := rows.Scan(&id, &enqueuedAt, &sourceMachineID, &status); err != nil {
+			var reviewUUID *uuid.UUID
+			var reviewClosed *bool
+			if err := rows.Scan(&id, &enqueuedAt, &sourceMachineID, &status, &reviewUUID, &reviewClosed); err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("scan server job for recovery preview: %w", err)
 			}
 			result[id] = pgRecoveryJobState{
-				EnqueuedAt:      enqueuedAt.UTC(),
-				SourceMachineID: sourceMachineID,
-				Status:          status,
+				EnqueuedAt:          enqueuedAt.UTC(),
+				SourceMachineID:     sourceMachineID,
+				Status:              status,
+				CurrentReviewUUID:   reviewUUID,
+				CurrentReviewClosed: reviewClosed,
 			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("iterate server jobs for recovery preview: %w", err)
-		}
-		rows.Close()
-	}
-	return result, nil
-}
-
-// LookupReviewsForRecoveryPreview fetches the current closed flag for the
-// given review UUIDs from PostgreSQL.
-func (p *PgPool) LookupReviewsForRecoveryPreview(ctx context.Context, uuids []uuid.UUID) (map[uuid.UUID]bool, error) {
-	result := make(map[uuid.UUID]bool, len(uuids))
-	for start := 0; start < len(uuids); start += recoveryLookupChunkSize {
-		end := min(start+recoveryLookupChunkSize, len(uuids))
-		chunk := make([]string, end-start)
-		for i, id := range uuids[start:end] {
-			chunk[i] = id.String() //nolint:forbidigo // pgx text[] cast to uuid[]
-		}
-		rows, err := p.pool.Query(ctx, `
-			SELECT uuid, closed
-			FROM reviews
-			WHERE uuid = ANY($1::uuid[])
-		`, chunk)
-		if err != nil {
-			return nil, fmt.Errorf("lookup server reviews for recovery preview: %w", err)
-		}
-		for rows.Next() {
-			var id uuid.UUID
-			var closed bool
-			if err := rows.Scan(&id, &closed); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan server review for recovery preview: %w", err)
-			}
-			result[id] = closed
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("iterate server reviews for recovery preview: %w", err)
 		}
 		rows.Close()
 	}
@@ -168,7 +168,7 @@ func ComputeRecoveryPreviewDigest(targetDBID uuid.UUID, conflicts []RecoveryConf
 		h.Write([]byte(s))
 		h.Write([]byte{';'})
 	}
-	writeField("v1")
+	writeField("v2")
 	writeField(targetDBID.String()) //nolint:forbidigo // canonical UUID digest input
 	writeField(strconv.Itoa(len(sorted)))
 	for _, c := range sorted {
@@ -176,6 +176,16 @@ func ComputeRecoveryPreviewDigest(targetDBID uuid.UUID, conflicts []RecoveryConf
 		writeField(c.JobUUID.String()) //nolint:forbidigo // canonical UUID digest input
 		if c.ReviewUUID != nil {
 			writeField(c.ReviewUUID.String()) //nolint:forbidigo // canonical UUID digest input
+		} else {
+			writeField("")
+		}
+		if c.ServerReviewUUID != nil {
+			writeField(c.ServerReviewUUID.String()) //nolint:forbidigo // canonical UUID digest input
+		} else {
+			writeField("")
+		}
+		if c.ServerSourceMachineID != uuid.Nil() {
+			writeField(c.ServerSourceMachineID.String()) //nolint:forbidigo // canonical UUID digest input
 		} else {
 			writeField("")
 		}
@@ -337,7 +347,8 @@ func queryLocalReviewCloseCandidates(ctx context.Context, db *storage.DB, machin
 }
 
 // PreviewRecoveryConflicts compares local unsynced closes, reopens, and reruns
-// against PostgreSQL and returns only changes that backup recovery will lose.
+// against one REPEATABLE READ PostgreSQL snapshot and returns every local edit
+// that backup recovery will replace (including older unpublished attempts).
 // Comments and local-only rows survive recovery and are excluded.
 func PreviewRecoveryConflicts(ctx context.Context, db *storage.DB, pool *PgPool) (*RecoveryPreview, error) {
 	if db == nil {
@@ -346,7 +357,16 @@ func PreviewRecoveryConflicts(ctx context.Context, db *storage.DB, pool *PgPool)
 	if pool == nil {
 		return nil, fmt.Errorf("not connected to PostgreSQL")
 	}
-	targetDBID, err := pool.GetDatabaseID(ctx)
+	tx, reader, err := pool.beginRecoverySnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return previewRecoveryConflictsWithReader(ctx, db, reader)
+}
+
+func previewRecoveryConflictsWithReader(ctx context.Context, db *storage.DB, reader pgReader) (*RecoveryPreview, error) {
+	targetDBID, err := reader.readDatabaseID(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get PostgreSQL database ID: %w", err)
 	}
@@ -364,89 +384,101 @@ func PreviewRecoveryConflicts(ctx context.Context, db *storage.DB, pool *PgPool)
 		return nil, err
 	}
 
-	conflicts := make([]RecoveryConflict, 0)
-	rerunJobs := make(map[uuid.UUID]struct{})
-
-	if len(jobCandidates) > 0 {
-		uuids := make([]uuid.UUID, len(jobCandidates))
-		for i, c := range jobCandidates {
-			uuids[i] = c.JobUUID
+	allJobUUIDs := make([]uuid.UUID, 0, len(jobCandidates)+len(reviewCandidates))
+	seenJobUUIDs := make(map[uuid.UUID]struct{}, len(jobCandidates)+len(reviewCandidates))
+	for _, c := range jobCandidates {
+		if _, ok := seenJobUUIDs[c.JobUUID]; !ok {
+			seenJobUUIDs[c.JobUUID] = struct{}{}
+			allJobUUIDs = append(allJobUUIDs, c.JobUUID)
 		}
-		pgJobs, err := pool.LookupJobsForRecoveryPreview(ctx, uuids)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range jobCandidates {
-			pgJob, ok := pgJobs[c.JobUUID]
-			if !ok {
-				// Local-only job: survives recovery and is pushed afterward.
-				continue
-			}
-			// Only a strictly newer local attempt is a local rerun that recovery
-			// will lose; an older or equal attempt is stale backup state catching up.
-			if compareJobAttempts(c.EnqueuedAt, c.SourceMachineID, pgJob.EnqueuedAt, pgJob.SourceMachineID) > 0 {
-				localAt := c.EnqueuedAt
-				serverAt := pgJob.EnqueuedAt
-				conflicts = append(conflicts, RecoveryConflict{
-					Kind:             RecoveryConflictRerun,
-					JobID:            c.JobID,
-					JobUUID:          c.JobUUID,
-					RepoName:         c.RepoName,
-					GitRef:           c.GitRef,
-					LocalStatus:      c.Status,
-					ServerStatus:     pgJob.Status,
-					LocalEnqueuedAt:  &localAt,
-					ServerEnqueuedAt: &serverAt,
-				})
-				rerunJobs[c.JobUUID] = struct{}{}
-			}
+	}
+	for _, c := range reviewCandidates {
+		if _, ok := seenJobUUIDs[c.JobUUID]; !ok {
+			seenJobUUIDs[c.JobUUID] = struct{}{}
+			allJobUUIDs = append(allJobUUIDs, c.JobUUID)
 		}
 	}
 
-	if len(reviewCandidates) > 0 {
-		uuids := make([]uuid.UUID, 0, len(reviewCandidates))
-		for _, c := range reviewCandidates {
-			if _, isRerun := rerunJobs[c.JobUUID]; isRerun {
-				continue
-			}
-			uuids = append(uuids, c.ReviewUUID)
+	var pgJobs map[uuid.UUID]pgRecoveryJobState
+	if len(allJobUUIDs) > 0 {
+		pgJobs, err = reader.lookupJobsForRecoveryPreview(ctx, allJobUUIDs)
+		if err != nil {
+			return nil, err
 		}
-		if len(uuids) > 0 {
-			pgReviews, err := pool.LookupReviewsForRecoveryPreview(ctx, uuids)
-			if err != nil {
-				return nil, err
-			}
-			for _, c := range reviewCandidates {
-				if _, isRerun := rerunJobs[c.JobUUID]; isRerun {
-					continue
-				}
-				pgClosed, ok := pgReviews[c.ReviewUUID]
-				if !ok {
-					// Local-only review: survives recovery and is pushed afterward.
-					continue
-				}
-				if c.Closed == pgClosed {
-					continue
-				}
-				kind := RecoveryConflictReopen
-				if c.Closed {
-					kind = RecoveryConflictClose
-				}
-				revUUID := c.ReviewUUID
-				localClosed := c.Closed
-				serverClosed := pgClosed
-				conflicts = append(conflicts, RecoveryConflict{
-					Kind:         kind,
-					JobID:        c.JobID,
-					JobUUID:      c.JobUUID,
-					ReviewUUID:   &revUUID,
-					RepoName:     c.RepoName,
-					GitRef:       c.GitRef,
-					LocalClosed:  &localClosed,
-					ServerClosed: &serverClosed,
-				})
-			}
+	}
+
+	conflicts := make([]RecoveryConflict, 0)
+	rerunJobs := make(map[uuid.UUID]struct{})
+
+	for _, c := range jobCandidates {
+		pgJob, ok := pgJobs[c.JobUUID]
+		if !ok {
+			// Local-only job: survives recovery and is pushed afterward.
+			continue
 		}
+		// Any different attempt (whether newer than the server or an older
+		// unpublished rerun superseded by another machine's later rerun) will
+		// be replaced by recovery pull.
+		if compareJobAttempts(c.EnqueuedAt, c.SourceMachineID, pgJob.EnqueuedAt, pgJob.SourceMachineID) != 0 {
+			localAt := c.EnqueuedAt
+			serverAt := pgJob.EnqueuedAt
+			conflicts = append(conflicts, RecoveryConflict{
+				Kind:                  RecoveryConflictRerun,
+				JobID:                 c.JobID,
+				JobUUID:               c.JobUUID,
+				ServerSourceMachineID: pgJob.SourceMachineID,
+				RepoName:              c.RepoName,
+				GitRef:                c.GitRef,
+				LocalStatus:           c.Status,
+				ServerStatus:          pgJob.Status,
+				LocalEnqueuedAt:       &localAt,
+				ServerEnqueuedAt:      &serverAt,
+			})
+			rerunJobs[c.JobUUID] = struct{}{}
+		}
+	}
+
+	for _, c := range reviewCandidates {
+		if _, isRerun := rerunJobs[c.JobUUID]; isRerun {
+			continue
+		}
+		pgJob, ok := pgJobs[c.JobUUID]
+		if !ok {
+			// Local-only job/review: survives recovery and is pushed afterward.
+			continue
+		}
+		sameReview := pgJob.CurrentReviewUUID != nil && *pgJob.CurrentReviewUUID == c.ReviewUUID
+		if sameReview && pgJob.CurrentReviewClosed != nil && c.Closed == *pgJob.CurrentReviewClosed {
+			continue
+		}
+		kind := RecoveryConflictReopen
+		if c.Closed {
+			kind = RecoveryConflictClose
+		}
+		revUUID := c.ReviewUUID
+		localClosed := c.Closed
+		var serverClosed *bool
+		if pgJob.CurrentReviewClosed != nil {
+			v := *pgJob.CurrentReviewClosed
+			serverClosed = &v
+		}
+		var serverRevUUID *uuid.UUID
+		if pgJob.CurrentReviewUUID != nil {
+			v := *pgJob.CurrentReviewUUID
+			serverRevUUID = &v
+		}
+		conflicts = append(conflicts, RecoveryConflict{
+			Kind:                  kind,
+			JobID:                 c.JobID,
+			JobUUID:               c.JobUUID,
+			ReviewUUID:            &revUUID,
+			ServerReviewUUID:      serverRevUUID,
+			ServerSourceMachineID: pgJob.SourceMachineID,
+			RepoName:              c.RepoName,
+			GitRef:                c.GitRef,
+			LocalClosed:           &localClosed,
+			ServerClosed:          serverClosed,
+		})
 	}
 
 	sortRecoveryConflicts(conflicts)
@@ -459,7 +491,7 @@ func PreviewRecoveryConflicts(ctx context.Context, db *storage.DB, pool *PgPool)
 
 // PrepareRecovery waits for any in-flight sync pass to finish, ensures
 // PostgreSQL is connected, verifies sync_recovery_hold is active, and computes
-// the bound conflict preview.
+// the bound conflict preview from one PostgreSQL snapshot.
 func (w *SyncWorker) PrepareRecovery(parent context.Context) (*RecoveryPreview, error) {
 	w.mu.Lock()
 	if !w.running {
@@ -494,11 +526,11 @@ func (w *SyncWorker) PrepareRecovery(parent context.Context) (*RecoveryPreview, 
 }
 
 // RecoverNowWithOptions verifies that sync_recovery_hold is active and that
-// the target PostgreSQL database ID and conflict preview digest still match,
-// then pulls all history (including this machine's own records) so PostgreSQL
-// overwrites stale backup rows before pushing remaining local-only changes.
-// The hold is cleared only after both the pull and local-only push finish
-// completely without error or interruption.
+// the target PostgreSQL database ID and conflict preview digest still match
+// inside one REPEATABLE READ READ ONLY PostgreSQL snapshot, pulls all history
+// (including this machine's own records) from that exact same snapshot, then
+// pushes every remaining local-only batch. The hold is cleared only after both
+// the pull and all local-only push batches finish cleanly.
 func (w *SyncWorker) RecoverNowWithOptions(
 	parent context.Context,
 	opts RecoverOptions,
@@ -538,14 +570,28 @@ func (w *SyncWorker) RecoverNowWithOptions(
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 
-	// Re-verify the target database ID and conflict digest under syncMu right
-	// before pulling so a confirmation only applies to what was shown.
-	current, err := PreviewRecoveryConflicts(ctx, w.db, pool)
+	// Use one REPEATABLE READ READ ONLY snapshot for both preview verification
+	// and the entire recovery pull so concurrent peer writes after verification
+	// cannot silently overwrite unpreviewed local edits.
+	tx, reader, err := pool.beginRecoverySnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	txOpen := true
+	closeSnapshot := func() {
+		if txOpen {
+			txOpen = false
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}
+	}
+	defer closeSnapshot()
+
+	current, err := previewRecoveryConflictsWithReader(ctx, w.db, reader)
 	if err != nil {
 		return nil, fmt.Errorf("verify recovery preview: %w", err)
 	}
 	if current.TargetDatabaseID != opts.TargetDatabaseID || current.PreviewDigest != opts.PreviewDigest {
-		return nil, ErrRecoveryPreviewStale
+		return nil, &RecoveryPreviewStaleError{Preview: current}
 	}
 	if opts.OnVerified != nil {
 		opts.OnVerified()
@@ -561,9 +607,11 @@ func (w *SyncWorker) RecoverNowWithOptions(
 		log.Printf("Sync: warning: failed to update machine instance: %v", err)
 	}
 
-	// Pull everything from PostgreSQL first (including this machine's own rows)
-	// so authoritative server records win over stale backup rows.
-	pulled, err := w.pullChangesWithOptions(ctx, pool, true)
+	// Pull everything from PostgreSQL using the same verified snapshot so
+	// authoritative server records win over stale backup rows without pulling
+	// changes committed after verification.
+	pulled, err := w.pullChangesWithReader(ctx, reader, true)
+	closeSnapshot()
 	if parent.Err() != nil {
 		return nil, parent.Err()
 	}
@@ -587,7 +635,7 @@ func (w *SyncWorker) RecoverNowWithOptions(
 		}
 	}
 
-	// Push any genuinely local-only unsynced changes that never reached PostgreSQL.
+	// Push every remaining local-only batch (uncapped) before clearing the hold.
 	keepGoing, err := w.runManualPushBatches(ctx, pool, parent, stats, progressFn, true)
 	if err != nil {
 		return nil, err
@@ -599,9 +647,12 @@ func (w *SyncWorker) RecoverNowWithOptions(
 	if reportableSyncError(w.passError) {
 		return nil, fmt.Errorf("%s; some work wasn't uploaded (recovery hold remains active)", uploadFailureMessage(w.passError))
 	}
+	if stats.UploadsRemaining {
+		return nil, fmt.Errorf("local changes remain unuploaded; retry 'roborev sync recover' (recovery hold remains active)")
+	}
 
-	// Recovery pull and local-only push both completed cleanly; release the
-	// durable hold so background sync and daemon job claiming resume.
+	// Recovery pull and all local-only push batches completed cleanly; release
+	// the durable hold so background sync and daemon job claiming resume.
 	if err := w.db.SetSyncRecoveryHold(context.WithoutCancel(ctx), false); err != nil {
 		return nil, fmt.Errorf("clear recovery hold: %w", err)
 	}
