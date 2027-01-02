@@ -266,6 +266,7 @@ Examples:
 			}
 
 			var diffContent string
+			var securityDiffContent string
 			var dirtyFiles []string
 			branchName := gitrepo.CurrentBranch(ctx, root)
 
@@ -368,8 +369,10 @@ Examples:
 					cmd.Printf("Reviewing %d commits since %s\n", len(commits), since)
 				}
 			} else if dirty {
-				// Dirty review - capture uncommitted changes
-				dirtyFiles, err = git.GetDirtyFilesChanged(root)
+				// Dirty review - capture uncommitted changes. Use working-tree
+				// repo config (not default branch) so local exclude_patterns
+				// changes apply.
+				dirtyFiles, err = git.GetDirtyFilesChangedCtx(ctx, root)
 				if err != nil {
 					return fmt.Errorf("get dirty files: %w", err)
 				}
@@ -377,22 +380,50 @@ Examples:
 					return fmt.Errorf("no uncommitted changes to review")
 				}
 
-				// Generate dirty diff (includes untracked files).
-				// Use working-tree repo config (not default branch) for
-				// dirty reviews so local exclude_patterns changes apply.
 				globalCfg, _ := cli.LoadConfig()
+				panelRuns := dirtyReviewMayRunPanel(
+					root, panel, reviewType, local, globalCfg,
+				)
+				diffReviewType := reviewType
+				if panelRuns {
+					diffReviewType = ""
+				}
 				excludes := config.ResolveExcludePatternsLocal(
-					root, globalCfg, reviewType,
+					root, globalCfg, diffReviewType,
 				)
 				diffContent, err = git.GetDirtyDiff(root, excludes...)
 				if err != nil {
 					return fmt.Errorf("get dirty diff: %w", err)
 				}
 
-				if diffContent == "" && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
+				securityExcludes := excludes
+				securityDiffContent = diffContent
+				if panelRuns {
+					securityExcludes = config.ResolveExcludePatternsLocal(
+						root, globalCfg, "security",
+					)
+					if !slices.Equal(excludes, securityExcludes) {
+						// Capture the security diff with a second git.GetDirtyDiff
+						// call without repo exclude_patterns. If files change
+						// between the two calls, the two diffs may differ.
+						securityDiffContent, err = git.GetDirtyDiff(root, securityExcludes...)
+						if err != nil {
+							return fmt.Errorf("get dirty security diff: %w", err)
+						}
+					}
+				}
+
+				hasAnyDiff := diffContent != "" || (panelRuns && securityDiffContent != "")
+				if !hasAnyDiff && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
 					included, err := git.HasReviewableDirtyChanges(root, excludes...)
 					if err != nil {
 						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
+					}
+					if !included && panelRuns && !slices.Equal(excludes, securityExcludes) {
+						included, err = git.HasReviewableDirtyChanges(root, securityExcludes...)
+						if err != nil {
+							return fmt.Errorf("list uncommitted security files left after exclusions: %w", err)
+						}
 					}
 					if !included {
 						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
@@ -423,23 +454,32 @@ Examples:
 
 			// Dirty content and filenames can contain arbitrary bytes.
 			diffContent = strings.ToValidUTF8(diffContent, "\uFFFD")
+			securityDiffContent = strings.ToValidUTF8(securityDiffContent, "\uFFFD")
 			for i, name := range dirtyFiles {
 				dirtyFiles[i] = strings.ToValidUTF8(name, "\uFFFD")
 			}
+			// Only send security_diff_content when it differs from diff_content
+			// so ordinary repos without repo exclude_patterns avoid doubling the
+			// payload.
+			reqSecurityDiff := ""
+			if securityDiffContent != diffContent {
+				reqSecurityDiff = securityDiffContent
+			}
 
 			reqFields := daemonapi.EnqueueRequest{
-				RepoPath:    root,
-				GitRef:      gitRef,
-				Branch:      branchName,
-				Agent:       agent,
-				Model:       model,
-				Provider:    provider,
-				Reasoning:   reasoning,
-				ReviewType:  reviewType,
-				DiffContent: diffContent,
-				DirtyFiles:  dirtyFiles,
-				MinSeverity: minSeverity,
-				Panel:       panel,
+				RepoPath:            root,
+				GitRef:              gitRef,
+				Branch:              branchName,
+				Agent:               agent,
+				Model:               model,
+				Provider:            provider,
+				Reasoning:           reasoning,
+				ReviewType:          reviewType,
+				DiffContent:         diffContent,
+				SecurityDiffContent: reqSecurityDiff,
+				DirtyFiles:          dirtyFiles,
+				MinSeverity:         minSeverity,
+				Panel:               panel,
 			}
 
 			reqBody, err := json.Marshal(reqFields)
@@ -471,6 +511,11 @@ Examples:
 			}
 
 			if resp.StatusCode != http.StatusCreated {
+				if dirty && diffContent == "" && reqSecurityDiff != "" &&
+					resp.StatusCode == http.StatusBadRequest &&
+					strings.Contains(string(body), "diff_content required for dirty review") {
+					return fmt.Errorf("daemon needs an update to review excluded-only uncommitted changes in mixed panels; update and restart it ('roborev daemon restart')")
+				}
 				return fmt.Errorf("review failed: %s", body)
 			}
 
@@ -686,6 +731,44 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 		return cli.SilentExit(cmd, 1)
 	}
 	return nil
+}
+
+// dirtyReviewMayRunPanel reports whether the requested dirty review will run a
+// daemon panel. It deliberately does not inspect panel members, because
+// experiments resolved on the daemon can add or change members after the CLI
+// captures the working-tree diffs.
+func dirtyReviewMayRunPanel(
+	repoPath, requestedPanel, reviewType string, local bool, globalCfg *config.Config,
+) bool {
+	if local {
+		return false
+	}
+	effectivePanel := config.EffectivePanelRequest(
+		strings.TrimSpace(requestedPanel), strings.TrimSpace(reviewType), "",
+	)
+	if effectivePanel == config.PanelNone {
+		return false
+	}
+	if effectivePanel != "" {
+		return true
+	}
+	repoCfg, rawRepoCfg, err := config.LoadRepoConfigWithRaw(repoPath)
+	if err != nil {
+		return false
+	}
+	arms, err := config.WorkflowExperimentArms(
+		config.ExperimentWorkflowReview, globalCfg, repoCfg, rawRepoCfg,
+	)
+	if err != nil {
+		merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
+		return strings.TrimSpace(config.SelectPanelName(effectivePanel, "", merged)) != ""
+	}
+	for _, arm := range arms {
+		if arm.Assignable && strings.TrimSpace(config.SelectPanelName(effectivePanel, "", arm.Review)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.

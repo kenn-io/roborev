@@ -17,29 +17,30 @@ import (
 // (Task 4) every panel member review identical input. Keep this exhaustive — a
 // missing field silently regresses one of the four enqueue paths.
 type TargetDescriptor struct {
-	RepoID            int64
-	CommitID          int64
-	GitRef            string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
-	Branch            string
-	SessionSHA        string // SHA to key session reuse on ("" for prompt jobs)
-	PatchID           string
-	DiffContent       string
-	DirtyFiles        []string
-	MinSeverity       string
-	WorktreePath      string
-	JobType           string // req.JobType for prompt; "" lets EnqueueJob infer dirty/range/review
-	Source            string
-	Prompt            string
-	PromptPrebuilt    bool
-	OutputPrefix      string
-	Label             string // prompt jobs only (= GitRef display)
-	AnalysisType      string
-	AnalysisFiles     []string
-	AnalysisCommitSHA string
-	Agentic           bool
-	RequestedModel    string
-	RequestedProvider string
-	CommitSubject     string // single-commit only; set on the returned job
+	RepoID              int64
+	CommitID            int64
+	GitRef              string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
+	Branch              string
+	SessionSHA          string // SHA to key session reuse on ("" for prompt jobs)
+	PatchID             string
+	DiffContent         string
+	SecurityDiffContent string
+	DirtyFiles          []string
+	MinSeverity         string
+	WorktreePath        string
+	JobType             string // req.JobType for prompt; "" lets EnqueueJob infer dirty/range/review
+	Source              string
+	Prompt              string
+	PromptPrebuilt      bool
+	OutputPrefix        string
+	Label               string // prompt jobs only (= GitRef display)
+	AnalysisType        string
+	AnalysisFiles       []string
+	AnalysisCommitSHA   string
+	Agentic             bool
+	RequestedModel      string
+	RequestedProvider   string
+	CommitSubject       string // single-commit only; set on the returned job
 }
 
 // BaseOpts returns an EnqueueOpts with every non-agent, non-panel field set.
@@ -54,6 +55,16 @@ func (d TargetDescriptor) BaseOpts() storage.EnqueueOpts {
 		AnalysisType: d.AnalysisType, AnalysisFiles: append([]string(nil), d.AnalysisFiles...), AnalysisCommitSHA: d.AnalysisCommitSHA,
 		Agentic: d.Agentic, RequestedModel: d.RequestedModel, RequestedProvider: d.RequestedProvider,
 	}
+}
+
+// DirtyDiffForReviewType returns the pre-captured dirty diff matching
+// reviewType. Security reviews use SecurityDiffContent when supplied, falling
+// back to DiffContent for older clients that send only one diff.
+func (d TargetDescriptor) DirtyDiffForReviewType(reviewType string) string {
+	if strings.EqualFold(strings.TrimSpace(reviewType), "security") && d.SecurityDiffContent != "" {
+		return d.SecurityDiffContent
+	}
+	return d.DiffContent
 }
 
 func ExperimentPlanForJob(opts storage.EnqueueOpts) (reviewplan.ExperimentJobPlan, error) {

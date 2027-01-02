@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/daemonapi"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -889,4 +890,178 @@ func TestReviewDirtyStagedTrackedKataFile(t *testing.T) {
 	repo.WriteFile(".kata.local.toml", "[project]\n")
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
 	require.ErrorContains(t, err, "no changes to review (diff is empty)")
+}
+
+func TestReviewDirtyMixedPanelSendsBothDiffs(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[review]
+default_panel = "mixed"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+
+[review.panels.ordinary]
+members = ["general"]
+synthesis_agent = "test"
+`, "configure mixed panel")
+	repo.CommitFile("app.go", "package app\n", "base app")
+	repo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+	captured := clitest.CaptureEnqueue(t, mux)
+
+	t.Run("mixed edits send filtered diff and security diff", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc Changed() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 1\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("only excluded edits forward security diff to mixed panel", func(t *testing.T) {
+		repo.RunGit("checkout", "--", "app.go")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 2\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Empty(t, req.DiffContent)
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("type security with mixed panel still filters ordinary diff", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc ChangedAgain() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 3\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "security", "--panel", "mixed")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("ordinary base panel still captures both diffs so daemon experiments can add security members", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc ChangedForExp() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 4\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "security", "--panel", "ordinary")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+
+	t.Run("explicit type suppresses default panel so excluded-only edits return an error", func(t *testing.T) {
+		repo.RunGit("checkout", "--", "app.go")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 5\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "exhaustive")
+		var noChanges *prompt.NoReviewableChangesError
+		require.ErrorAs(t, err, &noChanges)
+		assert.Empty(t, captured, "explicit --type without --panel must not trigger default_panel or enqueue excluded-only edits")
+	})
+
+	t.Run("experiment introducing default panel without base default panel captures both diffs", func(t *testing.T) {
+		expRepo, expMux := clitest.SetupTestEnvironment(t)
+		expRepo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[experiments.exp-panel-v1]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.exp-panel-v1.config.review]
+default_panel = "mixed"
+
+[experiments.exp-panel-v1.config.review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[experiments.exp-panel-v1.config.review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[experiments.exp-panel-v1.config.review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+`, "experiment adds mixed default panel")
+		expRepo.CommitFile("app.go", "package app\n", "base app")
+		expRepo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+		expCaptured := clitest.CaptureEnqueue(t, expMux)
+
+		// Excluded-only edits must still forward security diff when an assignable
+		// experiment introduces a default panel.
+		expRepo.WriteFile("gen/secret.go", "package gen\nconst Secret = 6\n")
+		_, _, err := executeReviewCmd("--repo", expRepo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, expCaptured, 1)
+		req := <-expCaptured
+		assert.Empty(t, req.DiffContent)
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+
+		// --panel none and explicit --type still reject excluded-only edits.
+		_, _, err = executeReviewCmd("--repo", expRepo.Dir, "--dirty", "--panel", "none")
+		var noChanges *prompt.NoReviewableChangesError
+		require.ErrorAs(t, err, &noChanges)
+		_, _, err = executeReviewCmd("--repo", expRepo.Dir, "--dirty", "--type", "exhaustive")
+		require.ErrorAs(t, err, &noChanges)
+		assert.Empty(t, expCaptured)
+	})
+}
+
+func TestReviewDirtyMixedPanelOlderDaemonError(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[review]
+default_panel = "mixed"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+`, "configure mixed panel")
+	repo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+	repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 1\n")
+
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"diff_content required for dirty review"}`))
+	})
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "daemon needs an update")
+	require.ErrorContains(t, err, "roborev daemon restart")
 }

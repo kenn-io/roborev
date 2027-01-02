@@ -49,6 +49,7 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/mcpserver"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/jobcost"
@@ -3140,12 +3141,9 @@ func (s *Server) humaEnqueue(
 		return errorJSON(http.StatusBadRequest, "repo_path and git_ref (or commit_sha) are required"), nil
 	}
 
+	req.Panel = config.EffectivePanelRequest(req.Panel, req.ReviewType, req.Source)
 	if req.ReviewType == "" {
 		req.ReviewType = config.ReviewTypeDefault
-	} else if req.Panel == "" && req.Source == "" {
-		// default_panel members have their own types, so the panel could pass
-		// without running the review type the user asked for.
-		req.Panel = config.PanelNone
 	}
 
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)
@@ -3545,12 +3543,24 @@ func (s *Server) resolveSingleAgent(
 func (s *Server) enqueueSingleAgent(
 	ctx context.Context, in singleAgentInputs,
 ) (*daemonapi.RawJSONOutput, error) {
+	if in.descriptor.JobType == storage.JobTypeDirty {
+		if in.descriptor.DirtyDiffForReviewType(in.req.ReviewType) == "" &&
+			!prompt.HasDependencyMetadataFiles(in.descriptor.DirtyFiles) {
+			return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
+				Skipped: true,
+				Reason:  errDirtyPanelNoVotingMembers.Error(),
+			})
+		}
+	}
 	execution, early := s.resolveSingleAgent(in)
 	if early != nil {
 		return early, nil
 	}
 
 	o := in.descriptor.BaseOpts()
+	if in.descriptor.JobType == storage.JobTypeDirty {
+		o.DiffContent = in.descriptor.DirtyDiffForReviewType(in.req.ReviewType)
+	}
 	o.Agent = execution.Agent
 	o.Model = execution.Model
 	o.Provider = in.descriptor.RequestedProvider

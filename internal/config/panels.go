@@ -199,6 +199,17 @@ func (rc ReviewConfig) checkPanelRef(key, name string) error {
 // overriding any default_panel/hook_review_panel in any context.
 const PanelNone = "none"
 
+// EffectivePanelRequest resolves the panel request before SelectPanelName runs.
+// A foreground request that specifies an explicit review type without naming a
+// panel suppresses default_panel (returning PanelNone) because panel members
+// run with their own review types rather than the requested one.
+func EffectivePanelRequest(requestedPanel, reviewType, source string) string {
+	if requestedPanel == "" && source == "" && reviewType != "" {
+		return PanelNone
+	}
+	return requestedPanel
+}
+
 // SelectPanelName routes a panel request by provenance and returns the panel
 // name to run; "" means a single-agent review (no panel). Precedence, highest
 // first:

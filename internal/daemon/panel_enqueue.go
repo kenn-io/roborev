@@ -179,7 +179,7 @@ func (s *Server) descriptorForPrompt(in freezeInputs) cipoll.TargetDescriptor {
 func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
 ) (cipoll.TargetDescriptor, *daemonapi.RawJSONOutput) {
-	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
+	if in.req.DiffContent == "" && in.req.SecurityDiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
 		return cipoll.TargetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
 
@@ -195,18 +195,19 @@ func (s *Server) descriptorForDirty(
 		}
 	}
 	return cipoll.TargetDescriptor{
-		RepoID:            in.repo.ID,
-		CommitID:          commitID,
-		GitRef:            in.gitRef,
-		Branch:            in.req.Branch,
-		SessionSHA:        targetSHA,
-		DiffContent:       in.req.DiffContent,
-		DirtyFiles:        slices.Clone(in.req.DirtyFiles),
-		JobType:           storage.JobTypeDirty,
-		MinSeverity:       in.normalizedMinSev,
-		WorktreePath:      in.worktreePath,
-		RequestedModel:    in.requestedModel,
-		RequestedProvider: in.requestedProvider,
+		RepoID:              in.repo.ID,
+		CommitID:            commitID,
+		GitRef:              in.gitRef,
+		Branch:              in.req.Branch,
+		SessionSHA:          targetSHA,
+		DiffContent:         in.req.DiffContent,
+		SecurityDiffContent: in.req.SecurityDiffContent,
+		DirtyFiles:          slices.Clone(in.req.DirtyFiles),
+		JobType:             storage.JobTypeDirty,
+		MinSeverity:         in.normalizedMinSev,
+		WorktreePath:        in.worktreePath,
+		RequestedModel:      in.requestedModel,
+		RequestedProvider:   in.requestedProvider,
 	}, nil
 }
 
@@ -373,6 +374,8 @@ type panelRunPlan struct {
 	synthOpts  storage.EnqueueOpts
 }
 
+var errDirtyPanelNoVotingMembers = errors.New("all uncommitted changes were excluded by exclude_patterns")
+
 // planPanelRun resolves a panel and selects every member's agent without
 // writing anything. Queueing a panel review and the doctor endpoint both use
 // it, so doctor reports exactly what queueing would do.
@@ -384,7 +387,7 @@ func planPanelRun(
 	if err != nil {
 		return panelRunPlan{}, err
 	}
-	memberOpts, err := panelMemberOpts(descriptor, panelName, runUUID, members, repoCfg, cfg)
+	keptMembers, memberOpts, err := panelMemberOpts(descriptor, panelName, runUUID, members, repoCfg, cfg)
 	if err != nil {
 		return panelRunPlan{}, err
 	}
@@ -393,7 +396,7 @@ func planPanelRun(
 		return panelRunPlan{}, err
 	}
 	return panelRunPlan{
-		members:    members,
+		members:    keptMembers,
 		memberOpts: memberOpts,
 		synthOpts:  synthOpts,
 	}, nil
@@ -403,6 +406,12 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemo
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
+		if errors.Is(err, errDirtyPanelNoVotingMembers) {
+			return rawJSONOutput(http.StatusOK, daemonapi.EnqueueSkippedResponse{
+				Skipped: true,
+				Reason:  err.Error(),
+			})
+		}
 		return errorJSON(panelPlanErrorStatus(err), err.Error()), nil
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
@@ -511,6 +520,14 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	parent := *memberJobs[0]
 	parent.RepoPath = in.repo.RootPath
 	parent.RepoName = in.repo.Name
+	if in.descriptor.JobType == storage.JobTypeDirty {
+		designDiff := in.descriptor.DirtyDiffForReviewType("design")
+		if designDiff == "" && !prompt.HasDependencyMetadataFiles(in.descriptor.DirtyFiles) {
+			return
+		}
+		parent.DiffContent = &designDiff
+		parent.DirtyFiles = in.descriptor.DirtyFiles
+	}
 	if err := s.maybeDispatchAutoDesign(ctx, &parent); err != nil {
 		log.Printf("auto-design dispatch failed: %v", err)
 	}
@@ -529,21 +546,51 @@ func panelHasDesignMember(members []config.ResolvedMember) bool {
 }
 
 // panelMemberOpts overlays each resolved member's agent/model/provider/reasoning
-// /review_type and panel fields onto the frozen base opts.
+// /review_type and panel fields onto the frozen base opts. For dirty reviews,
+// each member receives the pre-captured diff matching its review type and any
+// member with an empty diff and no dependency metadata is skipped.
 func panelMemberOpts(
 	descriptor cipoll.TargetDescriptor, panelName string, runUUID uuid.UUID, members []config.ResolvedMember,
 	repoCfg *config.RepoConfig, cfg *config.Config,
-) ([]storage.EnqueueOpts, error) {
-	out := make([]storage.EnqueueOpts, len(members))
-	for i, m := range members {
+) ([]config.ResolvedMember, []storage.EnqueueOpts, error) {
+	hasDepMeta := descriptor.JobType == storage.JobTypeDirty && prompt.HasDependencyMetadataFiles(descriptor.DirtyFiles)
+	type activeMember struct {
+		member config.ResolvedMember
+		diff   string
+	}
+	active := make([]activeMember, 0, len(members))
+	hasVoting := false
+	for _, m := range members {
+		diff := descriptor.DiffContent
+		if descriptor.JobType == storage.JobTypeDirty {
+			diff = descriptor.DirtyDiffForReviewType(m.ReviewType)
+			if diff == "" && !hasDepMeta {
+				continue
+			}
+		}
+		if !m.NonVoting {
+			hasVoting = true
+		}
+		active = append(active, activeMember{member: m, diff: diff})
+	}
+	if descriptor.JobType == storage.JobTypeDirty && !hasVoting {
+		return nil, nil, errDirtyPanelNoVotingMembers
+	}
+	kept := make([]config.ResolvedMember, 0, len(active))
+	out := make([]storage.EnqueueOpts, 0, len(active))
+	for _, item := range active {
+		m := item.member
 		o := descriptor.BaseOpts()
+		if descriptor.JobType == storage.JobTypeDirty {
+			o.DiffContent = item.diff
+		}
 		cfgJSON, _ := json.Marshal(m)
 		var err error
 		o.Agent, o.Model, o.BackupAgent, o.BackupModel, err = cipoll.ResolvePanelMemberExecution(
 			m, descriptor, repoCfg, cfg,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("panel member %q: %w", m.Name, err)
+			return nil, nil, fmt.Errorf("panel member %q: %w", m.Name, err)
 		}
 		o.Provider = m.Provider
 		o.Reasoning, o.ReviewType = m.Reasoning, m.ReviewType
@@ -551,9 +598,10 @@ func panelMemberOpts(
 		o.PanelName, o.PanelMemberName, o.PanelMemberIndex = panelName, m.Name, m.Index
 		o.PanelMemberConfigJSON = string(cfgJSON)
 		o.NonVoting = m.NonVoting
-		out[i] = o
+		kept = append(kept, m)
+		out = append(out, o)
 	}
-	return out, nil
+	return kept, out, nil
 }
 
 // panelPlanErrorStatus answers 503 when a panel can't start only because a

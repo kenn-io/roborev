@@ -1640,6 +1640,8 @@ components:
           $ref: "#/components/schemas/SuppliedReviewSettings"
         review_type:
           type: string
+        security_diff_content:
+          type: string
         since:
           type: string
         source:

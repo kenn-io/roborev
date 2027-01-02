@@ -18,7 +18,7 @@ func validateReviewPromptRequest(req daemonapi.EnqueueRequest) error {
 	if ref == "" {
 		ref = req.CommitSHA
 	}
-	if ref == "dirty" || req.DiffContent != "" || len(req.DirtyFiles) != 0 ||
+	if ref == "dirty" || req.DiffContent != "" || req.SecurityDiffContent != "" || len(req.DirtyFiles) != 0 ||
 		req.CustomPrompt != "" || req.Agentic || req.JobType != "" ||
 		(req.Panel != "" && req.Panel != "none") || req.Source != "" ||
 		req.SpecFile != nil || req.PlanFile != nil || req.ReviewType == config.ReviewTypeGoal ||
